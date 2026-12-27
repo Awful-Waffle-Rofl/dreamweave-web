@@ -18,12 +18,12 @@
  *    1. Display: "Bob& tells you, 'hi'" — visible "&" in the name.
  *    2. Squelch: `squelchedNames.has("bob&")` always misses when the
  *       squelch list keys are plain names.
- *    3. /reply: lastTellSender = "Bob&" → server can't resolve the
+ *    3. /reply: last teller = "Bob&" -> server can't resolve the
  *       reply target back to a player.
  *
  *  Fix: `stripOlthoiSuffix` (packages/renderer/src/chat/OlthoiSuffix.ts)
  *  strips a trailing "&" or "^" and onTell uses the result for ALL
- *  downstream paths (squelch check, lastTellSender cache, display).
+ *  downstream paths (squelch check, last-teller memory, display).
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -79,9 +79,9 @@ describe('FAITHFUL.521 — onTell wires stripOlthoiSuffix into squelch/reply/dis
     expect(ON_TELL).toMatch(/squelchedNames\.blocksChannel\(senderName\.toLowerCase\(\), squelchMaskForChatType\(ChatMessageType\.Tell\)\)/);
   });
 
-  it('lastTellSender stores the cleaned senderName (not data.senderName)', () => {
-    expect(ON_TELL).toMatch(/lastTellSender = senderName/);
-    expect(ON_TELL).not.toMatch(/lastTellSender = data\.senderName/);
+  it('the last teller is stored under the cleaned senderName (not data.senderName)', () => {
+    expect(ON_TELL).toMatch(/tellPartners\.heard\(senderName, data\.senderGuid\)/);
+    expect(ON_TELL).not.toMatch(/tellPartners\.heard\(data\.senderName/);
   });
 
   it('chat display uses the cleaned senderName', () => {
