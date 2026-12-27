@@ -159,6 +159,7 @@ async function caveWorld(bx: number, by: number, dats?: { portal: string; cell: 
     // The longest run of frames whose feet were in no cell (the old rule put the body outdoors after 2).
     let missRun = 0;
     let maxMissRun = 0;
+    let minY = f0; // the lowest feet height on the way
     const cells = new Set<number>([bodyCell]);
     for (let i = 0; i < n; i++) {
       const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, dx, dy, 1 / 30, services);
@@ -167,6 +168,7 @@ async function caveWorld(bx: number, by: number, dats?: { portal: string; cell: 
       x = r.x;
       z = r.z;
       if (g !== null) floorY = g;
+      minY = Math.min(minY, floorY);
       missRun = bodyCell !== 0 && dc.findCellContaining(x, z, floorY, bodyCell) === 0 ? missRun + 1 : 0;
       maxMissRun = Math.max(maxMissRun, missRun);
       const found = dc.nextBodyCell(bodyCell, x, z, floorY);
@@ -180,7 +182,7 @@ async function caveWorld(bx: number, by: number, dats?: { portal: string; cell: 
       dc.setBodyCell(bodyCell);
       cells.add(bodyCell);
     }
-    return { x: x - OX, y: z - OY, floorY, cell: bodyCell, cells, maxMissRun, land: dc.reachesLandCells(x, z, floorY) };
+    return { x: x - OX, y: z - OY, floorY, minY, cell: bodyCell, cells, maxMissRun, land: dc.reachesLandCells(x, z, floorY) };
   }
   return { dc, services, walk, OX, OY };
 }
@@ -312,11 +314,25 @@ describe.skipIf(!haveEol)('the cave mouth at 0x482E (end of retail): the body ne
     expect(s.floorY).toBeCloseTo(6.12, 1);
   });
 
-  it('down the ramp, the feet cross the seam into the room 0x145 in no cell for frames: the body stays in the cave (was: outdoor 0x2E)', () => {
-    for (const [x0, y0, dx, dy] of [[134, 131, -0.0985, -0.0174], [134, 131.5, -0.0866, -0.05]]) {
+  it('down the ramp and into the far corner of room 0x145, in no cell for frames: the body stays in the cave (was: outdoor 0x2E)', () => {
+    for (const [x0, y0, dx, dy] of [[130, 131, -0.0707, 0.0707], [131.5, 131, -0.0707, 0.0707]]) {
       const s = world.walk(x0, y0, 6.12, 300, dx, dy, 0x482e0148);
       // The old rule (two frames in no cell → outdoors) put the body on the landscape here.
       expect(s.maxMissRun, `${x0},${y0}`).toBeGreaterThanOrEqual(2);
+      expect(s.cells.has(0), `${x0},${y0}`).toBe(false);
+      expect(s.cell).toBe(0x482e0145);
+      expect(s.floorY).toBeCloseTo(0.8, 1);
+      expect(s.land).toBe(false);
+    }
+  });
+
+  // These two walks used to be in no cell for two frames at the ramp's foot only because the feet dipped 0.12 m
+  // under the room's floor there (BUG.ramp-foot-sink); they cross the seam on one frame now.
+  it('the two walks down the ramp keep their feet out of the floor at its foot and stay in the cave', () => {
+    for (const [x0, y0, dx, dy] of [[134, 131, -0.0985, -0.0174], [134, 131.5, -0.0866, -0.05]]) {
+      const s = world.walk(x0, y0, 6.12, 300, dx, dy, 0x482e0148);
+      expect(s.minY, `${x0},${y0}`).toBeGreaterThan(0.79); // the room floor is 0.8: never under it
+      expect(s.maxMissRun, `${x0},${y0}`).toBeLessThan(2);
       expect(s.cells.has(0), `${x0},${y0}`).toBe(false);
       expect(s.cell).toBe(0x482e0145);
       expect(s.floorY).toBeCloseTo(0.8, 1);
