@@ -725,7 +725,7 @@ export class CombatOverlay {
       b.el.style.borderRadius = `${Math.round(HP_BAR_RADIUS_PX * k)}px`;
       // Each starts on a whole pixel of the inner width (the fill's box), never on a percentage.
       const inner = width - 2 * outline;
-      for (let i = 0; i < b.dividers.length; i++) b.dividers[i].style.left = `${Math.round(inner * HP_BAR_DIVIDERS[i])}px`;
+      for (let i = 0; i < b.dividers.length; i++) b.dividers[i].style.left = `${Math.round(inner * HP_BAR_DIVIDERS[i] - HP_BAR_DIVIDER_PX / 2)}px`;
       this.stats.styleWrites++;
     }
     const scale = Math.round(f * 1000) / 1000;

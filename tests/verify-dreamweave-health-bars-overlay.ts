@@ -104,7 +104,7 @@ describe('CombatOverlay health bars', () => {
     feed([1, 40]);
     run(0);
     const b = bars()[0];
-    expect(marks(b).map((d) => d.style.left)).toEqual(['18px', '35px', '53px']); // of the 70 px inner width
+    expect(marks(b).map((d) => d.style.left)).toEqual(['17px', '35px', '52px']); // centred on 17.5, 35 and 52.5 of the 70 px inner width
     for (const d of marks(b)) {
       expect([d.style.width, d.style.height, d.style.display]).toEqual(['1px', '100%', '']);
       expect(d.style.background.replace(/\s/g, '')).toBe('rgba(255,255,255,0.85)');
@@ -113,8 +113,8 @@ describe('CombatOverlay health bars', () => {
   });
   it.each([
     [0.75, ['54px', '6px', '1px'], ['13px', '26px', '39px']],
-    [1, ['72px', '8px', '1px'], ['18px', '35px', '53px']],
-    [1.33, ['96px', '11px', '1px'], ['24px', '47px', '71px']],
+    [1, ['72px', '8px', '1px'], ['17px', '35px', '52px']],
+    [1.33, ['96px', '11px', '1px'], ['23px', '47px', '70px']],
   ])('at scale %f the bar and its dividers sit on whole pixels', (k, size, lefts) => {
     VIEWPORT = { ...VIEWPORT, height: 1080 * k };
     feed([1, 40]);
@@ -134,7 +134,11 @@ describe('CombatOverlay health bars', () => {
       const inner = parseInt(b.style.width, 10) - 2 * parseInt(b.style.borderWidth, 10);
       for (const v of [b.style.width, b.style.height, b.style.borderWidth, b.style.borderRadius]) expect(v, String(i)).toMatch(whole);
       expect(b.style.transform, String(i)).toMatch(/^translate\(-?\d+px, -?\d+px\) scale\(1\)$/);
-      expect(marks(b).map((d) => d.style.left), String(i)).toEqual([0.25, 0.5, 0.75].map((at) => `${Math.round(inner * at)}px`));
+      marks(b).forEach((d, n) => {
+        expect(d.style.left, String(i)).toMatch(whole);
+        // The 1 px line's centre is within half a pixel of its mark.
+        expect(Math.abs(parseInt(d.style.left, 10) + 0.5 - inner * [0.25, 0.5, 0.75][n]), String(i)).toBeLessThanOrEqual(0.5);
+      });
       for (const d of marks(b)) expect(d.style.width, String(i)).toBe('1px');
     }
   });
