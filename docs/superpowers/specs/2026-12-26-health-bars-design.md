@@ -43,7 +43,8 @@ Sizes are 1080p values times the overlay's screen-height factor (`ctScale`). All
 
 - 72 x 8 px, dark backing `rgba(0,0,0,0.62)`, 1 px light outline `rgba(255,255,255,0.38)` (a dark one leaves the empty
   part invisible on dark ground), 2 px corner radius.
-- Fill from the left: monsters `#D8402F`, fellows and pets `#4CB06A`.
+- Fill from the left, coloured by quarter (owner pick, 2026-12-26): `#4CB06A` green from 75 percent, `#C9C23A` yellow from
+  50, `#E8902E` orange from 25, `#D8402F` red below. Monsters, fellows and pets are coloured alike.
 - Dividers: three 1 px lines, `rgba(255,255,255,0.85)`, at 25, 50 and 75 percent of the inner width, drawn over both the
   fill and the empty part, always visible. Each starts on a whole pixel: one on a half pixel smears into a pale 2 px band.
 - The bar stands on the head anchor. The debuff row sits above it with a 3 px gap, and numbers start above whichever

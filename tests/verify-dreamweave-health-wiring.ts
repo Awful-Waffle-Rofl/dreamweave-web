@@ -38,7 +38,6 @@ function make(): CombatOverlayWiring {
     health: {
       selectionHealth: () => undefined,
       fellows: () => null,
-      isPet: () => false,
       feedCovers: () => true,
       wantFellowVitals: (on) => { wants.push(on); },
     },

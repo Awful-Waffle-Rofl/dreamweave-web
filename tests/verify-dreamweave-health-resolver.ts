@@ -43,11 +43,10 @@ describe('healthFeedCovers', () => {
 describe('HealthBarModel', () => {
   const make = () => {
     const store = new HealthStore();
-    const state = { selected: 0, reply: new Map<number, number>(), fellows: null as FellowVitals[] | null, pets: new Set<number>(), covered: new Set<number>([1, 2]) };
+    const state = { selected: 0, reply: new Map<number, number>(), fellows: null as FellowVitals[] | null, covered: new Set<number>([1, 2]) };
     const deps: HealthBarDeps = {
       selectionHealth: (g) => state.reply.get(g),
       fellows: () => state.fellows,
-      isPet: (g) => state.pets.has(g),
       feedCovers: (g) => state.covered.has(g),
       wantFellowVitals: () => {},
     };
@@ -74,12 +73,10 @@ describe('HealthBarModel', () => {
     state.reply.set(100, 0.5);
     expect(model.fractionOf(100)).toBe(0);
   });
-  it('friendly: fellows and pets; hurt candidates are feed entries and fellows, each once', () => {
+  it('hurt candidates are feed entries and fellows, each once', () => {
     const { store, state, model } = make();
     state.fellows = [{ guid: 7, healthCurrent: 1, healthMax: 2 }, { guid: 1 }];
-    state.pets.add(2);
     store.apply({ version: 1, kind: 'snapshot', entries: [{ guid: 1, percent: 80 }, { guid: 2, percent: 50 }] });
-    expect([model.friendly(7), model.friendly(2), model.friendly(5)]).toEqual([true, true, false]);
     const seen: number[] = [];
     model.forEachHurt((g) => seen.push(g));
     expect(seen.sort()).toEqual([1, 2, 7]);
