@@ -13,9 +13,12 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vites
 import { StatRefresh } from '../packages/renderer/src/dreamweave/ui/statRefresh.js';
 import { syncChildren } from '../packages/renderer/src/dreamweave/ui/syncChildren.js';
 import { chatLineGlyphs, trimChatLog } from '../packages/renderer/src/era/EraWorldRules.js';
+import { FLOATY_CHAT_WINDOWS } from '../packages/renderer/src/ui/FloatyChatModel.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 
 const BUFFS = 59;
+const FLOATY = FLOATY_CHAT_WINDOWS.find((w) => w.index === 1)!;
+const RIGHT_BAR = 0x100004d3;
 
 describe('StatRefresh', () => {
   const make = () => {
@@ -69,7 +72,7 @@ describe('GameUI under a buff burst', () => {
     H = await mountGameUI({ size: { innerWidth: 1600, innerHeight: 900 } });
     H.ui.chatBurstRequestFrame = (cb: () => void) => { frames.push(cb); };
     const doc = H.win.document;
-    const handle = (parent: HTMLElement) => {
+    const handle = (parent: HTMLElement, o?: { subtreeElementId?: number }) => {
       const wrapper = doc.createElement('div');
       parent.appendChild(wrapper);
       const root = doc.createElement('div');
@@ -78,17 +81,22 @@ describe('GameUI under a buff burst', () => {
       const get = elements.get.bind(elements);
       elements.get = (id: number) => {
         let el = get(id);
-        if (!el) { el = doc.createElement('div') as HTMLElement; root.appendChild(el); elements.set(id, el); }
+        if (!el) { el = doc.createElement('div') as HTMLElement; if (id === RIGHT_BAR) el.dataset.rightBar = ''; root.appendChild(el); elements.set(id, el); }
         return el;
       };
       const noop = () => {};
       return {
-        root, elements, descs: new Map(), layout: { elements: new Map() }, setText: noop, setFill: noop, setVisible: noop, setState: noop,
+        root, elements, layout: { elements: new Map() },
+        // Floaty 1 gets its right-edge resize bar (a type 9 desc whose property 44 is the right edge).
+        descs: new Map(o?.subtreeElementId === FLOATY.elementId
+          ? [[RIGHT_BAR, { type: 9, properties: new Map([[44, { valueBool: true }]]), states: new Map() }]] : []),
+        setText: noop, setFill: noop, setVisible: noop, setState: noop,
         setPalette: noop, setInteractive: noop, setDraggable: noop, setDropTarget: noop, onClick: noop, resizeSubtree: noop, moveTo: noop,
         bringToFront: noop, destroy: () => wrapper.remove(), close: () => wrapper.remove(),
       };
     };
-    H.ui.layoutRenderer = { render: (_id: number, p: HTMLElement) => handle(p), renderPanel: (_id: number, p: HTMLElement) => handle(p) };
+    H.ui.layoutRenderer = { render: (_id: number, p: HTMLElement, o?: { subtreeElementId?: number }) => handle(p, o), renderPanel: (_id: number, p: HTMLElement) => handle(p) };
+    H.ui.optionsSettings.lockUI = false;
     H.ui.renderHUD();
   }, 60_000);
   afterAll(() => H?.teardown());
@@ -230,6 +238,26 @@ describe('GameUI under a buff burst', () => {
       expect(paged).toBe(bottom() - Math.round(VIEW_PX * 0.9));
       runFrame();
       expect(top).toBe(paged);
+    });
+
+    it('a floaty window resized while its burst still owes a scroll stays pinned at the new width', () => {
+      vi.restoreAllMocks();
+      const inst = H.ui.floatyInstanceByIndex(FLOATY.index);
+      const el = inst.logEl as HTMLElement;
+      let rowPx = LINE_PX, at = 0;
+      const end = () => rowPx * el.children.length - VIEW_PX;
+      Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => VIEW_PX });
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => rowPx * el.children.length });
+      Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => at, set: (v: number) => { at = Math.max(0, Math.min(v, end())); } });
+      for (let i = 0; i < 20; i++) H.ui.appendLineToTab(FLOATY.windowId, () => H.win.document.createElement('p'));
+      expect(at).toBeLessThan(end() - LINE_PX); // the scroll is still owed when the drag starts
+      const mouse = (type: string, x: number) => new H.win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 0 });
+      inst.panelEl.querySelector('[data-right-bar]').dispatchEvent(mouse('mousedown', 100));
+      runFrame();
+      rowPx = 2 * LINE_PX; // narrower: every line wraps in two
+      H.win.document.dispatchEvent(mouse('mousemove', 60));
+      expect(at).toBe(end());
+      H.win.document.dispatchEvent(mouse('mouseup', 60));
     });
 
     it('a log re-wrapped mid-burst drops the old width: the next line reads the new one', () => {

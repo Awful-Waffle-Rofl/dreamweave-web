@@ -16913,8 +16913,7 @@ export class GameUI {
           const startY = parseInt(panelEl.style.top) || 0;
           const startW = parseInt(panelEl.style.width) || def.defaultRect.w;
           const startH = parseInt(panelEl.style.height) || def.defaultRect.h;
-          logWasAtEnd = !logEl
-            || (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) < GameUI.SCROLL_STICK_THRESHOLD_PX;
+          logWasAtEnd = !logEl || this.chatWasAtBottom(logEl);
           const parent = this.hudContainer!;
           const onMove = (me: MouseEvent) => {
             // Screen px → HUD design space (the HUD scales uniformly).

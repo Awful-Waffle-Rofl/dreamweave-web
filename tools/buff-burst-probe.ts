@@ -145,10 +145,11 @@ for (const panel of PANELS) {
     rows.push(row);
     if (panel === 'effects') {
       // The window must have followed the burst: a repaint that never comes would measure as a very fast one.
-      // One row per beneficial spell in force: an earlier shard's buffs may still run on another layer, so the client's own list says how many.
-      const [shown, want] = await page.evaluate(`[document.querySelectorAll('[data-effects-panel="positive"] [data-effects-row]').length,
-        new Set(window.__ac.gameUI.agentActiveEnchantments().filter((e) => e.beneficial).map((e) => e.spellId)).size]`) as [number, number];
-      if (shown !== want) { console.error(`[buff-burst] the effects window shows ${shown} rows after the ${kind}, ${want} expected`); await finish(4); }
+      // What it shows must be what a full rebuild shows (other buffs in force included).
+      const [shown, want] = await page.evaluate(`(() => {
+        const ids = () => [...document.querySelectorAll('[data-effects-panel="positive"] [data-effects-row]')].map((r) => r.dataset.effectsRow).join();
+        const shown = ids(); window.__ac.gameUI.refreshEffectsWindows(); return [shown, ids()]; })()`) as [string, string];
+      if (shown !== want) { console.error(`[buff-burst] the effects window did not follow the ${kind}: shows ${shown || 'nothing'}, should show ${want || 'nothing'}`); await finish(4); }
     }
     console.log(`\n[buff-burst] panel ${panel} ${kind}: handlers ${med(row.handlerMs).toFixed(0)} ms (${row.handlerMs.map((x) => x.toFixed(0)).join(', ')}) spread over ${med(row.ms).toFixed(0)} ms, frames over 25 ms ${med(row.gapsOver25)}, worst frame gap ${med(row.worstGap).toFixed(0)} ms, longest task ${med(row.longest).toFixed(0)} ms, forced layout ${med(row.forced).toFixed(0)} ms`);
     console.log('  inclusive:');
