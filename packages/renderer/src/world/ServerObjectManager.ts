@@ -8,6 +8,7 @@
 import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArrayCylinder, setupPhysicsSpheres, type CreatureBlocker, type PhysicsSphere } from './CreatureCollision.js';
 import { objectModelReach, type ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision } from './DungeonCollision.js';
+import { CrowdShapeLender, floorListAdd, floorListOf, type FloorList, type StandingShapes } from '../dreamweave/world/standingCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
 import { landCellAt, MAX_PHYSICS_DISTANCE, RemotePhysicsObject, type PhysPosition, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
 import {
@@ -138,6 +139,28 @@ const LOCAL_CONTROLLER_OWNED_WIRE_INDICES: ReadonlySet<number> = new Set([
  */
 function motionStanceFromIndex(wireIndex: number): number {
   return (0x80000000 | wireIndex) >>> 0;
+}
+
+/** objectsNear's grid: every object by OBJECT_GRID_CELL cell, the wide ones apart; `floor` is derived on demand. */
+interface ObstacleGrid {
+  cells: Map<number, ServerObject[]>; large: ServerObject[]; frame: number; maxRadius: number; relisted: boolean;
+  floor: FloorList | null;
+}
+
+/** `large`, then the cells within `r` of (x, z), column by column, written into `out` by index. */
+function collectNear(
+  cells: ReadonlyMap<number, ServerObject[]>, large: readonly ServerObject[], x: number, z: number, r: number, out: ServerObject[],
+): ServerObject[] {
+  let n = 0;
+  for (const obj of large) out[n++] = obj;
+  for (let cx = Math.floor((x - r) / OBJECT_GRID_CELL); cx <= Math.floor((x + r) / OBJECT_GRID_CELL); cx++) {
+    for (let cz = Math.floor((z - r) / OBJECT_GRID_CELL); cz <= Math.floor((z + r) / OBJECT_GRID_CELL); cz++) {
+      const cell = cells.get(cx * 65536 + cz);
+      if (cell) for (const obj of cell) out[n++] = obj;
+    }
+  }
+  if (out.length !== n) out.length = n;
+  return out;
 }
 
 /**
@@ -386,6 +409,8 @@ export interface ServerObject {
    * (never transitioned), unset until the Setup loads.
    */
   transitionShape?: RemoteBodyShape | null;
+  /** dreamweave/world/standingCollision.ts: this object's shapes in world space, kept from move to move (crowdShapes). */
+  standing?: StandingShapes;
   /** CPhysicsObj::sliding_normal between its transitions. */
   transitionSlide?: SlideState;
   /**
@@ -1337,7 +1362,7 @@ export class ServerObjectManager {
     // feet, the landing nothing above where the fall began). An object whose lowest point (its origin less its
     // extent) is above that supplies none, however near: the slabs floating over a walker's head.
     const reachable = (obj: ServerObject): boolean => obj.worldY - extent(obj) <= aboveY;
-    return this.floorBlockers(wx, wz, range, (obj) => obj !== mover && moverBlockedBy(party, obj), extent, FLOOR_CANDIDATE_REACH, reachable);
+    return this.floorBlockers(wx, wz, range, (obj) => obj !== mover && moverBlockedBy(party, obj), extent, FLOOR_CANDIDATE_REACH, reachable, this.crowdShapes);
   }
 
   /**
@@ -1348,9 +1373,12 @@ export class ServerObjectManager {
   private floorBlockers(
     wx: number, wz: number, range: number, accepts: (obj: ServerObject) => boolean,
     extent?: (obj: ServerObject) => number, candidateReach = 0, reachable?: (obj: ServerObject) => boolean,
+    /** Search only the objects that can supply a floor (crowdShapes). */
+    floorOnly = false,
   ): CreatureBlocker[] {
     const result: CreatureBlocker[] = [];
-    for (const obj of this.objectsNear(wx, wz, range + candidateReach)) {
+    const near = floorOnly ? this.floorObjectsNear(wx, wz, range + candidateReach) : this.objectsNear(wx, wz, range + candidateReach);
+    for (const obj of near) {
       if ((obj.physicsState & PhysicsState.HasPhysicsBSP) === 0) continue;
       if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
       if (this.projectiles.has(obj.guid)) continue;
@@ -2359,6 +2387,8 @@ export class ServerObjectManager {
     if (stateSequence !== undefined) obj.lastStateSequence = stateSequence;
 
     const hiddenScript = hiddenEdgeScript(obj.physicsState, state);
+    // An object that gains a physics BSP joins this frame's floor list: derive the list again.
+    if ((state & ~obj.physicsState & PhysicsState.HasPhysicsBSP) !== 0 && this.obstacleGrid) this.obstacleGrid.floor = null;
     obj.physicsState = state;
     // CPhysicsObj::set_state — the server's state replaces the missile's
     // local one (including any Missile bits it dropped on a local contact).
@@ -3807,7 +3837,7 @@ export class ServerObjectManager {
       airborne: opts.airborne,
       edgeSlide: (body.state & PhysicsState.EdgeSlide) !== 0,
       slide: (obj.transitionSlide ??= { slidingNormal: null }),
-      obstacles: this.moverObstacles(obj, me, Math.hypot(to.x - body.pos.x, to.y - body.pos.y) + shape.radius + MOVER_OBSTACLE_SLACK),
+      obstacles: this.moverObstacles(obj, me, Math.hypot(to.x - body.pos.x, to.y - body.pos.y) + shape.radius + MOVER_OBSTACLE_SLACK, this.crowdShapes),
       wantGround: opts.wantGround,
       floorObjects: opts.wantGround ? this.floorObjectsFor(obj, body.pos.z) : null,
     });
@@ -3843,12 +3873,21 @@ export class ServerObjectManager {
     me: ReturnType<NonNullable<ServerObjectManager['localPlayerPosition']>> | null | undefined,
     /** How far the move can reach (its length + the mover's radius + slack): an object farther than this plus its own radius cannot touch it. */
     reach: number,
+    /**
+     * Lend the neighbours' standing shapes (dreamweave/world/standingCollision.ts) instead of registering them. Only for
+     * a transition's own movement step: a collider's overlap queries (placementProbe) do not read lent shapes.
+     */
+    lend = false,
   ): MovementCreatureObstacles | null {
     if (!this.objectPhysics) return null;
     const physics = this.objectPhysics;
     const moverParty = { physicsState: mover.physics?.state ?? mover.physicsState, objectDescFlags: mover.objectDescFlags };
     return (collider, x, z, range) => {
       const collision = collider as DungeonCollision;
+      if (lend) {
+        const lender = this.crowdLender;
+        return lender.lend(collision, this.objectsNear(x, z, reach, lender.candidates), mover, moverParty, physics, me, x, z, range, reach);
+      }
       const blockers: CreatureBlocker[] = [];
       for (const obj of this.objectsNear(x, z, reach)) {
         if (obj === mover || !obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
@@ -3886,8 +3925,19 @@ export class ServerObjectManager {
    * than OBJECT_GRID_LARGE is returned from every query instead of widening them all, and with fewer than
    * `objectGridMinObjects` objects every object is returned. The caller still tests each object's distance.
    */
-  private objectsNear(x: number, z: number, reach: number): Iterable<ServerObject> {
+  private objectsNear(
+    x: number, z: number, reach: number,
+    /** A list to fill instead of a new one; an object a mid-frame placement listed twice is then left in twice. */
+    into?: ServerObject[],
+  ): Iterable<ServerObject> {
     if (this.objects.size < this.objectGridMinObjects) return this.objects.values();
+    const g = this.nearGrid();
+    const r = reach + g.maxRadius + OBJECT_GRID_SLACK + OBJECT_GRID_SPEED * this.animationFrameDt;
+    const out = collectNear(g.cells, g.large, x, z, r, into ?? []);
+    return g.relisted && !into ? [...new Set(out)] : out;
+  }
+  /** objectsNear's grid, taken on the frame's first call. */
+  private nearGrid(): ObstacleGrid {
     let g = this.obstacleGrid;
     if (!g || g.frame !== this.animationFrame) {
       const cells = new Map<number, ServerObject[]>();
@@ -3901,19 +3951,39 @@ export class ServerObjectManager {
         if (cell) cell.push(obj); else cells.set(k, [obj]);
         if (radius > maxRadius) maxRadius = radius;
       }
-      g = this.obstacleGrid = { cells, large, frame: this.animationFrame, maxRadius, relisted: false };
+      g = this.obstacleGrid = { cells, large, frame: this.animationFrame, maxRadius, relisted: false, floor: null };
     }
+    return g;
+  }
+  /**
+   * floorBlockersFor's candidates with crowdShapes on: objectsNear's, in its order, without the objects that have no
+   * physics BSP and so can supply no floor. The list is derived from the grid once, on the frame's first floor query.
+   */
+  private floorObjectsNear(x: number, z: number, reach: number): Iterable<ServerObject> {
+    if (this.objects.size < this.objectGridMinObjects) return this.objects.values();
+    const g = this.nearGrid();
+    const floor = (g.floor ??= floorListOf(g.cells, g.large));
+    if (floor.cells.size === 0 && floor.large.length === 0) return floor.large;
     const r = reach + g.maxRadius + OBJECT_GRID_SLACK + OBJECT_GRID_SPEED * this.animationFrameDt;
-    const out: ServerObject[] = g.large.slice();
-    for (let cx = Math.floor((x - r) / OBJECT_GRID_CELL); cx <= Math.floor((x + r) / OBJECT_GRID_CELL); cx++) {
-      for (let cz = Math.floor((z - r) / OBJECT_GRID_CELL); cz <= Math.floor((z + r) / OBJECT_GRID_CELL); cz++) {
-        const cell = g.cells.get(cx * 65536 + cz);
-        if (cell) for (const obj of cell) out.push(obj);
-      }
-    }
+    const out = collectNear(floor.cells, floor.large, x, z, r, []);
     return g.relisted ? [...new Set(out)] : out;
   }
-  private obstacleGrid: { cells: Map<number, ServerObject[]>; large: ServerObject[]; frame: number; maxRadius: number; relisted: boolean } | null = null;
+  private obstacleGrid: ObstacleGrid | null = null;
+  /**
+   * Remote movers borrow their neighbours' standing shapes and search only floor-capable objects for a floor
+   * (dreamweave/world/standingCollision.ts; main.ts sets it from `?crowdshapes=`). False = the registered path.
+   */
+  crowdShapes = false;
+  private lender: CrowdShapeLender | null = null;
+  /** The gather behind crowdShapes, made on first use. */
+  get crowdLender(): CrowdShapeLender {
+    return (this.lender ??= new CrowdShapeLender({
+      isProjectile: (guid) => this.projectiles.has(guid),
+      blockerOf: (obj) => this.blockerOf(obj),
+      localPhysicsState: () => this.localPhysicsState(),
+      localDescFlags: () => this.localDescFlags,
+    }));
+  }
   /** objectsNear builds its grid only from this many objects (OBJECT_GRID_MIN_OBJECTS; tests lower it). */
   objectGridMinObjects = OBJECT_GRID_MIN_OBJECTS;
   /** Counts updateAnimations calls (objectsNear's grid is taken once per frame), the frame's time and their sum (s). */
@@ -3932,6 +4002,7 @@ export class ServerObjectManager {
     const cell = g.cells.get(k);
     if (cell?.includes(obj)) return;
     if (cell) cell.push(obj); else g.cells.set(k, [obj]);
+    if (g.floor) floorListAdd(g.floor, k, obj);
     g.relisted = true;
   }
 

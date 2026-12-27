@@ -199,6 +199,7 @@ import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, do
 import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
+import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
@@ -10645,6 +10646,7 @@ async function main() {
     serverObjectManager.setPortalDb(worldPortalDb);
     // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
     installActivityGate(serverObjectManager);
+    installCrowdShapes(serverObjectManager);
     // dreamweave/perf/animLod.ts: the player's selected object and current target keep animating at any distance.
     installAnimLodExempt(serverObjectManager, () => selectedObjectId(), () => currentTargetGuid);
     {
@@ -18368,6 +18370,15 @@ async function main() {
       setAnimLod: (m?: number | null) => {
         if (m !== undefined) setAnimLodOverride(m);
         return { override: animLodOverride(), ...readAnimLodStats() };
+      },
+      /**
+       * dreamweave/world/standingCollision.ts: remote movers borrow their neighbours' standing shapes (the same results for less work).
+       * true / false sets it now, null returns to `?crowdshapes=`; no argument reads it. null = no world yet.
+       */
+      setCrowdShapes: (on?: boolean | null) => {
+        if (!serverObjectManager) return null;
+        if (on !== undefined) installCrowdShapes(serverObjectManager, on);
+        return serverObjectManager.crowdShapes;
       },
       /** The distance of every animated creature and looping static from the player, with the freeze and engaged flags (the perf-lab anim-lod census). */
       animLodCensus: () => {
