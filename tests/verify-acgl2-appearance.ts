@@ -369,15 +369,32 @@ describe('appearance: layers and slots are shared, counted and given back', () =
   });
 });
 
+describe('appearance: a crowd', () => {
+  it('every character of a crowd that outgrows one texture bucket is fully dressed (a robe kept the model\'s bare chest: its two 256x256 textures found their bucket full)', () => {
+    const r = rig(); // the page's own arrays; every palette is its own 4x4 images, on a device with 256 layers per array
+    const crowd = Array.from({ length: 120 }, (_, i) => { const h = addCreature(r, 1, 0x02000001 + i); r.app.set(h, { paletteColors: palette(100 + i) }); return h; });
+    expect(layersInUse(r)).toBeGreaterThan(256);                  // the crowd really is past one bucket
+    expect(crowd.filter((h) => !r.app.complete(h) || r.app.resolvedOf(h).length !== 3)).toEqual([]);
+    expect(r.app.stats.refused).toBe(0);
+    const last = crowd[crowd.length - 1];
+    r.a.world!.addBlock(blockId(0, 0));
+    r.a.world!.cull(F);
+    const drawn = recordsOf(r, rowsOf(r, last)[0]);
+    const mine = r.app.resolvedOf(last).map((x) => ({ slot: x.slot, bucket: x.bucket })).sort((x, y) => x.slot - y.slot);
+    expect(drawn).toEqual(mine);                                  // the draw binds the bucket the layer is in
+    expect(new Set(crowd.flatMap((h) => r.app.resolvedOf(h).map((x) => x.bucket))).size).toBeGreaterThan(1);
+  });
+});
+
 describe('appearance: a full texture array degrades to the model\'s surface and recovers', () => {
   it('refused pairs keep the model\'s own slot (never a missing layer), count as refused, and are retried once a layer was freed; the grace list is flushed before giving up', () => {
-    // 4x4 images: a bucket of 9 layers at most. The model's own three surfaces hold 3 of them, so room is left for three appearance sets of three.
-    const r = rig({ textures: { maxGroupBytes: 9 * 4 * 4 * 4, startLayers: 2 } });
+    // 4x4 images: a byte budget of 9 layers in all. The model's own three surfaces hold 3 of them, so room is left for two appearance sets of three.
+    const r = rig({ textures: { maxTotalBytes: 9 * 4 * 4 * 4, startLayers: 9 } });
     r.lib.overrideGraceLimit = 64;
     const a = addCreature(r, 1), b = addCreature(r, 1, 0x02000002);
     r.app.set(a, { paletteColors: palette(20) });                 // 3 layers
     const old = addCreature(r, 1, 0x02000003);
-    r.app.set(old, { paletteColors: palette(21) });               // 3 more: the bucket is full (3 + 3 + 3)
+    r.app.set(old, { paletteColors: palette(21) });               // 3 more: the budget is spent (3 + 3 + 3)
     r.a.world!.dyn!.removeObject(old);                            // into grace, still holding 3 layers
     expect(layersInUse(r)).toBe(9);
     r.app.set(b, { paletteColors: palette(22) });                 // refused at first, the grace flush makes room, so it succeeds
@@ -403,16 +420,17 @@ describe('appearance: a full texture array degrades to the model\'s surface and 
 
 describe('appearance: review hardening (A3.1 review of #476)', () => {
   it('F2: a refused model layer reclaims the grace list on the next beginLoad, so the degraded binding upgrades instead of waiting on unrelated frees', () => {
-    const r = rig({ textures: { maxGroupBytes: 9 * 4 * 4 * 4, startLayers: 2 } });
+    const r = rig({ textures: { maxTotalBytes: 9 * 4 * 4 * 4 + 9 * 2 * 2 * 4, startLayers: 9 } });
     r.lib.overrideGraceLimit = 64;
     const a = addCreature(r, 1), old = addCreature(r, 1, 0x02000003);
     r.app.set(a, { paletteColors: palette(20) });
-    r.app.set(old, { paletteColors: palette(21) });               // the bucket is full: 3 model + 3 + 3
+    r.app.set(old, { paletteColors: palette(21) });               // 3 model + 3 + 3: what is left of the budget holds a 2x2 bucket, no tenth 4x4 layer
     r.a.world!.dyn!.removeObject(old);                            // 3 layers idle in grace
     expect(r.lib.overrideStats.grace).toBe(3);
-    addTinyModel(r, 0x08000010, 0x06000020);                      // its own surface is refused: degraded
+    addTinyModel(r, 0x08000010, 0x06000020);                      // no room at full size: it draws a shrunk copy, degraded
     expect(r.lib.stats.degradedBindings).toBe(1);
-    r.lib.beginLoad();                                            // a shrunk copy or a refusal: either way the grace list is given back
+    expect(r.lib.stats.pressure).toBe(false);                     // the shrunk copy fitted: it is `reclaim`, not pressure, that gives the grace list back
+    r.lib.beginLoad();                                            // the shrunk copy is upgraded into the room the grace list gives back
     expect(r.lib.overrideStats.grace).toBe(0);
     expect(r.lib.stats.degradedBindings).toBe(0);
   });
@@ -565,7 +583,7 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
   });
 
   it('N2: with the texture array full the real library answers set() true but complete() false: a CREATURE is drawn partly dressed (zero missing) and dressed again once room is freed; an ITEM is kept out with nothing leaked until then', () => {
-    const r = rig({ textures: { maxGroupBytes: 9 * 4 * 4 * 4, startLayers: 2 } });
+    const r = rig({ textures: { maxTotalBytes: 9 * 4 * 4 * 4, startLayers: 9 } });
     r.a.world!.addBlock(blockId(0, 0));
     r.lib.overrideGraceLimit = 0;
     const world = new Map<number, FeedObject>();
@@ -586,7 +604,7 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     expect(feed.handleOf(objs[2].guid)).toBe(third); // never rebuilt
     expect(r.app.complete(third)).toBe(true);
     // the control: an item in the same full array is refused and holds nothing (it stays on three)
-    const r2 = rig({ textures: { maxGroupBytes: 9 * 4 * 4 * 4, startLayers: 2 } });
+    const r2 = rig({ textures: { maxTotalBytes: 9 * 4 * 4 * 4, startLayers: 9 } });
     r2.a.world!.addBlock(blockId(0, 0));
     r2.lib.overrideGraceLimit = 0;
     const w2 = new Map<number, FeedObject>();

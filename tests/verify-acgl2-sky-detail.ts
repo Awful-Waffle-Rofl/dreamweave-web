@@ -141,7 +141,7 @@ describe('ModelLib.bakedOverrideFor and slotCentroid', () => {
   });
 
   it('full texture arrays refuse a baked image (the host hands the sky back to three)', () => {
-    const r = rig({ textures: { maxGroupBytes: 3 * 4 * 4 * 4, startLayers: 2 } });
+    const r = rig({ textures: { maxTotalBytes: 3 * 8 * 8 * 4, startLayers: 3 } });
     const slot = r.lib.batches.slot[r.discRows[0]];
     expect(r.lib.bakedOverrideFor(slot, 'big', () => baked(9))).toBe(OVERRIDE_REFUSED);
   });
@@ -223,7 +223,7 @@ describe('SkyPass: the baked disc and the moon scale reach the draw', () => {
   });
 
   it('setDisc says false when the arrays refuse the baked image', () => {
-    const r = rig({ textures: { maxGroupBytes: 3 * 4 * 4 * 4, startLayers: 2 } });
+    const r = rig({ textures: { maxTotalBytes: 3 * 8 * 8 * 4, startLayers: 3 } });
     r.sky.update(INPUT, CAM);
     expect(r.sky.setDisc(MOON, { kind: 'moon', bakeId: 'big', image: baked(3) })).toBe(false);
   });

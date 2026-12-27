@@ -9,6 +9,8 @@
  * Limits (policy follows the renderer's former object batch, but every number derives from the device):
  *  - layers per bucket <= min(MAX_ARRAY_TEXTURE_LAYERS, floor(MAX_GROUP_BYTES / (w*h*4))); a bucket whose single layer would
  *    exceed MAX_GROUP_BYTES, or an image wider/taller than MAX_TEXTURE_SIZE, is refused (acquire returns null);
+ *    A caller that passes `overflow` gets another bucket of the same size when that size's buckets are all full (a crowd's clothes are
+ *    hundreds of 256x256 images, and one bucket holds 192); any other caller uses the size's first bucket only, and is refused when it is full;
  *  - all buckets together hold at most `maxTotalBytes` of level-0 bytes (new bucket or growth that would pass it is refused).
  *  The budgets count LEVEL 0 only, as the renderer's textureArrayGroup.ts does (policy parity). Real memory is larger: the mip
  *  chain adds 1/3, and every layer is held twice (GPU texture plus the CPU copy of the whole chain used to rebuild on growth),
@@ -215,7 +217,8 @@ export interface TextureArraysOptions {
 
 export class TextureArrays {
   private readonly buckets: Bucket[] = [];
-  private readonly byKey = new Map<string, Bucket>();
+  /** Every bucket of one (size, format, wrap), in the order they opened: more than one only for callers that pass `overflow`. */
+  private readonly byKey = new Map<string, Bucket[]>();
   private readonly byId = new Map<string | number, LayerRec>();
   private readonly maxGroupBytes: number;
   private readonly maxTotalBytes: number;
@@ -332,12 +335,21 @@ export class TextureArrays {
     return n;
   }
 
-  private bucketFor(key: ArrayKey): Bucket | null {
+  /**
+   * The bucket the next image of this size goes in. Without `overflow`: the size's first bucket, full or not. With it: the first that has a layer free (so a layer given back is used
+   * again before anything grows), else the newest while it may still grow, else a new one. Null when a new one is needed and refused.
+   */
+  private bucketFor(key: ArrayKey, overflow: boolean): Bucket | null {
     const format = key.format ?? 'rgba8';
     const wrap = key.wrap ?? 'repeat';
     const k = `${key.width}x${key.height}:${format}:${wrap}`;
     const have = this.byKey.get(k);
-    if (have) return have;
+    if (have) {
+      if (!overflow) return have[0];
+      for (const b of have) if (b.free.length > 0 || b.next < b.capacity) return b;
+      const newest = have[have.length - 1];
+      if (newest.capacity < newest.maxLayers) return newest;
+    }
     const maxLayers = this.maxLayersFor(key.width, key.height);
     if (maxLayers < 1) return null;
     const capacity = Math.max(1, Math.min(this.startLayers, maxLayers, Math.floor(this.startBucketBytes / (key.width * key.height * 4))));
@@ -347,7 +359,7 @@ export class TextureArrays {
       maxLayers, capacity, glCapacity: 0, texture: null, next: 0, free: [], live: new Map(), pending: [], fullUpload: true, aniso: 0, minMode: -1, baseLevel: 0, maxLevel: mipLevelCount(key.width, key.height) - 1,
     };
     this.buckets.push(b);
-    this.byKey.set(k, b);
+    if (have) have.push(b); else this.byKey.set(k, [b]);
     return b;
   }
 
@@ -356,8 +368,10 @@ export class TextureArrays {
    * refused or full. A repeated `imageId` returns the same layer and bumps its count (the key must match).
    * `cutoutRef` (0..255, default 0): the alpha-test reference byte a clip surface tests this image with; non-zero marks the layer a cut-out, which takes a coverage-preserving mip chain while
    * `setCoverageMips(true)` is in force. A repeated acquire may add the mark, never remove it.
+   * `overflow` (default false): when this size's bucket is full, take a layer in another of the same size instead of refusing (the byte budget still refuses). Only for a caller that
+   * binds the bucket its handle names; the terrain arrays draw from one bucket, so they leave it off.
    */
-  acquire(imageId: string | number, key: ArrayKey, levels: Uint8Array | Uint8Array[], cutoutRef = 0): LayerHandle | null {
+  acquire(imageId: string | number, key: ArrayKey, levels: Uint8Array | Uint8Array[], cutoutRef = 0, overflow = false): LayerHandle | null {
     const known = this.byId.get(imageId);
     if (known) {
       const b = this.buckets[known.bucket];
@@ -368,7 +382,7 @@ export class TextureArrays {
       if (cutoutRef > 0 && known.cutoutRef === 0) this.markCutout(known, cutoutRef);
       return { bucket: known.bucket, layer: known.layer };
     }
-    const b = this.bucketFor(key);
+    const b = this.bucketFor(key, overflow);
     if (!b) return null;
     const chain = Array.isArray(levels) ? levels : buildMipChain(levels, b.width, b.height, this.filterSpace);
     if (chain.length !== b.mipLevels) throw new Error(`TextureArrays.acquire: ${chain.length} mip levels given, ${b.mipLevels} needed for ${b.width}x${b.height}`);
