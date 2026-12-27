@@ -13,6 +13,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { makeRecordEmitterFrameSource } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { WorldParticleAdopter } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.js';
+import { pageSwitches } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
 import { setEffectsFrozenCheapOverride } from '../packages/renderer/src/dreamweave/perf/frozenEmitters.js';
 import { setParticleViewFreezeOverride } from '../packages/renderer/src/dreamweave/perf/particleCull.js';
 import { setUnreachedEmittersOverride, UnreachedEmitters } from '../packages/renderer/src/dreamweave/perf/unreachedEmitters.js';
@@ -445,4 +446,13 @@ describe('the frozen path allocates nothing', () => {
     const got = allocPerFrame(frame, { frames: 500 });
     expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
   }, 60_000);
+});
+
+describe('/perfview record', () => {
+  it('says whether the switch was on: reaped emitters leave its counts', () => {
+    for (const on of [true, false]) {
+      setEffectsFrozenCheapOverride(on);
+      expect(pageSwitches().effectsfrozen).toBe(on);
+    }
+  });
 });
