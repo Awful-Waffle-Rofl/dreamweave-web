@@ -2682,6 +2682,7 @@ export class GameUI {
     entries: () => this.pinsMap?.entries() ?? [],
     version: () => this.pinsMap?.version() ?? 0,
     questPin: () => this.pinsMap?.questPin?.() ?? null,
+    killTaskPin: () => this.pinsMap?.killTaskPin?.() ?? null,
     questPinVersion: () => this.pinsMap?.questPinVersion?.() ?? 0,
     viewerCell: () => this.pinsMap?.viewerCell?.() ?? 0,
   };
@@ -26199,9 +26200,10 @@ export class GameUI {
     this.pinMapVersion = version;
     this.questPinMapVersion = qVersion;
     const questPin = this.pinsMap.questPin?.() ?? null;
-    if (!on && !questPin) { clearPinMapIcons(box); return; }
+    const killTaskPin = this.pinsMap.killTaskPin?.() ?? null;
+    if (!on && !questPin && !killTaskPin) { clearPinMapIcons(box); return; }
     const map = this.clientRules.mapPanel;
-    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(on ? this.pinsMap.entries() : [], map.markerArea, map.placement, questPin, this.pinsMap.viewerCell?.() ?? 0));
+    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(on ? this.pinsMap.entries() : [], map.markerArea, map.placement, questPin, this.pinsMap.viewerCell?.() ?? 0, killTaskPin));
   }
 
   /** The map picture missed a streamed file: load it again when files land (onStreamedFilesArrived). */

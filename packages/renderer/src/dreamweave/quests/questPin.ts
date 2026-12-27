@@ -9,6 +9,8 @@ import type { TrackerState } from './questTrackerStore.js';
 
 /** The quest pin's colour on the beam, radar and map (gold, never one of the five player slot colours). */
 export const QUEST_PIN_COLOR = '#ffd24a';
+/** A kill task route's pin (killTaskDirections.ts) on the same surfaces: cyan, never one of the five player slot colours. */
+export const KILL_TASK_PIN_COLOR = '#2fe6e6';
 /** The tracker overlay's line for an Unreachable pin. */
 export const QUEST_PIN_UNREACHABLE_TEXT = 'Not reachable from here';
 
@@ -118,11 +120,6 @@ export interface QuestPinWatchDeps {
   panel: { readonly pinHidden: boolean };
   /** Directions (questDirections.ts): while on, the pin it returns is the current leg's waypoint instead of the step's target. */
   directions?: { pinFor(base: TrackerPin | null, questId: string, stepIndex: number, subIndex?: number): TrackerPin | null };
-  /**
-   * A kill task's route (killTaskDirections.ts). While it owns the gold marker, its pin (or nothing) is shown instead of the quest's,
-   * so every reader of this watch draws one gold marker. The player's hide choice for the quest pin does not hide it.
-   */
-  goldClaim?: { ownsGoldPin(): boolean; goldPin(): TrackerPin | null };
 }
 
 /**
@@ -145,9 +142,7 @@ export class QuestPinWatch {
     // The directions see the tracked quest and its current step on every call, even with no pin to show, so a step change always ends them.
     const dir = this.deps.directions;
     const tracked = !!t && !this.deps.store.disabled && t.quest.hasQuest;
-    const quest = dir ? dir.pinFor(base, tracked ? t.quest.questId : '', tracked ? currentStepIndexOfState(t) : -1, tracked ? currentSubIndexOfState(t) : -1) : base;
-    const claim = this.deps.goldClaim;
-    const pin = claim?.ownsGoldPin() ? claim.goldPin() : quest;
+    const pin = dir ? dir.pinFor(base, tracked ? t.quest.questId : '', tracked ? currentStepIndexOfState(t) : -1, tracked ? currentSubIndexOfState(t) : -1) : base;
     if (pin !== this.last) { this.last = pin; this.version++; }
     return pin;
   }

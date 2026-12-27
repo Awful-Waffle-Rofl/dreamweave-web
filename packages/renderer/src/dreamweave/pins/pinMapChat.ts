@@ -11,7 +11,7 @@ import {
 } from '../../ui/MapMarkers.js';
 import { PIN_COLORS } from './pinPlacement.js';
 import { PinFlag, type PinEntry } from './pinWire.js';
-import { QUEST_PIN_COLOR, questPinDecision, questPinMapVisible } from '../quests/questPin.js';
+import { KILL_TASK_PIN_COLOR, QUEST_PIN_COLOR, questPinDecision, questPinMapVisible } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
 
 export interface PinsMapHost {
@@ -22,7 +22,9 @@ export interface PinsMapHost {
   version(): number;
   /** DreamWeave quest pin (questPin.ts effectiveQuestPin): null when none, hidden, disabled or untracked. Optional: absent means none. */
   questPin?(): TrackerPin | null;
-  /** Changes whenever the quest pin (or the player's hide choice) changes. */
+  /** A kill task route's pin (killTaskDirections.ts pin): null when none. Optional: absent means none. */
+  killTaskPin?(): TrackerPin | null;
+  /** Changes whenever the quest pin (or the player's hide choice) or the kill task pin changes. */
   questPinVersion?(): number;
   /** The viewer's cell id (the radar's: a dungeon's landblock id form when inside one). Absent: elsewhere, so an indoor quest pin has no dot. */
   viewerCell?(): number;
@@ -52,13 +54,14 @@ export function mapPixelToPinCoords(area: MapMarkerArea, px: number, py: number,
   return { ns: round1(ns), ew: round1(ew) };
 }
 
-/** `pin`: a player pin (slot 1 to 5). `quest`: the quest pin's gold diamond (slot 0). `quest-x`: an unreachable quest target's X (slot 0). */
+/** `pin`: a player pin (slot 1 to 5). `quest`: the diamond of the quest pin (gold) or a kill task route's pin (cyan), slot 0. `quest-x`: an unreachable quest target's X (slot 0). */
 export type PinMapMarkerKind = 'pin' | 'quest' | 'quest-x';
 export interface PinMapMarker { slot: number; colour: string; label: string; x: number; y: number; kind?: PinMapMarkerKind }
 
 /** The pins the map panel draws: those not hidden or in another realm, at their landscape cell (an indoor pin at its landblock's outdoor cell). */
 export function pinMapMarkers(
   entries: readonly PinEntry[], area: MapMarkerArea, placement: MapPlacement, questPin: TrackerPin | null = null, viewerCellId = 0,
+  killTaskPin: TrackerPin | null = null,
 ): PinMapMarker[] {
   const out: PinMapMarker[] = [];
   for (const e of entries) {
@@ -70,15 +73,17 @@ export function pinMapMarkers(
     out.push({ slot: e.slot, colour: PIN_COLORS[e.slot - 1] ?? PIN_COLORS[0]!, label: e.label, x: at.x, y: at.y });
   }
   // The quest pin (the effective pin): a gold diamond, or an X at an unreachable target. A pin with no landscape cell draws nothing.
-  const kind = questPin ? questPinDecision(questPin, false, 0).map : null;
-  // An indoor quest pin has a dot only while the viewer is in its landblock (questPinMapVisible).
-  if (questPin && kind && questPinMapVisible(questPin, viewerCellId)) {
-    const l = gidToLcoord(questPin.cellId) ?? getOutsideLcoord({ cell: questPin.cellId, x: questPin.x, y: questPin.y });
-    if (l) {
-      const at = placeMarkerAtCell(area, { width: PIN_MAP_ICON_SIZE, height: PIN_MAP_ICON_SIZE }, l.x, l.y, placement);
-      out.push({ slot: 0, colour: QUEST_PIN_COLOR, label: questPin.label, x: at.x, y: at.y, kind: kind === 'x' ? 'quest-x' : 'quest' });
-    }
-  }
+  const target = (pin: TrackerPin | null, colour: string): void => {
+    const kind = pin ? questPinDecision(pin, false, 0).map : null;
+    // An indoor pin has a dot only while the viewer is in its landblock (questPinMapVisible).
+    if (!pin || !kind || !questPinMapVisible(pin, viewerCellId)) return;
+    const l = gidToLcoord(pin.cellId) ?? getOutsideLcoord({ cell: pin.cellId, x: pin.x, y: pin.y });
+    if (!l) return;
+    const at = placeMarkerAtCell(area, { width: PIN_MAP_ICON_SIZE, height: PIN_MAP_ICON_SIZE }, l.x, l.y, placement);
+    out.push({ slot: 0, colour, label: pin.label, x: at.x, y: at.y, kind: kind === 'x' ? 'quest-x' : 'quest' });
+  };
+  target(questPin, QUEST_PIN_COLOR);
+  target(killTaskPin, KILL_TASK_PIN_COLOR);
   return out;
 }
 

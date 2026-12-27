@@ -8,10 +8,10 @@ import { testCamera, type TestCamera } from './_harness/worldCameraMatrices.js';
 import {
   QUEST_DIRECTION_EDGE_INSET, QUEST_DIRECTION_HIDE_RADIUS, makePlacement, placeDirection, questDirectionWanted,
 } from '../packages/renderer/src/dreamweave/quests/questDirectionMath.js';
-import { QuestDirectionMarker } from '../packages/renderer/src/dreamweave/quests/QuestDirectionMarker.js';
+import { KILL_TASK_DIRECTION_STYLE, QUEST_ARROW_PX, QUEST_DIRECTION_STYLE, QuestDirectionMarker } from '../packages/renderer/src/dreamweave/quests/QuestDirectionMarker.js';
 import type { TrackerPin } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
-import { questDirectionMarkerVisible } from '../packages/renderer/src/dreamweave/quests/questPin.js';
+import { KILL_TASK_PIN_COLOR, QUEST_PIN_COLOR, questDirectionMarkerVisible } from '../packages/renderer/src/dreamweave/quests/questPin.js';
 import { questDirectionTarget, questDirectionPlace } from '../packages/renderer/src/dreamweave/quests/questDirectionFrame.js';
 import { ZLayer, zLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 
@@ -185,6 +185,22 @@ describe('QuestDirectionMarker', () => {
     go(m, true, pin, v, cam);
     go(m, true, pinAt({ mode: 'unreachable' }), v, cam);
     expect(m.visible).toBe(false);
+  });
+  it('the kill task marker: its own root and colour, its arrows further in than the quest pin\'s', () => {
+    const quest = new QuestDirectionMarker(win.document);
+    const kill = new QuestDirectionMarker(win.document, null, KILL_TASK_DIRECTION_STYLE);
+    const pin = pinAt();
+    const v = viewerNear(pin, 0, 50);
+    const cam = cameraAt(v.x, v.y + 1.5, v.z, Math.PI / 2); // both targets off the right edge
+    go(quest, true, pin, v, cam);
+    go(kill, true, pin, v, cam);
+    const xOf = (m: QuestDirectionMarker): number => Number(/translate\((-?\d+)px/.exec(m.element!.style.transform)![1]);
+    expect([xOf(quest), xOf(kill)]).toEqual([W - QUEST_DIRECTION_STYLE.inset, W - KILL_TASK_DIRECTION_STYLE.inset]);
+    expect(KILL_TASK_DIRECTION_STYLE.inset - QUEST_DIRECTION_STYLE.inset).toBeGreaterThan(QUEST_ARROW_PX);
+    expect(kill.element!.id).not.toBe(quest.element!.id);
+    const fills = (m: QuestDirectionMarker): (string | null)[] => Array.from(m.element!.querySelectorAll('path'), (p) => (p as Element).getAttribute('fill'));
+    expect(fills(kill)).toEqual([KILL_TASK_PIN_COLOR, KILL_TASK_PIN_COLOR]);
+    expect(fills(quest)).toEqual([QUEST_PIN_COLOR, QUEST_PIN_COLOR]);
   });
   it('never builds DOM while hidden', () => {
     const m = new QuestDirectionMarker(win.document);
