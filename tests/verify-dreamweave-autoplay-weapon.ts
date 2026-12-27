@@ -1,5 +1,5 @@
 /**
- * DreamWeave fork, auto-play: what Auto Fight fights with, and its status lines in the auto-play menu (owner request 2026-12-03).
+ * DreamWeave fork, auto-play: what Auto Fight fights with, and its status lines (agent test build).
  *
  * - pickPrimary: the main-hand weapon wielded at turn-on, when trained (a caster: any magic school); an offhand
  *   (Shield-slot) weapon, a pack weapon or an untrained one is no primary.
@@ -10,7 +10,6 @@
  * - AutoPlayController on the real engine (tests/_harness/agentFake.ts): no hopping to a better-laddered pack weapon, the
  *   quiet switch to the wand when the arrows run out (its status lines refreshed), and the lines of every run it starts
  *   ([] when off).
- * - AutoPlayHud status section: collapsed at first, a header click expands and collapses it, never focused.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlanSkill } from '../packages/shared/src/index.ts';
@@ -26,8 +25,6 @@ import {
   buildStatusLines, chooseWeapons, isUsableCaster, launcherOutOfAmmo, pickOffhand, pickPrimary, pickWand, type AutoGear, type GearItem,
 } from '../packages/renderer/src/dreamweave/autoplay/weaponPick.ts';
 import { AUTO_USE_SPECIAL_AMMO, buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
-import { AUTO_HUD_ROOT_ID, createAutoPlayHud } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.ts';
-import { loadDomWindow } from './_harness/dom.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
 const HEAVY = 44, MISSILE = 47, WAR = 34, FLETCHING = 37;
@@ -643,47 +640,5 @@ describe('AutoPlayController: the weapon it fights with', () => {
     expect(c.state).toEqual({ fight: false, patrol: false });
     expect(api.routine.loadedProfile).toBeNull();
     expect(said).toEqual([AUTO_COPY.thread]);
-  });
-});
-
-describe('AutoPlayHud status section', () => {
-  it('under the toggles, collapsed at first; a header click expands and collapses it; it never takes focus', async () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const win: any = await loadDomWindow({ innerWidth: 1000, innerHeight: 700 });
-    const doc = win.document as Document;
-    const hud = createAutoPlayHud(doc, doc.body, { setRun: () => {} });
-    hud.setVisible(true);
-    const root = doc.getElementById(AUTO_HUD_ROOT_ID) as HTMLElement;
-    const trayIn = root.querySelector('.dwap-tray-in') as HTMLElement;
-    const status = trayIn.querySelector('.dwap-status') as HTMLElement;
-    const head = status.querySelector('.dwap-status-head') as HTMLButtonElement;
-    const body = status.querySelector('.dwap-status-body') as HTMLElement;
-    const lines = () => [...body.querySelectorAll('.dwap-status-line')].map((d) => d.textContent);
-    // Below the Attack and Nav switches, in the same panel.
-    expect([...trayIn.children].map((e) => e.className)).toEqual(['dwap-toggles', 'dwap-status']);
-    expect(trayIn.querySelector('.dwap-toggles .dwap-fight')).not.toBeNull();
-    expect(head.textContent).toContain(AUTO_STATUS.header);
-    // Collapsed, and off.
-    expect(body.hidden).toBe(true);
-    expect(head.getAttribute('aria-expanded')).toBe('false');
-    expect(lines()).toEqual([AUTO_STATUS.off]);
-    hud.setStatus(['Patrolling with Olthoi Voidclaw Sword', 'Tapers: 3']);
-    expect(lines()).toEqual(['Patrolling with Olthoi Voidclaw Sword', 'Tapers: 3']);
-    expect(body.hidden).toBe(true);
-    // A press on the header takes no focus (its default is prevented), and the click leaves none behind.
-    const down = new win.MouseEvent('mousedown', { bubbles: true, cancelable: true });
-    head.dispatchEvent(down);
-    expect(down.defaultPrevented).toBe(true);
-    head.click();
-    expect(body.hidden).toBe(false);
-    expect(head.getAttribute('aria-expanded')).toBe('true');
-    expect(doc.activeElement).not.toBe(head);
-    head.click();
-    expect(body.hidden).toBe(true);
-    expect(head.getAttribute('aria-expanded')).toBe('false');
-    // Off again: the off line.
-    hud.setStatus([]);
-    expect(lines()).toEqual([AUTO_STATUS.off]);
-    hud.dispose();
   });
 });

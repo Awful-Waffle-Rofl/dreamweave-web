@@ -222,7 +222,7 @@ function ammoName(launcher: GearItem, items: GearItem[]): string | null {
 }
 
 /**
- * The status lines of a run (owner request 2026-12-03; the auto-play menu's status section), each omitted when its
+ * The status lines of a run (copy.ts AUTO_STATUS: the agent test build reads them), each omitted when its
  * condition is false:
  * - what it fights with: "Patrolling with X" (Patrol on) or "Fighting with X"; with the primary set's offhand, both
  *   ("... with X and Y");

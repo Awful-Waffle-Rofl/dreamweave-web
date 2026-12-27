@@ -26,8 +26,8 @@
  * never hops to another carried weapon; with none (or untrained) it fights with the wand. A launcher run whose ammunition
  * runs out (none carried and none fletchable, polled every AMMO_WATCH_MS; or the engine's nothing-to-attack report) is
  * restarted quietly with the wand, when there is one, instead of saying that report. Every run it starts (a turn-on,
- * Patrol off, the switch to the wand) hands its status lines to deps.status (weaponPick.ts buildStatusLines: the auto-play
- * menu's status section); turning off hands it `[]`.
+ * Patrol off, the switch to the wand) hands its status lines to deps.status (weaponPick.ts buildStatusLines; the
+ * agent test build only); turning off hands it `[]`.
  *
  * Buff and Loot (design 2026-12-26-autoplay-loot-buff): only the panel asks for them (setRun's `assist`, setAssist); every
  * other caller of setRun gets both off. A run carries the choice through each restart, and a change mid-run goes into the
@@ -117,7 +117,7 @@ export interface AutoPlayDeps {
   gear?(): Promise<AutoGear>;
   /** The same read without waiting (gear.ts now), for the launcher's ammunition watch. */
   gearNow?(): AutoGear;
-  /** The status lines of the run going (AutoPlayHud setStatus); `[]` when auto-play is off. */
+  /** The status lines of the run going; `[]` when auto-play is off. Agent test build only (main.ts); unset: they are not polled. */
   status?(lines: string[]): void;
   /**
    * Wields an item (main.ts: the agent API), to put back what a buff round cut short took off; `slot` 'shield' for the
@@ -198,7 +198,7 @@ export class AutoPlayController {
   private switchWanted = false;
   private ammoWatchedAt = -Infinity;
   /**
-   * The status section's lines as the run's start said them, and all the lines last sent: those, then the Buff and Loot
+   * The status lines as the run's start said them, and all the lines last sent: those, then the Buff and Loot
    * lines and the skip line (a monster in range left alone, and why), read at most once a SKIP_POLL_MS.
    */
   private statusBase: string[] = [];
@@ -687,11 +687,11 @@ export class AutoPlayController {
 
   /**
    * At most once a second while a run goes: what Buff and Loot are doing, and, while Fight runs, the monster in range the
-   * engine left alone, with its reason (owner 2026-12-07: "I can't tell why each scenario happens"), as more lines of the
-   * status section. Never in chat. Sent only when a line changed.
+   * engine left alone, with its reason (owner 2026-12-07: "I can't tell why each scenario happens"), as more status
+   * lines. Never in chat. Sent only when a line changed.
    */
   private pollStatus(): void {
-    if (!this.running) return;
+    if (!this.running || !this.deps.status) return;
     const now = this.clock();
     if (now - this.statusPolledAt < SKIP_POLL_MS) return;
     this.statusPolledAt = now;

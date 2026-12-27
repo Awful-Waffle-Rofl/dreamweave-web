@@ -8,7 +8,7 @@
  * Its own database: a new store in `dreamweave-files` (files/folderBinding.ts) would need that database's version raised,
  * and a tab or an older build that opens it at version 1 would then get a VersionError and lose its folder binding.
  *
- * The picker is the panel's view of the two, without a DOM: the filter in force (`rules`), the dropdown's options and the
+ * The picker is the panel's view of the two, without a DOM: the filter in force (`rules`), the list's options and the
  * lines said under it. Nothing is uploaded.
  */
 import type { LootRule } from '@ac/shared';
@@ -181,13 +181,13 @@ export interface LootFilterPicker {
   rules(): LootRule[] | null;
   /** The presets, then the loaded files. */
   options(): LootFilterOption[];
-  /** The lines under the dropdown: a refused or vanished file, one that won't be remembered, rules that can't be used. */
+  /** The lines under the list: a refused or vanished file, one that won't be remembered, rules that can't be used. */
   notes(): string[];
   /** Follows `who`: reads the character's choice when the character has changed. */
   sync(): Promise<void>;
   /** Reads the list of files again. */
   refresh(): Promise<void>;
-  /** The dropdown opened: a file storage could not give is tried again, and the list read. */
+  /** The list opened: a file storage could not give is tried again, and the list read. */
   open(): Promise<void>;
   choose(choice: LootFilterChoice): Promise<void>;
   /** A file the player picked: refused (the choice stays), or kept and chosen. */

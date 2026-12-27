@@ -20,15 +20,14 @@ export const AUTO_COPY = {
 
 export type AutoCopyKey = keyof typeof AUTO_COPY;
 
+/** Under the auto-play menu's switches, after the master button is clicked with neither Attack nor Nav on. */
+export const AUTO_PICK_MODULE = 'Enable Attack or Nav to start.';
+
 /**
- * The auto-play menu's status section (AutoPlayHud setStatus; lines from weaponPick.ts buildStatusLines), never in chat.
- * No `[Auto]` prefix: the section sits in the auto-play menu.
+ * What a run is doing, line by line (controller.ts deps.status; lines from weaponPick.ts buildStatusLines), never in chat.
+ * No player sees them since the menu lost its status section (owner 2026-12-27): the agent test build reads them (main.ts dwAutoplayStatus).
  */
 export const AUTO_STATUS = {
-  /** The section's header (the click that expands and collapses it). */
-  header: 'Status',
-  /** Shown while auto-play is off. */
-  off: 'Auto-play is off.',
   /** `offhand`: the primary set's shield or second weapon, named after the main hand. */
   patrolling: (weapon: string, offhand?: string): string => `Patrolling with ${weapon}${offhand ? ` and ${offhand}` : ''}`,
   fighting: (weapon: string, offhand?: string): string => `Fighting with ${weapon}${offhand ? ` and ${offhand}` : ''}`,
@@ -54,14 +53,12 @@ export const AUTO_STATUS = {
     `Loot: ${taken} taken${freeSlots === null ? '' : `, ${freeSlots} ${freeSlots === 1 ? 'slot' : 'slots'} free`}`,
   lootPackFull: 'Not looting: pack is full',
   lootBurdened: 'Not looting: carrying too much',
-  /** The master button clicked with neither Attack nor Nav enabled. */
-  pickModule: 'Enable Attack or Nav to start auto-play.',
   /** A monster within reach that the run is leaving alone, and why (one line; never chat). */
   skipping: (name: string, meters: number, why: string): string => `Not attacking ${name}, ${Math.round(meters)} m away: ${why}`,
   tapers: (n: number): string => `Tapers: ${n}`,
 } as const;
 
-/** The status section's lines for Buff and Loot, from what each assist reports (null: off). */
+/** The status lines for Buff and Loot, from what each assist reports (null: off). */
 export function assistStatusLines(buff: BuffAssistStatus | null, loot: LootAssistStatus | null): string[] {
   const lines: string[] = [];
   if (buff?.problem === 'no-wand') lines.push(AUTO_STATUS.noWand);
