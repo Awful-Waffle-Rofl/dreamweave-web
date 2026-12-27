@@ -12,7 +12,8 @@
  *     --pull runs-acgl2 -- bash tools/acgl2-live-twin.sh npx tsx tools/buff-burst-probe.ts --tag base
  *
  * Options: [--panels none,effects,skills] [--real-panel none] [--reps 3] [--throttle 1] [--settle-ms 12000] [--tag name] [--profiles] (keep each round's last .cpuprofile). Needs a Developer account (`@create`).
- * Writes runs-acgl2/buff-burst/<tag>.json. Exit 3: the shard did not appear or its use brought no buffs.
+ * Writes runs-acgl2/buff-burst/<tag>.json. Exit 3: the shard did not appear or its use brought no buffs. Exit 4: the
+ * effects window did not follow the burst.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -142,6 +143,13 @@ for (const panel of PANELS) {
   for (const kind of ['land', 'expire'] as const) {
     const row = await measure(panel, kind);
     rows.push(row);
+    if (panel === 'effects') {
+      // The window must have followed the burst: a repaint that never comes would measure as a very fast one.
+      // One row per beneficial spell in force: an earlier shard's buffs may still run on another layer, so the client's own list says how many.
+      const [shown, want] = await page.evaluate(`[document.querySelectorAll('[data-effects-panel="positive"] [data-effects-row]').length,
+        new Set(window.__ac.gameUI.agentActiveEnchantments().filter((e) => e.beneficial).map((e) => e.spellId)).size]`) as [number, number];
+      if (shown !== want) { console.error(`[buff-burst] the effects window shows ${shown} rows after the ${kind}, ${want} expected`); await finish(4); }
+    }
     console.log(`\n[buff-burst] panel ${panel} ${kind}: handlers ${med(row.handlerMs).toFixed(0)} ms (${row.handlerMs.map((x) => x.toFixed(0)).join(', ')}) spread over ${med(row.ms).toFixed(0)} ms, frames over 25 ms ${med(row.gapsOver25)}, worst frame gap ${med(row.worstGap).toFixed(0)} ms, longest task ${med(row.longest).toFixed(0)} ms, forced layout ${med(row.forced).toFixed(0)} ms`);
     console.log('  inclusive:');
     for (const [k, v] of row.incl.slice(0, 40)) console.log(`  ${v.toFixed(1).padStart(7)} ms  ${k}`);

@@ -149,7 +149,11 @@ describe('GameUI under a buff burst', () => {
       H.ui.flushEffectsWindows();
       expect(rows()[0]).toBe(row);
       expect(time()).toMatch(/^(30:00|29:59)$/);
-      expect(H.ui.effectsWindows.positive.valueEls.get(1001)).toBe(row.querySelector('[data-effects-duration]'));
+      const later = Date.now() + 60_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+      H.ui.updateEffectsDurations(); // the 1 s tick
+      expect(time()).toMatch(/^(29:00|28:59)$/);
+      clock.mockRestore();
     });
 
     it('the selected row stays selected across other changes, and a kept row still takes a click', () => {
@@ -214,6 +218,18 @@ describe('GameUI under a buff burst', () => {
     it('a lone line is scrolled to at once, without waiting for a frame', () => {
       H.ui.addSystemMessage('one line');
       expect(top).toBe(bottom());
+    });
+
+    it('paging up in the same frame as a burst is not undone; until then the log counts as at its bottom', () => {
+      vi.spyOn(H.ui, 'activeChatLog').mockReturnValue(log);
+      for (let i = 0; i < 20; i++) H.ui.addSystemMessage(`burst ${i}`);
+      expect(top).toBeLessThan(bottom()); // the scroll is still owed
+      expect(H.ui.chatWasAtBottom(log)).toBe(true);
+      H.ui.scrollChatPanel(-1);
+      const paged = top;
+      expect(paged).toBe(bottom() - Math.round(VIEW_PX * 0.9));
+      runFrame();
+      expect(top).toBe(paged);
     });
 
     it('a log re-wrapped mid-burst drops the old width: the next line reads the new one', () => {

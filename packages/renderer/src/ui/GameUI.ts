@@ -15409,6 +15409,7 @@ export class GameUI {
   private static SCROLL_STICK_THRESHOLD_PX = 20;
   private chatWasAtBottom(log: HTMLElement | null = this.activeChatLog()): boolean {
     if (!log) return true;
+    if (this.chatBurstLayout.get(log)?.scrollDue) return true; // lines of this frame it is about to scroll to
     const distance = log.scrollHeight - log.scrollTop - log.clientHeight;
     return distance < GameUI.SCROLL_STICK_THRESHOLD_PX;
   }
@@ -15421,6 +15422,7 @@ export class GameUI {
    * area) — matches retail's behavior of leaving ~1 line of overlap.
    */
   scrollChatPanel(direction: 1 | -1, fraction = 0.9): void {
+    this.flushChatBurst(); // a scroll still owed to this frame's lines would undo the page
     const log = this.activeChatLog();
     if (!log) return;
     const delta = Math.max(1, Math.round(log.clientHeight * fraction));
