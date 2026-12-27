@@ -9,6 +9,8 @@ export interface GpuPassTimerLike {
   latest(): GpuPassRecord | null;
   drain(out: GpuPassRecord[]): number;
   stats(): GpuTimerStats;
+  readonly hostFrame: number;
+  sink: ((rec: GpuPassRecord) => void) | null;
 }
 
 /**
@@ -23,6 +25,10 @@ export interface GpuPassHandle {
   /** The newest completed frame, or null. */
   latest(): GpuPassRecord | null;
   stats(): GpuTimerStats;
+  /** The `frame` number of the newest host frame the timer opened (no allocation). */
+  hostFrame(): number;
+  /** Told every completed record as it is read; null to stop. */
+  setSink(fn: ((rec: GpuPassRecord) => void) | null): void;
 }
 
 export function makeGpuPassHandle(timer: GpuPassTimerLike): GpuPassHandle {
@@ -35,5 +41,7 @@ export function makeGpuPassHandle(timer: GpuPassTimerLike): GpuPassHandle {
     drain() { const out: GpuPassRecord[] = []; timer.drain(out); return out; },
     latest() { return timer.latest(); },
     stats() { return timer.stats(); },
+    hostFrame() { return timer.hostFrame; },
+    setSink(fn) { timer.sink = fn; },
   };
 }

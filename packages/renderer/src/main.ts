@@ -240,6 +240,7 @@ import { CellFloodFrame, DungeonCellFlood, cellDrawnWithFlood, cullObjectsByFloo
 import { UnreachedEmitters, setUnreachedEmittersOverride, unreachedEmittersOn, unreachedEmittersOverride } from './dreamweave/perf/unreachedEmitters.js';
 import { UnreachedFlood, createDungeonCameraCell } from './dreamweave/perf/unreachedCells.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
+import { FrameRecorder, downloadJsonFile, gpuName, pageSwitches, recordedDispatch, type RecorderParticles } from './dreamweave/perf/frameRecorder.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, hookAdoptConnection, hookLeaveEnd, hookConnectAdopts, hookConnectDelay, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
@@ -4516,6 +4517,7 @@ async function main() {
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
+  let frameRecorder: FrameRecorder | null = null; // DreamWeave `/perfview record`: built with the frame loop
   let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
   // The same controller and its pipeline, for the black-frame watcher's page probes (dreamweave/perf/blackFrameInstall.ts); read only.
   let gfxForBlackFrame: GfxController | null = null;
@@ -7075,6 +7077,7 @@ async function main() {
    * Idempotent; safe to call when nothing is up.
    */
   function teardownWorldState(): void {
+    frameRecorder?.stop('left the world');
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
@@ -16925,14 +16928,9 @@ async function main() {
           const c = blackFrameControl;
           return c ? { lines: c.summaryLines(), json: c.exportJson() } : null;
         },
-        download: (fileName, text) => {
-          const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-          const a = document.createElement('a');
-          a.href = url; a.download = fileName;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(url), 0);
-        },
+        download: downloadJsonFile,
         print: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+        recorder: () => frameRecorder,
       })) return;
       if (guardPairingChat(pairingChat)(message)) return; // DreamWeave fork: /automation pair|unpair|claude, off without automation
       // UtilityBelt's aliases (agent/ub/aliases.ts), where the automation is (as /ub itself): an "eat" alias keeps the line.
@@ -21747,7 +21745,7 @@ async function main() {
     const sessionEventGate: GatedEventQueue<ConnectionEvent> = new GatedEventQueue<ConnectionEvent>({
       slicer: drainSlicer,
       // PERF.slow-first-minute-diagnostics — every handled event's synchronous cost, by type / opcode.
-      dispatch: meteredDispatch(netHandlerCost, (e: ConnectionEvent) => onSessionEvent(e)),
+      dispatch: recordedDispatch(meteredDispatch(netHandlerCost, (e: ConnectionEvent) => onSessionEvent(e))),
       passThrough: (e) => {
         if (e.type === 'disconnected') { sessionEventGate.clear(); dddStatus.end(); releaseGateBackgroundHold(); }
         return SESSION_LIFECYCLE.has(e.type);
@@ -22720,6 +22718,35 @@ async function main() {
   };
   /** The frame timer's radar bucket for the radar draw inside gameUI.updateHUD (marks the HUD's share before it, the radar's after). */
   const radarDrawMark = (end: boolean): void => framePhases.mark(end ? PHASE.radar : PHASE.hud);
+
+  // DreamWeave `/perfview record` (dreamweave/perf/frameRecorder.ts): off until the command, and then for ten seconds.
+  frameRecorder = new FrameRecorder({
+    phases: framePhases, streamMeter: streamHandlerCost,
+    gpu: () => acgl2Handle?.gpuPass,
+    particles: () => (acgl2Handle?.debugInstance?.() ?? null) as RecorderParticles | null,
+    drawStats: () => acgl2Handle?.stats,
+    shadowDrawn: () => shadowRecord.drawn,
+    canvas: () => sceneManager.renderer?.domElement,
+    objects: () => serverObjectManager?.getAllObjects().values() ?? [],
+    emitters: () => spellEffects,
+    viewer: () => ({ x: playerWorldX, z: playerWorldZ, guid: aceCharGuid ?? myPlayerGuid ?? 0 }),
+    camera: () => ({ yaw: cameraController.playerYaw + cameraController.cameraYawOffset, pitchRad: cameraController.pitch, distance: cameraController.cameraDistance }),
+    chatLines: () => gameUI.chatLinesAdded,
+    leaving: () => !gameStarted || gameUI.worldHiddenByPortalSpace || teleportBusy.value,
+    hidden: () => document.visibilityState === 'hidden',
+    info: () => {
+      const el = sceneManager.renderer?.domElement, g = gfxForReport?.get();
+      return {
+        buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+        presetChosen: g?.chosen ?? 'unknown', presetActive: g?.active ?? 'unknown',
+        canvas: { width: el?.width ?? 0, height: el?.height ?? 0, cssWidth: el?.clientWidth ?? 0, cssHeight: el?.clientHeight ?? 0 },
+        dpr: window.devicePixelRatio, gpu: gpuName(sceneManager.renderer?.getContext()), browser: navigator.userAgent,
+        shadowsEffect: !!(g as { effects?: { shadows?: boolean } } | undefined)?.effects?.shadows, switches: pageSwitches(),
+      };
+    },
+    print: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+    download: downloadJsonFile,
+  });
 
   /** One frame of the game; `draw` false runs everything but the 3D draw (the background beat). */
   function frameStep(draw: boolean, frameTime?: number) {
@@ -23985,6 +24012,7 @@ async function main() {
     });
     // RELEASE.first-minute — counters only (WorldReporter.frame); the world counts as drawn once no portal space covers it.
     const frameWorkMs = performance.now() - workStart;
+    frameRecorder?.frame(frameTime, frameWorkMs, draw); // `/perfview record`; nothing to do while none runs
     autoPlayHud?.setVisible(gameStarted && !gameUI.portalSpaceCovering);
     // PERF.render-adapt — dynamic resolution measures only frames that drew the world in a visible tab;
     // the frame's CPU work tells it when the CPU, not the pixel count, sets the frame (PERF.render-adapt-cpu-bound).

@@ -157,6 +157,8 @@ export class HandlerMeter {
   longestOp: string | null = null;
   /** DreamWeave fork: false (diagnostics off, dreamweave/diagnostics.ts) makes time() a plain call: no clock, no op name. */
   enabled = true;
+  /** DreamWeave fork: `/perfview record` (dreamweave/perf/frameRecorder.ts) hears each timed call's ms here. The totals below stay as `enabled` leaves them. */
+  tap: ((ms: number) => void) | null = null;
   constructor(private readonly clock: () => number = () => performance.now()) {}
 
   reset(): void {
@@ -178,14 +180,16 @@ export class HandlerMeter {
 
   /** Run `fn`, adding its time under `op` (a function is called only for a new longest). */
   time<T>(op: string | (() => string), fn: () => T): T {
-    if (depth > 0 || !this.enabled) return fn();
+    if (depth > 0 || (!this.enabled && this.tap === null)) return fn();
     depth++;
     const t0 = this.clock();
     try {
       return fn();
     } finally {
       depth--;
-      this.add(this.clock() - t0, op);
+      const ms = this.clock() - t0;
+      if (this.enabled) this.add(ms, op);
+      this.tap?.(ms);
     }
   }
 }

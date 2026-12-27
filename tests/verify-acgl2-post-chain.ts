@@ -9,6 +9,7 @@ import { PostChain, POST_IDLE_FRAMES } from '../packages/acgl2/src/post/PostChai
 import type { PostStage, PostStageContext } from '../packages/acgl2/src/post/PostStage.ts';
 import { POST_COPY_DEPTH_FRAGMENT, POST_COPY_FRAGMENT } from '../packages/acgl2/src/post/shaders.ts';
 import { createIdentityStage } from '../packages/acgl2/src/post/IdentityStage.ts';
+import type { GpuPassTimer } from '../packages/acgl2/src/gl/GpuPassTimer.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const RGBA8 = 0x8058, RGBA16F = 0x881a, DEPTH24_STENCIL8 = 0x88f0;
@@ -633,5 +634,21 @@ describe('PostChain: stage removal, disabling, HDR verdicts', () => {
     live.chain.contextLost();
     frame(live, 96, 48);
     expect(live.chain.info().format).toBe('rgba16f'); // the new context gets its own try
+  });
+});
+
+describe('PostChain: the pass brackets with only the CPU clock set', () => {
+  it('names each stage for the timer when the GPU timer is off and the CPU clock is on (`/perfview record`), and not when both are off', () => {
+    const r = rig();
+    r.chain.register(stage(r.fake, 'a'));
+    const names: string[] = [];
+    const timer = { enabled: false, cpuClock: null as (() => number) | null, begin: (n: string) => { names.push(n); }, end: () => {} };
+    r.chain.timer = timer as unknown as GpuPassTimer;
+    frame(r);
+    expect(names).not.toContain('post.a');
+    timer.cpuClock = () => 0;
+    names.length = 0;
+    frame(r);
+    expect(names).toContain('post.a');
   });
 });

@@ -42,6 +42,21 @@ export const GPU_PASS = {
 /** `post.<id>`: the pass name of one post stage. */
 export function postPassName(stageId: string): string { return `post.${stageId}`; }
 
+/** The groups the CPU clock adds a bracket's time into (`cpuMs`, this order): the sky's two passes are one, and every `post.*` pass is `post`. */
+export const CPU_PASS_NAMES = ['shadow', 'sky', 'opaque', 'alpha', 'markers', 'post'] as const;
+
+/** The `CPU_PASS_NAMES` index of a pass name, or -1. No allocation. */
+export function cpuPassOf(name: string): number {
+  switch (name) {
+    case GPU_PASS.shadow: return 0;
+    case GPU_PASS.sky0: case GPU_PASS.sky1: return 1;
+    case GPU_PASS.opaque: return 2;
+    case GPU_PASS.alpha: return 3;
+    case GPU_PASS.markers: return 4;
+    default: return name.startsWith('post.') ? 5 : -1;
+  }
+}
+
 export type GpuTimerMode = 'passes' | 'frame' | 'alternate';
 
 export interface GpuPassRecord {
@@ -147,6 +162,43 @@ export class GpuPassTimer {
 
   constructor(gl: TimerGl) { this.gl = gl; }
 
+  /** The number of the newest host-bracketed frame (`frameBegin`) that got a slot: the `frame` of the records it gives. */
+  private hostNo = 0;
+  get hostFrame(): number { return this.hostNo; }
+  /** Told each completed record as it is read, so a reader that wants them all loses none to `latest()`. A sink that throws is dropped: this runs inside a draw. */
+  sink: ((rec: GpuPassRecord) => void) | null = null;
+
+  // ---- the CPU time at the same brackets (DreamWeave `/perfview record`) -----------------------------------------------------------------------------
+
+  /** While set, `begin` / `end` also add the main thread's ms into `cpuMs`, whether or not the GPU timer is on or the extension exists. Null = not timed. */
+  cpuClock: (() => number) | null = null;
+  /** ms per `CPU_PASS_NAMES` group since the reader last zeroed it. */
+  readonly cpuMs = new Float64Array(CPU_PASS_NAMES.length);
+  private cpuDepth = 0;
+  private cpuPass = -1;
+  /** A typed-array slot: a double kept in a field would be boxed. */
+  private readonly cpuStart = new Float64Array(1);
+
+  /** Set or clear the CPU clock (between frames): the sums and any open bracket are forgotten. */
+  setCpuClock(clock: (() => number) | null): void {
+    this.cpuClock = clock;
+    this.cpuDepth = 0;
+    this.cpuPass = -1;
+    this.cpuMs.fill(0);
+  }
+
+  private cpuBegin(name: string): void {
+    if (this.cpuDepth++ > 0) return; // nested: the outer pass's time, as on the GPU side
+    this.cpuPass = cpuPassOf(name);
+    if (this.cpuPass >= 0) this.cpuStart[0] = this.cpuClock!();
+  }
+
+  private cpuEnd(): void {
+    if (this.cpuDepth === 0 || --this.cpuDepth > 0) return;
+    if (this.cpuPass >= 0) this.cpuMs[this.cpuPass] += this.cpuClock!() - this.cpuStart[0];
+    this.cpuPass = -1;
+  }
+
   /** Whether the timer is on. A timer that is off issues no GL call. */
   get enabled(): boolean { return this.on; }
 
@@ -191,6 +243,7 @@ export class GpuPassTimer {
     this.closeSlot();
     this.openSlot(true);
     this.hostedDropped = this.slot === null;
+    if (this.slot !== null) this.hostNo = this.frameNo;
   }
 
   /** The host's frame end: ends the whole-frame query and closes the frame. Idempotent. */
@@ -240,6 +293,7 @@ export class GpuPassTimer {
 
   /** Start timing the pass `name`. Pair with `end` (in a finally). Ignored while another pass is being timed (nested: attributed to the outer one) and inside a FRAME frame. */
   begin(name: string): void {
+    if (this.cpuClock !== null) this.cpuBegin(name);
     if (!this.on) return;
     const s = this.slot;
     if (s === null || s.kind === 'frame') { this.skip++; return; }
@@ -248,6 +302,7 @@ export class GpuPassTimer {
   }
 
   end(): void {
+    if (this.cpuClock !== null) this.cpuEnd();
     if (!this.on) return;
     if (this.skip > 0) { this.skip--; return; }
     if (this.active === PASS) this.stop();
@@ -317,6 +372,7 @@ export class GpuPassTimer {
       if (this.done.length > MAX_DONE) this.done.splice(0, this.done.length - MAX_DONE);
       this.last = rec;
       this.st.completed++;
+      if (this.sink !== null) { try { this.sink(rec); } catch { this.sink = null; } }
     }
   }
 

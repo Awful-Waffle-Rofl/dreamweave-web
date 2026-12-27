@@ -1697,6 +1697,9 @@ export class Acgl2 {
   private skyBeforeOn = false;
   private skyAfterOn = false;
   private submitMs = 0;
+  /** DreamWeave `/perfview record`: while set, `beginFrame` times the world particles' layout and sort into `particlePrepMs`. Null = not timed. */
+  particleClock: (() => number) | null = null;
+  particlePrepMs = 0;
   private lastFrame: FrameInput | null = null;
   /** The sky probes `createSkyProbe` made, stepped by `drawSky(t, 0)` (empty = nothing runs). */
   private readonly skyProbes: SkyProbe[] = [];
@@ -1918,7 +1921,9 @@ export class Acgl2 {
     const sg = f.softGlow;
     this.softDepth.fade[0] = this.softBound && sg !== undefined && sg > 0 ? sg : 0; // a typed-array cell of the pass, not a capture argument or a double field: no boxing whatever shapes the frame objects have
     this.softProj = f.proj;
-    this.particles?.beginFrame(f);
+    const pc = this.particleClock;
+    if (pc === null) this.particles?.beginFrame(f);
+    else { const t0 = pc(); this.particles?.beginFrame(f); this.particlePrepMs = pc() - t0; }
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
     }
