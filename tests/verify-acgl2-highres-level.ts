@@ -65,7 +65,7 @@ const PORTAL_PX = 64, HIRES_PX = 256;
 
 interface Call { id: number; level: string | undefined }
 
-function rig(arrayOpts: { maxTotalBytes?: number; startLayers?: number; startBucketBytes?: number } = {}) {
+function rig(arrayOpts: { maxTotalBytes?: number; maxGroupBytes?: number; startLayers?: number; startBucketBytes?: number } = {}) {
   const fake = createFakeGl();
   const arrays = new TextureArrays(fake.gl, new GlStateCache(fake.gl), fake.limits, arrayOpts);
   const portal = new StreamedDat()
@@ -540,6 +540,16 @@ describe('acgl2 ModelLib: review fixes', () => {
     r.lib.beginLoad();
     expect(r.sideOf(second.slot)).toBe(HIRES_PX);
     expect(r.lib.highResPending).toBe(0);
+  });
+
+  it('a highres layer never opens an overflow bucket: a full highres size stays at the portal level, so the optional level cannot spend the budget the portal level needs', () => {
+    const r = rig({ maxGroupBytes: HIRES_PX * HIRES_PX * 4 }); // one 256x256 layer per bucket
+    r.hifi.arrive(L0);
+    r.lib.setHighRes(r.hifiDb);
+    expect(r.sideOf(r.lib.surfaceBinding(SURF, false).slot)).toBe(HIRES_PX);
+    expect(r.sideOf(r.lib.surfaceBinding(SURF_B, false).slot)).toBe(PORTAL_PX);
+    expect(r.lib.highResPending).toBe(1);
+    expect(r.arrays.summary().buckets.map((b) => b.w).sort((a, b) => a - b)).toEqual([PORTAL_PX, HIRES_PX]);
   });
 
   it('an idle frame step reads no clock and allocates nothing: with no level change queued, stepLevel does nothing (the cell-frame allocation probe caught a clock read there)', () => {

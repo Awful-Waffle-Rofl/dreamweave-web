@@ -194,6 +194,56 @@ describe('acgl2 TextureArrays', () => {
     });
   });
 
+  describe('overflow buckets (robed players drew bare-chested: a size\'s one bucket was full while most of the budget was free)', () => {
+    const KEY = { width: 4, height: 4 };
+    const take = (r: ReturnType<typeof rig>, id: string, overflow = true) => r.arrays.acquire(id, KEY, img(4, 4), 0, overflow);
+
+    it('an image past a full bucket opens another bucket of its size, which uploads to its own texture', () => {
+      const r = rig({ maxArrayTextureLayers: 4 });
+      const first = ['a', 'b', 'c', 'd'].map((id) => take(r, id)!);
+      expect(first.map((h) => h.bucket)).toEqual([0, 0, 0, 0]);
+      const e = take(r, 'e')!;
+      expect(e).toEqual({ bucket: 1, layer: 0 });
+      expect(r.arrays.info(1)).toEqual(r.arrays.info(0));
+      expect(take(r, 'e')).toEqual(e); // the image is shared wherever it lives
+      expect(r.arrays.refs('e')).toBe(2);
+      r.arrays.flush();
+      expect(r.arrays.texture(1)).not.toBeNull();
+      expect(r.arrays.texture(1)).not.toBe(r.arrays.texture(0));
+      expect((r.arrays.texture(1) as unknown as FakeTexture).uploads.some((u) => u.z === e.layer)).toBe(true);
+    });
+
+    it('a layer freed in an earlier bucket is used before a later bucket grows, and a third bucket opens only when both are full', () => {
+      const r = rig({ maxArrayTextureLayers: 2 });
+      for (const id of ['a', 'b', 'c']) take(r, id);
+      r.arrays.release('a');
+      expect(take(r, 'd')).toEqual({ bucket: 0, layer: 0 });
+      expect(take(r, 'e')).toEqual({ bucket: 1, layer: 1 });
+      expect(r.arrays.bucketCount).toBe(2);
+      expect(take(r, 'f')).toEqual({ bucket: 2, layer: 0 });
+    });
+
+    it('a caller without overflow never reaches a later bucket, even when that one has room', () => {
+      const r = rig({ maxArrayTextureLayers: 2 });
+      for (const id of ['a', 'b', 'c']) take(r, id);
+      expect(r.arrays.liveLayers(1)).toBe(1); // room for one more there
+      expect(take(r, 'plain', false)).toBeNull();
+      r.arrays.release('b');
+      expect(take(r, 'plain', false)).toEqual({ bucket: 0, layer: 1 });
+    });
+
+    it('the byte budget still refuses, and a caller that does not ask for overflow is refused at the first full bucket', () => {
+      const r = rig({ maxArrayTextureLayers: 2 }, { maxTotalBytes: 4 * 4 * 4 * 4 });
+      for (const id of ['a', 'b']) take(r, id);
+      expect(take(r, 'plain', false)).toBeNull();
+      expect(r.arrays.bucketCount).toBe(1);
+      expect(take(r, 'c')).not.toBeNull();
+      expect(take(r, 'd')).not.toBeNull();
+      expect(take(r, 'e')).toBeNull(); // 4 layers of 4x4 are the whole budget
+      expect(r.arrays.bucketCount).toBe(2);
+    });
+  });
+
   it('rejects a chain with the wrong number of levels', () => {
     const r = rig();
     expect(() => r.arrays.acquire('a', { width: 8, height: 8 }, [img(8, 8), img(4, 4)])).toThrow(/mip levels/);

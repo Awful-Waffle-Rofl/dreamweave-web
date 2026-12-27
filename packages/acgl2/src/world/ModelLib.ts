@@ -300,6 +300,7 @@ export class ModelLib {
    * full (never cached, sets `pressure`); null = the image cannot be decoded at all.
    * `alphaTested`: a clip-list surface alpha-tests this image, so the layer is a cut-out (the `foliage` effect's coverage mips, `TextureArrays.acquire`'s `cutoutRef`): the reference is
    * retail's, 100 for a paletted image and 200 otherwise (world-geom `alphaTestRef`), the same byte the surface record carries (`recordFor`).
+   * A size whose bucket is full takes another bucket, except for a highres layer (`<id>:h`): it has the portal level to fall back to, and must not spend the budget that level needs.
    */
   private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean, shrink = false, scanCutouts = false, alphaTested = false): Acquired {
     const have = this.images.get(id);
@@ -314,7 +315,7 @@ export class ModelLib {
     if (!img) return null;
     const key = { width: img.width, height: img.height, wrap: (clamp ? 'clamp' : 'repeat') as 'clamp' | 'repeat' };
     const pal = isPalettedImage(img);
-    const h = this.textures.acquire(id, key, img.data, alphaTested ? alphaTestRef(pal) : 0);
+    const h = this.textures.acquire(id, key, img.data, alphaTested ? alphaTestRef(pal) : 0, !id.endsWith(':h'));
     if (!h) {
       const s = shrink ? this.acquireShrunk(id, img, clamp, scanCutouts, alphaTested) : REFUSED;
       // Pressure is set by any refusal that reaches here, including the inner one at a shrink step: a refusal at ~1 sets it even when ~2 then succeeds, which is real pressure.
@@ -330,7 +331,7 @@ export class ModelLib {
   }
 
   /**
-   * The full-size image found no bucket (the byte budget is spent, or its size's bucket is at its layer limit): take a layer for a half-size copy, then a quarter,
+   * The full-size image found no bucket (the byte budget is spent, or one layer of its size is past the device or group limit): take a layer for a half-size copy, then a quarter,
    * up to SHRINK_STEPS_MAX. The copy is held under `<id>~<n>`, shared by every surface that shrinks the same image the same amount. REFUSED when no size fits.
    */
   private acquireShrunk(id: string, img: RgbaImage, clamp: boolean, scanCutouts: boolean, alphaTested: boolean): Acquired {
