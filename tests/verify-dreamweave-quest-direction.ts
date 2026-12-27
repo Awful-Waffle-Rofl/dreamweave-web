@@ -202,6 +202,18 @@ describe('QuestDirectionMarker', () => {
     expect(fills(kill)).toEqual([KILL_TASK_PIN_COLOR, KILL_TASK_PIN_COLOR]);
     expect(fills(quest)).toEqual([QUEST_PIN_COLOR, QUEST_PIN_COLOR]);
   });
+  it('a target near the edge is in view for both markers: only the kill task\'s arrows stand further in', () => {
+    const pin = pinAt();
+    const v = viewerNear(pin, 0, 50);
+    const x = W - (QUEST_DIRECTION_STYLE.inset + KILL_TASK_DIRECTION_STYLE.inset) / 2; // between the two rings
+    const cam = cameraAt(v.x, v.y + 1.5, v.z, Math.atan((x - W / 2) / (H / 2))); // vertical fov 90: focal length H / 2 px
+    for (const look of [QUEST_DIRECTION_STYLE, KILL_TASK_DIRECTION_STYLE]) {
+      const m = new QuestDirectionMarker(win.document, null, look);
+      go(m, true, pin, v, cam);
+      expect(m.element!.querySelectorAll('svg')[0]!.style.display).toBe('block'); // the diamond
+      expect(Number(/translate\((-?\d+)px/.exec(m.element!.style.transform)![1])).toBe(x);
+    }
+  });
   it('never builds DOM while hidden', () => {
     const m = new QuestDirectionMarker(win.document);
     go(m, false, pinAt(), { x: 0, y: 0, z: 0 }, cameraAt(0, 0, 0));

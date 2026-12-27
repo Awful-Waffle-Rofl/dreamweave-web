@@ -2682,7 +2682,6 @@ export class GameUI {
     entries: () => this.pinsMap?.entries() ?? [],
     version: () => this.pinsMap?.version() ?? 0,
     questPin: () => this.pinsMap?.questPin?.() ?? null,
-    killTaskPin: () => this.pinsMap?.killTaskPin?.() ?? null,
     questPinVersion: () => this.pinsMap?.questPinVersion?.() ?? 0,
     viewerCell: () => this.pinsMap?.viewerCell?.() ?? 0,
   };

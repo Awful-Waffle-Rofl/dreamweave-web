@@ -35,11 +35,12 @@ export function questDirectionWanted(distance: number, hideRadius: number = QUES
  * In front (z < 0) and inside the inset viewport: kind 'inview' at the projected pixel. Otherwise kind 'edge': the direction from the
  * viewport centre toward the target (for a target behind the camera the view-space (x, y) direction is used unprojected, which is
  * the projected vector flipped, so the arrow points the way to turn), scaled to meet the inset rectangle. Directly behind
- * (x and y both ~0) the arrow points down, at the lower edge.
+ * (x and y both ~0) the arrow points down, at the lower edge. `viewInset` is the inset that counts as in view when the arrows stand on
+ * a ring further in than that.
  */
 export function placeDirection(
   vx: number, vy: number, vz: number, p0: number, p5: number,
-  width: number, height: number, inset: number, out: QuestDirectionPlacement,
+  width: number, height: number, inset: number, out: QuestDirectionPlacement, viewInset: number = inset,
 ): QuestDirectionPlacement {
   const cx = width / 2, cy = height / 2;
   const halfW = Math.max(cx - inset, 1), halfH = Math.max(cy - inset, 1);
@@ -48,7 +49,7 @@ export function placeDirection(
     const inv = -1 / vz;
     dx = vx * p0 * inv * cx;
     dy = -vy * p5 * inv * cy;
-    if (Math.abs(dx) <= halfW && Math.abs(dy) <= halfH) {
+    if (Math.abs(dx) <= Math.max(cx - viewInset, 1) && Math.abs(dy) <= Math.max(cy - viewInset, 1)) {
       out.kind = 'inview'; out.x = cx + dx; out.y = cy + dy; out.angle = 0;
       return out;
     }

@@ -115,7 +115,7 @@ export class QuestDirectionMarker {
     const w = this.world;
     worldToViewInto(this.view, camera, w.x, w.y + QUEST_DIRECTION_LIFT, w.z);
     const pe = camera.projection;
-    const p = placeDirection(this.view.x, this.view.y, this.view.z, pe[0]!, pe[5]!, width, height, this.look.inset, this.out);
+    const p = placeDirection(this.view.x, this.view.y, this.view.z, pe[0]!, pe[5]!, width, height, this.look.inset, this.out, QUEST_DIRECTION_EDGE_INSET);
     this.apply(p, this.dist);
   }
 
