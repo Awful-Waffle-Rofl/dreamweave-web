@@ -4,8 +4,7 @@
  * event is the same with and without a recording, and that the file holds nothing personal. Every clock is a variable.
  *
  * NOT COVERED: lines no test can import or cheaply mount. main.ts's wiring (the `frameRecorder.frame` and `.stop('left the world')` calls,
- * the `recordedDispatch` wrapper, `info()`), the `renderFeed` mark in dreamweave/acgl2/install.ts, the submission exclusion in acgl2's
- * `runWorldList`, and GameUI's `chatLinesAdded` count.
+ * the `recordedDispatch` wrapper, `info()`), the `renderFeed` mark in dreamweave/acgl2/install.ts, and GameUI's `chatLinesAdded` count.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -55,8 +54,8 @@ function page() {
   const gpu = makeGpuPassHandle(timer);
   const gpuState = () => { const s = timer.stats(); return { enabled: s.enabled, mode: s.mode, capacity: s.capacity }; };
   const particles = { particleClock: null as (() => number) | null, particlePrepMs: 0, gpuTimer: timer };
-  const pass = (name: string, ms: number, submit = 0, gpuMs = 0): void => {
-    gl.cost = gpuMs; timer.begin(name); gl.cost = null; t.ms += ms; if (submit) timer.cpuExclude(submit); timer.end();
+  const pass = (name: string, ms: number, gpuMs = 0): void => {
+    gl.cost = gpuMs; timer.begin(name); gl.cost = null; t.ms += ms; timer.end();
   };
   const stats = { draws: 0, cullMs: 0, submitMs: 0 };
   const canvas = new EventTarget();
@@ -128,15 +127,15 @@ function page() {
     const feed = recorderMarks.begin(); t.ms += 1; recorderMarks.end(REC_MARK.renderFeed, feed);
     if (particles.particleClock) particles.particlePrepMs = 0.5;
     stats.draws = 500; stats.cullMs = 2; stats.submitMs = 4;
-    // The passes: 3 of opaque's and 1 of alpha's bracket are the submission reported as render.draw. Sky and post run twice.
-    pass('shadow', 0.25, 0, 0.1);
-    pass('sky0', 0.125, 0, 0.2);
-    pass('opaque', 3.25, 3, 1);
-    pass('sky1', 0.125, 0, 0.3);
-    pass('alpha', 1.25, 1, 0.4);
-    pass('markers', 0.125, 0, 0.05);
-    pass('post.resolve', 0.125, 0, 0.25);
-    pass('post.composite', 0.125, 0, 0.25);
+    // The passes, their world lists included (the 4 ms of submission in `stats` is inside opaque and alpha). Sky and post run twice.
+    pass('shadow', 0.25, 0.1);
+    pass('sky0', 0.125, 0.2);
+    pass('opaque', 3.25, 1);
+    pass('sky1', 0.125, 0.3);
+    pass('alpha', 1.25, 0.4);
+    pass('markers', 0.125, 0.05);
+    pass('post.resolve', 0.125, 0.25);
+    pass('post.composite', 0.125, 0.25);
     t.ms += 8 - 5.375; phases.mark(PHASE.render);
     frameNo++;
     // The GPU result of the frame before lands during this one.
@@ -245,16 +244,17 @@ describe('/perfview record: the numbers', () => {
     expect(at('gpuMs')).toEqual(Array.from({ length: n }, (_, i) => ((i + 2) % 2 === 1 ? i + 2 : null)));
     expect(rec.summary.gpuPassFrames).toBe(n / 2);
     expect(rec.summary.gpuPasses).toEqual({ shadow: 0.1, sky: 0.5, opaque: 1, alpha: 0.4, markers: 0.05, post: 0.5 });
-    for (const [name, v] of [['shadow', 0.25], ['sky', 0.25], ['opaque', 0.25], ['alpha', 0.25], ['markers', 0.125], ['post', 0.25]] as const) {
+    for (const [name, v] of [['shadow', 0.25], ['sky', 0.25], ['opaque', 3.25], ['alpha', 1.25], ['markers', 0.125], ['post', 0.25]] as const) {
       expect(new Set(at(`render.${name}`)), name).toEqual(new Set([v]));
     }
     expect(rec.summary).toMatchObject({ fps: 50, maxFps: 62.5, workMs: 16, gpuMs: 252 });
     expect(rec.summary.parts).toMatchObject({
-      nav: 1, 'anim.move': 2, 'anim.pose': 3, 'anim.other': 1, 'render.feed': 1, 'render.particles': 0.5, 'render.cull': 2, 'render.draw': 4,
-      'render.shadow': 0.25, 'render.sky': 0.25, 'render.opaque': 0.25, 'render.alpha': 0.25, 'render.markers': 0.125, 'render.post': 0.25, 'render.other': 0.125,
+      nav: 1, 'anim.move': 2, 'anim.pose': 3, 'anim.other': 1, 'render.feed': 1, 'render.particles': 0.5, 'render.cull': 2,
+      'render.shadow': 0.25, 'render.sky': 0.25, 'render.opaque': 3.25, 'render.alpha': 1.25, 'render.markers': 0.125, 'render.post': 0.25, 'render.other': 0.125,
     });
     expect(Object.values(rec.summary.parts).reduce((a, b) => a + b, 0)).toBeCloseTo(16, 6);
-    expect(p.lines.at(-1)).toBe('Recorded "facing": 50 FPS, MaxFPS 63, work 16.0 ms, GPU 252.0 ms; largest (ms): render.draw 4.0, anim.pose 3.0, anim.move 2.0, render.cull 2.0. /perfview recordings saves all.');
+    expect(Object.keys(rec.summary.parts)).not.toContain('render.draw'); // a column only: the lists are counted once, in their passes
+    expect(p.lines.at(-1)).toBe('Recorded "facing": 50 FPS, MaxFPS 63, work 16.0 ms, GPU 252.0 ms; largest (ms): render.opaque 3.3, anim.pose 3.0, anim.move 2.0, render.cull 2.0. /perfview recordings saves all.');
     // About twice a second.
     expect(rec.samples.length).toBeGreaterThanOrEqual(19);
     expect(rec.samples.length).toBeLessThanOrEqual(21);
@@ -352,7 +352,7 @@ describe('/perfview record: everything goes back', () => {
     p.recorder.stop('time');
     const f = p.recorder.recordings[0].frames;
     expect(Math.max(...(f['anim.move'] as number[]))).toBe(2);
-    expect(Math.max(...(f['render.opaque'] as number[]))).toBe(0.25);
+    expect(Math.max(...(f['render.opaque'] as number[]))).toBe(3.25);
     expect(Math.max(...(f['render.particles'] as number[]))).toBe(0.5);
   });
 
@@ -481,8 +481,6 @@ describe('/perfview record: the pass brackets', () => {
     h.pass('post.fxaa', 1); h.pass('post.composite', 2);
     h.timer.begin('alpha'); h.advance(1); h.pass('markers', 5); h.advance(1); h.timer.end();
     h.pass('unknown', 7);
-    expect([...h.timer.cpuMs]).toEqual([0, 5, 5, 7, 0, 3]);
-    h.timer.cpuExclude(100); // outside a bracket: nothing to take it from
     expect([...h.timer.cpuMs]).toEqual([0, 5, 5, 7, 0, 3]);
     h.timer.end(); // an end with no begin is ignored
     h.pass('shadow', 2);

@@ -205,14 +205,15 @@ For a frame cost the lab scenes do not reproduce, such as a World Event. Staff a
   - `render.feed`: the cell and object feed into acgl2.
   - `render.particles`: the world particle layer's layout and sort (before anything is drawn).
   - `render.cull`: acgl2's cull and list fill.
-  - `render.draw`: submission of the world lists (opaque and alpha). **The blended particles (most spell effects) are drawn here**, merged into the alpha list by distance; in an indoor view with a landscape behind it, every world particle is.
   - `render.shadow`: the shadow casters.
   - `render.sky`: both sky passes, with the weather particles.
-  - `render.opaque`: the opaque pass less its world list: uploads and state, the opaque particles, the horizon ring, grass.
-  - `render.alpha`: the alpha pass less its world list: the soft-glow depth snapshot and the markers drawn with it.
+  - `render.opaque`: the whole opaque pass: the opaque lists (bodies, scenery, land), the opaque particles, the horizon ring, grass.
+  - `render.alpha`: the whole alpha pass: the alpha lists with the blended particles merged into them by distance (most spell effects), the soft-glow depth snapshot, the markers drawn with it.
   - `render.markers`: deferred world markers.
   - `render.post`: the post chain (resolve, each stage, composite).
   - `render.other`: what is left: the frame input, the indoor view, the frame's set-up (`beginFrame` outside cull and particles), clears, adopters and the overlay.
+- `render.draw` is a column, not a part: **of which**, the world-list submission inside `render.opaque` and `render.alpha`. Both callers of the lists are inside those two passes, so none of it falls elsewhere. It is not in `summary.parts` or the end line.
+- **Spell effects or bodies?** Effects show in `render.alpha`, `render.particles` (layout and sort) and `fx` (`phase.fx`: stepping the emitters). Bodies show in `render.opaque`, `render.cull`, `render.feed`, `anim.move` and `anim.pose`. In an indoor view with a landscape behind it, the landscape's alpha list and particles are drawn inside the opaque pass.
 - `samples`, about twice a second: creatures, other players, pets, projectiles, emitter systems (all, drawing, frozen) and live particles, each `[within 25 m, within 60 m, in all]`; camera heading, pitch and distance; messages handled and chat lines appended since the previous sample (a line shown in two tabs counts twice).
 - `summary`: FPS, MaxFPS, mean work and GPU ms, and the mean ms of each part (`anim.other` and `render.other` are what the finer parts leave). The end line names the four largest. `gpuPasses` is the mean GPU ms per pass (`shadow`, `sky`, `opaque`, `alpha`, `markers`, `post`) over `gpuPassFrames` frames: GPU frames alternate between one whole-frame query (`gpuMs`, so that column is null on the other frames) and one query per pass.
 

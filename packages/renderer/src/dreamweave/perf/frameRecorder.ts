@@ -82,7 +82,9 @@ export function gpuName(gl: { getExtension(n: string): unknown; getParameter(p: 
 /** Per-frame columns, one Float32Array each. NaN is written as null. */
 const COLUMNS = [
   'intervalMs', 'workMs', 'netHandlerMs', 'streamHandlerMs', 'gpuMs', 'draws',
-  'anim.move', 'anim.pose', 'render.feed', 'render.particles', 'render.cull', 'render.draw',
+  'anim.move', 'anim.pose', 'render.feed', 'render.particles', 'render.cull',
+  // Not a part of its own: the world lists' submission, already inside render.opaque and render.alpha.
+  'render.draw',
   // acgl2's passes, in its CPU_PASS_NAMES order (packages/acgl2 gl/GpuPassTimer.ts).
   'render.shadow', 'render.sky', 'render.opaque', 'render.alpha', 'render.markers', 'render.post',
 ] as const;
@@ -519,7 +521,7 @@ export class FrameRecorder {
       parts[`${name}.other`] = Math.max(0, left);
     };
     split(PHASE.anim, 'anim', [['move', C.move], ['pose', C.pose]]);
-    split(PHASE.render, 'render', [['feed', C.feed], ['particles', C.particles], ['cull', C.cull], ['draw', C.draw],
+    split(PHASE.render, 'render', [['feed', C.feed], ['particles', C.particles], ['cull', C.cull],
       ...REC_PASSES.map((n, p): [string, number] => [n, C.pass + p])]);
     for (const k of Object.keys(parts)) parts[k] = round(parts[k]);
 

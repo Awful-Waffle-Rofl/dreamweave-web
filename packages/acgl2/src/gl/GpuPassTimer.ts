@@ -187,11 +187,6 @@ export class GpuPassTimer {
     this.cpuMs.fill(0);
   }
 
-  /** Time inside the open bracket that another timer already reports (acgl2's world-list submission): taken out of the bracket's group. */
-  cpuExclude(ms: number): void {
-    if (this.cpuDepth > 0 && this.cpuPass >= 0) this.cpuMs[this.cpuPass] -= ms;
-  }
-
   private cpuBegin(name: string): void {
     if (this.cpuDepth++ > 0) return; // nested: the outer pass's time, as on the GPU side
     this.cpuPass = cpuPassOf(name);

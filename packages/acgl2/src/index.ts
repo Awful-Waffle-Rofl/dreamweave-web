@@ -2438,11 +2438,7 @@ export class Acgl2 {
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
     } finally { this.executor.partClip = null; if (this.particles !== null) this.particles.envClip = null; if (cc !== null) this.cache.setScissorTest(false); this.shadowPass?.leave(); this.waterSwapOut(plWorld); }
-    if (prof) {
-      const ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
-      this.submitMs += ms;
-      if (this.gpuTimer.cpuClock !== null) this.gpuTimer.cpuExclude(ms); // `/perfview record`: this is `render.draw`, not the pass's own
-    }
+    if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 
   /** Soft glow edges: this frame's fade distance (0 = off) and projection, and the snapshot owner. */
