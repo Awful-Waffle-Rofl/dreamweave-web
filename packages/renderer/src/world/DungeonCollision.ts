@@ -8,6 +8,7 @@ import {
 } from '@ac/shared';
 import type { CollisionBSPNode, CollisionSphere, PhysicsPolygon } from '@ac/shared';
 import { CollisionGrid, type GridEntry } from './CollisionGrid.js';
+import { staticsThenLent, type LentShapes } from '../dreamweave/world/lentShapes.js';
 import {
   BOOM_PHYSICS_EPSILON, BOOM_VIEWER_RADIUS, boomCylinderBest, boomLandContactCounts, boomMeshDistanceXyz, boomRayAnswer, type BoomApart, type BoomVec3,
 } from '@ac/world-geom/cameraBoom.js';
@@ -405,7 +406,7 @@ export interface GfxObjCollisionOptions {
  * lamp posts — AC GfxObjs without a physicsBSP but with visible XZ extent).
  * Coordinates in world space (post block-offset), AC Z-up height optional.
  */
-interface CylinderObstacle extends GridEntry {
+export interface CylinderObstacle extends GridEntry {
   /** World X (THREE space). */
   x: number;
   /** World Z (THREE space; AC Y after offset). */
@@ -430,7 +431,7 @@ interface CylinderObstacle extends GridEntry {
 }
 
 /** A Setup `Sphere` obstacle (ACE Sphere.IntersectsSphere), world THREE space. */
-interface SphereObstacle extends GridEntry {
+export interface SphereObstacle extends GridEntry {
   x: number;
   y: number;
   z: number;
@@ -1465,7 +1466,36 @@ export class DungeonCollision {
   }
 
   get hasCells(): boolean {
-    return this.cells.size > 0 || this.cylinders.size > 0 || this.spheres.size > 0;
+    return this.cells.size > 0 || this.anyCylinders || this.anySpheres;
+  }
+
+  /**
+   * dreamweave/world/standingCollision.ts - shapes lent for one remote move and tested after the registered ones
+   * (obstacleTestMovement, obstacleStepDownLift, obstacleLandings); null at every other moment. Every "nothing
+   * registered" shortcut counts them (anyCylinders / anySpheres). The camera, missile and overlap queries never read them.
+   */
+  guests: LentShapes | null = null;
+  private readonly mergedCylinders: CylinderObstacle[] = [];
+  private readonly mergedSpheres: SphereObstacle[] = [];
+  private get anyCylinders(): boolean {
+    return this.cylinders.size > 0 || (this.guests !== null && this.guests.cylinders.length > 0);
+  }
+  private get anySpheres(): boolean {
+    return this.spheres.size > 0 || (this.guests !== null && this.guests.spheres.length > 0);
+  }
+  /** The cylinders a movement test reads: the registered ones around (x, z), then the lent ones. */
+  private cylindersAt(x: number, z: number, pad: number): Iterable<CylinderObstacle> {
+    const lent = this.guests?.cylinders;
+    if (lent === undefined || lent.length === 0) return this.spatialIndex ? this.cylinderGrid.queryDisc(x, z, pad) : this.cylinders.values();
+    const statics = this.cylinders.size === 0 ? null : this.spatialIndex ? this.cylinderGrid.queryDisc(x, z, pad) : this.cylinders.values();
+    return staticsThenLent(statics, lent, this.mergedCylinders);
+  }
+  /** As cylindersAt, for the spheres. */
+  private spheresAt(x: number, z: number, pad: number): Iterable<SphereObstacle> {
+    const lent = this.guests?.spheres;
+    if (lent === undefined || lent.length === 0) return this.spatialIndex ? this.sphereGrid.queryDisc(x, z, pad) : this.spheres.values();
+    const statics = this.spheres.size === 0 ? null : this.spatialIndex ? this.sphereGrid.queryDisc(x, z, pad) : this.spheres.values();
+    return staticsThenLent(statics, lent, this.mergedSpheres);
   }
 
   /**
@@ -1506,7 +1536,7 @@ export class DungeonCollision {
     this.lastStepUp = 0;
     if (Math.abs(deltaX) < 0.001 && Math.abs(deltaZ) < 0.001) return [deltaX, deltaZ];
 
-    if (this.cells.size > 0 || this.cylinders.size > 0 || this.spheres.size > 0) {
+    if (this.cells.size > 0 || this.anyCylinders || this.anySpheres) {
       return this.bspGetAdjustedMovement(pos, deltaX, deltaZ);
     }
     return this.raycastGetAdjustedMovement(pos, deltaX, deltaZ);
@@ -1550,7 +1580,7 @@ export class DungeonCollision {
     deltaX: number,
     deltaZ: number,
   ): { nx: number; nz: number; sphere: number; rise: number } | null {
-    if (this.cylinders.size === 0 && this.spheres.size === 0) return null;
+    if (!this.anyCylinders && !this.anySpheres) return null;
     const destX = pos.x + deltaX;
     const destZ = pos.z + deltaZ;
     const r = this.bodySphereRadius;
@@ -1567,10 +1597,8 @@ export class DungeonCollision {
 
     // A tree or a landblock static is in the land cells, another cell's static in that cell (inScope).
     let scope: BodyScope | undefined;
-    if (this.cylinders.size > 0) {
-      const cyls = this.spatialIndex
-        ? this.cylinderGrid.queryDisc(destX, destZ, r + this.maxObstacleRadius)
-        : this.cylinders.values();
+    if (this.anyCylinders) {
+      const cyls = this.cylindersAt(destX, destZ, r + this.maxObstacleRadius);
       for (const cyl of cyls) {
         if (scoped(cyl) && !this.inScope(cyl, scope ??= this.bodyScope(destX, destZ, pos.y))) continue;
         const radsum = cyl.radius - PHYSICS_EPSILON + r;
@@ -1591,8 +1619,8 @@ export class DungeonCollision {
       }
     }
 
-    if (this.spheres.size > 0) {
-      const sphs = this.spatialIndex ? this.sphereGrid.queryDisc(destX, destZ, pad) : this.spheres.values();
+    if (this.anySpheres) {
+      const sphs = this.spheresAt(destX, destZ, pad);
       for (const sph of sphs) {
         if (scoped(sph) && !this.inScope(sph, scope ??= this.bodyScope(destX, destZ, pos.y))) continue;
         const radsum = sph.radius + r - PHYSICS_EPSILON;
@@ -2041,15 +2069,13 @@ export class DungeonCollision {
   private obstacleStepDownLift(
     gx: number, gy: number, gz: number, path: { walkInterp: number; walkableAllowance: number },
   ): number | null {
-    if (this.cylinders.size === 0 && this.spheres.size === 0) return 0;
+    if (!this.anyCylinders && !this.anySpheres) return 0;
     const r = this.bodySphereRadius;
     const headZ = gz - this.bodySphereHeights[0] + this.bodySphereHeights[1];
     const stepScale = this.stepUpHeight * path.walkInterp;
     let scope: BodyScope | undefined;
     const scopeHere = (): BodyScope => this.bodyScope(gx, gy, gz - this.bodySphereHeights[0]);
-    const cyls = this.spatialIndex
-      ? this.cylinderGrid.queryDisc(gx, gy, r + this.maxObstacleRadius)
-      : this.cylinders.values();
+    const cyls = this.cylindersAt(gx, gy, r + this.maxObstacleRadius);
     for (const cyl of cyls) {
       if (scoped(cyl) && !this.inScope(cyl, scope ??= scopeHere())) continue;
       const radsum = cyl.radius - PHYSICS_EPSILON + r;
@@ -2068,9 +2094,7 @@ export class DungeonCollision {
       path.walkInterp = interp;
       return deltaz;
     }
-    const sphs = this.spatialIndex
-      ? this.sphereGrid.queryDisc(gx, gy, r + this.maxObstacleRadius)
-      : this.spheres.values();
+    const sphs = this.spheresAt(gx, gy, r + this.maxObstacleRadius);
     for (const sph of sphs) {
       if (scoped(sph) && !this.inScope(sph, scope ??= scopeHere())) continue;
       const radsum = sph.radius + r - PHYSICS_EPSILON;
@@ -2499,7 +2523,7 @@ export class DungeonCollision {
     worldX: number, worldZ: number, startZ: number, stepDownHeight: number, fromY: number,
     out: { y: number; placeY: number; normal: { x: number; y: number; z: number } }[],
   ): void {
-    if ((this.cylinders.size === 0 && this.spheres.size === 0) || stepDownHeight < PHYSICS_EPSILON) return;
+    if ((!this.anyCylinders && !this.anySpheres) || stepDownHeight < PHYSICS_EPSILON) return;
     const r = this.bodySphereRadius;
     const lowH = this.lowerSphereHeight;
     const maxLift = 1.1 * stepDownHeight;
@@ -2511,9 +2535,7 @@ export class DungeonCollision {
       out.push({ y, placeY: y, normal });
     };
     let scope: BodyScope | undefined;
-    const cyls = this.spatialIndex
-      ? this.cylinderGrid.queryDisc(worldX, worldZ, r + this.maxObstacleRadius)
-      : this.cylinders.values();
+    const cyls = this.cylindersAt(worldX, worldZ, r + this.maxObstacleRadius);
     for (const cyl of cyls) {
       if (scoped(cyl) && !this.inScope(cyl, scope ??= this.bodyScope(worldX, worldZ, fromY))) continue;
       const radsum = cyl.radius - PHYSICS_EPSILON + r;
@@ -2532,9 +2554,7 @@ export class DungeonCollision {
       if (lift <= 0 || lift > maxLift) continue;
       land(cyl.topY + r, { x: 0, y: 1, z: 0 });
     }
-    const sphs = this.spatialIndex
-      ? this.sphereGrid.queryDisc(worldX, worldZ, r + this.maxObstacleRadius)
-      : this.spheres.values();
+    const sphs = this.spheresAt(worldX, worldZ, r + this.maxObstacleRadius);
     for (const sph of sphs) {
       if (scoped(sph) && !this.inScope(sph, scope ??= this.bodyScope(worldX, worldZ, fromY))) continue;
       const reach = sph.radius + r;
