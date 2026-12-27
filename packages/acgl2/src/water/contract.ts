@@ -153,6 +153,16 @@ export const WATER_LOOK2 = Object.freeze({
   /** Ripple slope scale, and the distance (m) over which ripples fade to flat. patch.ts:97-98. */
   rippleAmp: 0.15,
   rippleFade: Object.freeze([80, 500] as const),
+  /**
+   * The ripples are computed, not sampled, so nothing filters them the way mipmaps filter a texture. A pixel of far water covers many ripples; drawn as they are, each pixel shows one of them picked by chance and the sea
+   * sparkles when anything moves. An octave therefore fades out over this range of the pixel's footprint, measured in that octave's cells (1 at the first value, 0 at the second).
+   */
+  rippleKeep: Object.freeze([0.35, 1.0] as const),
+  /**
+   * What replaces the faded octaves, so the far sea still reads as water: larger ripples whose cell is `cellPerPixel` footprints, up to `maxCellM` metres, at `share` of the slope variance that was faded out
+   * (the rest only roughens the reflection). 0.6 is the owner's pick in the live comparison ("Strong", 2026-12-26).
+   */
+  rippleFar: Object.freeze({ share: 0.6, cellPerPixel: 2.5, maxCellM: 32 } as const),
   /** Foam: colour (display, before the light), noise lattice, scroll (cells per second) and pulse rate (rad per second). patch.ts:105-108. */
   foamColor: Object.freeze([0.92, 0.95, 0.96] as const),
   foamLattice: 192,
@@ -166,6 +176,8 @@ export const WATER_LOOK2 = Object.freeze({
    */
   foamStrength: 0.2,
 });
+/** The variance of one component of `dwWaNoised`'s derivative, per lattice cell: E[(6t(1-t))^2] * 2 Var(hash) * E[(1-u)^2 + u^2] = 1.2 * (1/6) * (26/35). It turns a faded octave into the slope variance the shading averages over. */
+export const WATER_NOISE_SLOPE_VAR = 26 / 175;
 /** The Fresnel reflection's cap. 95ea11c5 water/constants.ts:16. */
 export const WATER_FRESNEL_MAX = 0.3;
 /** How far the reflection takes on the water's own hue on the GRADIENT sky (constants.ts:19) and on the REAL sky (the probe cube; constants.ts:28). */

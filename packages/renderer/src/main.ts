@@ -22432,7 +22432,6 @@ async function main() {
           return t?.healthReceived && (t.id >>> 0) === guid ? t.healthFraction : undefined;
         },
         fellows: () => gameUI.fellowship?.fellows ?? null,
-        isPet: (guid) => !!serverObjectManager?.getObject(guid)?.petOwner,
         feedCovers: (guid) => healthFeedCovers(serverObjectManager?.getObject(guid)),
         wantFellowVitals: (on) => gameUI.setFellowVitalsWanted(on, 'healthBars'),
       },

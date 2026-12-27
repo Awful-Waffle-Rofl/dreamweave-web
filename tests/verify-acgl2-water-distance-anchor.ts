@@ -48,13 +48,13 @@ function fadeDistances(f: Float32Array, rel: number[]): { ripple: number; foam: 
       u_waAnchor: [f[A], f[A + 1], f[A + 2], f[A + 3]], // the block the real WaterSystem wrote
     },
     fns: {
-      dwWaRipple: (_np: GVal, d: GVal) => { seen.ripple = d as number; return [0, 1, 0]; },
+      dwWaRipple: (_np: GVal, d: GVal) => { seen.ripple = d as number; return [0, 1, 0, 0]; },
       dwWaFoamWeight: (_w: GVal, _np: GVal, d: GVal) => { seen.foam = d as number; return 0.5; },
-      retailColorWater: () => [0, 0, 0], reflect: (i: GVal) => i, dwWaSkyAt: () => [0.5, 0.5, 0.5], dwWaSchlick: () => 0.1, dwWaReflCap: (s: GVal) => s, dwWaGlints: () => [0, 0, 0], dwWaShadeComposite: (l: GVal) => l,
+      retailColorWater: () => [0, 0, 0], reflect: (i: GVal) => i, dwWaSkyAt: () => [0.5, 0.5, 0.5], dwWaSchlick: () => 0.1, dwWaReflCap: (s: GVal) => s, dwWaGlints: () => [0, 0, 0], dwWaFacetMean: (own: GVal) => own, dwWaShadeComposite: (l: GVal) => l,
       acFogColor: () => [0.5, 0.5, 0.5], acSRGBToLinear: (c: GVal) => c,
     },
   });
-  probe([0.3, 0.4, 0.5], [1, 1, 1], [0, 1], rel, 0.5, 1); // lit texel, light, vfog, rel, weight inside the foam band, fine block
+  probe([0.3, 0.4, 0.5], [1, 1, 1], [0, 1], rel, 0.5, 1, 0.1); // lit texel, light, vfog, rel, weight inside the foam band, fine block, pixel footprint
   return seen;
 }
 

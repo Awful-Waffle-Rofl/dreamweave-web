@@ -57,8 +57,8 @@ export const HP_BAR_BACKING = 'rgba(0,0,0,0.62)';
 /** Light: a dark outline leaves the empty part invisible on dark ground. */
 export const HP_BAR_OUTLINE_COLOR = 'rgba(255,255,255,0.38)';
 export const HP_BAR_DIVIDER_COLOR = 'rgba(255,255,255,0.85)';
-export const HP_BAR_MONSTER_FILL = '#D8402F';
-export const HP_BAR_FRIENDLY_FILL = '#4CB06A';
+/** The fill below 25 percent, then from each divider up: red, orange, yellow, green (HP_BAR_DIVIDERS are the steps). */
+export const HP_BAR_FILLS = ['#D8402F', '#E8902E', '#C9C23A', '#4CB06A'] as const;
 /** A creature that is not the selection gets a bar only this close; the selection at any range. */
 export const HP_BAR_RANGE_M = 35;
 export const HP_BAR_MAX = 24;
