@@ -27,9 +27,6 @@
     "grass-shadow": [
       "grass-eastham-shade"
     ],
-    "grass-glow": [
-      "grass-campfire"
-    ],
     "shadow-dist": [
       "shadow-dist-holtburg",
       "shadow-dist-eastham"
