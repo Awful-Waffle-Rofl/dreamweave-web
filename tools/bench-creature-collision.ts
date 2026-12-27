@@ -31,12 +31,15 @@
  *   remove    the removal of the registered shapes
  *   other     ms per frame outside transitionFor
  *
- *   npx tsx tools/bench-creature-collision.ts [--only <scene|layout>[,..]] [--json <file>] [--seed 1] [--baseline <file>] [--no-split]
+ *   npx tsx tools/bench-creature-collision.ts [--only <scene|layout>[,..]] [--arm old|new] [--json <file>] [--seed 1] [--baseline <file>] [--no-split]
  *
- * A second arm: --baseline names another ServerObjectManager module (put it next to ours so its imports resolve, and do not commit it):
+ * Two arms by default, the switch off (old: register and remove each neighbour's shapes) and on (new: lend standing shapes). Each steps its own
+ * copy of each scene, one frame of each in turn (which goes first rotates), and the hashes are compared; the bench exits 1 when they differ. In the
+ * new arm "filter" and "register" are one gather loop, cut at its first model read: compare their sum. --arm old|new runs one.
+ *
+ * A third arm: --baseline names another ServerObjectManager module (put it next to ours so its imports resolve, and do not commit it):
  *   git show <rev>:packages/renderer/src/world/ServerObjectManager.ts > packages/renderer/src/world/ServerObjectManager.baseline.ts
- * Both arms then step their own copy of each scene, one frame of each in turn (which goes first rotates), and the hashes are compared. The bench
- * exits 1 when they differ. A design that is switched on the instance instead can be added to ARMS with a `configure`.
+ * It shares every other module with this tree, the collider included.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -55,6 +58,7 @@ import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
 import { WaterMap } from '../packages/shared/src/physics/WaterMap.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { resolveObjectPhysics, type ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
+import { installCrowdShapes } from '../packages/renderer/src/dreamweave/world/standingCollision.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 
 const argv = process.argv.slice(2);
@@ -149,7 +153,14 @@ const SCENES: SceneDef[] = (['spread', 'packed', 'players'] as Layout[]).flatMap
 })));
 
 interface Arm { name: string; Manager: typeof ServerObjectManager; configure?: (som: ServerObjectManager) => void }
-const ARMS: Arm[] = [{ name: 'current', Manager: ServerObjectManager }];
+/** `?crowdshapes=0` and `=1`, through the switch's own installer. `--arm old|new` runs one of them. */
+const ALL_ARMS: Arm[] = [
+  { name: 'old', Manager: ServerObjectManager, configure: (som) => installCrowdShapes(som, false) },
+  { name: 'new', Manager: ServerObjectManager, configure: (som) => installCrowdShapes(som, true) },
+];
+const ARM = str('arm');
+const ARMS: Arm[] = ALL_ARMS.filter((a) => !ARM || a.name === ARM);
+if (ARMS.length === 0) { console.error(`--arm is one of ${ALL_ARMS.map((a) => a.name).join(', ')}`); process.exit(2); }
 
 /** mulberry32: a seeded generator, so every arm, pass and run sees the same scene. */
 function rng(seed: number): () => number {
