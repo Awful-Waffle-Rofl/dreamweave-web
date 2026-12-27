@@ -133,6 +133,7 @@ describe('the rules', () => {
     expect([293, 298].map((wcid) => utlWants(item({ wcid })))).toEqual([null, null]);
     expect(utlWants(item({ itemType: 0x1 }))).toEqual({ rule: 'buffed weapon' });
     expect(utlWants(item({ name: 'Scroll of Rejuvenate Self II', itemType: 0x2000 }))).toBe('unknown');
+    expect(utlWants(item({ name: 'Aura of Hermetic Link Self II', wcid: 2887, itemType: 0x2000 }))).toBe('unknown');
     expect(utlWants(item({ name: 'Flagon', itemType: 0x100 }))).toBe('unknown');
   });
 });

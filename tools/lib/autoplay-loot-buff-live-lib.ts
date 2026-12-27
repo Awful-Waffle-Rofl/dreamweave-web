@@ -168,6 +168,8 @@ const currency = (wcid: number): boolean =>
   wcid === 1004101 || wcid === 1004100 || wcid === 1001600 || wcid === 1002531 || (wcid >= 1007000 && wcid <= 1007004)
   || (wcid >= 1007400 && wcid <= 1007402) || (wcid >= 1000500 && wcid <= 1000999) || (wcid >= 1002000 && wcid <= 1002499);
 
+/** A spell scroll's name; the scrolls of the weapon auras are named for the spell alone ("Aura of Hermetic Link Self II"). */
+const SCROLL = /^(?:scroll|aura) of /i;
 /** The design's Starter preset ("Presets"), as a player reads it. A scroll is 'unknown': the extras decide, not a rule. */
 export function starterWants(i: ListedItem, kitsHeld: number): Want {
   if (i.underlay === RARE_UNDERLAY) return { rule: 'rare' };
@@ -177,7 +179,7 @@ export function starterWants(i: ListedItem, kitsHeld: number): Want {
   if ((i.itemType & TYPE_KEY) !== 0) return /lockpick/i.test(i.name) ? null : { rule: 'key' };
   if (/scarab$|prismatic taper|\bpea$/i.test(i.name)) return { rule: 'component' };
   if (/healing kit/i.test(i.name)) return kitsHeld < 5 ? { rule: 'healing kit' } : null;
-  if (/^scroll of /i.test(i.name)) return 'unknown';
+  if (SCROLL.test(i.name)) return 'unknown';
   // ACE's CreateObject Value and Burden are the whole stack's.
   if (i.value >= 2500 && i.burden <= 50) return { rule: 'value 2500, burden 50' };
   if (i.value >= 10000 && i.burden <= 300) return { rule: 'value 10000, burden 300' };
@@ -201,7 +203,7 @@ export function utlText(): string {
 }
 export function utlWants(i: ListedItem): Want {
   // Scrolls the character can learn are taken as an extra, whatever the filter.
-  if (/^scroll of /i.test(i.name)) return 'unknown';
+  if (SCROLL.test(i.name)) return 'unknown';
   if (i.wcid >= UTL_ITEM_WCIDS[0] && i.wcid <= UTL_ITEM_WCIDS[1]) return { rule: 'item id' };
   if ((i.itemType & 0x1) !== 0) return { rule: 'buffed weapon' };
   // Thrown weapons and launchers: VTClassic passes those with damage, which a listing does not show.
