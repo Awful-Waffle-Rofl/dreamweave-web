@@ -10212,6 +10212,7 @@ async function main() {
     stop: () => { navSession?.feed.stopNav('questDirections'); },
     now: () => performance.now(),
     tripRunning: agentTripRunning,
+    choosePart: (i, p, id) => questTrackerFeed.choosePart(i, p, id),
   });
   // Directions to a kill task's NPC (dreamweave/quests/killTaskDirections.ts): Nav-to indicator 6; its route has a cyan pin of its own beside the gold quest pin.
   const killTaskDirections = new KillTaskDirections({ store: killTaskStore, nav: () => navSession, tripRunning: agentTripRunning });

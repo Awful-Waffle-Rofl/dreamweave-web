@@ -28,7 +28,7 @@ import {
   DEFAULT_QP_UI, QP_HEIGHT_REV, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
   buildStepsView, clampQpSize, collapsedTitle, kindPill, levelPill, questsPinsBackgroundAlpha, rewardTip, tipPosition, splitStepText, stampCount, stampPillText,
   QP_DISABLED_TEXT, QP_SOURCE_TEXT, QP_SOURCE_WIKI_FALLBACK_TIP, QP_SOURCE_WIKI_TEXT,
-  startedSubline, stepsExpanded, visibleSteps, type QpUiState, type StepsView,
+  NAV_PENDING_TEXT, startedSubline, stepsExpanded, visibleSteps, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
 import { asRandomQuestButton } from './randomQuestButton.js';
 
@@ -156,6 +156,8 @@ ${r} .dwqp-step.dwqp-sub{margin-left:14px}
 ${r} .dwqp-sub-caption{margin:0 0 1px 14px;font-size:11px;color:#b9ae8a}
 ${r} .dwqp-step.dwqp-current .dwqp-text{color:#e4cc83;font-weight:600}
 ${r} .dwqp-step.dwqp-todo .dwqp-text,${r} .dwqp-step.dwqp-hidden .dwqp-text{opacity:.55}
+/* A part of an any-order step can be done now: not dimmed like a future step. */
+${r} .dwqp-step.dwqp-todo.dwqp-open .dwqp-text{opacity:1}
 ${r} .dwqp-stamppill{display:inline-flex;align-items:center;gap:3px;color:#e4cc83}
 ${r} .dwqp-coord{background:none;border:0;padding:0;color:#e4cc83;font:inherit;text-decoration:underline;cursor:pointer}
 ${r} .dwqp-coord:hover,${r} .dwqp-coord:focus-visible{color:#fff2c0}
@@ -438,7 +440,7 @@ export class QuestsPinsPanel {
     this.opacity?.apply(); // a redraw can remove the focused child: re-read hover and focus
     const view = this.effectiveView(input.tracker);
     const just = this.justStarted(view);
-    const sig = JSON.stringify([this.ui, this.doneBusy, input.tracker, input.pins.enabled, just, this.trackBusy(), this.deps.nav?.state() ?? null, this.deps.directions?.active ?? false]);
+    const sig = JSON.stringify([this.ui, this.doneBusy, input.tracker, input.pins.enabled, just, this.trackBusy(), this.deps.nav?.state() ?? null, this.deps.directions?.active ?? false, this.deps.directions?.step ?? null, this.deps.directions?.waitingFor ?? null]);
     // place(): a height that changed under a drag is taken up here when the drag ends without a move.
     if (sig === this.lastSig) { this.syncStepButtons(); this.place(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
     this.lastSig = sig;
@@ -476,7 +478,8 @@ export class QuestsPinsPanel {
     const h = el as HTMLElement;
     if (h.tagName === 'INPUT') return null;
     // The Directions button's label flips between Directions and Stop on a press: its identity is the button, not the words.
-    if (h.dataset.directions !== undefined) return 'directions';
+    // Several parts of a step have a button each, so theirs also carry which.
+    if (h.dataset.directions !== undefined) return h.dataset.part !== undefined ? `directions ${h.dataset.directions}` : 'directions';
     return `${h.className}|${h.getAttribute('aria-label') ?? ''}|${h.textContent ?? ''}`;
   }
 
@@ -749,13 +752,27 @@ export class QuestsPinsPanel {
       const list = this.el('div', 'dwqp-steps');
       // A wrapped step with a current sub-step hands its Directions button and legs to that sub-row (legs there read 3b.1, 3b.2).
       const subCurrent = view.sub !== null && view.sub.parent === s.currentIndex && view.sub.current >= 0;
+      const waiting = this.deps.directions?.waitingFor ?? null;
       for (const v of shown) {
         const atPin = v.index === s.currentIndex && !view.complete;
-        const dirs = atPin && view.pinLine !== null && this.directionsAvailable() && (v.sub ? v.sub.current : !subCurrent);
-        list.appendChild(this.buildStep(v.row, v.index, v.number, view.questId, view.complete, dirs, view.pinLine?.text ?? '', v.sub));
+        // A part of an any-order step: every open one with a place has its own button; the current one still needs a pin.
+        const part = v.sub && view.sub?.anyOrder ? v.sub : null;
+        const dirs = atPin && this.directionsAvailable() && (part
+          ? v.row.mark !== 'done' && ((view.sub!.places >>> part.subIndex) & 1) === 1 && (!part.current || view.pinLine !== null)
+          : view.pinLine !== null && (v.sub ? v.sub.current : !subCurrent));
+        const row = this.buildStep(v.row, v.index, v.number, view.questId, view.complete, dirs, view.pinLine?.text ?? '', v.sub, part ?? undefined);
+        if (part && v.row.mark === 'todo') row.classList.add('dwqp-open');
+        list.appendChild(row);
         if (!v.sub && view.sub && v.index === view.sub.parent) list.appendChild(this.el('div', 'dwqp-sub-caption', view.sub.title));
         // The route's legs sit right under the row the pin belongs to: the current step (2a, 2b, 2c ...) or its current sub-row (3b.1, 3b.2 ...).
-        if (atPin && (v.sub ? v.sub.current : !subCurrent)) {
+        if (waiting) {
+          // A chosen part the tracker has not made current yet: its planning line, and no legs anywhere else.
+          if (atPin && v.sub && waiting.questId === view.questId && waiting.stepIndex === v.index && waiting.subIndex === v.sub.subIndex) {
+            const wait = this.el('div', 'dwqp-legs dwqp-legs-note', NAV_PENDING_TEXT);
+            wait.dataset.legs = v.sub.label;
+            list.appendChild(wait);
+          }
+        } else if (atPin && (v.sub ? v.sub.current : !subCurrent)) {
           const legs = v.sub ? this.buildLegs(v.sub.label, 'number') : this.buildLegs(String(v.number), 'letter');
           if (legs) list.appendChild(legs);
         }
@@ -768,7 +785,7 @@ export class QuestsPinsPanel {
     return out;
   }
 
-  private buildStep(r: TrackerRowView, index: number, n: number, questId: string, complete: boolean, dirs: boolean, pinText: string, sub?: { subIndex: number; label: string }): HTMLElement {
+  private buildStep(r: TrackerRowView, index: number, n: number, questId: string, complete: boolean, dirs: boolean, pinText: string, sub?: { subIndex: number; label: string }, part?: { label: string; current: boolean }): HTMLElement {
     const skipped = isSkippedGuided(r);
     const row = this.el('div', `dwqp-step${sub ? ' dwqp-sub' : ''} dwqp-${skipped ? 'skipped' : r.mark}`);
     if (sub) row.dataset.sub = String(sub.subIndex); else row.dataset.step = String(index);
@@ -780,7 +797,7 @@ export class QuestsPinsPanel {
     if (skipped) row.appendChild(this.el('span', 'dwqp-tag', 'skipped'));
     if (r.manual) row.appendChild(this.el('span', 'dwqp-tag', 'manual'));
     if (r.counterText) row.appendChild(this.el('span', 'dwqp-count', r.counterText));
-    if (dirs) row.appendChild(this.buildDirectionsButton(index, questId, pinText, sub ? sub.subIndex : -1));
+    if (dirs) row.appendChild(this.buildDirectionsButton(index, questId, pinText, sub ? sub.subIndex : -1, part));
     // Markable and Marked are never set on a hidden row (the model clears them), a complete quest offers neither, and a marked step is not also offered Mark done.
     if (!complete && (r.marked || r.markable)) {
       const b = this.btn(r.marked ? (r.guided ? TRACKER_UNSKIP_STEP_TEXT : TRACKER_UNMARK_STEP_TEXT) : (r.guided ? TRACKER_SKIP_STEP_TEXT : TRACKER_MARK_STEP_TEXT), () => this.sendStepMark(markPage, questId, !r.marked), this.stepBusy, 'dwqp-btn dwqp-step-btn');
@@ -796,7 +813,7 @@ export class QuestsPinsPanel {
   }
 
   /** The signpost button on the step that has the quest pin: builds the sub-steps under it and moves the gold pin along them, or turns that off. */
-  private buildDirectionsButton(index: number, questId: string, pinText: string, subIndex: number): HTMLButtonElement {
+  private buildDirectionsButton(index: number, questId: string, pinText: string, subIndex: number, part?: { label: string; current: boolean }): HTMLButtonElement {
     const dir = this.deps.directions!;
     const at = dir.step;
     const active = !!at && at.questId === questId && at.stepIndex === index && at.subIndex === subIndex;
@@ -804,12 +821,17 @@ export class QuestsPinsPanel {
     b.type = 'button';
     b.className = `dwqp-dir${active ? ' dwqp-on' : ''}`;
     b.dataset.directions = subIndex >= 0 ? `${index}.${subIndex}` : String(index);
-    const label = directionsLabel(active, pinText.replace(/^Pin: /, '') || 'this step');
+    if (part) b.dataset.part = part.label;
+    const label = directionsLabel(active, part ? part.label : pinText.replace(/^Pin: /, '') || 'this step');
     b.title = label;
     b.setAttribute('aria-label', label);
     b.setAttribute('aria-pressed', active ? 'true' : 'false');
     b.appendChild(this.svg(DIRECTIONS_ICON_ATTRS as Array<[string, string]>, DIRECTIONS_ICON_SHAPES as Array<[string, Array<[string, string]>]>));
-    b.addEventListener('click', () => { dir.toggle(questId, index, subIndex); this.lastSig = ''; this.redraw(); });
+    b.addEventListener('click', () => {
+      if (part) dir.pressPart(questId, index, subIndex, part.current);
+      else dir.toggle(questId, index, subIndex);
+      this.lastSig = ''; this.redraw();
+    });
     return b;
   }
 
