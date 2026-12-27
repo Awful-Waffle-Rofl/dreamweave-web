@@ -520,6 +520,7 @@ export class QuestsPinsPanel {
     this.lastHeight = h;
     const p = this.deps.placeFor?.(w, h);
     if (p) placePanel(root, p.x, p.y);
+    this.deps.resized?.();
   }
 
   private el(tag: string, cls: string, text?: string): HTMLElement {

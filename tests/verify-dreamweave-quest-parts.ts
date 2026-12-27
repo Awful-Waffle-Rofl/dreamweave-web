@@ -435,7 +435,7 @@ describe('the window on a step with parts', () => {
     expect(all.q('.dwqp-step').map(rowKey)).toEqual(['0', '1', 's0', 's1', 's2', 's3', '2']);
   });
 
-  it('tells the docked windows when a finished part leaves the compact list and the height changes', async () => {
+  it('tells the docked windows when a finished part leaves the compact list, and when it comes back', async () => {
     const r = await make(false);
     const root = r.doc.getElementById(QUESTS_PINS_ROOT_ID)!;
     Object.defineProperty(root, 'offsetHeight', { configurable: true, get: () => 100 + root.querySelectorAll('.dwqp-step').length * 20 });
@@ -446,6 +446,10 @@ describe('the window on a step with parts', () => {
     r.receive({ current: 1, parts: [DONE, TODO, TODO, DONE], mask: 0b0110 });
     expect(r.resizes()).toBe(before + 1);
     expect(r.q('.dwqp-step').map(rowKey)).toEqual(['1', 's1', 's2']);
+    // An item part opens again when the player drops the item: the window grows back, and that is told too.
+    r.receive();
+    expect(r.resizes()).toBe(before + 2);
+    expect(r.q('.dwqp-step').map(rowKey)).toEqual(['1', 's0', 's1', 's2']);
   });
 
   it('open parts are not dimmed; the current one stays bold, the done one struck, the caption is the server title', async () => {
