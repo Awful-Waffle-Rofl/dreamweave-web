@@ -126,7 +126,7 @@ export interface ServerObjectLib {
  * What the layer needs of the band it poses into: `DynamicParts` (the world's band) implements it, and so does a second viewport's band
  * (`Viewport`, A4.8), which reserves rows in the same part texture but writes them for its own camera instead of filing them in the world.
  */
-export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setPartUvVelocity' | 'setObjectNoDegrade' | 'setObjectDoorwayExempt' | 'setObjectCharacter' | 'isFiled'> & { setObjectShadowAnchor?(h: number, holderH: number): boolean };
+export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setPartUvVelocity' | 'setObjectNoDegrade' | 'setObjectDoorwayExempt' | 'setObjectCharacter' | 'isFiled'> & { setObjectShadowAnchor?(h: number, holderH: number): boolean; poseReach?: DynamicParts['poseReach'] };
 
 export interface ServerObjectStats {
   /** Live objects, and how many of them are attached to a holder. */
@@ -391,6 +391,45 @@ export class ServerObjects {
 
   /** Whether any part of the object is filed in a cell list now (`DynamicParts.isFiled`): false for a dead handle, an unposed or hidden object, one that touches nothing loaded. An attached item reports its own filing. */
   isFiled(h: number): boolean { return this.lookup(h) !== null && this.dyn.isFiled(h); }
+
+  /**
+   * The bounds a host may cull object `h` by before posing it: `out` = [radius, height], both the reach about its origin of every part and
+   * held item drawn with `h`'s frames anywhere between `from` and `to`. False when it must be posed wherever it is: a dead handle, a band
+   * that cannot tell the reach, or it or an item it holds has Setup lights or a glow (those light ground the camera may see).
+   */
+  offCameraBounds(h: number, from: ArrayLike<PoseFrame | null | undefined> | null, to: ArrayLike<PoseFrame | null | undefined> | null, out: Float64Array): boolean {
+    const o = this.lookup(h);
+    if (o === null || o.lightDefs !== null && o.lightDefs.length > 0 || o.glow !== null) return false;
+    if (this.dyn.poseReach === undefined || !this.dyn.poseReach(o.h, from, to, out)) return false;
+    const s = o.scale;
+    // The shadow pass decides the whole object, held items included, by `objRad`: the bounds are never below it, so the host never skips
+    // a body whose shadow the pass would draw. Kept here, before the held items' own reaches are read through `out`.
+    const shadowRad = out[1];
+    let reach = s * out[0];
+    for (let k = 0; k < o.held.length; k++) {
+      const it = o.held[k], hold = it.hold!;
+      if (it.lightDefs !== null && it.lightDefs.length > 0 || it.glow !== null) return false;
+      const part = o.resolved[hold.partId];
+      if (part === undefined) continue; // `poseItem` hides it
+      if (!this.dyn.poseReach(it.h, it.restFrames, it.restFrames, out)) return false;
+      // `poseItem`'s composition: the holding part, then the hand offset and the item's scale, each divided by the holder's chain
+      // (object scale x part scale) when that divides. The norms below hold that for any rotations, uniform scales or not.
+      const ps = part.scale, px = ps ? ps.x : 1, py = ps ? ps.y : 1, pz = ps ? ps.z : 1;
+      const cx = s * px, cy = s * py, cz = s * pz, cancel = !!(cx && cy && cz);
+      const ix = cancel ? 1 / cx : 1, iy = cancel ? 1 / cy : 1, iz = cancel ? 1 / cz : 1;
+      const parent = s * Math.max(Math.abs(px), Math.abs(py), Math.abs(pz));
+      const hx = hold.frame.origin.x * ix, hy = hold.frame.origin.y * iy, hz = hold.frame.origin.z * iz;
+      const a = from ? from[hold.partId] : null, b = to ? to[hold.partId] : null;
+      const at = a ? a.origin : part.frame.origin, bt = b ? b.origin : part.frame.origin;
+      const d2 = Math.max(at.x * at.x + at.y * at.y + at.z * at.z, bt.x * bt.x + bt.y * bt.y + bt.z * bt.z);
+      const item = s * Math.sqrt(d2) + parent * (Math.sqrt(hx * hx + hy * hy + hz * hz) + it.scale * Math.max(Math.abs(ix), Math.abs(iy), Math.abs(iz)) * out[0]);
+      if (item > reach) reach = item;
+    }
+    if (shadowRad > reach) reach = shadowRad;
+    out[0] = reach;
+    out[1] = reach;
+    return true;
+  }
 
   private readonly pickRay = new Float64Array(PICK_RAY_FLOATS);
   private readonly pickOut = new PickResult();

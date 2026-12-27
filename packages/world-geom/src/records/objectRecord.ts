@@ -15,7 +15,7 @@
  *   - `viewerFadeQ`: the camera's viewer fade on the root in millionths (0 = none, 1_000_000 = fully faded), an integer so the feed can compare it unboxed.
  *   - `liveTranslucency`: the root's own live translucency (the server's value with the floor applied), NaN = none written yet. `translucencyOriginal`: the server's Translucency
  *     (CPhysicsObj::translucencyOriginal), the floor every later fade clamps to; 0 until the server sends one.
- *   - `drawnFrame`: the frame number the object feed last filed and posed the object in (-1 = never, or since the record was handed back). The feed writes it, `drewRecord` reads it, and the object
+ *   - `drawnFrame`: the frame number the object feed last accounted for the object in: filed and posed it, or held it unposed as off camera (-1 = never, or since the record was handed back). The feed writes it, `drewRecord` reads it, and the object
  *     census (tools/acgl2-object-census) judges "drawn by acgl2" from it; it replaces the stamp the feed used to write on the three root.
  *
  * Per part (indexed by Setup part index; `partCount` slots exist, the arrays may be longer; C1a-2):

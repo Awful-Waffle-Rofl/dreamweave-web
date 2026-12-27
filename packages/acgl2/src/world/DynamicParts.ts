@@ -192,6 +192,11 @@ export class DynamicParts {
   private readonly partU: Float32Array;
   private readonly partV: Float32Array;
   private readonly rowSlot: Int32Array;
+  /** Per band row: how far the part's mesh reaches from the part's origin, scaled, over every level its chain can draw (`poseReach`). */
+  private readonly partReach: Float64Array;
+  /** Per band row: the part's Setup index, and the squared distance of its rest place from the object's origin (`poseReach`, kept flat for its loop). */
+  private readonly partSetupIndex: Int32Array;
+  private readonly partRest2: Float64Array;
   private readonly worldM: Float64Array;
   private readonly filed: Array<Int32Array | null>;
   private readonly filedN: Int32Array;
@@ -242,6 +247,9 @@ export class DynamicParts {
     this.partU = new Float32Array(cap);
     this.partV = new Float32Array(cap);
     this.rowSlot = new Int32Array(cap).fill(-1);
+    this.partReach = new Float64Array(cap);
+    this.partSetupIndex = new Int32Array(cap);
+    this.partRest2 = new Float64Array(cap);
     this.worldM = new Float64Array(cap * 16);
     this.filed = new Array<Int32Array | null>(cap).fill(null);
     this.filedN = new Int32Array(cap);
@@ -308,6 +316,19 @@ export class DynamicParts {
   private wideOn = false;
 
   // ===================================================================================================== objects
+  /** Distance from the part's origin to the farthest vertex of any mesh chain `chain` can draw, unscaled. */
+  private meshReach(chain: number): number {
+    const c = this.w.store.chains[chain];
+    let reach = 0;
+    for (let l = -1; l < c.levelMesh.length; l++) {
+      const mesh = this.w.store.meshes[l < 0 ? c.boundsMesh : c.levelMesh[l]];
+      if (!mesh) continue;
+      const r = Math.sqrt(mesh.cx * mesh.cx + mesh.cy * mesh.cy + mesh.cz * mesh.cz) + mesh.radius;
+      if (r > reach) reach = r;
+    }
+    return reach;
+  }
+
   /**
    * Reserve rows for every part of `rec` and make the object known (not yet filed: it draws once `setObjectPose` places it). Returns the handle,
    * or -1 when the band has no contiguous run big enough (`stats.refused` counts it). The record's parts are retained like `World.addObject`'s.
@@ -333,6 +354,9 @@ export class DynamicParts {
       this.partT[i] = 0; this.partL[i] = -1; this.partD[i] = 0; this.partU[i] = 0; this.partV[i] = 0; this.lvl[i] = 0;
       w.doorExempt[i] = 0;
       w.resetFadeState(i); // V4: the row may carry the previous object's level history and a running fade
+      this.partReach[i] = this.meshReach(p.chain) * Math.max(colLen(p.local, 0), colLen(p.local, 1), colLen(p.local, 2));
+      this.partSetupIndex[i] = p.index;
+      this.partRest2[i] = p.local[12] * p.local[12] + p.local[13] * p.local[13] + p.local[14] * p.local[14];
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
@@ -743,6 +767,37 @@ export class DynamicParts {
 
   /** Whether dynamic row `i` is posed now (its object was placed and not hidden since): the shadow-caster query lists only posed rows. */
   isRowPosed(i: number): boolean { return this.posedRow[i] === 1; }
+
+  /**
+   * Into `out[0]`: the radius about the object's origin, in its own space (before the entry matrix), that holds every vertex of every part
+   * when `setObjectPose` poses it with frames anywhere on the lines between `from` and `to` (a part with no frame there stands at its rest
+   * place, as `setObjectPose` draws it). Into `out[1]`: `objRad`, the
+   * radius the shadow pass gives the object, which is no part of the reach. False for a dead handle. Allocates nothing.
+   */
+  poseReach(h: number, from: ArrayLike<PoseFrame | null | undefined> | null, to: ArrayLike<PoseFrame | null | undefined> | null, out: Float64Array): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const first = this.objFirst[x], end = first + this.objCount[x];
+    const index = this.partSetupIndex, rest = this.partRest2, meshes = this.partReach;
+    let reach = 0;
+    for (let i = first; i < end; i++) {
+      const at = index[i];
+      const a = from ? from[at] : null;
+      let d2 = rest[i];
+      if (a) { const o = a.origin; d2 = o.x * o.x + o.y * o.y + o.z * o.z; }
+      if (to !== from) {
+        const b = to ? to[at] : null;
+        let e2 = rest[i];
+        if (b) { const o = b.origin; e2 = o.x * o.x + o.y * o.y + o.z * o.z; }
+        if (e2 > d2) d2 = e2;
+      }
+      const mesh = meshes[i], room = reach - mesh;
+      if (room < 0 || d2 > room * room) reach = Math.sqrt(d2) + mesh; // a square root only where the reach grows
+    }
+    out[0] = reach;
+    out[1] = this.w.objRad[first]; // the radius the sun shadow pass decides this object by (draw/ShadowPass.ts), rest pose and unscaled
+    return true;
+  }
 
   /** Unfile the object: it draws nothing until its next `setObjectPose` (which always re-files it). */
   hideObject(h: number): boolean {

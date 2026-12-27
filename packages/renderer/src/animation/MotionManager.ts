@@ -1,3 +1,4 @@
+import type { PoseEnds } from '@ac/world-geom';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { MotionTable, type AnimData, type MotionData } from '@ac/dat-parser/file-types/MotionTable.js';
@@ -928,6 +929,11 @@ export class MotionManager {
   /**
    * Get the current per-part Frame transforms from the player.
    */
+  /** `AnimationPlayer.poseEnds`. */
+  poseEnds(out: PoseEnds): void {
+    this.player.poseEnds(out);
+  }
+
   getPartTransforms() {
     return this.player.getPartTransforms();
   }

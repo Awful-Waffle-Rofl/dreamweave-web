@@ -5,6 +5,7 @@
  * Each server object has a 3D representation in the scene.
  */
 
+import type { PoseEnds } from '@ac/world-geom';
 import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArrayCylinder, setupPhysicsSpheres, type CreatureBlocker, type PhysicsSphere } from './CreatureCollision.js';
 import { objectModelReach, type ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision } from './DungeonCollision.js';
@@ -172,6 +173,9 @@ function collectNear(
  * CharacterAnimController owns (Ready / walk / run / turn / sidestep / falling
  * / postures) stay its own.
  */
+/** `partFrameEndsOf` for an object with nothing playing. */
+const NO_POSE: readonly Frame[] = [];
+
 export function applyServerForwardToLocalPlayer(mm: MotionManager, forwardCmd: number, forwardSpeed: number, fullStanceId: number, sidestepCmd = 0, turnCmd = 0, onActionDone?: () => void): void {
   // CMotionInterp::move_to_interpreted_state @ 005289c0 applies the server's
   // whole interpreted state before its actions: a sidestep or turn the player
@@ -1052,6 +1056,14 @@ export class ServerObjectManager {
     if (a) return a.posedFrames();
     const d = this.defaultAnims.get(guid);
     return d ? d.player.getPartTransforms() : null;
+  }
+  /** DreamWeave perf: the frame arrays `partFramesOf(guid)` lies between, without blending them; both empty for an object drawn at rest. */
+  partFrameEndsOf(guid: number, out: PoseEnds): void {
+    const a = this.animatedObjects.get(guid);
+    if (a) { a.poseEnds(out); return; }
+    const d = this.defaultAnims.get(guid);
+    if (d) d.player.poseEnds(out);
+    else { out.from = NO_POSE; out.to = NO_POSE; }
   }
   /** Objects playing death animation — don't return to idle. */
   private dyingObjects = new Set<number>();

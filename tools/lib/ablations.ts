@@ -279,7 +279,7 @@ export const REMOTE_OBJECTS_JS = `() => {
   return remoteObjects(window.__ac.serverObjectManager);
 }`;
 
-/** The objects.hidden control: remote server objects the acgl2 object feed filed and posed per frame (the feed's own `drewRecord` stamp), which must reach 0 while their `record.drawn` is held false. */
+/** The objects.hidden control: remote server objects the acgl2 object feed filed and posed (or held unposed as off camera) per frame (the feed's own `drewRecord` stamp), which must reach 0 while their `record.drawn` is held false. */
 const OBJECTS_DRAWN_CONTROL: AblationControl = {
   quantity: 'remote server objects the acgl2 object feed drew per frame (feed.drewRecord)',
   observe: `(async () => {

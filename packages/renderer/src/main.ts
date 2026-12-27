@@ -200,6 +200,8 @@ import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, do
 import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
+import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
 import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
@@ -211,7 +213,8 @@ import type { Acgl2SceneViews } from './dreamweave/acgl2/sceneViews.js';
 import type { Acgl2PortalTunnel } from './dreamweave/acgl2/portalTunnelHost.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { IndoorViewRecord, floodIndoorClips, backdropVisible as recordBackdropVisible } from '@ac/world-geom/records/cellVisibility.js';
-import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
+import type { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
+import { createGameObjectFeed } from './dreamweave/acgl2/gameObjectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
 import { acgl2FindUnderRay, aimPickCaster, aimPickCasterAlong, aimPickCasterAt, createPickCaster } from './dreamweave/acgl2/pick.js';
@@ -18441,6 +18444,13 @@ async function main() {
         particleCullStats.frozenView = 0; particleCullStats.frozenDistance = 0; particleCullStats.updates = 0;
         return { on: particleViewFreezeOn(), override: particleViewFreezeOverride(), frozenView, frozenDistance, updates, emitters: spellEffects.activeCount };
       },
+      /** DreamWeave perf - A/B: off-camera limb posing (dreamweave/perf/offCameraPose.ts). true / false force it, null = the page switch. Counts reset per report. */
+      setOffCameraPose: (on?: boolean | null) => {
+        if (on !== undefined) setOffCameraPoseOverride(on === null ? null : !!on);
+        const { skipped, posed, fixtures } = offCameraPoseStats;
+        offCameraPoseStats.skipped = 0; offCameraPoseStats.posed = 0; offCameraPoseStats.fixtures = 0;
+        return { on: offCameraPoseOn(), override: offCameraPoseOverride(), skipped, posed, fixtures };
+      },
       /**
        * The outdoor doorway cull (world-geom doorwayCull.ts; `?doorwaycull=0` is the page switch). true / false force it, null hands it back to the page switch, no argument
        * reports only. The same-frame A/B (tools/acgl2-doorway-twin.ts) flips it between captures of one still frame.
@@ -24411,7 +24421,7 @@ async function main() {
       // player's own part frames, the root's place and cell), and only the ones acgl2 drew lose their part nodes in three's main pass. `serverObjectManager` is read
       // fresh each call: it is built after this block, at login.
       objects: {
-        feed: (acgl2PickFeed = new Acgl2ObjectFeed({
+        feed: (acgl2PickFeed = createGameObjectFeed({
           objects: () => serverObjectManager?.getAllObjects() ?? NO_SERVER_OBJECTS,
           frames: (guid) => serverObjectManager?.partFramesOf(guid) ?? null,
           cellHeld: (id) => acgl2CellHub.holds(id),
@@ -24419,7 +24429,7 @@ async function main() {
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
           lightTintOf: lightTintSource(() => serverObjectManager),
           player: selfSource.read,
-        }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
+        }, { frustum: () => sceneManager.cameraRecord.frustum, shadow: shadowRecord, objects: () => serverObjectManager }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
       },
       // Default-animation statics (A4.3): acgl2 loops the ones it holds; their three.js part meshes (per-object groups the streamer built) skip three's main pass.
       statics: true,

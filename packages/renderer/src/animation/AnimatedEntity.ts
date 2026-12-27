@@ -1,3 +1,4 @@
+import type { PoseEnds } from '@ac/world-geom';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { MotionManager } from './MotionManager.js';
@@ -121,6 +122,12 @@ export class AnimatedEntity {
    */
   posedFrames(): readonly Frame[] {
     return this.heldLen > 0 && poseQuantumOn && this.heldGen === quantumGen ? this.held : this.motionManager.getPartTransforms();
+  }
+
+  /** The frame arrays `posedFrames()` lies between, without blending them (the off-camera cull's reach, dreamweave/perf/offCameraPose.ts). */
+  poseEnds(out: PoseEnds): void {
+    if (this.heldLen > 0 && poseQuantumOn && this.heldGen === quantumGen) { out.from = this.held; out.to = this.held; return; }
+    this.motionManager.poseEnds(out);
   }
 
   private hold(transforms: readonly Frame[]): void {
