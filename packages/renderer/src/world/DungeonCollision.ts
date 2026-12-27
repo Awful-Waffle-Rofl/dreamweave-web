@@ -2384,6 +2384,10 @@ export class DungeonCollision {
    * stair preference) still wins: the sphere overlaps it, and retail's
    * neg-poly hit steps it up onto it (SPHEREPATH::set_neg_poly_hit
    * @ 005398e0 → CTransition::step_up).
+   * BUG.ramp-foot-sink - so does a floor under the centre at or below the
+   * search height but above the contact: that contact is the sphere on the
+   * edge of a floor running under it (a ramp's foot), and taking it sinks the
+   * feet into the floor under the centre.
    */
   getBodyFloorHeight(
     worldX: number, worldZ: number, fromY: number, stepDownHeight: number, maxDrop = FLOOR_SEARCH_MAX_DROP,
@@ -2403,7 +2407,14 @@ export class DungeonCollision {
     // The contact stands even where the body does not fit (pressed under an
     // attic's eave): it is the floor the body is on; stepDownBlocked keeps
     // it from walking there.
-    if (contact) return above !== null && above > contact.y + STEP_SEARCH_SLACK ? above : contact.y;
+    if (contact) {
+      if (above !== null && above > contact.y + STEP_SEARCH_SLACK) return above;
+      let under: number | null = null;
+      for (const y of candidates) {
+        if (y <= fromY + STEP_SEARCH_SLACK && y > contact.y + STEP_SEARCH_SLACK && (under === null || y > under)) under = y;
+      }
+      return under ?? contact.y;
+    }
     if (above !== null) return above;
     // No contact: the nearest floor below (a walk-off or drop), never one overhead.
     let below: number | null = null;
