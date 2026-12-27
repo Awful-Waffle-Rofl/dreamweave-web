@@ -211,7 +211,8 @@ Data in the repo, in the engine's own rule form, with a test that runs each rule
 ## Panel
 
 **Changed 2026-12-27 (owner):** the four switches are icons in one row, lit when on and dim when off, with Loot last. A right arrow on Loot opens the
-filter list beside the panel. The Status section is gone: the light around the Automations button says whether auto-play runs. The status lines below
+filter list beside the panel. The Status section is gone: the light around the Automations button says whether auto-play runs, and
+pointing at Buff or Loot says why it is not doing its part (a full pack, no usable wand, a wait for mana). The status lines below
 are still made in the agent test build, where `tools/autoplay-loot-buff-live.ts` judges its cases with them. The layout and the Status text below
 are the first release's.
 

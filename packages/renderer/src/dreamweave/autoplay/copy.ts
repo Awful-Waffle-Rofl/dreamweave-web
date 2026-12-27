@@ -25,7 +25,8 @@ export const AUTO_PICK_MODULE = 'Enable Attack or Nav to start.';
 
 /**
  * What a run is doing, line by line (controller.ts deps.status; lines from weaponPick.ts buildStatusLines), never in chat.
- * No player sees them since the menu lost its status section (owner 2026-12-27): the agent test build reads them (main.ts dwAutoplayStatus).
+ * The menu lost its status section (owner 2026-12-27): the agent test build reads them (main.ts dwAutoplayStatus), and a player sees only
+ * why Buff or Loot is not doing its part, on that icon's hover text (assistProblems).
  */
 export const AUTO_STATUS = {
   /** `offhand`: the primary set's shield or second weapon, named after the main hand. */
@@ -58,14 +59,34 @@ export const AUTO_STATUS = {
   tapers: (n: number): string => `Tapers: ${n}`,
 } as const;
 
+/** Why Buff and Loot are not doing their part, a line each; empty: nothing is wrong. */
+export interface AssistProblems { buff: string[]; loot: string[] }
+
+const heldLine = (heldFor: BuffAssistStatus['heldFor']): string =>
+  (heldFor === 'mana' ? AUTO_STATUS.buffsHeldMana : heldFor === 'retry' ? AUTO_STATUS.buffsHeldRetry : AUTO_STATUS.buffsHeld);
+
+/** The hover text's lines, in the status lines' own words. `navOnly`: Loot is on, but nothing is attacked, so nothing is looted. */
+export function assistProblems(buff: BuffAssistStatus | null, loot: LootAssistStatus | null, navOnly: boolean): AssistProblems {
+  const out: AssistProblems = { buff: [], loot: [] };
+  if (buff?.problem === 'no-wand') out.buff.push(AUTO_STATUS.noWand);
+  else if (buff?.problem === 'no-skill') out.buff.push(AUTO_STATUS.noBuffMagic);
+  else if (buff) {
+    if (buff.phase === 'held') out.buff.push(heldLine(buff.heldFor));
+    if (buff.skippedForComponents > 0) out.buff.push(AUTO_STATUS.buffsSkipped(buff.skippedForComponents));
+  }
+  if (navOnly) out.loot.push(AUTO_STATUS.navOnlyLoot);
+  else if (loot?.stopped === 'pack') out.loot.push(AUTO_STATUS.lootPackFull);
+  else if (loot?.stopped === 'burden') out.loot.push(AUTO_STATUS.lootBurdened);
+  return out;
+}
+
 /** The status lines for Buff and Loot, from what each assist reports (null: off). */
 export function assistStatusLines(buff: BuffAssistStatus | null, loot: LootAssistStatus | null): string[] {
   const lines: string[] = [];
   if (buff?.problem === 'no-wand') lines.push(AUTO_STATUS.noWand);
   else if (buff?.problem === 'no-skill') lines.push(AUTO_STATUS.noBuffMagic);
   else if (buff) {
-    const held = buff.heldFor === 'mana' ? AUTO_STATUS.buffsHeldMana : buff.heldFor === 'retry' ? AUTO_STATUS.buffsHeldRetry : AUTO_STATUS.buffsHeld;
-    lines.push(buff.phase === 'casting' ? AUTO_STATUS.buffing : buff.phase === 'held' ? held : buff.toCast > 0 ? AUTO_STATUS.buffsToCast(buff.up, buff.toCast) : AUTO_STATUS.buffsUp(buff.up, buff.nextInS));
+    lines.push(buff.phase === 'casting' ? AUTO_STATUS.buffing : buff.phase === 'held' ? heldLine(buff.heldFor) : buff.toCast > 0 ? AUTO_STATUS.buffsToCast(buff.up, buff.toCast) : AUTO_STATUS.buffsUp(buff.up, buff.nextInS));
     if (buff.skippedForComponents > 0) lines.push(AUTO_STATUS.buffsSkipped(buff.skippedForComponents));
   }
   if (loot?.stopped === 'pack') lines.push(AUTO_STATUS.lootPackFull);

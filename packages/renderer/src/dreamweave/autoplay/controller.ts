@@ -44,7 +44,7 @@ import type { LootRule, Route, RoutineProfile } from '@ac/shared';
 import { parseMapCoords } from '../../agent/AgentApi.js';
 import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
-import { AUTO_COPY, AUTO_STATUS, assistStatusLines, engineReportCopy, type AutoCopyKey } from './copy.js';
+import { AUTO_COPY, AUTO_STATUS, assistProblems, assistStatusLines, engineReportCopy, type AssistProblems, type AutoCopyKey } from './copy.js';
 import { buildAutoProfile } from './profile.js';
 import { buildStatusLines, chooseWeapons, firesAmmo, inHands, isInShieldSlot, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
 import { isPlayerTakeover } from './takeover.js';
@@ -367,6 +367,15 @@ export class AutoPlayController {
     }
     // Buff off mid-round: the engine's own put-back goes with the assist, so the weapon is put back here.
     if (was.buff && !assist.buff) { const gear = this.displaced(); if (gear) this.settle(gear); }
+  }
+
+  /** Why Buff and Loot are not doing their part in the run going, for their icons' hover text: asked as the pointer arrives, never polled. */
+  problems(): AssistProblems {
+    try {
+      const routine = this.running ? this.deps.routine() : null;
+      if (routine) return assistProblems(routine.buffAssist(), routine.lootAssist(), this.navRun !== null && this.assist.loot !== null);
+    } catch { /* never throws into the panel */ }
+    return { buff: [], loot: [] };
   }
 
   private navLines(): string[] { return this.assist.loot ? [AUTO_STATUS.navOnly, AUTO_STATUS.navOnlyLoot] : [AUTO_STATUS.navOnly]; }

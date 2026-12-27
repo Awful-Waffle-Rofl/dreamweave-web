@@ -16,6 +16,9 @@
  * (both off stops it); changing Buff, Loot or the loot filter is applied to the run going (setAssist). With neither Attack
  * nor Nav on, the master button starts nothing and a line under the row says to enable one, until a switch is clicked.
  *
+ * Pointing at an icon names it and its state; while a run goes, Buff and Loot also say why they are not doing their part (a full
+ * pack, no usable wand; owner 2026-12-27).
+ *
  * Loot is the last icon, and the right arrow on it opens the filter list (lootFilterStore.ts's picker) to the panel's right:
  * the presets, the player's loaded files (each removable) and "Load a file...", with the picker's notes below. It stays open
  * after a pick, so the pick and its notes are seen, and is there with Loot off too, so a filter can be picked first. It is
@@ -26,7 +29,7 @@
  */
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import type { AutoPlayAssist } from './controller.js';
-import { AUTO_PICK_MODULE } from './copy.js';
+import { AUTO_PICK_MODULE, type AssistProblems } from './copy.js';
 import { createLootFilterPicker, createLootFilterStore, memoryFilterBackend, type LootFilterPicker } from './lootFilterStore.js';
 
 export const AUTO_HUD_ROOT_ID = 'dw-autoplay-hud';
@@ -44,6 +47,8 @@ export interface AutoPlayHudDeps {
   setRun(mods: AutoPlayModules, assist: AutoPlayAssist): void;
   /** Buff, Loot or the filter changed while auto-play runs. */
   setAssist?(assist: AutoPlayAssist): void;
+  /** Why Buff and Loot are not doing their part in the run going (the controller's `problems`), read as the pointer arrives on one. */
+  problems?(): AssistProblems;
   /** The loot filter in force and the list's contents. Unset: the presets only, and nothing is kept. */
   picker?: LootFilterPicker;
   /** The browser's file picker; a cancel calls nothing. Unset: a detached .utl file input. */
@@ -240,9 +245,14 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   };
   const picker = deps.picker ?? createLootFilterPicker({ store: createLootFilterStore({ files: memoryFilterBackend(), prefs: null }), who: () => '' });
   const assist = (): AutoPlayAssist => ({ buff: prefs.buff, loot: prefs.loot ? picker.rules() : null });
-  const toggles: Array<{ el: HTMLButtonElement; label: string; get(): boolean }> = [];
+  const toggles: Array<{ el: HTMLButtonElement; label: string; field: keyof AutoPlayModules }> = [];
+  function paintTitle({ el, label, field }: (typeof toggles)[number]): void {
+    const on = prefs[field];
+    const why = running && on && (field === 'buff' || field === 'loot') ? deps.problems?.()[field] ?? [] : [];
+    el.title = [`${label}: ${on ? 'on' : 'off'}`, ...why].join('\n');
+  }
   function paintToggles(): void {
-    for (const t of toggles) { const on = t.get(); t.el.setAttribute('aria-checked', on ? 'true' : 'false'); t.el.title = `${t.label}: ${on ? 'on' : 'off'}`; }
+    for (const t of toggles) { t.el.setAttribute('aria-checked', prefs[t.field] ? 'true' : 'false'); paintTitle(t); }
   }
   function addToggle(label: string, cls: string, svg: string, key: PrefKey, field: keyof AutoPlayModules): HTMLButtonElement {
     const b = doc.createElement('button');
@@ -263,7 +273,9 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
       }
       b.blur();
     });
-    toggles.push({ el: b, label, get: () => prefs[field] });
+    const toggle = { el: b, label, field };
+    b.addEventListener('pointerenter', () => { paintTitle(toggle); });
+    toggles.push(toggle);
     return b;
   }
   toggleRow.append(

@@ -10538,6 +10538,7 @@ async function main() {
     const hud = createAutoPlayHud(document, document.body, {
       setRun: (m, assist) => { void autoPlay?.setRun(m.attack, m.nav, undefined, assist); },
       setAssist: (assist) => { autoPlay?.setAssist(assist); },
+      problems: () => autoPlay?.problems() ?? { buff: [], loot: [] },
       picker: lootPicker,
       extraIcons,
     });
