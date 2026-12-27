@@ -59,6 +59,8 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: {
     settings: {
       EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: opts.combat !== false, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO,
       AutoAttackPower: false, UseRecklessness: false, DreamWeaveStickyTarget: true, DreamWeaveBarHeight: true,
+      // DreamWeaveKeepWeapon: a refused wield of the pinned weapon is asked again after 5 s, and the fight waits meanwhile rather than using the caster in hand or bare hands (vtMacro.ts).
+      DreamWeaveKeepWeapon: true,
       // DreamWeaveAlwaysArcs: a caster casts a castable arc whenever one exists (an arc that hits radiates to nearby enemies), combatPlan.ts.
       DreamWeaveAlwaysArcs: true,
       // Every walk steers at the client's turn rate, not by snapping the heading (dreamweave/autoplay/steer.ts); a patrol route is rolled through,

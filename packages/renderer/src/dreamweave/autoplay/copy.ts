@@ -21,6 +21,9 @@ export const AUTO_COPY = {
 
 export type AutoCopyKey = keyof typeof AUTO_COPY;
 
+/** The run's weapon has been refused several times in a row and the fight waits for it: said once, with the client's words. */
+export const autoWeaponRefused = (weapon: string, why: string): string => `[Auto] Auto Fight is waiting to wield ${weapon} again: ${why}`;
+
 /** Under the auto-play menu's switches, after the master button is clicked with neither Attack nor Nav on. */
 export const AUTO_PICK_MODULE = 'Enable Attack or Nav to start.';
 

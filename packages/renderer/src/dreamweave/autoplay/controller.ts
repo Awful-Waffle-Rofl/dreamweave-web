@@ -23,7 +23,9 @@
  * the engine reports on its way to stopping goes out beside this controller's own line.
  *
  * The weapon (weaponPick.ts, with deps.gear): the run fights with the main-hand weapon wielded at turn-on, pinned so it
- * never hops to another carried weapon; with none (or untrained) it fights with the wand. A launcher run whose ammunition
+ * never hops to another carried weapon; with none (or one known untrained) it fights with the wand. Gear a buff round still
+ * owes is what the player holds for the pick, and the round's caster is not (weaponPick.ts asHeld): a run restarted before
+ * the weapons are back keeps them. A launcher run whose ammunition
  * runs out (none carried and none fletchable, polled every AMMO_WATCH_MS; or the engine's nothing-to-attack report) is
  * restarted quietly with the wand, when there is one, instead of saying that report. Every run it starts (a turn-on,
  * Patrol off, the switch to the wand) hands its status lines to deps.status (weaponPick.ts buildStatusLines; the
@@ -44,9 +46,9 @@ import type { LootRule, Route, RoutineProfile } from '@ac/shared';
 import { parseMapCoords } from '../../agent/AgentApi.js';
 import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
-import { AUTO_COPY, AUTO_STATUS, assistProblems, assistStatusLines, engineReportCopy, type AssistProblems, type AutoCopyKey } from './copy.js';
+import { AUTO_COPY, AUTO_STATUS, assistProblems, assistStatusLines, engineReportCopy, autoWeaponRefused, type AssistProblems, type AutoCopyKey } from './copy.js';
 import { buildAutoProfile } from './profile.js';
-import { buildStatusLines, chooseWeapons, firesAmmo, inHands, isInShieldSlot, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
+import { asHeld, buildStatusLines, chooseWeapons, firesAmmo, inHands, isCaster, isInShieldSlot, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
 import { isPlayerTakeover } from './takeover.js';
 import type { ThreadZoneState } from './threadZone.js';
 
@@ -67,6 +69,11 @@ const LOOT_RANGE_M = 9.144;
 const LOOT_WALK_M = 25;
 /** How long after a stop or Buff-off a caster still on its way is waited for. */
 const PUT_BACK_WAIT_MS = 10_000;
+
+/** How often a put-back still to be confirmed, and the run weapon's refusals, are looked at. */
+const WEAPON_POLL_MS = 1000;
+/** Refusals of the run's weapon in a row before the player is told. */
+const REFUSALS_SAID = 3;
 
 /** A patrol with a radius loots inside it, a patrol without one (the dungeon tour) by walk, no patrol close by. */
 function lootReach(plan: PatrolPlan | null): LootReach {
@@ -218,6 +225,14 @@ export class AutoPlayController {
    * turns out nothing will. A flag, not a copy, which would still name gear that has been put back since.
    */
   private cutShort = false;
+  /**
+   * A buff round's record may still stand for gear that is back (a stop, or a put-back not yet confirmed): looked at until
+   * it is gone, so that what the player does afterwards is not judged against it.
+   */
+  private unsettled = false;
+  private weaponPolledAt = -Infinity;
+  /** The weapon whose refusals have been said. */
+  private refusalSaid: number | null = null;
   /** The run going is held (pause): the engine is paused, and the run, its weapon pick and its quest rule are kept for `resume`. */
   private held = false;
   /** When the hold began (the controller's clock), for HOLD_MAX_MS. */
@@ -418,6 +433,25 @@ export class AutoPlayController {
     return gear && this.putBackNow(gear) ? gear : null;
   }
 
+  /** Asking for the record settles it: one whose gear is all back is dropped (BuffRound.settle). */
+  private settleRecord(): void { this.unsettled = this.displaced() !== null; }
+
+  /** Once a frame: a put-back the server confirms late, with no fighting run to see it, and the run weapon's refusals. */
+  private pollWeapons(): void {
+    const now = this.clock();
+    if (now - this.weaponPolledAt < WEAPON_POLL_MS) return;
+    this.weaponPolledAt = now;
+    if (this.unsettled && !this.run) this.settleRecord();
+    const w = this.run?.choice?.fightWith;
+    if (!this.running || !w || isCaster(w)) return;
+    let refused: { count: number; why: string } | null = null;
+    try { refused = this.deps.routine()?.wieldRefusal(w.guid >>> 0) ?? null; } catch { refused = null; }
+    if (!refused || refused.count < REFUSALS_SAID) { this.refusalSaid = null; return; }
+    if (this.refusalSaid === w.guid) return;
+    this.refusalSaid = w.guid;
+    this.deps.say(autoWeaponRefused(w.name, refused.why));
+  }
+
   /** Nothing is sent inside a Thread, or while something else drives the character. */
   private maySend(): boolean {
     try { return !this.deps.blocked?.() && this.deps.threadState() !== 'inside'; } catch { return false; }
@@ -469,12 +503,14 @@ export class AutoPlayController {
   }
 
   private startPutBack(gear: DisplacedGear): void {
-    const out: Promise<void> = this.equipBack(gear).then(() => { if (this.putBack === out) this.putBack = null; });
+    // The record is settled as soon as the put-back has answered (tick looks again if it is confirmed later).
+    const out: Promise<void> = this.equipBack(gear).then(() => { if (this.putBack === out) this.putBack = null; this.settleRecord(); });
     this.putBack = out;
   }
 
   /**
-   * Before a weapon pick: a run stopped mid-round left the wand out, and the pick reads what is wielded. Null when there
+   * Before a weapon pick: a run stopped mid-round left the wand out, and the weapons go back in hand first (the pick counts
+   * them as held whether or not this lands: weaponPick.ts asHeld). Null when there
    * is nothing to wait for (the usual turn-on, which then gathers at once).
    */
   private restoreBeforePick(): Promise<void> | null {
@@ -636,6 +672,7 @@ export class AutoPlayController {
     }
     let input: LoadoutInput;
     let gear: AutoGear | null;
+    let owedBefore: DisplacedGear | null = null;
     const t0 = this.clock();
     let tRuntime = t0;
     try {
@@ -647,6 +684,8 @@ export class AutoPlayController {
         await back;
         if (gen !== this.gen || !this.fight) return;
       }
+      // What a buff round owes, read before the gathers too: a put-back that lands while they run clears the record.
+      owedBefore = this.displaced();
       const gearFor = this.deps.gear;
       [input, gear] = await Promise.all([this.deps.loadout(), gearFor ? gearFor.call(this.deps) : Promise.resolve(null)]);
       this.trace(`turn-on phase gather (loadout${gearFor ? ' and gear' : ''}): ${Math.round(this.clock() - tRuntime)} ms`);
@@ -664,7 +703,11 @@ export class AutoPlayController {
     }
     const tPick = this.clock();
     const generated = generateLoadout(input);
-    const choice = gear ? chooseWeapons(gear, input.skills) : null;
+    const owedNow = this.displaced();
+    const owed = owedNow && owedBefore
+      ? { weapon: owedNow.weapon ?? owedBefore.weapon, offhand: owedNow.offhand ?? owedBefore.offhand, caster: owedNow.caster }
+      : owedNow ?? owedBefore;
+    const choice = gear ? chooseWeapons({ ...gear, items: asHeld(gear.items, owed) }, input.skills) : null;
     this.trace(`turn-on phase weapon pick: ${Math.round(this.clock() - tPick)} ms`);
     if (choice ? !choice.fightWith : !generated.items.length) { this.end('no-weapon'); return; }
     const loadout = choice?.fightWith ? pinnedLoadout(generated, choice.fightWith) : generated;
@@ -762,7 +805,8 @@ export class AutoPlayController {
    */
   private runStarted(turnOn: boolean): void {
     this.cutShort = false;
-    if (turnOn) this.owed = null;
+    // A new run says a still-refused weapon again; the controller's own restarts (Nav, the wand switch) do not.
+    if (turnOn) { this.owed = null; this.refusalSaid = null; }
   }
 
   /** The auto profile of a fighting run, with the Buff and Loot choice as it is now. */
@@ -906,6 +950,8 @@ export class AutoPlayController {
     this.gen++;
     const routine = this.deps.routine();
     if (this.running) this.cutShort = this.displaced() !== null;
+    // Every stop: after a death or a fault the engine stopped first, and its record must be settled all the same.
+    this.unsettled = true;
     if (this.running && routine) {
       this.stopping = true;
       try { routine.stop(`auto-play off (${reason})`, 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
@@ -976,6 +1022,7 @@ export class AutoPlayController {
     this.pollRoute();
     this.pollStatus();
     this.pollOwed(rising);
+    this.pollWeapons();
     if (this.held && this.clock() - this.heldAt > HOLD_MAX_MS) {
       this.trace(`hold: held for ${Math.round((this.clock() - this.heldAt) / 1000)} s with no resume (limit ${HOLD_MAX_MS / 1000} s); stopping the run`);
       this.stop('fault');

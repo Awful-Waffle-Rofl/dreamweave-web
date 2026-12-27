@@ -21,7 +21,7 @@ import { AMMO_WATCH_MS, AutoPlayController, type AutoPlayDeps } from '../package
 import { createAutoGear } from '../packages/renderer/src/dreamweave/autoplay/gear.ts';
 import { gatherLoadout, type LoadoutGame } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { fletchingStock } from '../packages/renderer/src/dreamweave/autoplay/ammoCraft.ts';
-import {
+import { asHeld,
   buildStatusLines, chooseWeapons, isUsableCaster, launcherOutOfAmmo, pickOffhand, pickPrimary, pickWand, type AutoGear, type GearItem,
 } from '../packages/renderer/src/dreamweave/autoplay/weaponPick.ts';
 import { AUTO_USE_SPECIAL_AMMO, buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
@@ -58,8 +58,10 @@ describe('pickPrimary', () => {
   it('untrained in its skill: none', () => {
     expect(pickPrimary([sword()], [skill(HEAVY, 'Heavy Weapons', 'untrained')])).toBeNull();
     expect(pickPrimary([sword()], [])).toBeNull();
-    // Not examined after the gather: its skill is unknown, so it is not used.
-    expect(pickPrimary([sword({ ints: undefined })], MELEE_SKILLS)).toBeNull();
+  });
+  it('not examined after the gather: its skill is not known to be untrained, and the server let you wield it', () => {
+    expect(pickPrimary([sword({ ints: undefined })], MELEE_SKILLS)?.guid).toBe(SWORD);
+    expect(pickPrimary([sword({ ints: {} })], [])?.guid).toBe(SWORD);
   });
   it('nothing wielded (a trained weapon in the pack), or only an offhand weapon: none', () => {
     expect(pickPrimary([sword({ where: 'pack', slot: undefined, mask: undefined })], MELEE_SKILLS)).toBeNull();
@@ -202,6 +204,22 @@ describe('the primary set: main hand and offhand (owner ruling 2026-12-03)', () 
     expect(chooseWeapons(gearOf([sword(), offSpear()]), MELEE_SKILLS).offhand?.guid).toBe(SPEAR);
     expect(lines([sword(), offSpear()], MELEE_SKILLS)[0]).toBe('Fighting with Olthoi Voidclaw Sword and Spear');
     expect(chooseWeapons(gearOf([sword(), offSpear({ ints: { 48: MISSILE } })]), MELEE_SKILLS).offhand).toBeNull();
+  });
+  it('dual wield: a second weapon not yet examined is part of the set', () => {
+    expect(chooseWeapons(gearOf([sword(), offSpear({ ints: undefined })]), MELEE_SKILLS).offhand?.guid).toBe(SPEAR);
+  });
+  it('gear a buff round still owes is held, the round\'s caster is not; another weapon taken since is', () => {
+    const held = wand(WAND_A, 'Wand A', { where: 'equipped', slot: 'Held', mask: 0x1000000 });
+    const away = [sword({ where: 'pack', slot: undefined, mask: undefined, fits: 'MeleeWeapon' }), offSpear({ where: 'pack', slot: undefined, mask: undefined, fits: 'MeleeWeapon' }), held];
+    const owed = { weapon: SWORD, offhand: SPEAR, caster: WAND_A };
+    const c = chooseWeapons(gearOf(asHeld(away, owed)), MAGE_SKILLS);
+    expect([c.fightWith?.guid, c.offhand?.guid, c.wand?.guid, c.reason]).toEqual([SWORD, SPEAR, WAND_A, 'primary']);
+    // Only the offhand still owed: the weapon in hand is the run's own.
+    const half = asHeld([sword(), away[1]!], { weapon: null, offhand: SPEAR, caster: WAND_A });
+    expect(chooseWeapons(gearOf(half), MELEE_SKILLS).offhand?.guid).toBe(SPEAR);
+    // The player has taken another weapon in hand: the hands are read as they are.
+    const other = [away[0]!, sword({ guid: 0x50000999, name: 'Other Sword' })];
+    expect(asHeld(other, owed)).toBe(other);
   });
   it('a launcher that fires ammunition has no offhand (review N2)', () => {
     expect(pickOffhand([bow(), shield()], [skill(MISSILE, 'Missile Weapons')], bow())).toBeNull();
