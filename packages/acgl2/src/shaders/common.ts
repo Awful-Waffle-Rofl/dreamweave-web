@@ -64,7 +64,7 @@ export const GLSL_BLOCKS_VIVID = GLSL_BLOCKS.replace('  vec4 u_fogOrigin;\n};', 
 
 /**
  * The Lights uniform block (layout documented in gl/Lights.ts): point lights and light sets, for the programs that light per vertex from
- * them (`cell`). Declared separately from Frame so a program that never reads it does not pay for the block.
+ * them (`cell`) and for the readers of its glow region (`land`, `mesh`, the grass programs). Declared separately from Frame so a program that never reads it does not pay for the block.
  */
 export const GLSL_LIGHTS_BLOCK = `struct Light {
   vec4 pos;
@@ -79,7 +79,7 @@ layout(std140) uniform Lights {
 `;
 
 /**
- * The glow term (the DreamWeave outdoor lamp / torch light; gl/Lights.ts, "Glow lights"), per FRAGMENT, read by `land` and `mesh`: for each live glow light,
+ * The glow term (the DreamWeave outdoor lamp / torch light; gl/Lights.ts, "Glow lights"), per FRAGMENT in `land` and `mesh`, per VERTEX at the root in the grass programs (GLSL_GRASS_GLOW): for each live glow light,
  * `col * wrapped Lambert * (1 - d / range)^2` inside the range, nothing outside (a hard cutoff). The wrapped Lambert is `clamp((N.L + 0.35) / 1.35, 0, 1)`: a
  * surface facing away from the light still takes a little, which is what lets a torch pool read on flat ground. `rel` is the fragment's position minus the camera
  * and `n` the unit surface normal, both in render axes, the space the block's light positions are in. The sum is added to the vertex light before retail's clamp.

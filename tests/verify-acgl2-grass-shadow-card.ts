@@ -10,6 +10,7 @@ import { GLSL_SHADOW_RECEIVE_GRASS, GLSL_SHADOW_RECEIVE_GRASS_CARD, GRASS_CARD_S
 import { SH_SOFT_DEFAULT, SH_SOFT_WIDTHS_M } from '../packages/world-geom/src/shadowFit.js';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { preCardShadow } from './_harness/preCardShadow.ts';
+import { preGlowGrass } from './_harness/preGlowGrass.ts';
 
 /** One function's text out of a GLSL block (comments removed, braces balanced). */
 function fnText(src: string, name: string): string {
@@ -219,7 +220,7 @@ describe('the programs', () => {
   it('only the card vertex with the receiver changed: the other three keep their text, and the card is the one-tap card with the footprint average in place of the tap', () => {
     const got = grassProgramSources(GRASS_ALL_PROGRAMS, true);
     expect(got.map((p) => p.name)).toEqual([...GRASS_ALL_PROGRAMS]);
-    for (const p of got) expect([sha(p.name === 'grassCard' ? preCardShadow(p.vertex) : p.vertex), sha(p.fragment)], p.name).toEqual(GOLDEN_ONE_TAP[p.name]);
+    for (const p of got) { const vertex = preGlowGrass(p.vertex); expect([sha(p.name === 'grassCard' ? preCardShadow(vertex) : vertex), sha(p.fragment)], p.name).toEqual(GOLDEN_ONE_TAP[p.name]); } // the glow edits are undone first
   });
 
   it('the card with the receiver calls the average once, with half its width plus half the shipped soft edge; nothing else has it', () => {

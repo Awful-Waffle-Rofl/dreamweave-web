@@ -245,7 +245,7 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
     expect(LIGHTS_BYTES).toBeLessThanOrEqual(16384);
   });
 
-  it('only the cell, land and mesh programs declare the Lights block (land and mesh read the glow region, per fragment)', () => {
+  it('of the world programs only cell, land and mesh declare the Lights block (land and mesh read the glow region, per fragment; the grass programs are a set of their own: verify-acgl2-grass-glow.ts)', () => {
     const multi = programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true });
     expect(multi.filter((p) => (p.vertex + p.fragment).includes('uniform Lights')).map((p) => p.name)).toEqual(['land', 'mesh', 'cell', 'meshMulti', 'cellMulti']);
   });

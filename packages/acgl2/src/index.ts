@@ -270,7 +270,7 @@ export interface FrameInput {
   hazeFade?: number;
   /**
    * The weapon glow's gain this frame (the DreamWeave elemental weapon light, `ServerObjects.setGlow`; docs/acgl2-dropped-enhanced.md section 7): the intensity of every glowing object's
-   * light is multiplied by it, in BOTH tables the light reaches - the outdoor glow region (land and mesh) and the dynamic lights of the env cells (the cell program). 0 or omitted: the
+   * light is multiplied by it, in BOTH tables the light reaches - the outdoor glow region (land, mesh and grass) and the dynamic lights of the env cells (the cell program). 0 or omitted: the
    * feature is off and no weapon light is collected. It is separate from `glowGain` because the viewer's own gain rule differs (a lamp never lights a dungeon, a weapon does).
    */
   weaponGlowGain?: number;
@@ -2035,7 +2035,7 @@ export class Acgl2 {
     return new GrassPass({
       gl: this.gl, cache: this.cache, executor: this.executor, field,
       program: (name = 'grass') => this.grassProgs?.programs.get(name) ?? null,
-      bindFrame: () => { this.ubos?.bind(); this.bindGroundTextures(); },
+      bindFrame: () => { this.ubos?.bind(); this.lights?.bind(); this.bindGroundTextures(); }, // the Lights block: the glow term (GLSL_GRASS_GLOW)
     });
   }
 

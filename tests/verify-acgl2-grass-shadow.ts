@@ -20,10 +20,11 @@ import { preAnchorGrass } from './_harness/preAnchorGrass.ts';
 import { preGroundGrass } from './_harness/preGroundGrass.ts';
 import { preGrowGrass } from './_harness/preGrowGrass.ts';
 import { prePatchGrass } from './_harness/prePatchGrass.ts';
+import { preGlowGrass } from './_harness/preGlowGrass.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
-/** The cards-in-patches edits, which only the card vertex carries: undone before every other helper. */
-const unpatched = (name: string, vertex: string): string => (name === 'grassCard' ? prePatchGrass(vertex) : vertex);
+/** The glow edits (all four vertex stages), then the cards-in-patches edits (only the card vertex carries them): undone before every other helper. */
+const unpatched = (name: string, vertex: string): string => { const v = preGlowGrass(vertex); return name === 'grassCard' ? prePatchGrass(v) : v; };
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
 /** `<name> <vertex hash> <fragment hash> <vertex length>` of every grass program of origin/acgl2 c421728b2 (before the receiver existed), from `grassProgramSources(GRASS_ALL_PROGRAMS)`. */
@@ -54,7 +55,7 @@ describe('the receiver-less grass programs are the ones that shipped', () => {
       expect(() => sha(preGroundGrass(preAnchorGrass(preGrowGrass(unpatched(p.name, edited))))), p.name).not.toThrow();
       expect(sha(preGroundGrass(preAnchorGrass(preGrowGrass(unpatched(p.name, edited))))), p.name).not.toBe(GOLDEN_BEFORE[p.name]![0]);
     }
-    expect(() => preGroundGrass(preAnchorGrass(preGrowGrass(got.find((x) => x.name === 'grassShell')!.vertex)))).toThrow();
+    expect(() => preGroundGrass(preAnchorGrass(preGrowGrass(unpatched('grassShell', got.find((x) => x.name === 'grassShell')!.vertex))))).toThrow();
     // and preAnchorGrass is exact too: an edit to the anchor lines themselves is refused, not silently undone
     for (const p of got) {
       const edited = p.vertex.replace(p.name === 'grassShell' ? 'p.x + aRel.x' : 'rel + u_g[3].yz', p.name === 'grassShell' ? 'p.x + aRel.y' : 'rel + u_g[3].zy');

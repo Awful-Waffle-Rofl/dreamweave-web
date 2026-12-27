@@ -1,5 +1,5 @@
 /**
- * Glow lights: the DreamWeave outdoor lamp / torch light (NOT a retail light), picked per frame for the `land` and `mesh` programs (gl/Lights.ts, "Glow lights").
+ * Glow lights: the DreamWeave outdoor lamp / torch light (NOT a retail light), picked per frame for the `land`, `mesh` and grass programs (gl/Lights.ts, "Glow lights").
  *
  * Retail lights everything outside an env cell with the sun alone, so a torch on a post lights no ground. The pre-acgl2 DreamWeave build (fdf0e334, `gfx/lights`,
  * docs/acgl2-dropped-enhanced.md section 6) added the nearest 8 landblock-static lights as a per-pixel term on land and objects, at night a warm pool on the grass
