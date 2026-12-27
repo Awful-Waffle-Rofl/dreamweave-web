@@ -9,9 +9,9 @@
  *
  * The script is started with `--origin <page origin>`, prints `READY ...` when a page can connect, stays in the
  * foreground and stops everything on SIGTERM. It wipes `suite/` beside it at every start, so the monster rules, the
- * loot profile and the walk route are written there after READY and before the character enters. What is typed to drive RynthAi is in
- * tools/lib/rynthlink-real-lib.ts (DEFAULT_COMMANDS); `--commands <json>` replaces any of it. The script is never given
- * `--record`.
+ * loot profile, the settings profile and the walk route are written there after READY and before the character enters.
+ * What is typed to drive RynthAi is in tools/lib/rynthlink-real-lib.ts (DEFAULT_COMMANDS); `--commands <json>` replaces
+ * any of it. The script is never given `--record`.
  *
  * Runs only through the sim queue, on the machine the script may run on, behind tools/acgl2-live-twin.sh, against a
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).

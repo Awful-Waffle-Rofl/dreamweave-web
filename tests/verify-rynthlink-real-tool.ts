@@ -241,8 +241,11 @@ describe('real Rynth verdicts', () => {
 
   it('writes every profile its commands load, for the script empties the folder', () => {
     const files = suiteFiles({ world: 'World', character: 'Some One', monsters: ['Drudge Skulker'], cell: 0xaab10027, points: [{ x: 106, y: 144 }], z: 120 });
-    const typed = Object.values(DEFAULT_COMMANDS).flat().map(String);
-    const loads = typed.flatMap((l) => { const m = /^\/(?:vt|ra) (loot|nav) load (\S+)$/.exec(l); return m ? [m[1] === 'loot' ? `LootProfiles/${m[2]}.utl` : `NavProfiles/${m[2]}.nav`] : []; });
+    // A load of another kind stays as typed, and so fails the list below until it is given a file here.
+    const loads = Object.values(DEFAULT_COMMANDS).flat().map(String).filter((l) => / load\b/.test(l)).map((l) => {
+      const m = /^\/(?:vt|ra) (loot|nav) load (.+)$/.exec(l);
+      return !m ? l : m[1] === 'loot' ? `LootProfiles/${m[2]}.utl` : `NavProfiles/${m[2]}.nav`;
+    });
     expect(loads.sort()).toEqual(['LootProfiles/keepall.utl', 'NavProfiles/walk.nav']);
     expect(Object.keys(files).sort()).toEqual([...loads, 'MonsterProfiles/World/Some_One.json', 'SettingsProfiles/World/Some_One/Default.json'].sort());
     const rules = parseUtl(files['LootProfiles/keepall.utl']);
