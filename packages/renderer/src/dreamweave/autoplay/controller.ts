@@ -805,7 +805,8 @@ export class AutoPlayController {
    */
   private runStarted(turnOn: boolean): void {
     this.cutShort = false;
-    if (turnOn) this.owed = null;
+    // A new run says a still-refused weapon again; the controller's own restarts (Nav, the wand switch) do not.
+    if (turnOn) { this.owed = null; this.refusalSaid = null; }
   }
 
   /** The auto profile of a fighting run, with the Buff and Loot choice as it is now. */
@@ -948,7 +949,9 @@ export class AutoPlayController {
     this.lastStop = reason;
     this.gen++;
     const routine = this.deps.routine();
-    if (this.running) { this.cutShort = this.displaced() !== null; this.unsettled = this.cutShort; }
+    if (this.running) this.cutShort = this.displaced() !== null;
+    // Every stop: after a death or a fault the engine stopped first, and its record must be settled all the same.
+    this.unsettled = true;
     if (this.running && routine) {
       this.stopping = true;
       try { routine.stop(`auto-play off (${reason})`, 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }

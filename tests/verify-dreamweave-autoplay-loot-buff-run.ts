@@ -1293,6 +1293,117 @@ describe('auto-play with Buff and Loot, end to end', () => {
       await until(back, 8000, 'the blade within seconds');
     });
 
+    it('one busy answer with a monster there: the sword is asked for again after about a second', async () => {
+      dual();
+      game.worn = new Set([SWORD]);
+      game.sync();
+      await start();
+      await until(() => up() === 1, 30_000, 'the first buff');
+      game.refusals.set(SWORD, "You're too busy!");
+      await until(() => up() === 4, 40_000, 'the buffs');
+      game.monster();
+      await until(() => wieldsOf(SWORD).length === 1, 20_000, 'the sword asked for');
+      await step(900);
+      game.refusals.clear();
+      const cleared = game.t;
+      await until(() => attacks().length > 0, 30_000, 'a swing');
+      expect(attacks()[0]!.at - cleared, trace()).toBeLessThan(2500);
+      expect(warCasts(), trace()).toEqual([]);
+    });
+
+    for (const [what, isDual, off] of [['dual-wield weapon', true, BLADE], ['shield', false, SHIELD]] as const) {
+      it(`the ${what} refused for good: the fight goes on with the sword, the ${what} asked seldom`, async () => {
+        rig({ dual: isDual });
+        await start();
+        await until(() => up() === 1, 30_000, 'the first buff');
+        game.refusals.set(off, `The ${GEAR[off]!.name} can't be wielded`);
+        await until(() => up() === 4 && game.worn.has(SWORD) && game.request === null, 40_000, 'the sword back');
+        const m = game.monster({ hp: 1000 });
+        const asksOf = () => game.log.filter((l) => l.what.startsWith(`wieldAt ${hex(off)}`)).map((l) => l.at);
+        let away = 0;
+        for (let t = 0; t < 1400; t++) { await step(100); if (!game.worn.has(SWORD)) away++; }
+        expect(away, `the sword left the hand\n${trace()}`).toBe(0);
+        expect(attacks().length, trace()).toBeGreaterThan(5);
+        expect(game.monsters.get(m)!.hp, trace()).toBeLessThan(960);
+        const asks = asksOf();
+        expect(asks.length, trace()).toBeGreaterThanOrEqual(3);
+        expect(asks.length, trace()).toBeLessThanOrEqual(6);
+        const gaps = asks.slice(1).map((t, i) => t - asks[i]!);
+        expect(Math.min(...gaps), trace()).toBeGreaterThanOrEqual(5000);
+        expect(Math.min(...gaps.slice(2)), trace()).toBeGreaterThanOrEqual(60_000);
+        expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Sword', GEAR[off]!.name));
+        // Taken again, it goes back on.
+        game.refusals.clear();
+        await until(() => game.worn.has(off), 90_000, 'the second hand');
+        expect(game.worn.has(SWORD), trace()).toBe(true);
+      });
+    }
+
+    it('what the second weapon answered while the sword was refused does not leave it out afterwards', async () => {
+      dual();
+      await start();
+      await until(() => up() === 1, 30_000, 'the first buff');
+      game.refusals.set(SWORD, "You're too busy!");
+      game.refusals.set(BLADE, "You're too busy!");
+      for (let k = 0; k < 3; k++) {
+        c.stop('player');
+        await step(4000);
+        await start();
+        await step(2000);
+      }
+      game.refusals.clear();
+      await until(back, 20_000, 'both weapons within seconds');
+    });
+
+    it('the second weapon moved to the main hand while the sword is still owed, Buff on: it stays there', async () => {
+      dual();
+      await start();
+      await until(() => up() === 1, 30_000, 'the first buff');
+      game.refusals.set(SWORD, "You're too busy!");
+      c.stop('player');
+      await step(8000);
+      expect(game.worn.has(WAND), trace()).toBe(true);
+      game.refusals.clear();
+      nowHolding([BLADE], [BLADE]);
+      await start();
+      expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Blade'));
+      await until(() => up() === 4, 60_000, 'the round');
+      await step(20_000);
+      expect(inHands(), trace()).toEqual([BLADE]);
+    });
+
+    for (const reason of ['died', 'fault'] as const) {
+      it(`a run stopped by the engine (${reason}) mid-round: what the player wore since is not undone`, async () => {
+        dual();
+        await start();
+        await until(() => up() === 1, 30_000, 'the first buff');
+        api.routine.stop(reason, reason);
+        expect(c.state.fight).toBe(false);
+        await step(5000);
+        // The player takes both weapons in hand again, and later puts the second one away.
+        nowHolding([SWORD, BLADE]);
+        await step(3000);
+        nowHolding([SWORD]);
+        await start();
+        await keptAs([SWORD], AUTO_STATUS.fighting('Practice Sword'));
+      });
+    }
+
+    it('a still-refused weapon is said again by a new run, not by a restart for Nav', async () => {
+      await refusedAtRoundEnd();
+      await step(30_000);
+      expect(waitingLines(), trace()).toHaveLength(1);
+      patrol = loop();
+      await press(true, true);
+      await step(30_000);
+      expect(waitingLines(), `said again by a restart\n${trace()}`).toHaveLength(1);
+      c.stop('player');
+      await step(3000);
+      await start();
+      await step(30_000);
+      expect(waitingLines(), `not said by the new run\n${trace()}`).toHaveLength(2);
+    });
+
     it('a put-back that lands while the loadout is gathered still counts at the pick', async () => {
       dual();
       game.emptyHandsFirst = true;

@@ -9601,7 +9601,7 @@ export class AgentApi {
   /** A wield of `guid` is shown in hand by the client and not yet answered by the server (which may take it back). */
   wieldPending(guid: number): boolean { return !!this.host.inventoryPending?.(guid); }
 
-  /** Wields (double-click) that did not go through, by item, since it was last in hand: the last one's time, how many in a row, its words. */
+  /** Wields (double-click or onto a slot) that did not go through, by item, since it was last in hand: the last one's time, how many in a row, its words. */
   private wieldFailed = new Map<number, { at: number; count: number; why: string }>();
 
   /** The wields of `guid` that have failed in a row, or null: none since it was last in hand (shown there and answered). */
@@ -9611,6 +9611,16 @@ export class AgentApi {
     if (!this.wieldPending(guid) && this.host.inventory().some((i) => i.guid === guid && i.where === 'equipped')) { this.wieldFailed.delete(guid >>> 0); return null; }
     return { ageMs: this.host.now() - f.at, count: f.count, why: f.why };
   }
+
+  /** Keeps what a wield of `guid` answered for wieldRefusal. */
+  private noteWield(guid: number, r: AgentResult, name: string): void {
+    const g = guid >>> 0;
+    if (r.ok) { this.wieldFailed.delete(g); return; }
+    this.wieldFailed.set(g, { at: this.host.now(), count: (this.wieldFailed.get(g)?.count ?? 0) + 1, why: r.message.replace(`not equipped: ${name}: `, '').split('\n')[0] });
+  }
+
+  /** Forgets the failed wields of `guid`: they were asked while it could not have gone on. */
+  forgetWieldRefusal(guid: number): void { this.wieldFailed.delete(guid >>> 0); }
 
   /** Drops a held wield (equipHeld) at least `ms` old, so the next ask goes out. Auto-play's own weapon only (vtMacro.ts). */
   releaseEquipHold(guid: number, ms: number): void {
@@ -9865,8 +9875,7 @@ export class AgentApi {
     if (heldKind) {
       this.equipRefused.set(g >>> 0, { key: this.wieldStateKey(heldKind), at: this.host.now(), why: r.message.slice(`not equipped: ${name}: `.length).split('\n')[0], kind: heldKind });
     } else this.equipRefused.delete(g >>> 0);
-    if (r.ok) this.wieldFailed.delete(g >>> 0);
-    else this.wieldFailed.set(g >>> 0, { at: this.host.now(), count: (this.wieldFailed.get(g >>> 0)?.count ?? 0) + 1, why: r.message.replace(`not equipped: ${name}: `, '').split('\n')[0] });
+    this.noteWield(g, r, name);
     if (!r.ok) {
       // What came off on the way (taken off here, or the double-click's own dequip of a blocker) is said: it is in the pack now.
       const nowWorn = new Set(this.host.inventory().filter((i) => i.where === 'equipped').map((i) => i.guid));
@@ -10135,11 +10144,16 @@ export class AgentApi {
     const holders = inv.filter((i) => i.where === 'equipped' && i.guid !== g && ((i.mask ?? 0) & mask));
     for (const h of [...(it?.where === 'equipped' ? [it] : []), ...holders]) {
       const off = await this.unequip(h.guid);
-      if (!off.ok) return { ok: false, message: `not equipped: ${name}: the ${where} holds ${h.name}, and taking it off failed: ${off.message}` };
+      if (!off.ok) {
+        const failed = { ok: false, message: `not equipped: ${name}: the ${where} holds ${h.name}, and taking it off failed: ${off.message}` };
+        this.noteWield(g, failed, name);
+        return failed;
+      }
       lines.push(`took off ${h.name} #${h.guid.toString(16)} into your pack`);
     }
     let r = await this.inventoryRequest(`equipped ${name} on the ${where}`, `not equipped: ${name}`, () => this.host.wieldAt!(g, mask),
       () => this.host.inventory().find((i) => i.guid === g)?.where === 'equipped', 4000, { optimistic: g, item: name });
+    this.noteWield(g, r, name);
     const went = this.host.inventory().find((i) => i.guid === g);
     if (r.ok && went?.mask && !(went.mask & mask)) r = { ...r, message: r.message.replace(`on the ${where}`, `on the ${slotText(went.mask)} (not the ${where}: the client put it there)`) };
     if (r.ok) {

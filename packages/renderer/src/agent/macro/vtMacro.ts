@@ -77,6 +77,8 @@ const RECHARGE_LIMITS = { lasting: { n: 3, ms: 10_000 }, passing: { n: 10, ms: 3
  * under way the engine decides nothing else, not even the fight, so no one wait may hold the run.
  */
 export const BUFF_STEP_LIMIT_MS = 10_000;
+/** A wield of auto-play's own weapon refused with nothing holding it ("You're too busy!") is asked again after this long (ms). */
+const BUSY_RETRY_MS = 1000;
 const BUFF_STEP_POLL_MS = 250;
 const BUFF_STEP_TIMED_OUT = `no answer in ${BUFF_STEP_LIMIT_MS / 1000} s`;
 const BUFF_STEP_CUT = 'set aside: a fight comes first';
@@ -570,15 +572,32 @@ export class VtMacro {
   private waitingSaid: number | null = null;
 
   /**
+   * DreamWeave fork, auto-play: the run's second weapon or shield was refused a moment ago (PUT_BACK_RETRY_MS), or three
+   * times in a row and less than EQUIP_REFUSED_HOLD_MS ago: it is not asked for, and the fight goes on without it.
+   */
+  private offhandRefused(guid: number): boolean {
+    const r = this.api.wieldRefusal(guid);
+    return !!r && r.ageMs < (r.count >= 3 ? AgentApi.EQUIP_REFUSED_HOLD_MS : PUT_BACK_RETRY_MS);
+  }
+
+  /** The Monsters rows the plan reads: auto-play's without an offhand that is refused for now (offhandRefused). */
+  private rowsNow(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtankProfileData['monsters'] {
+    if (settings.DreamWeaveKeepWeapon !== true) return p.vtank.monsters;
+    return p.vtank.monsters.map((row) => (row.offhandId !== undefined && this.offhandRefused(row.offhandId) ? { ...row, offhand: null, offhandId: undefined } : row));
+  }
+
+  /**
    * DreamWeave fork, auto-play: the run's weapon was just refused, and a caster or nothing is in the main hand. Planned
    * now, the run would fight with the caster, punch, or ask for the offhand beside the caster for ever: the fight waits.
-   * After PUT_BACK_RETRY_MS the plan runs again and asks for the weapon.
+   * Then the plan runs again and asks for the weapon: after about a second when nothing holds the wield (a busy
+   * answer), after PUT_BACK_RETRY_MS when it is held or has been refused three times in a row.
    */
   private waitForWeapon(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
     const weapon = this.keptWeaponAway(p, settings);
     const refused = weapon ? this.api.wieldRefusal(weapon.guid) : null;
     if (!weapon || !refused) { this.waitingSaid = null; return null; }
-    if (refused.ageMs >= PUT_BACK_RETRY_MS || !(this.casterInHand() || !wieldedWeapon(this.api.inventory()))) return null;
+    const pause = refused.count >= 3 || this.api.equipHeld(weapon.guid) ? PUT_BACK_RETRY_MS : BUSY_RETRY_MS;
+    if (refused.ageMs >= pause || !(this.casterInHand() || !wieldedWeapon(this.api.inventory()))) return null;
     const quiet = this.waitingSaid === weapon.guid;
     this.waitingSaid = weapon.guid;
     return { label: `combat: waiting to take ${weapon.name} back`, quiet, run: async () => { await new Promise((ok) => setTimeout(ok, 250)); return { ok: true, message: refused.why }; } };
@@ -642,6 +661,7 @@ export class VtMacro {
     if (inv.some((i) => i.guid === guid && i.where === 'equipped')) return null;
     // Auto-play: the fight's own ask was refused a moment ago; the weapon is not asked for twice in PUT_BACK_RETRY_MS.
     if (weapon && this.lastSettings.DreamWeaveKeepWeapon === true && (this.api.wieldRefusal(guid)?.ageMs ?? Infinity) < PUT_BACK_RETRY_MS) return null;
+    if (!weapon && this.lastSettings.DreamWeaveKeepWeapon === true && this.offhandRefused(guid)) return null;
     const name = inv.find((i) => i.guid === guid)?.name ?? `#${guid.toString(16)}`;
     const swap = async (): Promise<AgentResult> => {
       // A shield alone to put back: the caster comes off first (the server takes no shield beside one).
@@ -1580,7 +1600,12 @@ export class VtMacro {
     this.lastSettings = settings;
     // DreamWeave fork, auto-play: a refusal of the run's own weapon holds it PUT_BACK_RETRY_MS, not the minute every other item waits.
     const kept = this.keptWeaponAway(p, settings);
-    if (kept) this.api.releaseEquipHold(kept.guid, PUT_BACK_RETRY_MS);
+    if (kept) {
+      this.api.releaseEquipHold(kept.guid, PUT_BACK_RETRY_MS);
+      // What the second weapon answered while the first is away says nothing about it.
+      const off = p.vtank.monsters[0]?.offhandId;
+      if (off !== undefined) this.api.forgetWieldRefusal(off);
+    }
     this.itemTimers.bind({ guid: me.guid, name: me.name });
     this.itemTimers.expire();
     this.noteGearLines();
@@ -1792,7 +1817,7 @@ export class VtMacro {
       const itemNames = p.vtank.items.map((x) => x.name);
       const table = this.api.spellTableData();
       return {
-        rows: p.vtank.monsters, spells, skills, items: this.items(undefined, [...itemNames, ...p.vtank.consumables]), itemNames,
+        rows: this.rowsNow(p, settings), spells, skills, items: this.items(undefined, [...itemNames, ...p.vtank.consumables]), itemNames,
         // The entries with their object ids: an entry added from the pack means THAT object (BUG.vtank-same-name-weapon-swap).
         itemEntries: p.vtank.items,
         wielded: { weapon: wieldedWeapon(wieldedItems)?.item.name, offhand: wornShield(wieldedItems)?.name },

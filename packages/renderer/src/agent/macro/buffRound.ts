@@ -303,7 +303,8 @@ export class BuffRound {
     if (!g) return;
     const back = this.backIn(items);
     const hand = wieldedWeapon(items);
-    const changed = !!hand && hand.item.guid !== g.caster && hand.item.guid !== g.weapon && hand.item.guid !== g.offhand;
+    // (With a weapon owed, its second weapon found in the MAIN hand is the player's own choice too.)
+    const changed = !!hand && hand.item.guid !== g.caster && hand.item.guid !== g.weapon && (g.weapon !== null || hand.item.guid !== g.offhand);
     if (changed || (!this.late && back(g.weapon) && back(g.offhand))) this.gear = null;
     if (changed) { this.late = null; this.brought = null; }
   }
