@@ -10,6 +10,7 @@
  *   - trimChatLog's running glyph count agrees with a full count.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { RaiseInFlight } from '../packages/renderer/src/dreamweave/ui/raiseInFlight.js';
 import { StatRefresh } from '../packages/renderer/src/dreamweave/ui/statRefresh.js';
 import { syncChildren } from '../packages/renderer/src/dreamweave/ui/syncChildren.js';
 import { chatLineGlyphs, trimChatLog } from '../packages/renderer/src/era/EraWorldRules.js';
@@ -23,7 +24,7 @@ const RIGHT_BAR = 0x100004d3;
 describe('StatRefresh', () => {
   const make = () => {
     const log: string[] = [];
-    return { log, r: new StatRefresh({ applyMovement: () => log.push('move'), repaint: () => log.push('paint') }) };
+    return { log, r: new StatRefresh({ applyMovement: () => log.push('move'), sync: () => log.push('sync'), repaint: () => log.push('paint') }) };
   };
 
   it('a burst of changes moves the movement inputs each time and repaints once', () => {
@@ -40,13 +41,30 @@ describe('StatRefresh', () => {
     r.flushStatRefresh();
     expect(log).toEqual([]);
     r.panelChanged();
+    r.panelChanged();
     r.flushStatRefresh();
-    expect(log).toEqual(['paint']);
+    expect(log).toEqual(['sync', 'sync', 'paint']);
+  });
+
+  it('a raise is recognised when a kill pays XP in the same frame, because each XP message is synced on its own', () => {
+    const player = { pool: 1000n, spent: 50 };
+    const raise = new RaiseInFlight(() => {});
+    let landed = false;
+    const sync = () => { landed = raise.landed(player.pool, () => player.spent) || landed; };
+    const r = new StatRefresh({ applyMovement: () => {}, sync, repaint: () => {} });
+    sync();
+    raise.sent('attribute', 1, player.spent, 200);
+    player.pool -= 200n; r.panelChanged(); // the raise is paid for
+    player.pool += 75n; r.panelChanged();  // a kill
+    player.spent += 200; r.statsChanged(); // the attribute's new record
+    sync(); r.flushStatRefresh();          // the frame
+    raise.reset();
+    expect(landed).toBe(true);
   });
 
   it('a change made while repainting is not lost: the next frame repaints it', () => {
     let paints = 0;
-    const r: StatRefresh = new StatRefresh({ applyMovement: () => {}, repaint: () => { if (++paints === 1) r.panelChanged(); } });
+    const r: StatRefresh = new StatRefresh({ applyMovement: () => {}, sync: () => {}, repaint: () => { if (++paints === 1) r.panelChanged(); } });
     r.panelChanged();
     r.flushStatRefresh();
     r.flushStatRefresh();

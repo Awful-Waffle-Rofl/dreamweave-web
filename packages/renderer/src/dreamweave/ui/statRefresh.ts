@@ -9,7 +9,9 @@
 export interface StatRefreshHost {
   /** Carry capacity and run rate: applied with the change itself. */
   applyMovement(): void;
-  /** Sync the panel data from the player's state and repaint what shows it. */
+  /** Copy the player's state into the panel data (GameUI.syncFromPlayerState). The frame step does it too, just before the flush. */
+  sync(): void;
+  /** Repaint what shows the panel data. */
   repaint(): void;
 }
 
@@ -24,8 +26,12 @@ export class StatRefresh {
     this.stale = true;
   }
 
-  /** Only what the panel shows moved (a vital's current value): nothing the movement maths reads. */
+  /**
+   * XP, a skill or a vital moved: nothing the movement maths reads. The data is synced per message, not per frame: a raise is
+   * recognised by its own step in the unassigned XP (raiseInFlight.ts), and a kill's XP in the same frame would hide that step.
+   */
   panelChanged(): void {
+    this.host.sync();
     this.stale = true;
   }
 

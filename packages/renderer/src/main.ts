@@ -5456,7 +5456,8 @@ async function main() {
     // ACE Player.GetEncumbranceCapacity (Player_Inventory.cs:46-51) / retail CACQualities::InqLoad @ 0058f130 -
     // buffed Strength + carrying augs. The run rate reads it, so it goes first.
     applyMovement: () => { playerEncumbranceCapacity = playerState.encumbranceCapacity; updateRunRate(); },
-    repaint: () => { gameUI.refreshVitalsPanel(playerState, xpTable?.characterLevelXpList); gameUI.setBurden(playerEncumbrance, playerEncumbranceCapacity); },
+    sync: () => gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList),
+    repaint: () => { gameUI.refreshCharPanel(); gameUI.setBurden(playerEncumbrance, playerEncumbranceCapacity); },
   });
   // BUG.equip-unequip-optimistic-no-rollback — reverts optimistic equip/
   // unequip mutations on GameEventInventoryServerSaveFailed; see
