@@ -688,15 +688,14 @@ export class CombatOverlay {
     f.transformOrigin = '0 0';
     el.appendChild(fill);
     // After the fill in document order, so they draw over both the filled and the empty part.
-    const dividers = HP_BAR_DIVIDERS.map((at) => {
+    const dividers = HP_BAR_DIVIDERS.map(() => {
       const d = this.make('div');
       d.setAttribute('data-dw-hp-mark', '');
       const ds = d.style;
       ds.position = 'absolute';
       ds.top = '0'; ds.height = '100%';
-      ds.left = `${at * 100}%`;
+      ds.width = `${HP_BAR_DIVIDER_PX}px`;
       ds.background = HP_BAR_DIVIDER_COLOR;
-      ds.transform = 'translateX(-50%)';
       el.appendChild(d);
       return d;
     });
@@ -721,9 +720,12 @@ export class CombatOverlay {
       b.k = k;
       b.el.style.width = `${width}px`;
       b.el.style.height = `${height}px`;
-      b.el.style.borderWidth = `${Math.max(1, Math.round(HP_BAR_OUTLINE_PX * k))}px`;
+      const outline = Math.max(1, Math.round(HP_BAR_OUTLINE_PX * k));
+      b.el.style.borderWidth = `${outline}px`;
       b.el.style.borderRadius = `${Math.round(HP_BAR_RADIUS_PX * k)}px`;
-      for (const d of b.dividers) d.style.width = `${Math.max(1, Math.round(HP_BAR_DIVIDER_PX * k))}px`;
+      // Each starts on a whole pixel of the inner width (the fill's box), never on a percentage.
+      const inner = width - 2 * outline;
+      for (let i = 0; i < b.dividers.length; i++) b.dividers[i].style.left = `${Math.round(inner * HP_BAR_DIVIDERS[i])}px`;
       this.stats.styleWrites++;
     }
     const scale = Math.round(f * 1000) / 1000;

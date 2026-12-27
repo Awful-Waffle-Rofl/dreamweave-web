@@ -1,5 +1,5 @@
 /** CombatOverlayWiring, health bars: when the subscribe goes out, what ends the feed, and the fellow vitals request. */
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { testCamera } from './_harness/worldCameraMatrices.js';
 import { loadDomWindow } from './_harness/dom.js';
 import { CombatOverlayWiring, type CombatOverlayWiringDeps } from '../packages/renderer/src/dreamweave/combat/CombatOverlayWiring.js';
@@ -114,7 +114,15 @@ describe('CombatOverlayWiring health bars', () => {
     wiring = make();
     wiring.onLoginComplete();
     wiring.onConnectionEvent(snapshot([1, 40]));
+    wiring.frame(0);
+    expect(bars()).toBe(1);
+    // The disconnect alone, well before the host's teardown(): the values go and a toggle must not subscribe.
     wiring.onConnectionEvent({ type: 'disconnected' });
+    wiring.frame(16);
+    expect(bars()).toBe(0);
+    setHealthBarsEnabled(false);
+    setHealthBarsEnabled(true);
+    expect(subscribes()).toBe(1);
     wiring.teardown();
     setHealthBarsEnabled(false);
     setHealthBarsEnabled(true);
@@ -123,6 +131,17 @@ describe('CombatOverlayWiring health bars', () => {
     expect(subscribes()).toBe(2);
     wiring.frame(1000);
     expect(bars()).toBe(0);
+  });
+  it('storage blocked: a wiring built after the switch was turned on starts with it on', () => {
+    const blocked = vi.spyOn(globalThis.localStorage, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    try {
+      setHealthBarsEnabled(true);
+      wiring = make();
+      wiring.onLoginComplete();
+      expect([wiring.active, subscribes()]).toEqual([true, 1]);
+    } finally {
+      blocked.mockRestore();
+    }
   });
   it('dispose lets the vitals request go', () => {
     setHealthBarsEnabled(true);

@@ -16,8 +16,8 @@ let win: any;
 beforeAll(async () => { win = await loadDomWindow({ innerWidth: 1920, innerHeight: 1080 }); });
 
 const SELF = 100;
-/** 1080 high, so every size is the 1080p value. Straight ahead projects to (960, 540). */
-const VIEWPORT = { left: 0, top: 0, width: 1920, height: 1080 };
+/** 1080 high unless a test changes it, so every size is the 1080p value. Straight ahead projects to (960, 540). */
+let VIEWPORT = { left: 0, top: 0, width: 1920, height: 1080 };
 const AHEAD = (dist = 10): Vec3Like => ({ x: 0, y: 0, z: -dist });
 
 const state = { selected: 0, reply: new Map<number, number>(), fellows: null as FellowVitals[] | null, pets: new Set<number>() };
@@ -67,6 +67,7 @@ const ev: CombatTextEvent = { over: 'named', name: 'Drudge', amount: 5, kind: 'd
 
 beforeEach(() => {
   win.document.body.innerHTML = '';
+  VIEWPORT = { left: 0, top: 0, width: 1920, height: 1080 };
   state.selected = 0; state.reply.clear(); state.fellows = null; state.pets.clear();
   pos.clear();
   pos.set(1, AHEAD()); pos.set(2, AHEAD(12)); pos.set(SELF, AHEAD(5));
@@ -96,18 +97,46 @@ describe('CombatOverlay health bars', () => {
     expect(fillOf(b).style.width).toBe('100%');
     expect(rgb(fillOf(b).style.background)).toBe('#d8402f');
     expect(b.style.background.replace(/\s/g, '')).toBe('rgba(0,0,0,0.62)');
+    expect(b.style.borderColor.replace(/\s/g, '')).toBe('rgba(255,255,255,0.38)');
     expect(b.style.pointerEvents).toBe('none');
   });
   it('three 1 px dividers at 25, 50 and 75 percent, after the fill so they draw over it and the empty part', () => {
     feed([1, 40]);
     run(0);
     const b = bars()[0];
-    expect(marks(b).map((d) => d.style.left)).toEqual(['25%', '50%', '75%']);
+    expect(marks(b).map((d) => d.style.left)).toEqual(['18px', '35px', '53px']); // of the 70 px inner width
     for (const d of marks(b)) {
       expect([d.style.width, d.style.height, d.style.display]).toEqual(['1px', '100%', '']);
-      expect(d.style.background.replace(/\s/g, '')).toBe('rgba(255,255,255,0.7)');
+      expect(d.style.background.replace(/\s/g, '')).toBe('rgba(255,255,255,0.85)');
     }
     expect(Array.from(b.children)).toEqual([fillOf(b), ...marks(b)]);
+  });
+  it.each([
+    [0.75, ['54px', '6px', '1px'], ['13px', '26px', '39px']],
+    [1, ['72px', '8px', '1px'], ['18px', '35px', '53px']],
+    [1.33, ['96px', '11px', '1px'], ['24px', '47px', '71px']],
+  ])('at scale %f the bar and its dividers sit on whole pixels', (k, size, lefts) => {
+    VIEWPORT = { ...VIEWPORT, height: 1080 * k };
+    feed([1, 40]);
+    run(0);
+    const b = bars()[0];
+    expect([b.style.width, b.style.height, b.style.borderWidth]).toEqual(size);
+    expect(marks(b).map((d) => d.style.left)).toEqual(lefts);
+    for (const d of marks(b)) expect([d.style.width, d.style.transform, d.style.marginLeft]).toEqual(['1px', '', '']);
+  });
+  it('every size and position is a whole pixel at every scale from 0.75 to 2, as the scale changes', () => {
+    feed([1, 40]);
+    const whole = /^\d+px$/;
+    for (let i = 75; i <= 200; i++) {
+      VIEWPORT = { ...VIEWPORT, height: 10.8 * i };
+      run(i);
+      const b = bars()[0];
+      const inner = parseInt(b.style.width, 10) - 2 * parseInt(b.style.borderWidth, 10);
+      for (const v of [b.style.width, b.style.height, b.style.borderWidth, b.style.borderRadius]) expect(v, String(i)).toMatch(whole);
+      expect(b.style.transform, String(i)).toMatch(/^translate\(-?\d+px, -?\d+px\) scale\(1\)$/);
+      expect(marks(b).map((d) => d.style.left), String(i)).toEqual([0.25, 0.5, 0.75].map((at) => `${Math.round(inner * at)}px`));
+      for (const d of marks(b)) expect(d.style.width, String(i)).toBe('1px');
+    }
   });
   it('fellows and pets are green', () => {
     state.pets.add(2);

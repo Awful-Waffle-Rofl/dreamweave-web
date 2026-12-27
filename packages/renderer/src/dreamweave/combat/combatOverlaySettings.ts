@@ -43,7 +43,8 @@ const listeners = new Set<(t: CombatOverlayToggles) => void>();
 /** Set only while the store cannot hold a write: the page's current toggles, so the next setter builds on them, not on the stored defaults. */
 let unpersisted: CombatOverlayToggles | null = null;
 
-const currentToggles = (): CombatOverlayToggles => unpersisted ?? readCombatOverlayToggles();
+/** The toggles in force on this page: the stored ones, or what was last set while storage could not hold it. */
+export const currentCombatOverlayToggles = (): CombatOverlayToggles => unpersisted ?? readCombatOverlayToggles();
 
 function storeAndNotify(t: CombatOverlayToggles): void {
   try {
@@ -58,15 +59,15 @@ function storeAndNotify(t: CombatOverlayToggles): void {
 }
 
 export function setDebuffIconsEnabled(on: boolean): void {
-  storeAndNotify({ ...currentToggles(), debuffIcons: on });
+  storeAndNotify({ ...currentCombatOverlayToggles(), debuffIcons: on });
 }
 
 export function setCombatTextEnabled(on: boolean): void {
-  storeAndNotify({ ...currentToggles(), combatText: on });
+  storeAndNotify({ ...currentCombatOverlayToggles(), combatText: on });
 }
 
 export function setHealthBarsEnabled(on: boolean): void {
-  storeAndNotify({ ...currentToggles(), healthBars: on });
+  storeAndNotify({ ...currentCombatOverlayToggles(), healthBars: on });
 }
 
 /** Call `fn` with every toggle whenever one is set. Returns the unsubscribe function. */

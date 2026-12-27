@@ -81,7 +81,7 @@ import { FAR_LOD_SCHEMES, farLodSchemeFromSetting } from '../terrain/farLod.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import {
-  readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
+  currentCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
   COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL, setHealthBarsEnabled, HEALTH_BARS_OPTION_KEY, HEALTH_BARS_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
 import { HOVER_HIGHLIGHT_OPTION_KEY, HOVER_HIGHLIGHT_OPTION_LABEL, clearHoverHighlightChoice, hoverHighlightChoice, isHoverHighlightEnabled, restoreHoverHighlightChoice, setHoverHighlightEnabled } from '../dreamweave/hover/hoverHighlightSettings.js';
@@ -26343,11 +26343,17 @@ export class GameUI {
     this.syncFellowshipPaneVisibility();
   }
   /**
-   * A new world session: the server's flag starts false (a new Player object), so the next want is sent again.
-   * main.ts calls it as it enters the world.
+   * A new world session: the server's flag starts false (a new Player object), so the next want is sent again. The last
+   * session's fellowship goes too: a dropped link never delivers its Quit, and the health bars would draw those fellows
+   * with frozen health. No chat line and nothing sent; the new session's own FellowshipFullUpdate fills it again.
+   * main.ts calls it as it enters the world, before the enter request.
    */
   noteWorldSessionStart(): void {
     this.fellowshipPaneShownSent = false;
+    this.fellowshipData = null;
+    this.selectedFellowGuid = null;
+    this.fellowAppraisedVitals.clear();
+    if (this.socialPanelVisible && this.socialTab === 'fellowship') this.renderSocialPanel();
   }
   private syncFellowshipPaneVisibility(): void {
     // The pane shown, or a requester wanting its updates while in a fellowship (a want with no fellowship waits for the
@@ -31986,7 +31992,7 @@ export class GameUI {
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       if (this.questsPinsControl) this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
       if (this.killTasksControl) this.optionsSettings[KT_OPTION_KEY] = this.killTasksControl.wanted;
-      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[HEALTH_BARS_OPTION_KEY] = co.healthBars; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown(); }
+      if (isDreamWeave()) { const co = currentCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[HEALTH_BARS_OPTION_KEY] = co.healthBars; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown(); }
       if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
@@ -33993,7 +33999,7 @@ export class GameUI {
 
   /** DreamWeave combat overlay toggles (Character tab): own store, not the shared options save. */
   private addCombatOverlayRows(container: HTMLElement): void {
-    const co = readCombatOverlayToggles();
+    const co = currentCombatOverlayToggles();
     this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons;
     this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
     this.optionsSettings[HEALTH_BARS_OPTION_KEY] = co.healthBars;

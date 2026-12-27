@@ -2,11 +2,12 @@
  * DreamWeave combat overlay Options rows (Debuff icons over enemies, Floating combat text): shown on the Character tab
  * (under a "Combat Overlays" header, never on Config) in every era in the DreamWeave edition, ON by default, backed by their own store and never written to the shared options save.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/gameui.js';
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import {
   COMBAT_OVERLAY_STORE_KEY, COMBAT_TEXT_OPTION_KEY, DEBUFF_ICONS_OPTION_KEY, HEALTH_BARS_OPTION_KEY, readCombatOverlayToggles,
+  currentCombatOverlayToggles, setHealthBarsEnabled,
 } from '../packages/renderer/src/dreamweave/combat/combatOverlaySettings.js';
 
 const OPT_IDS = [
@@ -103,6 +104,46 @@ describe('GameUI Options: combat overlay rows', () => {
     expect(sent).toEqual([true, false]);
     H.ui.setFellowshipData(null);
     H.ui.callbacks.onFellowshipPaneVisibility = was;
+  });
+  it('a new world session drops the last fellowship, says and sends nothing, and the next full update asks once', async () => {
+    const sent: boolean[] = [];
+    const was = H.ui.callbacks.onFellowshipPaneVisibility;
+    H.ui.callbacks.onFellowshipPaneVisibility = (v: boolean) => sent.push(v);
+    const fellowship = { fellowshipName: 'F', leaderGuid: 1, shareXP: true, evenShare: true, open: false, isLocked: false, selfGuid: 2,
+      fellows: [{ guid: 1, name: 'A', level: 1, healthCurrent: 40, healthMax: 100, shareLoot: false }] };
+    await Promise.resolve();
+    H.ui.setFellowVitalsWanted(true, 'healthBars');
+    H.ui.setFellowshipData(fellowship);
+    H.ui.selectedFellowGuid = 1;
+    sent.length = 0;
+    const chat = vi.spyOn(H.ui, 'addSystemMessage');
+    H.ui.noteWorldSessionStart();
+    expect(H.ui.fellowship).toBeNull();
+    expect(H.ui.selectedFellowGuid).toBeNull();
+    expect(sent).toEqual([]);
+    expect(chat).not.toHaveBeenCalled();
+    H.ui.applyFellowshipFullUpdate(fellowship);
+    expect(sent).toEqual([true]);
+    chat.mockRestore();
+    H.ui.setFellowVitalsWanted(false, 'healthBars');
+    H.ui.setFellowshipData(null);
+    H.ui.callbacks.onFellowshipPaneVisibility = was;
+  });
+  it('storage blocked: the row shows what is in force on this page, not the stored default', () => {
+    dw();
+    const blocked = vi.spyOn(globalThis.localStorage, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    try {
+      setHealthBarsEnabled(true);
+      expect(readCombatOverlayToggles().healthBars, 'the write really failed').toBe(false);
+      open();
+      expect(row(HEALTH_BARS_OPTION_KEY)!.dataset.optionOn).toBe('1');
+      row(HEALTH_BARS_OPTION_KEY)!.click(); // one click turns it off
+      expect(row(HEALTH_BARS_OPTION_KEY)!.dataset.optionOn).toBe('0');
+      expect(currentCombatOverlayToggles().healthBars).toBe(false);
+    } finally {
+      blocked.mockRestore();
+      setHealthBarsEnabled(false); // a write that lands: storage is the source of truth again
+    }
   });
   it('rows sit under a Combat Overlays header on the Character tab', () => {
     dw();

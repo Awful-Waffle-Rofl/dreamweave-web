@@ -13,7 +13,7 @@ import { COMBAT_CHAT_TYPES, parseCombatChatLine } from './combatChatParser.js';
 import {
   fromAttackerNotification, fromDefenderNotification, fromEvasionAttacker, fromEvasionDefender,
 } from './combatEvents.js';
-import { onCombatOverlayChange, readCombatOverlayToggles, type CombatOverlayToggles } from './combatOverlaySettings.js';
+import { currentCombatOverlayToggles, onCombatOverlayChange, type CombatOverlayToggles } from './combatOverlaySettings.js';
 import { CombatOverlay, type CombatOverlayHost } from './CombatOverlay.js';
 import { DebuffFeed } from './debuffFeed.js';
 import { DebuffStore } from './debuffStore.js';
@@ -55,7 +55,7 @@ export class CombatOverlayWiring {
   private readonly unsubscribe: () => void;
 
   constructor(private readonly deps: CombatOverlayWiringDeps) {
-    this.toggles = readCombatOverlayToggles();
+    this.toggles = currentCombatOverlayToggles();
     this.overlay = new CombatOverlay(deps);
     this.overlay.setToggles(this.toggles);
     this.feed = new DebuffFeed({ store: this.store, send: (b) => deps.send(b), log: (t) => deps.log(t), now: () => deps.now() });

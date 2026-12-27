@@ -49,12 +49,14 @@ export const HP_BAR_OUTLINE_PX = 1;
 export const HP_BAR_RADIUS_PX = 2;
 /** Between the bar and the debuff row (or the numbers) standing on it. */
 export const HP_BAR_GAP_PX = 3;
+/** In screen pixels at every scale: a wider or half-pixel line smears into a pale band. */
 export const HP_BAR_DIVIDER_PX = 1;
 /** Fractions of the inner width. */
 export const HP_BAR_DIVIDERS = [0.25, 0.5, 0.75] as const;
 export const HP_BAR_BACKING = 'rgba(0,0,0,0.62)';
-export const HP_BAR_OUTLINE_COLOR = 'rgba(0,0,0,0.85)';
-export const HP_BAR_DIVIDER_COLOR = 'rgba(255,255,255,0.7)';
+/** Light: a dark outline leaves the empty part invisible on dark ground. */
+export const HP_BAR_OUTLINE_COLOR = 'rgba(255,255,255,0.38)';
+export const HP_BAR_DIVIDER_COLOR = 'rgba(255,255,255,0.85)';
 export const HP_BAR_MONSTER_FILL = '#D8402F';
 export const HP_BAR_FRIENDLY_FILL = '#4CB06A';
 /** A creature that is not the selection gets a bar only this close; the selection at any range. */
