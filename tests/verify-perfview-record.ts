@@ -194,7 +194,7 @@ describe('/perfview record: the numbers', () => {
   it('records each frame by part and ends after 10 seconds with one line and one file', () => {
     const p = page();
     p.recorder.start('facing');
-    expect(p.lines).toEqual(['Recording "facing" for 10 s. Keep the view still until the end line.']);
+    expect(p.lines).toEqual(['Recording "facing" for 10 s. Keep facing the same way until the end line.']);
     p.recorder.start('other');
     expect(p.lines[1]).toBe('/perfview record: already recording "facing".');
     p.flags.chat = 100;
