@@ -1,9 +1,10 @@
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '@ac/world-geom/particleKinematics.js';
-import { landCellViewerDistanceInto, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom/degrade.js';
+import { LAND_CELL_SIZE, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom/degrade.js';
 import { FX_GAP_M } from '@ac/world-geom/fxDistance.js';
 import { particleMaxDegradeDistance, type ParticleGfx } from './ParticleGfx.js';
 import { BLOCK_M, landCellInView, particleCullStats, particleViewFreezeOn } from '../dreamweave/perf/particleCull.js';
+import { effectsFrozenCheapOn } from '../dreamweave/perf/frozenEmitters.js';
 
 /** Sprite rendering options for a particle system (resolveEmitterSprite). */
 export interface ParticleSpriteOptions {
@@ -184,12 +185,6 @@ export class ParticleNode {
   readonly position = { x: 0, y: 0, z: 0 };
 }
 
-/** Vector3.distanceTo's arithmetic (sqrt of the sum of the squared differences). */
-function distance3(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number {
-  const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
-  return Math.sqrt(dx * dx + dy * dy + dz * dz);
-}
-
 export class ParticleSystem {
   /**
    * The emitter's simulation (@ac/world-geom particleKinematics - shared with the acgl2 renderer): the counters, the live
@@ -197,6 +192,10 @@ export class ParticleSystem {
    */
   private readonly sim: ParticleEmitterSim;
   private disposed = false;
+  /** Out of SpellEffects' list for good (`reap`). */
+  private reaped = false;
+  /** The acgl2 adopter's entry for this system (dreamweave/acgl2/worldParticles.ts keeps it here so a frozen emitter costs no lookup); nothing else reads it. */
+  drawEntry: unknown = null;
   /** The emitter's DAT info (what acgl2 builds its draw model from, `adoptionSource`). */
   private readonly info: ParticleEmitterInfo;
   /** The system's handle: the owner's hide flag (`visible`) and the census tags live on it. It is no scene node (C5c): nothing in a scene graph holds a system, and it draws nothing. */
@@ -308,7 +307,31 @@ export class ParticleSystem {
     // DECOMP.degraded-emitters-simulate - num_particles counts the emissions
     // recorded while degraded out; an emitter whose parent is gone has no
     // object left to hold it, so only its real particles keep it.
+    // A reaped emitter is not stepped any more, so whether its parent is gone is asked here (a record source only: once gone it stays gone).
+    if (this.reaped && !this.disposed && !this.sim.parentGone) this.readFrame();
     return this.sim.isDone;
+  }
+
+  /**
+   * Nothing will ever be emitted or drawn again, yet `isDone` is false (the recorded emissions of a degraded-out emitter keep num_particles up, retail's rule):
+   * stopped with no live particle, riding an object record. A node or sky frame is left alone: it can come back, and `isDone` must notice its loss when it happens.
+   */
+  get canReap(): boolean {
+    const sim = this.sim;
+    return sim.stopped && sim.particles.length === 0 && !sim.parentGone && !this.reaped && this.frameSource?.kind === 'record';
+  }
+
+  /** True once `reap` ran. */
+  get isReaped(): boolean {
+    return this.reaped;
+  }
+
+  /** SpellEffects took a `canReap` emitter out of its walk: give up the part-frame claim and the per-particle buffers. The counters stay, so `isDone` and `numParticles` answer as before. */
+  reap(): void {
+    this.reaped = true;
+    this.drawEntry = null;
+    this.frameSource?.release?.();
+    this.sim.releaseBuffers();
   }
 
   /** Where the parent frame comes from, for the live census: an object record, a node (the front door preview's figure), or none (a bare frame). */
@@ -408,7 +431,9 @@ export class ParticleSystem {
    * takes the else-branch: see updateDegradedOut.
    */
   update(deltaTime: number): void {
-    this.sim.advance(deltaTime);
+    // Frozen cost (`?effectsfrozen=`): the clock of a frozen persistent emitter is held in O(1) below instead of advanced and then given back particle by particle.
+    const cheap = effectsFrozenCheapOn();
+    if (!cheap) this.sim.advance(deltaTime);
     if (this.frameSource) this.readFrame();
 
     const frozen = this.freezeReason();
@@ -416,9 +441,12 @@ export class ParticleSystem {
     this.tagFrozen(frozen);
     if (frozen !== null) {
       if (frozen === 'view') particleCullStats.frozenView++; else particleCullStats.frozenDistance++;
+      if (cheap && this.sim.isPersistent) { this.degradedOut = true; this.sim.holdFrozen(deltaTime); return; }
+      if (cheap) this.sim.advance(deltaTime);
       this.updateDegradedOut(deltaTime);
       return;
     }
+    if (cheap) this.sim.advance(deltaTime);
 
     this.degradedOut = false;
     this.sim.stepActive();
@@ -465,7 +493,6 @@ export class ParticleSystem {
   private static readonly tmpFramePos = { x: 0, y: 0, z: 0 };
   private static readonly tmpViewer = { x: 0, y: 0, z: 0 };
   private static readonly tmpEmitter = { x: 0, y: 0, z: 0 };
-  private static readonly tmpHeadingSrc = { x: 0, y: 0, z: 0 };
 
   /** The viewer in system space (a bare system is local to its handle's `position`); null without a view. */
   private viewerInSystem(): { x: number; y: number; z: number } | null {
@@ -499,13 +526,19 @@ export class ParticleSystem {
     if (!viewer) return null;
     const emitter = this.emitterPosition();
     const landCell = this.frameSource?.inLandCell?.() === true;
-    const cellDist = landCell ? landCellViewerDistanceInto(emitter, viewer, ParticleSystem.tmpHeadingSrc) : 0;
+    let cellDist = 0;
+    if (landCell) {
+      // `landCellViewerDistanceInto`'s arithmetic, written out: a double returned by a call V8 does not inline is boxed, once per emitter per frame.
+      const dx = (Math.floor(emitter.x / LAND_CELL_SIZE) + 0.5) * LAND_CELL_SIZE - viewer.x, dz = (Math.floor(emitter.z / LAND_CELL_SIZE) + 0.5) * LAND_CELL_SIZE - viewer.z;
+      cellDist = Math.sqrt(dx * dx + dz * dz);
+    }
     let cellFar = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE;
     if (landCell && this.view?.anchor !== undefined) { // distance rule P7: the land cell's distance replaces the 3-D one only FX_GAP_M past the cut, and goes back exactly at it
       cellFar = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE + FX_GAP_M ? true : cellDist <= MAX_CELL_2D_DEGRADE_DISTANCE ? false : this.bandKnown ? this.cellFarBand : true;
       this.cellFarBand = cellFar;
     }
-    const d3 = distance3(emitter, viewer);
+    const ex = emitter.x - viewer.x, ey = emitter.y - viewer.y, ez = emitter.z - viewer.z; // Vector3.distanceTo's arithmetic, written out for the same reason
+    const d3 = Math.sqrt(ex * ex + ey * ey + ez * ez);
     let cyPt = cellFar ? cellDist : d3;
     if (this.view?.anchor !== undefined) { const plain = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE ? cellDist : d3; if (plain < cyPt) cyPt = plain; } // the band may only keep an emitter in: never farther than the plain measure
     const max = this.maxDegradeDistance;

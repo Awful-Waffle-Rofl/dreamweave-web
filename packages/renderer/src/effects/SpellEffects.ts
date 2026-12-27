@@ -1,5 +1,6 @@
 import { ParticleSystem, type ParticleNode, type ParticleSpriteOptions, type ParticleFrameSource, type ParticleView } from './ParticleSystem.js';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
+import { effectsFrozenCheapOn } from '../dreamweave/perf/frozenEmitters.js';
 
 /** Extra spawn options for DAT emitters (see PhysicsScriptPlayer's CreateParticle). */
 export interface SpawnParticleOptions {
@@ -31,7 +32,7 @@ export interface SpawnParticleOptions {
  */
 export class SpellEffects {
   /** The live systems and their handles (`parent` is the system's own `ParticleNode`; C5c: no scene node holds a system any more). */
-  private activeParticleSystems: Array<{ system: ParticleSystem; parent: ParticleNode }> = [];
+  private activeParticleSystems: Array<{ system: ParticleSystem; parent: ParticleNode; gone: boolean }> = [];
 
   /** See setParticleView. */
   private particleView: ParticleView | null = null;
@@ -66,7 +67,7 @@ export class SpellEffects {
     if (!system.isWorldSpace) { obj.position.x = position.x; obj.position.y = position.y; obj.position.z = position.z; }
     // Lay the burst out against the viewer (billboards, LOD) at birth.
     if (this.particleView) system.setView(this.particleView);
-    this.activeParticleSystems.push({ system, parent: obj });
+    this.activeParticleSystems.push({ system, parent: obj, gone: false });
     return system;
   }
 
@@ -89,6 +90,7 @@ export class SpellEffects {
    * owning world object despawned). No-op if the system isn't tracked.
    */
   removeParticleSystem(system: ParticleSystem): void {
+    if (system.isReaped) { system.dispose(); return; } // not in the list any more: no search for it
     const idx = this.activeParticleSystems.findIndex(ps => ps.system === system);
     if (idx === -1) return;
     const ps = this.activeParticleSystems[idx];
@@ -100,8 +102,11 @@ export class SpellEffects {
    * Advance every live emitter. Call once per frame from the render loop.
    */
   update(dt: number): void {
-    for (let i = this.activeParticleSystems.length - 1; i >= 0; i--) {
-      const ps = this.activeParticleSystems[i];
+    const list = this.activeParticleSystems;
+    const reap = effectsFrozenCheapOn();
+    let gone = 0;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const ps = list[i];
       ps.system.update(dt);
 
       // DECOMP.invented-emitter-maxage — removed only when the emitter is
@@ -109,9 +114,17 @@ export class SpellEffects {
       // stationary per-metre trail waits for its owner, as in retail.
       if (ps.system.isDone) {
         ps.system.dispose();
-        this.activeParticleSystems.splice(i, 1);
-      }
+      } else if (reap && ps.system.canReap) {
+        ps.system.reap(); // nothing left to emit or draw: out of the walk, `isDone` unchanged (dreamweave/perf/frozenEmitters.ts)
+      } else continue;
+      ps.gone = true;
+      gone++;
     }
+    if (gone === 0) return;
+    // One pass, order kept (acgl2 adopts in list order, which breaks its draw-order ties): many can leave on one frame.
+    let w = 0;
+    for (let r = 0; r < list.length; r++) if (!list[r].gone) list[w++] = list[r];
+    list.length = w;
   }
 
   /** Visits every live system with its handle, allocation-free (the per-frame draw gates read it). */
