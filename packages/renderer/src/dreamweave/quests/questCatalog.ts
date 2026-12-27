@@ -397,7 +397,7 @@ export function mergeCatalogStatus(catalog: HeldCatalog, status: HeldStatus): Lo
       primary: s?.primary ?? false, started: s?.started ?? false, complete: s?.complete ?? false, cooldown: s?.cooldown ?? false,
       exclusive: c.exclusive, eligible: s?.eligible ?? false, tier: c.tier, levelMin: c.levelMin, levelMax: c.levelMax,
       availableAtUnix: s?.availableAtUnix ?? 0, questId: c.questId, title: c.title, kind: s?.kind ?? 'unknown', maxSolvesReached: s?.maxSolvesReached ?? false,
-      reward: c.reward, categories: c.categories, giverName: c.giverName, levelRec: c.levelRec, group: s?.group,
+      reward: c.reward, categories: c.categories, giverName: c.giverName, levelRec: c.levelRec, levelRecMax: c.levelRecMax, group: s?.group,
       ...(s?.locked !== undefined ? { locked: s.locked } : {}), ...(c.requiresGuides ? { requiresGuides: c.requiresGuides } : {}),
       ...(c.season ? { season: c.season } : {}), ...(s?.outOfSeason !== undefined ? { outOfSeason: s.outOfSeason } : {}),
     };

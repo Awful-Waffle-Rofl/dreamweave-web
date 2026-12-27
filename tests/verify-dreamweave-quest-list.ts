@@ -503,3 +503,66 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     expect(root().textContent).toContain('Loading quests...');
   });
 });
+
+describe('quest list model: recommended level', () => {
+  const row = (over: Partial<LogEntry>) => buildListView([e(over)], opts()).groups[0]!.rows[0]!;
+  it('reads Rec N, a range only when the top is above the low end, and null without a recommended level', () => {
+    expect(row({ levelRec: 80 }).recText).toBe('Rec 80');
+    expect(row({ levelRec: 80, levelRecMax: 0 }).recText).toBe('Rec 80');
+    expect(row({ levelRec: 20, levelRecMax: 80 }).recText).toBe('Rec 20-80');
+    expect(row({ levelRec: 80, levelRecMax: 80 }).recText).toBe('Rec 80');
+    expect(row({ levelRec: 80, levelRecMax: 20 }).recText).toBe('Rec 80');
+    expect(row({ levelRec: 0, levelRecMax: 80 }).recText).toBeNull();
+    expect(row({}).recText).toBeNull(); // v1 and v2 entries have neither field
+  });
+  it('does not depend on the minimum level, and leaves the minimum pill and its colour as they were', () => {
+    expect(row({ levelRec: 80 })).toMatchObject({ pillText: null, recText: 'Rec 80', pillRed: false });
+    expect(row({ levelMin: 90, levelRec: 100 })).toMatchObject({ pillText: 'Lv 90+', recText: 'Rec 100', pillRed: true });
+  });
+});
+
+describe('quest list panel: the level pills (DOM)', () => {
+  async function draw(entries: LogEntry[]) {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
+      requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 50,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
+    });
+    panel.open();
+    panel.update(0, 1, () => buildLogView(null, 0), false, () => ({ entries, serverNowUnix: SERVER_NOW }));
+    const row = (id: string) => doc.querySelector(`[data-quest-id="${id}"]`) as HTMLElement;
+    const pills = (id: string) => [...row(id).querySelectorAll<HTMLElement>('.dwql-pill')].map((x) => [x.textContent, x.title]);
+    return { panel, row, pills };
+  }
+  const list = [
+    e({ questId: 'both', title: 'Both', levelMin: 90, levelRec: 100, levelRecMax: 120 }), e({ questId: 'min', title: 'Min', levelMin: 12 }),
+    e({ questId: 'rec', title: 'Rec', levelRec: 80 }), e({ questId: 'none', title: 'None' }),
+  ];
+  it('stacks both pills in one column, minimum first, with tooltips; the recommended one is never red', async () => {
+    const { row, pills } = await draw(list);
+    expect(pills('both')).toEqual([['Lv 90+', 'Minimum level'], ['Rec 100-120', 'Recommended level']]);
+    const column = row('both').querySelector('.dwql-pills')!;
+    expect(column.parentElement).toBe(row('both'));
+    expect([...column.children].map((x) => x.className)).toEqual(['dwql-pill dwql-red', 'dwql-pill']);
+    expect(column.previousElementSibling!.className).toBe('dwql-info');
+  });
+  it('draws a single pill in the row itself, and nothing when there is none', async () => {
+    const { row, pills } = await draw(list);
+    expect(pills('min')).toEqual([['Lv 12+', 'Minimum level']]);
+    expect(pills('rec')).toEqual([['Rec 80', 'Recommended level']]);
+    for (const id of ['min', 'rec']) {
+      expect(row(id).querySelector('.dwql-pills')).toBeNull();
+      expect(row(id).querySelector('.dwql-pill')!.parentElement).toBe(row(id));
+    }
+    expect(pills('none')).toEqual([]);
+    expect(row('none').querySelector('.dwql-pills')).toBeNull();
+  });
+  it('a recommended level that arrives later rebuilds the cached row', async () => {
+    const { panel, pills } = await draw([e({ questId: 'late', levelRec: 0 })]);
+    expect(pills('late')).toEqual([]);
+    panel.update(1000, 2, () => buildLogView(null, 0), false, () => ({ entries: [e({ questId: 'late', levelRec: 40 })], serverNowUnix: SERVER_NOW }));
+    expect(pills('late')).toEqual([['Rec 40', 'Recommended level']]);
+  });
+});

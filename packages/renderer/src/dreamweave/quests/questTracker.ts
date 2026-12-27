@@ -181,6 +181,8 @@ export interface LogEntry {
   categories?: RewardCategories;
   giverName?: string;
   levelRec?: number;
+  /** v9 catalog tail: the top of the recommended range, 0 for none. Absent below v3. */
+  levelRecMax?: number;
   /** v3 only: the server's status group (kindGroup bits 2-3); the list uses it instead of recomputing. */
   group?: 'progress' | 'notStarted' | 'repeatable' | 'complete';
   /** v4 only (status bit6): Locked for this character. A complete entry is never shown as locked, whatever this says. */
@@ -200,6 +202,8 @@ export interface CatalogEntry {
   tier: QuestTier;
   levelMin: number;
   levelRec: number;
+  /** v9 entry tail (after the season tail): the top of the recommended range, whose low end is `levelRec`. 0 for none or when not sent. */
+  levelRecMax: number;
   levelMax: number;
   giverWcid: number;
   questId: string;
@@ -538,6 +542,7 @@ function parseCatalogState(dv: DataView, bytes: Uint8Array, serverNowUnix: numbe
  * the entry (a cached run, whose session version is not known); false is a v3 entry, which has none.
  * `season`: true reads the v5 season tail after the requiresGuides ids (a v5 entry); never combined with 'ifPresent', since a record
  * of unknown version cannot tell a season tail from nothing (the cache stores the wire version of every v5 run).
+ * The v9 recommendedMax follows the season tail and is read only when the season kind was known and 2 bytes are left in the entry.
  */
 export function readCatalogEntry(dv: DataView, bytes: Uint8Array, pos: number, what: string, tail: boolean | 'ifPresent' = false, season = false): { entry: CatalogEntry; raw: Uint8Array; next: number } {
   const sp = span(dv, bytes, pos, MIN_CATALOG_ENTRY, what);
@@ -568,15 +573,17 @@ export function readCatalogEntry(dv: DataView, bytes: Uint8Array, pos: number, w
     for (let i = 0; i < n; i++) requiresGuides.push(c.str(MAX_REQUIRES_GUIDE_ID_BYTES));
   }
   let seasonInfo: QuestSeason | undefined;
+  let levelRecMax = 0;
   if (season) {
     const kind = c.u8();
     if (kind === 1) seasonInfo = {};
     else if (kind === 2) seasonInfo = { window: { startUnix: c.u32() >>> 0, endUnix: c.u32() >>> 0 } };
     // Any other kind is undefined by the contract: read no bytes for it (the entry is skipped by its length) and show no season.
+    if (kind <= 2 && c.remaining() >= 2) levelRecMax = c.u16();
   }
   return {
     entry: {
-      exclusive: (flags & 1) !== 0, hasCooldown: (flags & 2) !== 0, hasReset: (flags & 4) !== 0, tier, levelMin, levelRec, levelMax, giverWcid, questId, title, giverName, categories,
+      exclusive: (flags & 1) !== 0, hasCooldown: (flags & 2) !== 0, hasReset: (flags & 4) !== 0, tier, levelMin, levelRec, levelRecMax, levelMax, giverWcid, questId, title, giverName, categories,
       reward: { status, random: (rflags & 1) !== 0, varies: (rflags & 2) !== 0, partial: (rflags & 4) !== 0, lines }, ...(requiresGuides ? { requiresGuides } : {}),
       ...(seasonInfo ? { season: seasonInfo } : {}),
     },

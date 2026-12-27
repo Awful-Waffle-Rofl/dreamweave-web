@@ -91,6 +91,7 @@ ${r} .dwql-sub{display:flex;gap:4px;flex-wrap:wrap;align-items:center;color:#b9a
 ${r} .dwql-badge,${r} .dwql-chip{border:1px solid #c9a04a;border-radius:4px;padding:0 4px;color:#e4cc83}
 ${r} .dwql-pill{border:1px solid #2a2614;border-radius:10px;padding:0 6px;font-size:11px;color:#b9ae8a;white-space:nowrap}
 ${r} .dwql-pill.dwql-red{border-color:#8a3a30;background:rgba(138,58,48,.25);color:#e0958a}
+${r} .dwql-pills{display:flex;flex-direction:column;align-items:flex-end;gap:2px;line-height:1.2}
 ${r} .dwql-tracking{color:#e4cc83;font-size:12px;white-space:nowrap}
 ${r} .dwql-btn{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 8px;font:inherit;font-size:12px;cursor:pointer}
 ${r} .dwql-btn:disabled{opacity:.4;cursor:default}
@@ -713,7 +714,20 @@ export class QuestLogPanel {
       info.appendChild(rw);
     }
     row.appendChild(info);
-    if (r.pillText) row.appendChild(this.el('span', r.pillRed ? 'dwql-pill dwql-red' : 'dwql-pill', r.pillText));
+    const pills: HTMLElement[] = [];
+    const pill = (cls: string, text: string, tip: string): void => {
+      const el = this.el('span', cls, text);
+      el.title = tip;
+      pills.push(el);
+    };
+    if (r.pillText) pill(r.pillRed ? 'dwql-pill dwql-red' : 'dwql-pill', r.pillText, 'Minimum level');
+    if (r.recText) pill('dwql-pill', r.recText, 'Recommended level');
+    // Two pills are stacked in one column so the title keeps its width; one alone sits in the row itself.
+    if (pills.length > 1) {
+      const column = this.el('div', 'dwql-pills');
+      column.append(...pills);
+      row.appendChild(column);
+    } else if (pills.length === 1) row.appendChild(pills[0]!);
     if (r.tracked) row.appendChild(this.el('span', 'dwql-tracking', 'Tracking'));
     else if (r.canTrack) row.appendChild(this.btn('Track', () => this.trackRow(r.questId)));
     return row;
