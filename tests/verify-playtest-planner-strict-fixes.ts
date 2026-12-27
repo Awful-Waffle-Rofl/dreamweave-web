@@ -146,6 +146,19 @@ describe('the strict setup goto names a first step that has a place', () => {
     expect(lines(planReal('TrainingAcademy').setup)).toContain('shard goto step TrainingAcademy greet');
   });
 
+  it('a first step whose only places are in its parts keeps `goto step`; with no placed part it goes to the giver', () => {
+    const done = { allOf: [{ stamp: 'PageA' }, { stamp: 'PageB' }] };
+    const unplaced = [{ id: 'a', text: 'no place' }, { id: 'b', text: 'From 48.2N, 88.5W to 12.3S, 45.6E' }];
+    const gotos = (parts: NonNullable<GuideStep['parts']>): string[] => {
+      const g = guideOf([step('pages', done, { text: 'Gather the pages.', parts })], { giver: { wcid: 601 } });
+      return lines(planG(pbOf(g)).setup).filter((v) => v.startsWith('shard goto'));
+    };
+    for (const placed of [{ id: 'b', text: 'Walk to 48.2N, 88.5W' }, { id: 'b', text: 'x', npc: 77 }, { id: 'b', text: 'x', pin: { wcid: 500 } }]) {
+      expect(gotos([unplaced[0]!, placed])).toEqual(['shard goto step G pages']);
+    }
+    expect(gotos(unplaced)).toEqual(['shard goto npc 601']);
+  });
+
   it('no place and no giver: no goto at all, and track stays last', () => {
     const g = guideOf([step('a', { talk: 600 }, { text: 'Find the old man.' })]);
     expect(stepHasPlace(g.steps[0])).toBe(false);

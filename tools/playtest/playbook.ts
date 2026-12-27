@@ -331,6 +331,10 @@ function checkPart(p: unknown, path: string, out: string[]): void {
   if (typeof p.text !== 'string') out.push(`${path}.text: a string is required`);
   if (p.npc !== undefined && !isPosInt(p.npc)) out.push(`${path}.npc: a wcid is required`);
   if (p.pin !== undefined) checkPin(p.pin, `${path}.pin`, out);
+  if (p.via !== undefined) {
+    if (!Array.isArray(p.via)) out.push(`${path}.via: an array is required`);
+    else p.via.forEach((v, j) => checkPin(v, `${path}.via[${j}]`, out));
+  }
 }
 
 function checkGuide(key: string, g: unknown, out: string[]): void {
