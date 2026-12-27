@@ -102,6 +102,18 @@ describe.each([
   });
 });
 
+describe('the runner\'s travel', () => {
+  it('notes what the trip\'s walks fought, for the run record', async () => {
+    const line = 'clearing blocker Blocker 1.2 m, on the way to 1.0N, 2.0E: it died';
+    answer = () => ({ result: 'arrived', reason: null, stepsDone: 2, elapsedMs: 3000, detail: 'arrived', cleared: [line] });
+    const port = makeAgentPort('p');
+    const notes: string[] = [];
+    port.walkHooks!({ leftMs: () => 600_000, note: (l) => notes.push(l) });
+    expect(await viaTool(() => port.travel(60_000))).toMatchObject({ ok: true });
+    expect(notes).toEqual([line]);
+  });
+});
+
 describe('the runner\'s walkTo with clear: false (the fight step\'s walk-in)', () => {
   it('answers as the walk did and starts no fight', async () => {
     daemon([HELD, ARRIVED]);
@@ -158,7 +170,7 @@ const ctl = () => {
   const told: string[] = [];
   return { said, told, ctl: { alive: () => true, note: (t: string) => said.push(t), extend: (ms: number) => told.push(`extend ${ms}`), expectIdle: (ms: number) => told.push(`idle ${ms}`) } };
 };
-const hostOf = (f: ReturnType<typeof hemmedApi>) => createAgentTravelHost(f.api, { sleep: () => new Promise((r) => setTimeout(r, 0)), now: (() => { let t = 0; return () => (t += 50); })() });
+const hostOf = (f: ReturnType<typeof hemmedApi>, onCleared?: (line: string) => void) => createAgentTravelHost(f.api, { sleep: () => new Promise((r) => setTimeout(r, 0)), now: (() => { let t = 0; return () => (t += 50); })(), ...(onCleared ? { onCleared } : {}) });
 const FAR = { x: 1000, y: 2040, z: 5 };
 const WALK_HELD = { ok: false, message: 'hemmed in', attacked: true, hemmedBy: [FOE] };
 
@@ -167,7 +179,9 @@ describe('the travel host clears on every walk', () => {
     const f = hemmedApi([WALK_HELD, ARRIVED]);
     const c = ctl();
     const a: WalkAction = { kind: 'walk', step: 0, label: 'w', point: FAR, within: 3, indoor: false, distanceM: 40 };
-    expect(await hostOf(f).walk(a, c.ctl)).toMatchObject({ result: 'ok' });
+    const lines: string[] = [];
+    expect(await hostOf(f, (l) => lines.push(l)).walk(a, c.ctl)).toMatchObject({ result: 'ok' });
+    expect(lines).toEqual([expect.stringMatching(/^clearing blocker Blocker 1\.2 m, on the way to .+: it died$/)]);
     expect(f.log).toEqual(['walk', `attack ${FOE.guid}`, 'stop-attack', 'walk']);
     expect(c.told).toEqual([`extend ${HEMMED_FIGHT_MS}`, `idle ${HEMMED_FIGHT_MS}`, 'idle 0']);
     expect(c.said[0]).toMatch(/^clearing blocker Blocker 1\.2 m, on the way to /);

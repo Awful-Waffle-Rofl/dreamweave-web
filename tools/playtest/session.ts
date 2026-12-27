@@ -192,6 +192,8 @@ export function makeAgentPort(profile: string): AgentPort {
         ...(goal ? { goal: `0x${(goal.cell >>> 0).toString(16)},${goal.x},${goal.y},${goal.z}` } : {}),
       });
       const t = parseTravelText(o.text);
+      // The trip's own blocker fights go into the run record as the runner's walks' do.
+      if (Array.isArray(o.data?.cleared)) for (const line of o.data.cleared) if (typeof line === 'string') hooks?.note(line);
       return travelAnswer(o, t);
     },
     // Strict lever doors: the page's own walkTo with a playbook position (map coordinates and a height, as ac_walk_to takes them but exact to ~2 cm), and the door states of observe.

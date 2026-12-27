@@ -29,6 +29,8 @@ export interface AgentTravelHostOptions {
   sleep?(ms: number): Promise<void>;
   /** Keep walking when monsters attack (a playtest runner); false (default): the walk stops and the result is `attacked`. */
   runPastAttackers?: boolean;
+  /** One line for each fight with a monster that held a walk (blockerFight.ts `fightLine`), for the trip's outcome. */
+  onCleared?(line: string): void;
   /** How close to a portal it is used from, metres (VirindiTank's UsePortalDistance; default 3). */
   usePortalDistance?: number;
   /**
@@ -307,7 +309,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     const first = await walk();
     if (first.ok || !first.hemmedBy?.length) return first;
     const toward = mapCoordsText(point);
-    return walkClearingBlockers(first, { walkAgain: walk, alive: () => ctl.alive(), toward, fight: (hemmedBy) => fightOnTheWay(hemmedBy, ctl, toward), note: (line) => ctl.note?.(line) });
+    return walkClearingBlockers(first, { walkAgain: walk, alive: () => ctl.alive(), toward, fight: (hemmedBy) => fightOnTheWay(hemmedBy, ctl, toward), note: (line) => { ctl.note?.(line); opts.onCleared?.(line); } });
   }
 
   /**
