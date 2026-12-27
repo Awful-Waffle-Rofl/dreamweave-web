@@ -911,7 +911,8 @@ export class PhysicsScriptPlayer {
       systems = new Set();
       this.objectSystems.set(anchor, systems);
     }
-    for (const s of systems) if (s.isDone || s.isDisposed) systems.delete(s);
+    // A reaped one (SpellEffects took it out: nothing left to draw or release) goes too, so a long-lived owner's set stays bounded; `emittersById` keeps it, one per id.
+    for (const s of systems) if (s.isReaped || s.isDone || s.isDisposed) systems.delete(s);
     systems.add(system);
     if (emitterId !== 0) {
       const byId = this.emittersById.get(anchor) ?? new Map<number, ParticleSystem>();
