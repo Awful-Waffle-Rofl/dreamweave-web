@@ -20,7 +20,7 @@ const SELF = 100;
 let VIEWPORT = { left: 0, top: 0, width: 1920, height: 1080 };
 const AHEAD = (dist = 10): Vec3Like => ({ x: 0, y: 0, z: -dist });
 
-const state = { selected: 0, reply: new Map<number, number>(), fellows: null as FellowVitals[] | null, pets: new Set<number>() };
+const state = { selected: 0, reply: new Map<number, number>(), fellows: null as FellowVitals[] | null };
 const pos = new Map<number, Vec3Like>();
 let store: HealthStore;
 let model: HealthBarModel;
@@ -68,14 +68,13 @@ const ev: CombatTextEvent = { over: 'named', name: 'Drudge', amount: 5, kind: 'd
 beforeEach(() => {
   win.document.body.innerHTML = '';
   VIEWPORT = { left: 0, top: 0, width: 1920, height: 1080 };
-  state.selected = 0; state.reply.clear(); state.fellows = null; state.pets.clear();
+  state.selected = 0; state.reply.clear(); state.fellows = null;
   pos.clear();
   pos.set(1, AHEAD()); pos.set(2, AHEAD(12)); pos.set(SELF, AHEAD(5));
   store = new HealthStore();
   const deps: HealthBarDeps = {
     selectionHealth: (g) => state.reply.get(g),
     fellows: () => state.fellows,
-    isPet: (g) => state.pets.has(g),
     feedCovers: () => true,
     wantFellowVitals: () => {},
   };
@@ -86,7 +85,7 @@ beforeEach(() => {
 afterEach(() => overlay.dispose());
 
 describe('CombatOverlay health bars', () => {
-  it('a hurt creature gets a 72 x 8 bar standing on its head anchor, red, filled by scaleX', () => {
+  it('a hurt creature gets a 72 x 8 bar standing on its head anchor, filled by scaleX', () => {
     feed([1, 40]);
     run(0);
     expect(bars()).toHaveLength(1);
@@ -95,7 +94,6 @@ describe('CombatOverlay health bars', () => {
     expect(xy(b)).toEqual({ x: 960 - 36, y: 540 - 8 });
     expect(fillOf(b).style.transform).toBe('scaleX(0.4)');
     expect(fillOf(b).style.width).toBe('100%');
-    expect(rgb(fillOf(b).style.background)).toBe('#d8402f');
     expect(b.style.background.replace(/\s/g, '')).toBe('rgba(0,0,0,0.62)');
     expect(b.style.borderColor.replace(/\s/g, '')).toBe('rgba(255,255,255,0.38)');
     expect(b.style.pointerEvents).toBe('none');
@@ -142,14 +140,27 @@ describe('CombatOverlay health bars', () => {
       for (const d of marks(b)) expect(d.style.width, String(i)).toBe('1px');
     }
   });
-  it('fellows and pets are green', () => {
-    state.pets.add(2);
+  it.each([
+    [100, '#4cb06a'], [75, '#4cb06a'], [74, '#c9c23a'], [50, '#c9c23a'], [49, '#e8902e'], [25, '#e8902e'], [24, '#d8402f'], [1, '#d8402f'],
+  ])('at %i percent the fill is %s: green, yellow, orange, red by quarter', (percent, color) => {
+    state.selected = 1; // full health shows on the selection only
+    feed([1, percent]);
+    run(0);
+    expect(bars().map((b) => rgb(fillOf(b).style.background))).toEqual([color]);
+  });
+  it('a bar changes colour as its value passes a divider, both ways', () => {
+    feed([1, 80]);
+    run(0);
+    const seen: string[] = [];
+    for (const p of [76, 74, 51, 49, 30, 20, 60]) { delta(1, p); run(seen.length + 1); seen.push(rgb(fillOf(bars()[0]).style.background)); }
+    expect(seen).toEqual(['#4cb06a', '#c9c23a', '#c9c23a', '#e8902e', '#e8902e', '#d8402f', '#c9c23a']);
+  });
+  it('a fellow is coloured by quarter like any other creature', () => {
     state.fellows = [{ guid: 3, healthCurrent: 30, healthMax: 60 }];
     pos.set(3, AHEAD(8));
     feed([2, 40]);
     run(0);
-    expect(bars()).toHaveLength(2);
-    for (const b of bars()) expect(rgb(fillOf(b).style.background)).toBe('#4cb06a');
+    expect(bars().map((b) => rgb(fillOf(b).style.background)).sort()).toEqual(['#c9c23a', '#e8902e']);
     expect(bars().map((b) => fillOf(b).style.transform).sort()).toEqual(['scaleX(0.4)', 'scaleX(0.5)']);
   });
   it('full health, death, unknown and the player get no bar; the full selection does', () => {

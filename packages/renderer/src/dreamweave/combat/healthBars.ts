@@ -41,7 +41,6 @@ export interface HealthBarDeps {
   /** The retail UpdateHealth reply for `guid`, 0 to 1, when it is the selection and a reply arrived. */
   selectionHealth(guid: number): number | undefined;
   fellows(): ReadonlyArray<FellowVitals> | null;
-  isPet(guid: number): boolean;
   /** healthFeedCovers of the live object. */
   feedCovers(guid: number): boolean;
   /** Ask the server for the fellows' vitals updates (or stop asking) on the bars' behalf. */
@@ -52,8 +51,6 @@ export interface HealthBarDeps {
 export interface HealthBarSource {
   /** See resolveHealthFraction. */
   fractionOf(guid: number): number;
-  /** A fellow or a pet (the green fill); everything else is a monster (red). */
-  friendly(guid: number): boolean;
   /** Every creature other than the selection that could be hurt: feed entries, then fellows. */
   forEachHurt(visit: (guid: number) => void): void;
   /** Changes when a bar may have to appear or go, so the overlay chooses again without waiting for its next tick. */
@@ -80,10 +77,6 @@ export class HealthBarModel implements HealthBarSource {
     let feed = this.store.get(guid);
     if (feed === undefined && this.store.ready && this.deps.feedCovers(guid)) feed = 100;
     return resolveHealthFraction(guid === (this.selfGuid() >>> 0), selection, this.fellowOf(guid), feed);
-  }
-
-  friendly(guid: number): boolean {
-    return this.fellowOf(guid >>> 0) !== undefined || this.deps.isPet(guid >>> 0);
   }
 
   forEachHurt(visit: (guid: number) => void): void {

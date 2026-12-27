@@ -19,7 +19,7 @@ import {
   CT_HOLD_FRACTION, CT_LIFE_MS, CT_MAX_PER_TARGET, CT_MISS_PX, CT_POOL_MAX, CT_RISE_PX, CT_SMALL_FONT_PX, CT_STAMP_MS,
   CT_STAMP_SCALE, CT_DESIGN_HEIGHT_PX, CT_SCALE_MAX, CT_SCALE_MIN, DEBUFF_BLINK_MS, DEBUFF_BLINK_PERIOD_MS, DEBUFF_GAP_PX, DEBUFF_ICON_PX,
   DEBUFF_MAX_ICONS, DEBUFF_MAX_ROWS, DEBUFF_RANGE_M, HP_BAR_BACKING, HP_BAR_DIVIDER_COLOR, HP_BAR_DIVIDER_PX,
-  HP_BAR_DIVIDERS, HP_BAR_FRIENDLY_FILL, HP_BAR_GAP_PX, HP_BAR_HEIGHT_PX, HP_BAR_MAX, HP_BAR_MONSTER_FILL,
+  HP_BAR_DIVIDERS, HP_BAR_FILLS, HP_BAR_GAP_PX, HP_BAR_HEIGHT_PX, HP_BAR_MAX,
   HP_BAR_OUTLINE_COLOR, HP_BAR_OUTLINE_PX, HP_BAR_RADIUS_PX, HP_BAR_RANGE_M, HP_BAR_WIDTH_PX,
 } from './constants.js';
 import type { CombatOverlayToggles } from './combatOverlaySettings.js';
@@ -730,7 +730,9 @@ export class CombatOverlay {
     }
     const scale = Math.round(f * 1000) / 1000;
     if (b.fillScale !== scale) { b.fillScale = scale; b.fill.style.transform = `scaleX(${scale})`; this.stats.styleWrites++; }
-    const color = health.friendly(t.guid) ? HP_BAR_FRIENDLY_FILL : HP_BAR_MONSTER_FILL;
+    let quarter = 0; // how many dividers the fill has reached
+    while (quarter < HP_BAR_DIVIDERS.length && f >= HP_BAR_DIVIDERS[quarter]) quarter++;
+    const color = HP_BAR_FILLS[quarter];
     if (b.color !== color) { b.color = color; b.fill.style.background = color; this.stats.styleWrites++; }
     this.setTransform(b.el, b.c, t.anchor.x + this.vpLeft - width / 2, t.anchor.y + this.vpTop - height, 1);
     this.setDisplay(b.el, b.c, '');
