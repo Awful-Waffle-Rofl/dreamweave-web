@@ -155,6 +155,7 @@ import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { readXpTable } from './dreamweave/levelChart.js';
 import { installPageArtPolicy } from './dreamweave/ui/art/artRendering.js';
+import { StatRefresh } from './dreamweave/ui/statRefresh.js';
 import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
@@ -5450,6 +5451,13 @@ async function main() {
   const inventoryController = new InventoryController();
   inventoryController.setPlayerState(playerState);
   let inventoryDirty = false;
+  // DreamWeave: a burst of buffs repaints the open panels once per frame, not once per message (dreamweave/ui/statRefresh.ts).
+  const statRefresh = new StatRefresh({
+    // ACE Player.GetEncumbranceCapacity (Player_Inventory.cs:46-51) / retail CACQualities::InqLoad @ 0058f130 -
+    // buffed Strength + carrying augs. The run rate reads it, so it goes first.
+    applyMovement: () => { playerEncumbranceCapacity = playerState.encumbranceCapacity; updateRunRate(); },
+    repaint: () => { gameUI.refreshVitalsPanel(playerState, xpTable?.characterLevelXpList); gameUI.setBurden(playerEncumbrance, playerEncumbranceCapacity); },
+  });
   // BUG.equip-unequip-optimistic-no-rollback — reverts optimistic equip/
   // unequip mutations on GameEventInventoryServerSaveFailed; see
   // OptimisticEquipmentTracker's docblock (@ac/shared) for why this is
@@ -10614,23 +10622,7 @@ async function main() {
     // run rate from the buffed Run skill, the HUD/panel maxima) re-derives
     // whenever an input changes: an attribute/skill/vital update, an
     // enchantment add/remove/purge, or one of the stat-mod PropertyInts.
-    const refreshEncumbranceCapacity = (): void => {
-      // ACE Player.GetEncumbranceCapacity (Player_Inventory.cs:46-51) / retail
-      // CACQualities::InqLoad @ 0058f130 — buffed Strength + carrying augs.
-      playerEncumbranceCapacity = playerState.encumbranceCapacity;
-      gameUI.setBurden(playerEncumbrance, playerEncumbranceCapacity);
-    };
-    /** Everything derived from the buffed stats EXCEPT the panel data sync. */
-    const refreshDerivedStats = (): void => {
-      gameUI.refreshCharPanel();
-      // After any sync: syncFromPlayerState resets burdenCurrent, setBurden restores it.
-      refreshEncumbranceCapacity();
-      updateRunRate();
-    };
-    const refreshBuffedStats = (): void => {
-      gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
-      refreshDerivedStats();
-    };
+    const refreshBuffedStats = (): void => statRefresh.statsChanged();
     /** PropertyInts the stat formulas read (CreatureStats.playerStatModsFromIntProps). */
     const STAT_MOD_PROPERTY_INTS: ReadonlySet<number> = new Set([
       PropertyInt.Enlightenment, PropertyInt.GearMaxHealth, PropertyInt.LumAugAllSkills,
@@ -13027,8 +13019,7 @@ async function main() {
         // the displayed count and the Train-button afford gating) is rebuilt
         // only inside syncFromPlayerState.
         if (data.key === PropertyInt.TotalSkillCredits || data.key === PropertyInt.AvailableSkillCredits) {
-          gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
-          gameUI.refreshCharPanel();
+          statRefresh.panelChanged();
         }
         if (data.key === PropertyInt.HeritageGroup) playerState.heritage = val;
         if (data.key === PropertyInt.Gender) playerState.gender = val;
@@ -13181,8 +13172,7 @@ async function main() {
         // gmStatManagementUI::UpdateExperience handler as the XP rows).
         if (data.key === PropertyInt64.TotalExperience || data.key === PropertyInt64.AvailableExperience
           || data.key === PropertyInt64.AvailableLuminance || data.key === PropertyInt64.MaximumLuminance) {
-          gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
-          gameUI.refreshCharPanel();
+          statRefresh.panelChanged();
         }
       },
       onPrivateUpdatePropertyString: (data: PropertyUpdateData) => {
@@ -13520,7 +13510,7 @@ async function main() {
           // freeze at their pre-training value while the HUD (which reads
           // playerState directly every frame) updates correctly.
           gameUI.hudState.updateVitals(playerState);
-          gameUI.refreshVitalsPanel(playerState, xpTable?.characterLevelXpList);
+          statRefresh.panelChanged();
           return;
         }
 
@@ -13530,7 +13520,7 @@ async function main() {
           logVitalAboveMax(curVitalId, data.value, playerState.vitals.setCurrent(curVitalId, data.value, playerState.attributes));
           // BUG.char-panel-vitals-stale-on-tick — see comment above.
           gameUI.hudState.updateVitals(playerState);
-          gameUI.refreshVitalsPanel(playerState, xpTable?.characterLevelXpList);
+          statRefresh.panelChanged();
         }
       },
       onPrivateUpdateAttribute2ndLevel: (data: VitalUpdateData) => {
@@ -13550,7 +13540,7 @@ async function main() {
           // reach here (not onPrivateUpdateVital); without this the panel's
           // Health/Stamina/Mana rows go stale on every combat/regen tick.
           gameUI.hudState.updateVitals(playerState);
-          gameUI.refreshVitalsPanel(playerState, xpTable?.characterLevelXpList);
+          statRefresh.panelChanged();
         }
       },
       onPrivateUpdateAttribute: (data) => {
@@ -13615,8 +13605,7 @@ async function main() {
         // BUG.duplicate-local-sounds — the raise chime is ACE's Sound message
         // (Player_Skills.cs:56), not a local one.
         // Re-sync character panel from updated playerState
-        gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
-        gameUI.refreshCharPanel();
+        statRefresh.panelChanged();
         // FAITHFUL.232 — Run skill drives movement speed (FAITHFUL.228).
         // When the server updates Run skill (training, spec, debuff,
         // augmentation), recompute runRate immediately. Pre-fix the
@@ -15555,8 +15544,7 @@ async function main() {
             gameUI.notifyVitaeChanged(1.0, false);
           }
         }
-        gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
-        refreshDerivedStats();
+        refreshBuffedStats();
       },
       onMagicPurgeEnchantments: () => {
         // CORE.5.b.a — premise correction of FAITHFUL.273's "purge wipes
@@ -15572,8 +15560,7 @@ async function main() {
         // the Vitae panel.
         gameUI.purgeEnchantments();
         playerState.enchantments.purgeRegistry();
-        gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
-        refreshDerivedStats();
+        refreshBuffedStats();
       },
       // FAITHFUL.350 — Bad-only purge variant. ACE
       // `GameEventMagicPurgeBadEnchantments.cs:7-10` docs this as
@@ -15628,10 +15615,7 @@ async function main() {
           const icon = sb?.icon ?? 0;
           gameUI.addEnchantment({ ...enchantment, name, iconId: icon });
         }
-        // Single syncFromPlayerState after the loop instead of per-enchantment
-        // — avoids redundant work when the bulk dump has many entries.
-        gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
-        refreshDerivedStats();
+        refreshBuffedStats();
       },
       // FAITHFUL.349 — Spellbook entry removal per ACE
       // `GameEventMagicRemoveSpell.cs:7-10` ("Remove a spell from the player's
@@ -23764,6 +23748,8 @@ async function main() {
 
       // Sync PlayerState → UI panels (character info, burden, etc.)
       gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
+      statRefresh.flushStatRefresh();
+      gameUI.flushEffectsWindows();
 
       // Sync inventory to UI when dirty (avoid full re-render every frame)
       if (inventoryDirty) {

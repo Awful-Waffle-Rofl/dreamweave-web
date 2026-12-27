@@ -133,6 +133,7 @@ describe('DreamWeave chat log: selectable text + click a name to /tell (real Gam
   it('a wrapped run has one span line per wrap and the log still re-wraps (rewrapChatLog replaces the wrapper whole)', () => {
     dreamweave();
     Object.defineProperty(log, 'clientWidth', { value: 80, configurable: true });
+    H.ui.flushChatBurst(); // a new frame: the lines before this one were laid out at the old width
     H.ui.addSystemMessage('aaaa bbbb cccc dddd', '#fff', 1);
     const wrapper = () => lastRow().querySelector('.dw-chat-run') as HTMLElement;
     const lineIdx = () => Array.from(wrapper().querySelectorAll('.dw-tl-p')).map((s) => (s as HTMLElement).dataset.tlL);

@@ -326,6 +326,7 @@ describe('GameUI — the two gmEffectsUI windows (behavioural)', () => {
     expect(infoOf('negative')).toBe('NO SPELLS');
     H.ui.addEnchantment({ spellId: 201, layer: 1, name: 'Weakness Other', iconId: 0, isBeneficial: false,
       isVitae: false, isCooldown: false, duration: 120, startTime: 0, casterGuid: 0 });
+    H.ui.flushEffectsWindows(); // the frame step's call
     expect(infoOf('negative')).toBe('SELECT A SPELL');
     rowsOf('negative')[0].dispatchEvent(new H.win.MouseEvent('click', { bubbles: true }));
     expect(infoOf('negative')).toBe('Weakness Other\n\n');
@@ -336,6 +337,7 @@ describe('GameUI — the two gmEffectsUI windows (behavioural)', () => {
     // The spell expiring drops the selection (RebuildList → IsEnchanted).
     rowsOf('negative')[0].dispatchEvent(new H.win.MouseEvent('click', { bubbles: true }));
     H.ui.removeEnchantment(201, 1);
+    H.ui.flushEffectsWindows();
     expect(infoOf('negative')).toBe('NO SPELLS');
   });
 });

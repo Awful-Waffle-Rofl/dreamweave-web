@@ -28,7 +28,10 @@ describe('Chat panel preserves user scroll position (FAITHFUL.351)', () => {
   let H: GameUIFixture;
   let log: HTMLDivElement;
   let scrollTop = 0;
-  beforeAll(async () => { H = await mountGameUI(); });
+  // Lines of one frame share one layout reading and scroll at its end (GameUI.flushChatBurst): each line here gets its own frame.
+  let frames: Array<() => void> = [];
+  const runFrame = (): void => { for (const f of frames.splice(0)) f(); };
+  beforeAll(async () => { H = await mountGameUI(); H.ui.chatBurstRequestFrame = (cb: () => void) => { frames.push(cb); }; });
   afterAll(() => H.teardown());
   beforeEach(() => {
     log = H.win.document.createElement('div');
@@ -41,7 +44,8 @@ describe('Chat panel preserves user scroll position (FAITHFUL.351)', () => {
       set: (v: number) => { scrollTop = Math.max(0, Math.min(v, LINE_PX * log.children.length - VIEW_PX)); },
     });
     H.ui.chatMessages = log;
-    for (let i = 0; i < 10; i++) H.ui.addSystemMessage(`seed ${i}`);
+    runFrame();
+    for (let i = 0; i < 10; i++) { H.ui.addSystemMessage(`seed ${i}`); runFrame(); }
   });
 
   const bottom = (): number => LINE_PX * log.children.length - VIEW_PX;
@@ -67,6 +71,7 @@ describe('Chat panel preserves user scroll position (FAITHFUL.351)', () => {
       const before = scrollTop;
       add(H.ui);
       expect(scrollTop).toBe(before);
+      runFrame();
       scrollTop = 0;
       add(H.ui);
       expect(scrollTop).toBe(0);
