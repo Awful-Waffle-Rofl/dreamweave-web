@@ -229,7 +229,9 @@ describe('/perfview record: the numbers', () => {
     for (const name of FRAME_PHASES) at(`phase.${name}`);
     // The whole-frame GPU reading lands on every other frame; the rest are the per-pass ones.
     expect(Math.abs(at('gpuMs').filter((v) => v === 3).length - n / 2)).toBeLessThanOrEqual(1);
-    expect(Math.abs(rec.summary.gpuPassFrames - n / 2)).toBeLessThanOrEqual(1);
+    // Results still land in the 8 tail frames after the last recorded one, so the per-pass count can run up to 4 past half.
+    expect(rec.summary.gpuPassFrames).toBeGreaterThanOrEqual(n / 2 - 1);
+    expect(rec.summary.gpuPassFrames).toBeLessThanOrEqual(n / 2 + 4);
     expect(rec.summary.gpuPasses).toEqual({ shadow: 0.1, sky: 0.5, opaque: 1, alpha: 0.4, markers: 0.05, post: 0.5 });
     for (const [name, v] of [['shadow', 0.25], ['sky', 0.25], ['opaque', 0.25], ['alpha', 0.25], ['markers', 0.125], ['post', 0.25]] as const) {
       expect(new Set(at(`render.${name}`)), name).toEqual(new Set([v]));
