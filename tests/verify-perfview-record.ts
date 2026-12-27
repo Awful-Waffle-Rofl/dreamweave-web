@@ -57,10 +57,12 @@ function page() {
     object(0x50001406, 1, { wielderId: SELF }),
     object(0x50001407, 1, { outOfWorld: true }),
   ];
-  const emitter = (n: number, dx: number, visible: boolean, frozenBy?: string) => ({
-    system: { activeCount: n }, node: { position: { x: 54321 + dx, z: 65432 }, visible, userData: frozenBy ? { frozenBy } : {} },
+  // A world emitter stands where its parent frame is (its node stays at the origin); the last one has no frame and stands at its node.
+  const emitter = (n: number, dx: number, visible: boolean, frozenBy?: string, framed = true) => ({
+    system: { activeCount: n, anchorWorldPosition: () => (framed ? { x: 54321 + dx, z: 65432 } : null) },
+    node: { position: framed ? { x: 0, z: 0 } : { x: 54321 + dx, z: 65432 }, visible, userData: frozenBy ? { frozenBy } : {} },
   });
-  const emitters = [emitter(20, 3, true), emitter(7, 50, true, 'view'), emitter(100, 90, false)];
+  const emitters = [emitter(20, 3, true), emitter(7, 50, true, 'view'), emitter(100, 90, false, undefined, false)];
   const deps: RecorderDeps = {
     phases, streamMeter: stream,
     gpu: () => gpu,

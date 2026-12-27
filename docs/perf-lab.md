@@ -186,3 +186,25 @@ Each browser is judged only against its own floor and verdict. The table prints 
 ## 10. Three-free acgl2 verification (`tools/acgl2-verify-ab.ts`, `tools/acgl2-object-census.ts`)
 
 A parent commit against a candidate commit in one sim job (CPU, CPU+sync, GPU deltas and a not-worse-than-parent verdict, plus a pixel twin of identical frames), and an object census whose reference is the host's own object records instead of three's draws. Both run acgl2 alone (it is the only renderer). Method, commands and limits: `docs/acgl2-verify.md`.
+
+## 11. Recording a live scene (`/perfview record`)
+
+For a frame cost the lab scenes do not reproduce, such as a World Event. Staff accounts and `?diag=1` pages only, like `/perfview save`; everyone else gets no answer.
+
+- `/perfview record` or `/perfview record <label>` (lowercase letters, digits, hyphens) records every drawn frame for 10 seconds. One chat line at the start, one at the end. A second `record` while one runs is refused. Keep the view still.
+- The file `dwperf-<label>-<time>.json` downloads at the end. That is 10 seconds after the key press, so the browser may block it or ask.
+- `/perfview recordings` downloads the last 10 recordings of this page load in one file, straight from the key press. A reload drops them.
+- A teleport, a lost WebGL context or leaving the world ends a recording early (`endedBy`); the part recorded is kept, and leaving the world does not auto-download it. An error inside the recorder ends it and keeps nothing.
+
+**What the file holds.** No name, guid, account, chat text, position or server address.
+
+- `info`: build id, preset chosen and active, canvas size, DPR, GPU and browser strings, the `shadows` effect, the perf switches. `shadowFrames` is the number of frames that cast shadows.
+- `frames`: one array per column, one entry per frame. `atMs`, `intervalMs` (rAF to rAF), `workMs` (the number MaxFPS is made from), `netHandlerMs` and `streamHandlerMs` (message and streamed-DAT handling since the previous frame, outside `workMs`), `gpuMs` (null without the timer extension; a result lands one to three frames late and is filed where it lands), `draws`, `phase.*` (the FramePhaseTimer phases, which add up to `workMs`) and the finer parts below.
+- `anim.move`: remote bodies' physics step (movement and collision) and mesh sync. `anim.pose`: animation sequence and pose. Both are inside `phase.anim`.
+- `render.feed`: the cell and object feed into acgl2. `render.particles`: the world particle layer's layout and sort. `render.cull`: acgl2's cull and list fill. `render.draw`: submission of the world lists. All are inside `phase.render`; sky, shadows, post and the other particle draws are the rest of it.
+- `samples`, about twice a second: creatures, other players, pets, projectiles, emitter systems (all, drawing, frozen) and live particles, each `[within 25 m, within 60 m, in all]`; camera heading, pitch and distance; messages handled and chat lines appended since the previous sample (a line shown in two tabs counts twice).
+- `summary`: FPS, MaxFPS, mean work and GPU ms, and the mean ms of each part (`anim.other` and `render.other` are what the finer parts leave). The end line names the four largest.
+
+**Comparing two.** Compare `summary.workMs` first, then `summary.parts` part by part: the part whose difference covers most of the work difference is the one that grows. Check `samples` for what differed in view (counts, `draws`), and `info.presetActive` and `shadowFrames` for a shed or a setting change. Two recordings on different machines are not comparable.
+
+**Cost.** Off, each hook is one boolean test. While recording, the frame phase timer, per-body clock reads and a whole-frame GPU timer query run; the GPU timer allocates a small record a frame.

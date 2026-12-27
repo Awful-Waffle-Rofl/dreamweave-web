@@ -91,7 +91,11 @@ export interface SceneObject {
   petOwner?: number; wielderId?: number | null; outOfWorld?: boolean;
 }
 export interface SceneEmitters {
-  forEachSystem(visit: (system: { activeCount: number }, node: { position: { x: number; z: number }; visible: boolean; userData: { frozenBy?: string } }) => void): void;
+  forEachSystem(visit: (system: {
+    activeCount: number;
+    /** Where a world emitter stands (ParticleSystem); a system without a parent frame stands at its node's position. */
+    anchorWorldPosition(out: { x: number; y: number; z: number }): { x: number; z: number } | null;
+  }, node: { position: { x: number; z: number }; visible: boolean; userData: { frozenBy?: string } }) => void): void;
 }
 
 /** [within 25 m, within 60 m, in all]. */
@@ -123,8 +127,10 @@ export function countScene(objects: Iterable<SceneObject>, emitters: SceneEmitte
     else if (o.petOwner) bump(c.pets, d);
     else if ((o.itemType & ItemType.Creature) !== 0) bump(c.creatures, d);
   }
+  const at = { x: 0, y: 0, z: 0 };
   emitters?.forEachSystem((system, node) => {
-    const d = distSq(node.position.x, node.position.z);
+    const p = system.anchorWorldPosition(at) ?? node.position;
+    const d = distSq(p.x, p.z);
     bump(c.emitters, d);
     if (node.userData.frozenBy !== undefined) bump(c.emittersFrozen, d);
     else if (node.visible) bump(c.emittersDrawing, d);
