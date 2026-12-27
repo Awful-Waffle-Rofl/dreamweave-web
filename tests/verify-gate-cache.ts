@@ -530,7 +530,7 @@ describe('gate-vitest.sh exit status (fake sim that runs the submitted job)', ()
     fs.writeFileSync(sim, [
       '#!/bin/bash',
       'case "$1" in',
-      '  submit) shift; while [ "$1" != "--" ]; do shift; done; shift; "$@" > "$0.job" 2>&1; echo $? > "$0.rc"; echo JOBFAKE ;;',
+      '  submit) shift; : > "$0.flags"; while [ "$1" != "--" ]; do echo "$1" >> "$0.flags"; shift; done; shift; "$@" > "$0.job" 2>&1; echo $? > "$0.rc"; echo JOBFAKE ;;',
       '  wait) exit "$(cat "$0.rc")" ;;',
       '  artifacts) echo "no artifacts" ;;',
       'esac', ''].join('\n'), { mode: 0o755 });
@@ -540,7 +540,8 @@ describe('gate-vitest.sh exit status (fake sim that runs the submitted job)', ()
         env: { ...GIT_ENV, ...r.env, SIM_VT_BIN: sim, ACJS_GATE_ESBUILD_FROM: REPO_ROOT, STUB_VT_RC: String(stubRc) },
       });
       const job = fs.existsSync(`${sim}.job`) ? fs.readFileSync(`${sim}.job`, 'utf8') : '';
-      return { status: out.status, out: out.stdout + out.stderr, job };
+      const flags = fs.existsSync(`${sim}.flags`) ? fs.readFileSync(`${sim}.flags`, 'utf8').trim().split('\n') : [];
+      return { status: out.status, out: out.stdout + out.stderr, job, flags };
     };
     return { run };
   }
@@ -566,6 +567,12 @@ describe('gate-vitest.sh exit status (fake sim that runs the submitted job)', ()
     expect(r.job).toContain('VT_EXIT=3');
     expect(r.status, r.out).toBe(3);
     expect(run([], 5).status).toBe(5);
+  });
+
+  it('keeps the job off the GitHub machine, which has no client dats, with and without the cache', () => {
+    const { run } = gvFixture(false);
+    expect(run([]).flags).toContain('--no-offload');
+    expect(run(['--no-cache']).flags).toContain('--no-offload');
   });
 
   it('MUTATION a checkout path with a space still works (the planner and the sim binary are quoted)', () => {
