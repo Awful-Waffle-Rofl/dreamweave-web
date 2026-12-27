@@ -60,7 +60,6 @@ import { setPartFramePublisher } from '../models/PartRecordLink.js';
 import { dropHeldRecordsOf, findHeldCopy, setHeldCopyScale } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
 import { HeldCopyPoses, type HeldBase } from './HeldCopyPose.js';
-import { ProjectileThrottle, offCameraProjectileStats, type OwedBody } from '../dreamweave/perf/offCameraProjectiles.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
 import { AnimatedEntity } from '../animation/AnimatedEntity.js';
@@ -2125,7 +2124,6 @@ export class ServerObjectManager {
     if (missile) {
       obj.objCellId = cell;
       missile.pos = { x: newX, y: newZ, z: newY };
-      (missile as OwedBody).owed = 0; // the server's pose replaces what the owed time would have flown
       missile.orient = { w: rw, x: rx, y: ry, z: rz };
       obj.cellId = cellId;
       // The object's cell picks its draw pass and whether its lights pool.
@@ -2364,7 +2362,6 @@ export class ServerObjectManager {
     obj.physicsState = state;
     // CPhysicsObj::set_state — the server's state replaces the missile's
     // local one (including any Missile bits it dropped on a local contact).
-    this.payOwedTime(guid); // flown under the old state first
     const missile = this.projectiles.get(guid);
     if (missile) missile.state = state;
     // CPhysicsObj::set_state → calc_acceleration (Gravity may have flipped).
@@ -4310,8 +4307,6 @@ export class ServerObjectManager {
     const toRemove: number[] = [];
     this.missileTargetsShared = true; // the missiles of this frame share one list of what they can hit (missileTargetsNow)
     this.missileTargetsFresh = false;
-    const throttle = this.projectileThrottle;
-    throttle?.beginFrame(dt);
     for (const [guid, body] of this.projectiles) {
       const obj = this.objects.get(guid);
       if (!obj?.record?.geometry) {
@@ -4319,68 +4314,21 @@ export class ServerObjectManager {
         continue;
       }
       if (gateMe && this.beyondActivityRange(obj, body, gateMe)) {
-        body.carry = 0; (body as OwedBody).owed = 0; // set_active @ 0050fc40 re-stamps update_time: no time is owed on return
+        body.carry = 0; // set_active @ 0050fc40 re-stamps update_time: no time is owed on return
         continue;
       }
-      const time = throttle === null ? dt : throttle.take(guid, body, dt, this.litIndoors(obj));
-      if (time === 0 && dt !== 0) continue; // held off camera: owed (dreamweave/perf/offCameraProjectiles.ts)
-      offCameraProjectileStats.stepped++;
-      this.advanceProjectile(guid, obj, body, time);
+      const events = advanceMissile(body, dt, this.missileSweepFor(guid));
+      this.syncMissileMesh(obj, body);
+      for (const e of events) {
+        if (e.playDefaultScript && this.onMissileDefaultScript) {
+          try { this.onMissileDefaultScript(obj); } catch { /* an effect never stops the flight */ }
+          this.missileTargetsFresh = false; // the script may have changed any object
+        }
+      }
     }
     this.missileTargetsShared = this.missileTargetsFresh = false;
     this.missileTargets.clear();
     for (const guid of toRemove) this.projectiles.delete(guid);
-  }
-
-  /** DreamWeave perf (dreamweave/perf/offCameraProjectiles.ts): off-camera missiles step less often. Null = every missile steps every frame. main.ts sets it. */
-  projectileThrottle: ProjectileThrottle | null = null;
-
-  /** One missile flown by `time` seconds, copied to its record, its contact scripts run. */
-  private advanceProjectile(guid: number, obj: ServerObject, body: MissileBody, time: number): void {
-    const events = advanceMissile(body, time, this.missileSweepFor(guid));
-    this.syncMissileMesh(obj, body);
-    for (const e of events) {
-      if (e.playDefaultScript && this.onMissileDefaultScript) {
-        try { this.onMissileDefaultScript(obj); } catch { /* an effect never stops the flight */ }
-        this.missileTargetsFresh = false; // the script may have changed any object
-      }
-    }
-  }
-
-  /** A burning Setup light in an env cell lights a room the camera may see from anywhere, so it is never throttled. */
-  private litIndoors(obj: ServerObject): boolean {
-    return !!obj.setupHasLights && (obj.physicsState & PhysicsState.LightingOn) !== 0 && isInteriorCellIndex(obj.cellId);
-  }
-
-  /** Pay one missile the time it is owed (before a server velocity or state replaces what it flew under). */
-  private payOwedTime(guid: number): void {
-    const body = this.projectiles.get(guid) as OwedBody | undefined;
-    const owed = body?.owed ?? 0;
-    if (!body || owed === 0) return;
-    body.owed = 0;
-    const obj = this.objects.get(guid);
-    if (obj?.record?.geometry) this.advanceProjectile(guid, obj, body, owed);
-  }
-
-  /**
-   * After the frame's camera pose is published and before the draw: every missile that is owed time and is now on camera is advanced by all of it, so none is
-   * drawn at a stale place (updateAnimations ran against the last frame's camera).
-   */
-  catchUpProjectiles(): void {
-    const throttle = this.projectileThrottle;
-    if (throttle === null) return;
-    this.missileTargetsShared = true;
-    this.missileTargetsFresh = false;
-    for (const [guid, body] of this.projectiles) {
-      const owed = (body as OwedBody).owed ?? 0;
-      if (owed === 0 || !throttle.onCamera(body)) continue;
-      this.payOwedTime(guid);
-      offCameraProjectileStats.caughtUp++;
-      const rec = this.objects.get(guid)?.record;
-      if (rec && rec.wantPartFrames > 0) this.publishFor(rec, rec);
-    }
-    this.missileTargetsShared = this.missileTargetsFresh = false;
-    this.missileTargets.clear();
   }
 
   /** Copy a missile body (AC axes) onto its ServerObject + mesh (THREE axes). */
@@ -4826,7 +4774,6 @@ export class ServerObjectManager {
     }
     // Require a record (the object has a model): registering a model-less object would make updateProjectiles drop it on the next tick.
     if (!obj.record?.geometry) return false;
-    this.payOwedTime(guid); // flown on the old velocity first
     let body = this.projectiles.get(guid);
     if (!body) {
       const q = obj.record.quat; // THREE (x, y, z, w) = AC (−x, −z, −y, w)

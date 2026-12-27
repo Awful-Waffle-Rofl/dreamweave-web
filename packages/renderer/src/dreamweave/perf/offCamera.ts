@@ -1,5 +1,5 @@
 /**
- * DreamWeave perf (off camera): the one frustum test the two off-camera switches share (offCameraPose.ts, offCameraProjectiles.ts).
+ * DreamWeave perf (off camera): the frustum test of the off-camera limb posing switch (offCameraPose.ts).
  * `planes` is the world camera record's frustum (@ac/world-geom records/camera.ts `CameraRecord.frustum`): six planes, nx, ny, nz, d each, normals
  * pointing inward, in three.js world space. An all-zero record (no camera yet) puts nothing outside, so an unknown frustum reads as on camera.
  */

@@ -1,17 +1,15 @@
 /**
- * DreamWeave perf (off camera): limb posing (`?offcamerapose=`) and the projectile throttle (`?offcameraprojectiles=`).
+ * DreamWeave perf (off camera): limb posing (`?offcamerapose=`).
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { PhysicsState } from '@ac/shared';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { objectKnobsFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import {
   OFF_CAMERA_MIN_SUN_Y, OFF_CAMERA_SHADOW_SLACK_M, offCameraPoseSource, setOffCameraPoseOverride,
 } from '../packages/renderer/src/dreamweave/perf/offCameraPose.ts';
 import { capsuleOutsideFrustum } from '../packages/renderer/src/dreamweave/perf/offCamera.ts';
-import { OFF_CAMERA_STEP_S, ProjectileThrottle, setOffCameraProjectilesOverride, type MissileView, type OwedBody } from '../packages/renderer/src/dreamweave/perf/offCameraProjectiles.ts';
 import { SHADOW_COVER_MIN_SUN_Y, SHADOW_COVER_SLACK_M } from '../packages/acgl2/src/draw/ShadowCoverage.ts';
 import { ServerObjects } from '../packages/acgl2/src/world/ServerObjects.ts';
 
@@ -19,7 +17,7 @@ import { ServerObjects } from '../packages/acgl2/src/world/ServerObjects.ts';
 const half = (nx: number, d = 0): Float64Array => new Float64Array([nx, 0, 0, d, ...Array.from({ length: 5 }, () => [0, 0, 0, 1]).flat()]);
 const SEES_PLUS_X = half(1), SEES_MINUS_X = half(-1);
 
-afterEach(() => { setOffCameraPoseOverride(null); setOffCameraProjectilesOverride(null); });
+afterEach(() => { setOffCameraPoseOverride(null); });
 
 describe('the shared frustum test', () => {
   it('a capsule is outside only when both ends are further than its radius behind the same plane', () => {
@@ -145,140 +143,5 @@ describe('off-camera limb posing', () => {
 
   it('keeps the shadow pass\'s constants', () => {
     expect([OFF_CAMERA_SHADOW_SLACK_M, OFF_CAMERA_MIN_SUN_Y]).toEqual([SHADOW_COVER_SLACK_M, SHADOW_COVER_MIN_SUN_Y]);
-  });
-});
-
-// ------------------------------------------------------------------------------------------------------------------ projectiles
-
-const DT = 1 / 60;
-
-function missileRig(xs: number[]) {
-  setOffCameraProjectilesOverride(true);
-  const som = new ServerObjectManager({} as never, {} as never);
-  const view: MissileView & { frustum: ArrayLike<number> } = { pos: [0, 0, 0], frustum: SEES_PLUS_X };
-  const throttle = new ProjectileThrottle(() => view);
-  som.projectileThrottle = throttle;
-  const objects = (som as unknown as { objects: Map<number, unknown> }).objects;
-  const guids = xs.map((x, i) => {
-    const guid = 0x80000100 + i;
-    objects.set(guid, { guid, physicsState: PhysicsState.Missile, record: Object.assign(new ObjectRecord(), { geometry: true, drawn: true }), worldX: x, worldY: 0, worldZ: 0, cellId: 1 });
-    som.applyVectorUpdate(guid, 0, 10, 0); // AC +y: along three.js +z, so it stays on its side of the plane
-    return guid;
-  });
-  const step = (dt = DT): void => (som as unknown as { updateProjectiles(dt: number): void }).updateProjectiles(dt);
-  const run = (n: number): void => { for (let i = 0; i < n; i++) step(); };
-  const body = (i = 0) => som.getMissileBody(guids[i]) as OwedBody;
-  const z = (i = 0): number => (objects.get(guids[i]) as { worldZ: number }).worldZ;
-  return { som, view, guids, step, run, body, z };
-}
-
-describe('off-camera projectile throttle', () => {
-  it('a: off camera it steps about 10 times a second and loses no time; on camera every frame', () => {
-    const r = missileRig([-200]);
-    let steps = 0, last = 0, maxOwed = 0;
-    for (let i = 0; i < 120; i++) { r.step(); if (r.z() !== last) { steps++; last = r.z(); } maxOwed = Math.max(maxOwed, r.body().owed ?? 0); }
-    expect(steps).toBeGreaterThanOrEqual(18);
-    expect(steps).toBeLessThanOrEqual(23);
-    expect(maxOwed).toBeLessThanOrEqual(OFF_CAMERA_STEP_S * 1.5);
-    expect(r.z() + 10 * (r.body().owed ?? 0)).toBeCloseTo(20, 6);
-    const on = missileRig([200]);
-    on.run(1);
-    expect(on.z()).toBeCloseTo(10 * DT, 8);
-  });
-
-  it('a: the sphere reaches past the plane by its radius and travel, and no view means on camera', () => {
-    const near = missileRig([-1.5]);
-    for (let i = 1; i <= 12; i++) { near.step(); expect(near.z()).toBeCloseTo(10 * i * DT, 8); }
-    const blind = missileRig([-200]);
-    blind.som.projectileThrottle = new ProjectileThrottle(() => null);
-    blind.run(1);
-    expect(blind.z()).toBeCloseTo(10 * DT, 8);
-  });
-
-  it('b: coming into view it is advanced by all it is owed before the draw', () => {
-    const r = missileRig([-200]);
-    r.run(33);
-    expect(r.body().owed).toBeGreaterThan(0);
-    r.view.frustum = SEES_MINUS_X;
-    r.som.catchUpProjectiles();
-    expect(r.z()).toBeCloseTo(10 * 33 * DT, 6);
-    expect(r.body().owed).toBe(0);
-  });
-
-  it('b: and stays held while still off camera', () => {
-    const r = missileRig([-200]);
-    r.run(33);
-    const before = r.z();
-    r.som.catchUpProjectiles();
-    expect(r.z()).toBe(before);
-  });
-
-  it('c: a server position drops the owed time', () => {
-    const r = missileRig([-200]);
-    r.run(33);
-    expect(r.body().owed).toBeGreaterThan(0);
-    (r.som as unknown as { applyPositionUpdate(...a: unknown[]): void }).applyPositionUpdate(r.guids[0], 0x00000001, 5, 7, 0, 1, 0, 0, 0, { contact: false });
-    expect(r.body().owed).toBe(0);
-    expect(r.body().pos).toEqual({ x: 5, y: 7, z: 0 });
-  });
-
-  it('c: a server velocity or state is applied after the owed time is flown under the old one', () => {
-    for (const change of ['vector', 'state'] as const) {
-      const r = missileRig([-200]);
-      r.run(33);
-      expect(r.body().owed).toBeGreaterThan(0);
-      if (change === 'vector') r.som.applyVectorUpdate(r.guids[0], 0, 0, 0);
-      else r.som.setPhysicsState(r.guids[0], PhysicsState.Missile);
-      expect(r.body().owed).toBe(0);
-      expect(r.z()).toBeCloseTo(10 * 33 * DT, 6);
-    }
-  });
-
-  it('d: a contact and its default script happen at most one interval late', () => {
-    const hitFrame = (throttled: boolean): number => {
-      const r = missileRig([-200]);
-      if (!throttled) r.som.projectileThrottle = null;
-      let scripts = 0;
-      r.body().radius = 0.1;
-      r.body().state = PhysicsState.Missile | PhysicsState.ScriptedCollision | PhysicsState.ReportCollisions;
-      r.som.missileEnvironmentSweep = (from, to) => (to.y >= 3 && from.y < 3 ? { t: (3 - from.y) / (to.y - from.y), normal: { x: 0, y: -1, z: 0 }, objectGuid: 0x50000001 } : null);
-      r.som.onMissileDefaultScript = () => { scripts++; };
-      for (let i = 1; i <= 60; i++) { r.step(); if (scripts > 0) return i; }
-      return -1;
-    };
-    const every = hitFrame(false), held = hitFrame(true);
-    expect(every).toBeGreaterThan(0);
-    expect(held).toBeGreaterThanOrEqual(every);
-    expect((held - every) * DT).toBeLessThanOrEqual(OFF_CAMERA_STEP_S * 1.5);
-  });
-
-  it('e: owed time plus a long frame is never discarded as over HUGE_QUANTUM', () => {
-    const r = missileRig([-200]);
-    r.run(33);
-    const before = r.z(), owed = r.body().owed!;
-    expect(owed).toBeGreaterThan(0.02);
-    r.step(1.99);
-    expect(r.z() - before).toBeGreaterThanOrEqual(10 * 1.99 - 1e-6);
-  });
-
-  it('f: off-camera steps are spread over frames', () => {
-    const r = missileRig(Array.from({ length: 60 }, () => -200));
-    r.run(12);
-    let worst = 0;
-    for (let f = 0; f < 30; f++) {
-      const before = r.guids.map((_, i) => r.z(i));
-      r.step();
-      worst = Math.max(worst, r.guids.filter((_, i) => r.z(i) !== before[i]).length);
-    }
-    expect(worst).toBeLessThanOrEqual(20);
-  });
-
-  it('switched off it steps every frame, and pays what was owed once', () => {
-    const r = missileRig([-200]);
-    r.run(33);
-    setOffCameraProjectilesOverride(false);
-    r.run(2);
-    expect(r.z()).toBeCloseTo(10 * 35 * DT, 6);
-    expect(r.body().owed).toBe(0);
   });
 });
