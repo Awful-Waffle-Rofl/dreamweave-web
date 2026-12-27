@@ -70,7 +70,7 @@ jobs:
 
       # The buildkit image comes from Google's Docker Hub mirror: Docker Hub
       # rate-limits anonymous pulls from shared runner IPs (429), which failed
-      # the build before it started. Base images already come from ECR Public.
+      # the build before it started. The base images: see "Base image source" below.
       - uses: docker/setup-buildx-action@v3
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -82,10 +82,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The Dockerfiles name their base images on ECR Public, which also rate-limits anonymous pulls
+      # from shared runner IPs (429 "Data limit exceeded"): 22 main builds failed on it 2026-12-19 to
+      # 12-27, and "deploy web" (ACE repo) then waits its full budget for an image that never comes.
+      # So take the same images from Google's mirror, and only if it does not answer leave the
+      # Dockerfile's ECR names in force.
+      - name: Base image source
+        id: bases
+        run: |
+          contexts=""
+          for image in $(sed -nE 's#^FROM (--platform=[^ ]+ )?public\.ecr\.aws/docker/library/([^ ]+).*#\2#p' "${{ matrix.dockerfile }}" | sort -u); do
+            mirror="mirror.gcr.io/library/${image}"
+            if timeout 20 docker buildx imagetools inspect "$mirror" > /dev/null; then
+              echo "${image}: ${mirror}"
+              contexts="${contexts}public.ecr.aws/docker/library/${image}=docker-image://${mirror}"$'\n'
+            else
+              echo "::warning::${mirror} did not answer; using ECR Public for ${image}"
+            fi
+          done
+          {
+            echo 'contexts<<CONTEXTS_EOF'
+            printf '%s' "$contexts"
+            echo 'CONTEXTS_EOF'
+          } >> "$GITHUB_OUTPUT"
+
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: ${{ matrix.dockerfile }}
+          build-contexts: ${{ steps.bases.outputs.contexts }}
           build-args: ${{ steps.tags.outputs.args }}
           platforms: linux/amd64
           push: ${{ github.event_name != 'pull_request' }}
