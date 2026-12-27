@@ -140,6 +140,25 @@ describe('DoReply (@reply @r @rp)', () => {
       expect(r.readUInt32()).toBe(0x50000001);
     }
   });
+  it('DreamWeave: a reply is a /tell to the last teller by name, and @retell then goes to them too', () => {
+    let tellee = 'Bob';
+    const f = fake({ replyTellName: () => 'Asha the Bold', lastTelleeName: () => tellee, setLastTelleeName: (n) => { tellee = n; } });
+    for (const n of ['@reply', '/reply', '/r', '/rp']) f.run(`${n}   hi   there `);
+    f.run('/retell again');
+    expect(f.sent.map((s) => { const r = reader(s.bytes); return [s.type, r.readString16(), r.readString16()]; })).toEqual([
+      ...Array.from({ length: 4 }, () => [GameActionType.Tell, 'hi there', 'Asha the Bold']), [GameActionType.Tell, 'again', 'Asha the Bold'],
+    ]);
+    expect(f.printed).toEqual([]);
+  });
+  it('DreamWeave: with no last teller, or no text, the retail refusals still print and nothing is sent', () => {
+    const f = fake({ replyTellName: () => null, lastTeller: () => 0 });
+    f.run('/reply hello');
+    const g = fake({ replyTellName: () => 'Asha the Bold' });
+    g.run('/reply');
+    expect(f.printed).toEqual([reply('Someone must @tell you first!')]);
+    expect(g.printed).toEqual([reply('You must specify the text you wish to say!')]);
+    expect([...f.sent, ...g.sent]).toEqual([]);
+  });
   it('empty text, then no teller', () => {
     const f = fake({ lastTeller: () => 0 });
     f.run('@r');

@@ -324,6 +324,7 @@ import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweav
 import { loadFloatyWindowStates, saveFloatyWindowState, KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID, TOOLBAR_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
+import { TellPartners } from './dreamweave/chat/tellPartners.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { agentYawHost } from './dreamweave/autoplay/agentYawHost.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
@@ -6290,10 +6291,7 @@ async function main() {
     gameUI.setSquelchList(squelchedNames.displayEntries());
   };
   // @reply / @retell partners (gmCCommunicationSystem GetLastTeller* / GetLastTelleeName).
-  let lastTellSender: string | null = null;
-  /** gmCCommunicationSystem::GetLastTeller: the guid @reply answers. */
-  let lastTellerGuid = 0;
-  let lastTellTarget: string | null = null;
+  const tellPartners = new TellPartners(() => aceCharGuid);
   /** gmCCommunicationSystem::Set/GetLastAtMonarchUserName / LastAtPatronUserName (Monarch-Reply / Patron-Reply). */
   let lastAtMonarchUserName: string | null = null;
   let lastAtPatronUserName: string | null = null;
@@ -12246,7 +12244,7 @@ async function main() {
       },
       onTell: (data: TellData) => {
         // FAITHFUL.245 — /notell toggle drops all incoming tells when off.
-        // Gated first so the lastTellSender cache (FAITHFUL.242) doesn't
+        // Gated first so the last-teller memory (FAITHFUL.242) doesn't
         // record a sender whose message the user never saw.
         // FAITHFUL.521 + .522 — Strip the trailing Olthoi marker (`&`
         // for Olthoi-talk, `^` for NoOlthoiTalk) that ACE appends per
@@ -12266,8 +12264,7 @@ async function main() {
         // FAITHFUL.242 — track last unmuted sender so /r /reply /rp can target them.
         // Skipping this for squelched/filtered senders is intentional: replying
         // to a squelched player would be a UX surprise.
-        lastTellSender = senderName;
-        lastTellerGuid = data.senderGuid;
+        tellPartners.heard(senderName, data.senderGuid);
         // FAITHFUL.334 — honor the ChatMessageType from the wire instead
         // of hardcoding ChatMessageType.Tell. Per ACE GameEventTell.cs the
         // sender can be any chat sub-type — Tell, AllegianceTell, etc. —
@@ -16678,9 +16675,10 @@ async function main() {
       gender: () => playerState.gender ?? 1,
       nowSeconds: () => performance.now() / 1000,
       // ── chat group ──
-      lastTeller: () => lastTellerGuid,
-      lastTelleeName: () => lastTellTarget ?? '',
-      setLastTelleeName: (name) => { lastTellTarget = name; },
+      lastTeller: () => tellPartners.tellerGuid,
+      replyTellName: () => tellPartners.replyTellName(),
+      lastTelleeName: () => tellPartners.telleeName,
+      setLastTelleeName: (name) => tellPartners.told(name),
       isAfk: () => playerAfk,
       hearsChat: (room) => hears(room),
       setHearChat: (room, on) => setHears(room, on),
@@ -16702,7 +16700,7 @@ async function main() {
         aceConnection.sendMessage(serializeDirectMessage(GameMessageOpcode.FriendsOld, w.toBuffer()), GameMessageGroup.SecureWeenieQueue);
         return true;
       },
-      lastTellerName: () => lastTellSender ?? '',
+      lastTellerName: () => tellPartners.tellerName,
       // A 1999 world keeps the friends list on the server (no friends panel): @friends goes to it as 0xF7CD.
       serverFriends1999: gameUI.eraSupports('friendsPanel') ? undefined : (sub, name) => {
         const plan = friendsCommand1999Plan(sub, name);
@@ -21965,7 +21963,7 @@ async function main() {
     // teller (gmCCommunicationSystem::GetLastAtMonarchUserName / GetLastAtPatronUserName /
     // GetLastTellerName) as ID_AssistedTell; nothing when there is none.
     replyKey: (kind) => {
-      const name = kind === 'monarch' ? lastAtMonarchUserName : kind === 'patron' ? lastAtPatronUserName : lastTellSender;
+      const name = kind === 'monarch' ? lastAtMonarchUserName : kind === 'patron' ? lastAtPatronUserName : tellPartners.tellerName;
       if (name) gameUI.startTell(name);
     },
     // ChatInterface::HandleCommandOrAliasKey @ 004f2ff0: the entry opens holding ID_CmdPrefix.

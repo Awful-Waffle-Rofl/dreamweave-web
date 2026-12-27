@@ -25,6 +25,13 @@ export type HearChatRoom = Exclude<TurbineRoom, 'olthoi'>;
 export interface ChatCommandContext extends CoreCommandContext {
   /** gmCCommunicationSystem::GetLastTeller: guid of the last player who @tell'd you (0 = none). */
   lastTeller(): number;
+  /**
+   * DreamWeave: the last teller's name, for a @reply that is sent as a @tell; null or absent = answer by guid.
+   * ACE finds a TalkDirect target only in the sender's landblock and the ones next to it, so a guid reply to anyone
+   * farther away fails. Retail's chat entry hid that: ChatInterface::SetReplyTextInChatBox @ 004f4760 rewrites
+   * "/r " to "@tell <last teller>," while the player types.
+   */
+  replyTellName?(): string | null;
   /** gmCCommunicationSystem::GetLastTelleeName: the last name you @tell'd ("" = none). */
   lastTelleeName(): string;
   /** gmCCommunicationSystem::SetLastTelleeName. */
@@ -104,11 +111,18 @@ function doNoTell(run: Run, argv: string[]): boolean {
   return modifyGlobalSquelch(run, squelch, 3);
 }
 
-/** DoReply @ 00577910 (decomp 363110–363160): Event_TalkDirect to the last teller's guid. */
+/**
+ * DoReply @ 00577910 (decomp 363110-363160): Event_TalkDirect to the last teller's guid.
+ * DreamWeave (`replyTellName`): the same as `@tell <last teller>, text`.
+ */
 function doReply(run: Run, argv: string[]): boolean {
   const text = trimWs(joinArgs(argv));
+  const tellName = run.ctx.replyTellName?.();
   if (!text) {
     run.reply('You must specify the text you wish to say!');
+  } else if (tellName) {
+    run.ctx.setLastTelleeName(tellName);
+    talkDirectByName(run, text, tellName);
   } else if (run.ctx.lastTeller() === 0) {
     run.reply('Someone must @tell you first!');
   } else {
