@@ -38,6 +38,11 @@ describe('v9 catalog: recommendedMax', () => {
     const merged = mergeCatalogStatus({ hash: GOLDEN_HASH, entries: m.entries }, { hash: GOLDEN_HASH, records: [], serverNowUnix: 0 });
     expect(merged.map((x) => [x.levelRec, x.levelRecMax])).toEqual([[10, 15], [0, 0]]);
   });
+  it('a v10 session is sent the v9 entries: the same chunk under header version 10 reads recommendedMax', () => {
+    const v10 = Uint8Array.from(GOLDEN);
+    v10[0] = 10;
+    expect(chunkOf(v10).entries.map((x) => x.levelRecMax)).toEqual([15, 0]);
+  });
   it('is read after each known season kind', () => {
     for (const tail of [[0, 0], [0, 1], [0, 2, 1, 0, 0, 0, 2, 0, 0, 0]]) expect(read(entry([...tail, ...u16(300)])).entry.levelRecMax).toBe(300);
   });

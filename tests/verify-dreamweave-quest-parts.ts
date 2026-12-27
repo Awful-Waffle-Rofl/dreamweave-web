@@ -15,7 +15,7 @@ import { NavClearReason, parseNavRoute, type NavRouteMsg } from '../packages/ren
 import { createMemoryCatalogCache } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
 import { QuestDirections } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
 import { QuestPinWatch } from '../packages/renderer/src/dreamweave/quests/questPin.js';
-import { QUEST_TRACKER_UPDATE, parseQuestTrackerUpdate, type QuestTrackerTracker } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
+import { QUEST_TRACKER_REQUEST, QUEST_TRACKER_UPDATE, parseQuestTrackerUpdate, type QuestTrackerTracker } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
@@ -23,8 +23,7 @@ import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../p
 import { DEFAULT_QP_UI, NAV_PENDING_TEXT } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 
 // ---------------------------------------------------------------- the v10 body
-// HAND-ASSEMBLED from the design's "Wire: quest tracker v10" table. SWAP POINT: replace `trackerBytes` (only) with the server's golden
-// bytes once they exist; the tests read everything else from the parsed message.
+// Built from the tables in ACE Docs/WebClient/quest-tracker-v10.md; the server's golden samples below pin it byte for byte.
 
 const QID = 'PartSample';
 const u16 = (n: number): number[] => [n & 0xff, (n >> 8) & 0xff];
@@ -34,15 +33,23 @@ const str = (s: string): number[] => { const b = [...new TextEncoder().encode(s)
 const block = (b: number[]): number[] => [...u16(b.length), ...b];
 
 const TODO = 0, CURRENT = 1, DONE = 2, HIDDEN = 3;
-const stepBytes = (state: number, text: string): number[] => block([state, 0, ...str(text)]);
+/** Step flags: bit0 a counter follows, bit1 optional. */
+interface Step { state: number; text: string; optional?: boolean; counter?: [number, number] }
+const stepBytes = (s: Step): number[] => block([
+  s.state, (s.counter ? 1 : 0) | (s.optional ? 2 : 0), ...(s.counter ? [...u16(s.counter[0]), ...u16(s.counter[1])] : []), ...str(s.text),
+]);
+interface Sub { parent: number; current: number; flags: number; id: string; title: string; steps: Step[]; mask: number }
 
 interface Body {
   version?: number; anyOrder?: boolean; mask?: number; current?: number; parts?: number[]; questId?: string; step?: number;
   /** Cuts the u32 placeMask off the block (a damaged v10 block). */
   noMask?: boolean; extra?: number[];
+  questFlags?: number; title?: string; levelMin?: number; kind?: number; rewardStatus?: number; steps?: Step[]; noPin?: boolean;
+  /** The whole sub-steps block; null: none (subLen 0). */
+  sub?: Sub | null;
 }
 
-/** Step 2 of 3 holds four parts; by default part 2a is current, 2d is done, and 2a, 2b and 2c have places (2c's text does, mask bit 2). */
+/** By default step 2 of 3 holds four parts: 2a is current, 2d is done, and 2a, 2b and 2c have places (mask 0b0111). */
 function trackerBytes(o: Body = {}): Uint8Array {
   const version = o.version ?? 10;
   const current = o.current ?? 0;
@@ -50,17 +57,22 @@ function trackerBytes(o: Body = {}): Uint8Array {
   const states = o.parts ?? [TODO, TODO, TODO, DONE];
   const texts = ['Mine: take Page 1.', 'Vendor house: buy Page 2.', 'Camp: take Page 3.', 'Tower: take Page 4.'];
   const quest = [
-    1, 1, at, 0, ...u32(0), ...str(o.questId ?? QID), ...str('Part Sample'), ...str(''), ...str(''),
-    ...u16(0), ...u16(0), 0, 0, 0, 0,
+    o.questFlags ?? 1, 1, at, 0, ...u32(0), ...str(o.questId ?? QID), ...str(o.title ?? 'Part Sample'), ...str(''), ...str(''),
+    ...u16(o.levelMin ?? 0), ...u16(0), o.kind ?? 0, o.rewardStatus ?? 0, 0, 0,
   ];
-  const steps = [0, 1, 2].flatMap((i) => stepBytes(i < at ? DONE : i === at ? CURRENT : TODO, `Step ${i + 1} text`));
-  const pin = [1, 0, ...u32(1), ...f32(current + 1), ...f32(1), ...f32(1), ...u16(0), ...str(`Part ${current + 1} place`), ...str('')];
-  const sub = [
-    at, current, states.length, o.anyOrder === false ? 0 : 1, ...str(QID), ...str('In any order'),
-    ...states.flatMap((s, i) => stepBytes(i === current ? CURRENT : s, texts[i]!)),
-    ...(version >= 10 && !o.noMask ? u32(o.mask ?? 0b0111) : []), ...(o.extra ?? []),
+  const steps = o.steps ?? [0, 1, 2].map((i): Step => ({ state: i < at ? DONE : i === at ? CURRENT : TODO, text: `Step ${i + 1} text` }));
+  const pin = o.noPin ? [] : [1, 0, ...u32(1), ...f32(current + 1), ...f32(1), ...f32(1), ...u16(0), ...str(`Part ${current + 1} place`), ...str('')];
+  const b: Sub | null = o.sub !== undefined ? o.sub : {
+    parent: at, current, flags: o.anyOrder === false ? 0 : 1, id: QID, title: 'In any order', mask: o.mask ?? 0b0111,
+    steps: states.map((s, i): Step => ({ state: i === current ? CURRENT : s, text: texts[i]! })),
+  };
+  const sub = b === null ? [] : [
+    b.parent, b.current, b.steps.length, b.flags, ...str(b.id), ...str(b.title), ...b.steps.flatMap(stepBytes),
+    ...(version >= 10 && !o.noMask ? u32(b.mask) : []), ...(o.extra ?? []),
   ];
-  return Uint8Array.from([...u32(version), 0, 0, ...u16(3), ...u32(1795000000), ...block(quest), ...steps, ...block(pin), ...block(sub)]);
+  return Uint8Array.from([
+    ...u32(version), 0, 0, ...u16(steps.length), ...u32(1795000000), ...block(quest), ...steps.flatMap(stepBytes), ...block(pin), ...block(sub),
+  ]);
 }
 
 const parsed = (b: Uint8Array): QuestTrackerTracker => {
@@ -84,6 +96,7 @@ async function make(expanded = true, first: Body | null = {}) {
   const sent: Uint8Array[] = [];
   const calls: string[] = [];
   let now = 1000;
+  let resizes = 0;
   let navState: NavState = { kind: 'none' };
   const store = new QuestTrackerStore(() => 0);
   const feed = new QuestTrackerFeed({ store, send: (b) => { sent.push(b); }, log: () => {}, nowMs: () => now, catalogCache: createMemoryCatalogCache(), schedule: () => () => {} });
@@ -99,7 +112,7 @@ async function make(expanded = true, first: Body | null = {}) {
     tripRunning: () => false,
     choosePart: (i, p, id) => feed.choosePart(i, p, id),
   });
-  const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({ loadUi: () => ({ ...DEFAULT_QP_UI, stepsFor: expanded ? QID : '' }), nav: { state: () => navState, version: () => 0 }, directions }));
+  const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({ loadUi: () => ({ ...DEFAULT_QP_UI, stepsFor: expanded ? QID : '' }), nav: { state: () => navState, version: () => 0 }, directions, resized: () => { resizes++; } }));
   const watch = new QuestPinWatch({ isDreamWeave: () => true, store, panel, directions });
   const input = (): QuestsPinsInput => ({ tracker: buildTrackerView(store.tracker, store.disabled, 0), pins: { rows: [], enabled: false } });
   /** One frame: the pin watch (which syncs Directions), then the window. */
@@ -118,7 +131,7 @@ async function make(expanded = true, first: Body | null = {}) {
   const elapse = (ms: number) => { now += ms; return frame(); };
   if (first) receive(first);
   return {
-    doc, store, feed, directions, calls, q, buttons, button, press, receive, frame, starts, chosen,
+    doc, store, feed, directions, calls, sent, resizes: () => resizes, q, buttons, button, press, receive, frame, starts, chosen,
     pressed: () => buttons().filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.directions),
     legs: () => q('.dwqp-legs').map((e) => e.dataset.legs),
     elapse,
@@ -128,6 +141,76 @@ async function make(expanded = true, first: Body | null = {}) {
   };
 }
 const rowKey = (e: HTMLElement): string | undefined => (e.classList.contains('dwqp-sub') ? `s${e.dataset.sub}` : e.dataset.step);
+
+// ---------------------------------------------------------------- the server's golden samples
+
+const toHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+/** Copied byte-exact from ACE Docs/WebClient/quest-tracker-v10.md, "Golden samples". */
+const GOLDEN_V10 = {
+  anyOrder: '0a00000000000100c086fd6a340081010000000000000a00486f6c6c7951756573741200486f6c6c79204a6f6c6c792048656c7065720000000001000000010200000e0001000a0046696e642053616e746100005d00000204010a00486f6c6c7951756573740c00496e20616e79206f726465720c000000080050616765206f6e650c0002000800506167652074776f0e0001000a00506167652074687265650d00000009005061676520666f75720d000000',
+  noSubSteps: '0a00000000000100c086fd6a340081010000000000000a00486f6c6c7951756573741200486f6c6c79204a6f6c6c792048656c7065720000000001000000010200000e0001000a0046696e642053616e746100000000',
+  wrapped: '0a00000000000100c086fd6a340081010000000000000a00486f6c6c7951756573741200486f6c6c79204a6f6c6c792048656c7065720000000001000000010200000e0001000a0046696e642053616e746100006a00000104000b00496e6e657253616d706c650c00496e6e65722053616d706c65110002000d00466574636820746865206b6579190001010100030011004465666561742074686520677561726473110000000d004f70656e2074686520646f6f7204000302000006000000',
+  choosePart: '010000000c0001030a00486f6c6c795175657374',
+};
+/** The header and quest every golden update shares. */
+const HOLLY: Body = {
+  questFlags: 0x81, step: 0, questId: 'HollyQuest', title: 'Holly Jolly Helper', levelMin: 1, kind: 1, rewardStatus: 2, noPin: true,
+  steps: [{ state: CURRENT, text: 'Find Santa' }],
+};
+const ANY_ORDER: Sub = {
+  parent: 0, current: 2, flags: 1, id: 'HollyQuest', title: 'In any order', mask: 13,
+  steps: [{ state: TODO, text: 'Page one' }, { state: DONE, text: 'Page two' }, { state: CURRENT, text: 'Page three' }, { state: TODO, text: 'Page four' }],
+};
+const WRAPPED: Sub = {
+  parent: 0, current: 1, flags: 0, id: 'InnerSample', title: 'Inner Sample', mask: 6,
+  steps: [
+    { state: DONE, text: 'Fetch the key' }, { state: CURRENT, text: 'Defeat the guards', counter: [1, 3] },
+    { state: TODO, text: 'Open the door' }, { state: HIDDEN, text: '', optional: true },
+  ],
+};
+
+describe('v10 golden samples', () => {
+  const read = (hex: string): QuestTrackerTracker => {
+    const t = parsed(fromHex(hex));
+    expect(t).toMatchObject({ version: 10, serverNowUnix: 1795000000, pin: null });
+    expect(t.quest).toMatchObject({
+      hasQuest: true, seasonClosed: true, complete: false, tier: 1, currentStep: 0, questId: 'HollyQuest', title: 'Holly Jolly Helper',
+      levelMin: 1, levelMax: 0, kind: 'once', reward: { status: 'unknown', lines: [] },
+    });
+    expect(t.steps.map((s) => [s.state, s.text])).toEqual([['current', 'Find Santa']]);
+    return t;
+  };
+
+  it('the any-order block', () => {
+    expect(toHex(trackerBytes({ ...HOLLY, sub: ANY_ORDER }))).toBe(GOLDEN_V10.anyOrder);
+    const s = read(GOLDEN_V10.anyOrder).subSteps!;
+    expect(s).toMatchObject({ parentStep: 0, currentSub: 2, innerQuestId: 'HollyQuest', innerTitle: 'In any order', anyOrder: true, placeMask: 13 });
+    expect(s.steps.map((x) => [x.state, x.text])).toEqual([['todo', 'Page one'], ['done', 'Page two'], ['current', 'Page three'], ['todo', 'Page four']]);
+  });
+
+  it('no sub-steps block', () => {
+    expect(toHex(trackerBytes({ ...HOLLY, sub: null }))).toBe(GOLDEN_V10.noSubSteps);
+    expect(read(GOLDEN_V10.noSubSteps).subSteps).toBeNull();
+  });
+
+  it('the ordered wrapped block', () => {
+    expect(toHex(trackerBytes({ ...HOLLY, sub: WRAPPED }))).toBe(GOLDEN_V10.wrapped);
+    const s = read(GOLDEN_V10.wrapped).subSteps!;
+    expect(s).toMatchObject({ parentStep: 0, currentSub: 1, innerQuestId: 'InnerSample', innerTitle: 'Inner Sample', anyOrder: false, placeMask: 6 });
+    expect(s.steps.map((x) => [x.state, x.text, x.counter, x.optional])).toEqual([
+      ['done', 'Fetch the key', null, false], ['current', 'Defeat the guards', { have: 1, need: 3 }, false],
+      ['todo', 'Open the door', null, false], ['hidden', '', null, true],
+    ]);
+  });
+
+  it('the ChoosePart request for part index 2 of step index 1', async () => {
+    const r = await make();
+    expect(r.feed.choosePart(1, 2, 'HollyQuest')).toBe(true);
+    const sent = r.sent[r.sent.length - 1]!;
+    expect(new DataView(sent.buffer, sent.byteOffset).getUint32(0, true)).toBe(QUEST_TRACKER_REQUEST);
+    expect(toHex(sent.subarray(4))).toBe(GOLDEN_V10.choosePart);
+  });
+});
 
 // ---------------------------------------------------------------- 1. parse
 
@@ -350,6 +433,19 @@ describe('the window on a step with parts', () => {
     expect(compact.buttons()).toHaveLength(3);
     const all = await make(true);
     expect(all.q('.dwqp-step').map(rowKey)).toEqual(['0', '1', 's0', 's1', 's2', 's3', '2']);
+  });
+
+  it('tells the docked windows when a finished part leaves the compact list and the height changes', async () => {
+    const r = await make(false);
+    const root = r.doc.getElementById(QUESTS_PINS_ROOT_ID)!;
+    Object.defineProperty(root, 'offsetHeight', { configurable: true, get: () => 100 + root.querySelectorAll('.dwqp-step').length * 20 });
+    r.elapse(1000);
+    const before = r.resizes();
+    r.receive();
+    expect(r.resizes()).toBe(before);
+    r.receive({ current: 1, parts: [DONE, TODO, TODO, DONE], mask: 0b0110 });
+    expect(r.resizes()).toBe(before + 1);
+    expect(r.q('.dwqp-step').map(rowKey)).toEqual(['1', 's1', 's2']);
   });
 
   it('open parts are not dimmed; the current one stays bold, the done one struck, the caption is the server title', async () => {

@@ -50,7 +50,9 @@ cheapest tier that can see its cost, and live runs are the exception, not the cl
   means a count rose (or a row dropped blocks): fix it, or land the rise deliberately with
   `--update-baseline` and put the diff in the PR body. The three.js census (a run without `--acgl2`, its
   baselines, the flood-off baseline and the live calibration) is retired: three no longer draws the world,
-  so every three row counted zero. `bash tools/sim-draw-census.sh --acgl2 --check` runs it on the sim queue.
+  so every three row counted zero. On the sim queue:
+  `sim run --class work --caps node --no-offload ... -- bash tools/sim-draw-census.sh --acgl2 --check` (without
+  `--no-offload` it may land on a GitHub machine, which has no game files, and exit 7 having checked nothing).
   The far-interior rule (`?farinterior=`, below) is ON by default too and is stamped in the baselines
   (`farInterior`: absent reads as off); `--no-far-interior` runs the old unlimited-distance walk and is
   never checked against a baseline.

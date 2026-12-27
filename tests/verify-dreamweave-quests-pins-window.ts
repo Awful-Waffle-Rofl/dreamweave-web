@@ -1,5 +1,5 @@
 /**
- * DreamWeave Quests & Pins window (window id 21) on a happy-dom document: the quest part (steps, Mark complete, Mark done,
+ * DreamWeave Quests window (window id 21) on a happy-dom document: the quest part (steps, Mark complete, Mark done,
  * footer), the header (pills, reward bag), collapse, close and the HUD icon, the Indicators section (eyes, rename, Hide all),
  * the Quest started toast and Just started row, resize and snapping hooks. The model is in verify-dreamweave-quests-pins-model.ts.
  */
@@ -68,7 +68,7 @@ async function make(over: Partial<QuestsPinsDeps> & { ui?: QpUiState } = {}) {
   const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({
     untrack: () => calls.push('untrack'), done: () => { calls.push('done'); doneSends++; return doneResult; },
     markStep: (i, id) => { stepCalls.push(`mark ${i} ${id}`); return stepResult; }, unmarkStep: (i, id) => { stepCalls.push(`unmark ${i} ${id}`); return stepResult; },
-    track: (id) => { tracked.push(id); return trackResult; }, random: () => calls.push('random'), openList: () => calls.push('list'), openUrl: (u) => urls.push(u), openPins: () => calls.push('pins'),
+    track: (id) => { tracked.push(id); return trackResult; }, random: () => calls.push('random'), openList: () => calls.push('list'), openUrl: (u) => urls.push(u),
     pinRequest: (r) => requests.push(r),
     loadUi: () => ({ ...ui }), saveUi: (s) => { ui = { ...s }; saves.push({ ...s }); },
     saveGeometry: (g) => { geoms.push(g); }, onIconVisible: (v) => icon.push(v),
@@ -90,7 +90,7 @@ const FIVE = [
   step({ state: 'todo', text: 'four' }), step({ state: 'hidden' }),
 ];
 
-describe('Quests & Pins window DOM', () => {
+describe('Quests window DOM', () => {
   it('shows the counter, the cooldown line and the attribution', async () => {
     const { panel, root } = await make();
     panel.update(0, 1, 0, () => questView({ cooldown: true, availableAtUnix: SERVER_NOW + 3600, attributed: true, attribution: 'Fandom', exclusive: true }));
@@ -384,14 +384,14 @@ describe('Quests & Pins window DOM', () => {
     expect(panel.isOpen).toBe(true);
     const r = root()!;
     expect(r.style.zIndex).toBe(zLayer(ZLayer.PANEL_BASE));
-    expect(r.querySelector('.dwqp-title-text')!.textContent).toBe('Quests & Pins');
+    expect(r.querySelector('.dwqp-title-text')!.textContent).toBe('Quests');
     expect(r.querySelector('img')).toBeNull();
     expect(r.querySelector('.dwqp-qtitle')!.textContent).toBe('<b>Mite</b>');
     expect(r.querySelector('.dwqp-step.dwqp-current .dwqp-text')!.textContent).toBe('1. <img src=x>');
     expect(r.style.width).toBe('340px');
     expect(r.style.background).toContain('rgba(22, 20, 10, 0.5)');
   });
-  it('the empty state says "No quest tracked" with Random, List and Pins, and the window is still open', async () => {
+  it('the empty state says "No quest tracked" with Random and List, and the window is still open', async () => {
     const { panel, root, calls } = await make();
     panel.update(0, 1, 0, () => input(null));
     expect(panel.isOpen).toBe(true);
@@ -399,8 +399,8 @@ describe('Quests & Pins window DOM', () => {
     expect(r.textContent).toContain('No quest tracked');
     click(btn(r, RANDOM_QUEST_TEXT));
     click(btn(r, 'List'));
-    click(btn(r, 'Pins')); // the pins stay reachable with no quest tracked
-    expect(calls).toEqual(['random', 'list', 'pins']);
+    expect(btn(r, 'Pins')).toBeNull(); // the radar's pin button opens the Pins window
+    expect(calls).toEqual(['random', 'list']);
     expect(r.querySelector('.dwqp-ind')).toBeNull();
   });
   it('a window height saved while the Indicators section was in it is dropped once (the section moved out); a migrated one keeps its height', async () => {
@@ -412,18 +412,19 @@ describe('Quests & Pins window DOM', () => {
     kept.panel.update(0, 1, 0, () => input(null));
     expect(kept.geoms).toEqual([]);
   });
-  it('footer: Source wiki (http link, attribution as its tooltip), Untrack, Random, List, Pins; no wiki button without a safe link', async () => {
+  it('footer: Source wiki (http link, attribution as its tooltip), Untrack, Random, List; no wiki button without a safe link', async () => {
     const { panel, root, calls, urls } = await make();
     panel.update(0, 1, 0, () => questView({ attributed: true, attribution: "Source: Asheron's Call Community Wiki (CC-BY-SA)" }));
     const r = root()!;
     expect(btn(r, 'Source wiki')!.title).toBe("Source: Asheron's Call Community Wiki (CC-BY-SA)");
-    click(btn(r, 'Source wiki')); click(btn(r, 'Untrack')); click(btn(r, RANDOM_QUEST_TEXT)); click(btn(r, 'List')); click(btn(r, 'Pins'));
+    click(btn(r, 'Source wiki')); click(btn(r, 'Untrack')); click(btn(r, RANDOM_QUEST_TEXT)); click(btn(r, 'List'));
     expect(urls).toEqual(['https://wiki.example/Mite_Maze']);
-    expect(calls).toEqual(['untrack', 'random', 'list', 'pins']);
+    expect(calls).toEqual(['untrack', 'random', 'list']);
     panel.update(0, 2, 0, () => questView({ wikiUrl: 'javascript:alert(1)' }));
     expect(btn(root()!, 'Source wiki')).toBeNull();
     const labels = [...root()!.querySelectorAll<HTMLElement>('.dwqp-buttons button')].map((b) => b.textContent || b.title);
-    expect(labels).toEqual(['Untrack', 'List', 'Pins', RANDOM_QUEST_TEXT]);
+    expect(labels).toEqual(['Untrack', 'List', RANDOM_QUEST_TEXT]);
+    expect(btn(root()!, 'Pins')).toBeNull();
   });
   it('Random is a die with a tooltip and an accessible name, with a quest tracked and without', async () => {
     const { panel, root, calls } = await make();
@@ -571,13 +572,13 @@ describe('Quests & Pins window DOM', () => {
     expect(saves.at(-1)).toMatchObject({ collapsed: true, closed: false });
     click(root()!.querySelector('.dwqp-fold'));
     expect(root()!.querySelector('.dwqp-body')).not.toBeNull();
-    expect(root()!.querySelector('.dwqp-title-text')!.textContent).toBe('Quests & Pins');
+    expect(root()!.querySelector('.dwqp-title-text')!.textContent).toBe('Quests');
     expect(saves.at(-1)).toMatchObject({ collapsed: false });
   });
-  it('collapsed with no tracked quest reads "Quests & Pins"; a saved collapsed choice is honoured', async () => {
+  it('collapsed with no tracked quest reads "Quests"; a saved collapsed choice is honoured', async () => {
     const { panel, root } = await make({ ui: { ...DEFAULT_QP_UI, collapsed: true } });
     panel.update(0, 1, 0, () => input(null));
-    expect(root()!.querySelector('.dwqp-title-text')!.textContent).toBe('Quests & Pins');
+    expect(root()!.querySelector('.dwqp-title-text')!.textContent).toBe('Quests');
     expect(root()!.querySelector('.dwqp-body')).toBeNull();
   });
   it('close hides the window and shows the HUD icon; the icon, then the keybind, reopen it; a new revision never reopens it', async () => {
@@ -623,11 +624,12 @@ describe('Quests & Pins window DOM', () => {
     panel.update(0, 1, 0, () => questView());
     expect(calls).toBe(2);
   });
-  it('Disabled drops the quest part but keeps the window and its Pins button', async () => {
-    const { panel, root } = await make({ isDisabled: () => true, openPins: () => {} });
+  it('Disabled drops the quest part but keeps the window and says why', async () => {
+    const { panel, root } = await make({ isDisabled: () => true });
     panel.update(0, 1, 0, () => input(tstate({}, [step()]), [pinEntry()]));
     expect(root()!.querySelector('.dwqp-qhead')).toBeNull();
-    expect([...root()!.querySelectorAll('.dwqp-buttons button')].map((b) => b.textContent)).toEqual(['Pins']);
+    expect([...root()!.querySelectorAll('button')]).toEqual([]);
+    expect(root()!.querySelector('.dwqp-note')!.textContent).toBe('Quests are turned off on this server.');
     expect(root()!.querySelector('.dwqp-ind-row')).toBeNull();
   });
 
@@ -871,7 +873,7 @@ describe('Quests & Pins window DOM', () => {
     const calls: string[] = [];
     const hooks: WindowSnapHooks = {
       placeFor: () => null, dragMove: (id) => { calls.push(`move ${id}`); }, drop: (id, r) => { calls.push(`drop ${id}`); return { ...r, x: 50, y: 60 }; },
-      cancelDrag: () => { calls.push('cancel'); }, adjustResize: (_id, r) => r, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
+      cancelDrag: () => { calls.push('cancel'); }, adjustResize: (_id, r) => r, placeFollowers: () => {}, heightAnchor: () => null, followsChain: () => false, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
     };
     const { doc, panel, root, geoms } = await make({ snapHooks: () => hooks });
     panel.update(0, 1, 0, () => questView());
@@ -893,7 +895,7 @@ describe('Quests & Pins window DOM', () => {
     const calls: string[] = [];
     const hooks: WindowSnapHooks = {
       placeFor: () => null, dragMove: () => { calls.push('move'); }, drop: (_id, r) => { calls.push('drop'); return r; },
-      cancelDrag: () => { calls.push('cancel'); }, adjustResize: (_id, r) => r, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
+      cancelDrag: () => { calls.push('cancel'); }, adjustResize: (_id, r) => r, placeFollowers: () => {}, heightAnchor: () => null, followsChain: () => false, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
     };
     const { doc, panel, root, geoms } = await make({ snapHooks: () => hooks });
     panel.update(0, 1, 0, () => questView());
@@ -914,7 +916,7 @@ describe('the Quests HUD icon', () => {
     expect(icons.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['abilities', 'market', 'report', 'quests']);
     const q = icons.at(-1)!;
     expect(q.hidden).toBe(true);
-    expect(q.getAttribute('aria-label')).toBe('Quests & Pins');
+    expect(q.getAttribute('aria-label')).toBe('Quests');
     setQuestsIconVisible(q, true);
     expect(q.hidden).toBe(false);
     click(q);

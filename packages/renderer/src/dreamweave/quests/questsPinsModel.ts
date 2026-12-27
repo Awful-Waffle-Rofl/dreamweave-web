@@ -1,5 +1,5 @@
 /**
- * DreamWeave Quests & Pins window (window id 21): the pure view model. No DOM, no clock of its own. It builds on the
+ * DreamWeave Quests window (window id 21): the pure view model. No DOM, no clock of its own. It builds on the
  * tracker view (questTrackerPanelModel.ts) and the pin rows (pins/pinsPanelModel.ts) and decides what the one window shows:
  * the compact or expanded step list, the collapsed title text, the pin rows the Pins window lists, the reward tooltip, the "Quest started"
  * notices, the saved window choices and the window's size limits. Server text only ever reaches the DOM through textContent.
@@ -17,14 +17,16 @@ import { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, NOTE_NOT_READY, NOTE_NO_ANSWER, NO
 import type { NavState } from '../nav/navStore.js';
 import { formatDistance, stepLine } from '../nav/navStepText.js';
 
-export const QP_TITLE = 'Quests & Pins';
+export const QP_TITLE = 'Quests';
+/** The window's one line while the server says Disabled. */
+export const QP_DISABLED_TEXT = 'Quests are turned off on this server.';
 export const QP_EMPTY_TEXT = 'No quest tracked';
 export const QP_NO_MARKER_TEXT = 'No marker for this step';
 export const QP_REWARD_PENDING_TEXT = 'Working out the reward...';
 export const QP_REWARD_UNKNOWN_TEXT = 'Reward not listed - see the wiki';
 /** The UI Options checkbox for the window: its options key, label and muted keybind hint. */
 export const QP_OPTION_KEY = 'dwQuestsPinsWindow';
-export const QP_OPTION_LABEL = 'Show Quests & Pins window';
+export const QP_OPTION_LABEL = 'Show Quests window';
 export const QP_OPTION_HINT = '(Ctrl+K)';
 export const QP_HIDE_STEPS_TEXT = 'Hide steps';
 /** The footer's wiki button; its tooltip is the server's attribution text verbatim (the full "Source" string with the licence). */
@@ -217,7 +219,7 @@ export function stepsExpanded(ui: Pick<QpUiState, 'stepsFor'>, questId: string):
   return questId !== '' && ui.stepsFor === questId;
 }
 
-/** The title bar text while collapsed: "<quest title>  ·  <cur> of <total>", the bare title when the guide has no steps, "Quests & Pins" with no quest. */
+/** The title bar text while collapsed: "<quest title>  ·  <cur> of <total>", the bare title when the guide has no steps, "Quests" with no quest. */
 export function collapsedTitle(view: TrackerView): string {
   if (view.mode !== 'quest') return QP_TITLE;
   const s = buildStepsView(view, false);

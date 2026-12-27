@@ -1,4 +1,4 @@
-/** The Random button of the Quest List and of Quests & Pins: a gold die seen from a corner, with this text as its tooltip and its accessible name. */
+/** The Random button of the Quest List and of Quests: a gold die seen from a corner, with this text as its tooltip and its accessible name. */
 export const RANDOM_QUEST_TEXT = 'Pick a random quest';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';

@@ -1,6 +1,6 @@
 /**
  * DreamWeave Random quest offer box (wire v9): what a die picked, with Accept, another die and a close button. It sits beside the
- * window whose die was pressed (Quest List or Quests & Pins) and follows it. The tracked quest changes only on Accept, which is the
+ * window whose die was pressed (Quest List or Quests) and follows it. The tracked quest changes only on Accept, which is the
  * Quest List's Track path (killTasks.track). Also here: every die press, which below v9 behaves as it did before this box existed.
  * The box is not saved between sessions and is not draggable. Server text reaches the page only through textContent.
  */
@@ -197,7 +197,7 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
   };
 
   /**
-   * Beside its window while that is open; where it was once the window closes; the Quests & Pins default spot with no window at all.
+   * Beside its window while that is open; where it was once the window closes; the Quests default spot with no window at all.
    * Always inside the viewport. It reads layout only after a redraw, when what it can see without layout changed, or every
    * RANDOM_OFFER_REMEASURE_MS; it writes the position only when that changes.
    */
@@ -253,7 +253,7 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
       },
       supportsRandomFiltered: legacyFiltered.supportsRandomFiltered,
     },
-    /** The Quests & Pins die. */
+    /** The Quests die. */
     pinsRandom(): void {
       if (offers()) press({ anchor: 'pins', send: () => deps.feed.random() });
       else deps.feed.random();

@@ -75,7 +75,7 @@ describe('square radar wiring in GameUI', () => {
     expect(ui.radarContainer).toBe(root);
     expect(root.style.top).toBe('0px');
     expect(root.style.right).toBe('0px');
-    expect(root.style.width).toBe('180px');
+    expect(root.style.width).toBe('310px');
     expect(q('#radar-canvas')!.parentElement).toBe(root);
     expect(q('#radar-resize-grip')).toBeTruthy();
     expect(q('#radar-lock-button')).toBeTruthy();
@@ -123,10 +123,10 @@ describe('square radar wiring in GameUI', () => {
     grip.dispatchEvent(mouse('mousedown', 500, 300));
     domWindow.document.dispatchEvent(mouse('mousemove', 440, 310));
     domWindow.document.dispatchEvent(mouse('mouseup', 440, 310));
-    // 1024 px wide screen: the default right-anchored window sat at left 844; 240 wide keeps right 1024.
-    expect(ui.getFloatyWindowGeometry(14)).toEqual({ x: 784, y: 0, w: 240, h: 240 });
-    expect(q('#hud-radar')!.style.left).toBe('784px');
-    expect(q('#hud-radar')!.style.width).toBe('240px');
+    // 1024 px wide screen: the default right-anchored window sat at left 714; 370 wide keeps right 1024.
+    expect(ui.getFloatyWindowGeometry(14)).toEqual({ x: 654, y: 0, w: 370, h: 370 });
+    expect(q('#hud-radar')!.style.left).toBe('654px');
+    expect(q('#hud-radar')!.style.width).toBe('370px');
   });
 
   it('a browser resize re-clamps the square radar on screen, and its next drag starts from the clamped place', () => {
@@ -160,10 +160,10 @@ describe('square radar wiring in GameUI', () => {
     ui.hudState.headingDegrees = 0;
     ui.hudState.radarDots = [{ dx: 30, dz: -20, dy: 0, color: '#ff0000', guid: 0x50001234, shape: 0, name: 'Drudge' }];
     ui.updateHUD();
-    // zoom 75, size 180: 1.2 px per metre, centre (90, 90)
-    expect(ui.radarObjectUnderMouse(90 + 36, 90 - 24)).toBe(0x50001234);
+    // zoom 75, size 310: 1.2 px per metre (the scale at any size), centre (155, 155)
+    expect(ui.radarObjectUnderMouse(155 + 36, 155 - 24)).toBe(0x50001234);
     expect(ui.radarObjectUnderMouse(10, 10)).toBe(0);
-    q('#radar-canvas')!.dispatchEvent(mouse('mouseup', 90 + 36, 90 - 24));
+    q('#radar-canvas')!.dispatchEvent(mouse('mouseup', 155 + 36, 155 - 24));
     expect(clicked).toEqual([0x50001234]);
   });
 

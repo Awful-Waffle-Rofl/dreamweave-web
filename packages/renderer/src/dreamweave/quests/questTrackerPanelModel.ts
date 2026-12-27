@@ -1,5 +1,5 @@
 /**
- * DreamWeave quest tracker: the Quests & Pins window's pure quest view model (rows, cooldown text, states). No DOM, no clock of its own:
+ * DreamWeave quest tracker: the Quests window's pure quest view model (rows, cooldown text, states). No DOM, no clock of its own:
  * the local clock is passed in and corrected by the store's skew, so the cooldown line follows the SERVER's clock.
  * Quest, step and attribution text come from the server's guide data and only ever reach the DOM through textContent.
  */

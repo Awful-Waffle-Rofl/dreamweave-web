@@ -1,13 +1,13 @@
 /**
- * DreamWeave Quests & Pins: the tracked quest's window (window id 21), replacing the old quest tracker overlay. A DOM window on the page,
+ * DreamWeave Quests: the tracked quest's window (window id 21), replacing the old quest tracker overlay. A DOM window on the page,
  * docked top-left under the HUD row by default, snappable and resizable from its bottom-right corner, foldable to its title bar, closable
- * (a HUD icon reopens it). Player pins live in their own Pins window (pins/PinsWindow.ts, opened from the footer's Pins button); the pin rows
+ * (a HUD icon reopens it). Player pins live in their own Pins window (pins/PinsWindow.ts, opened from the radar's pin button); the pin rows
  * this window still gets serve only the coordinate links in step text. It holds no quest or pin state: main.ts hands it a TrackerView and the
  * pin rows every frame, and every action is a callback in `deps`. Server text only ever reaches the DOM through textContent.
  */
 import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
-import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
+import { QUEST_TRACKER_WINDOW_ID, clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { PinOp, type PinRequestArgs } from '../pins/pinWire.js';
 import { pinPlaceOfCoords } from '../pins/pinMapView.js';
 import type { PinsPanelRow } from '../pins/pinsPanelModel.js';
@@ -27,7 +27,7 @@ import {
 import {
   DEFAULT_QP_UI, QP_HEIGHT_REV, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
   buildStepsView, clampQpSize, collapsedTitle, kindPill, levelPill, questsPinsBackgroundAlpha, rewardTip, tipPosition, splitStepText, stampCount, stampPillText,
-  QP_SOURCE_TEXT, QP_SOURCE_WIKI_FALLBACK_TIP, QP_SOURCE_WIKI_TEXT,
+  QP_DISABLED_TEXT, QP_SOURCE_TEXT, QP_SOURCE_WIKI_FALLBACK_TIP, QP_SOURCE_WIKI_TEXT,
   NAV_PENDING_TEXT, startedSubline, stepsExpanded, visibleSteps, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
 import { asRandomQuestButton } from './randomQuestButton.js';
@@ -103,8 +103,8 @@ export interface QuestsPinsDeps {
   };
   /** Directions for the current step (questDirections.ts): the local toggle behind the step's Directions button. Absent: no Directions. */
   directions?: QuestDirections;
-  /** Opens the Pins window (the footer's Pins button). Absent: no Pins button. */
-  openPins?(): void;
+  /** The window changed its height by itself: whatever is docked to it has to follow. */
+  resized?(): void;
 }
 
 function css(): string {
@@ -441,7 +441,8 @@ export class QuestsPinsPanel {
     const view = this.effectiveView(input.tracker);
     const just = this.justStarted(view);
     const sig = JSON.stringify([this.ui, this.doneBusy, input.tracker, input.pins.enabled, just, this.trackBusy(), this.deps.nav?.state() ?? null, this.deps.directions?.active ?? false, this.deps.directions?.step ?? null, this.deps.directions?.waitingFor ?? null]);
-    if (sig === this.lastSig) { this.syncStepButtons(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
+    // place(): a height that changed under a drag is taken up here when the drag ends without a move.
+    if (sig === this.lastSig) { this.syncStepButtons(); this.place(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
     this.lastSig = sig;
     const parts: HTMLElement[] = [this.buildTitle(view)];
     let prevSteps = 0;
@@ -454,7 +455,7 @@ export class QuestsPinsPanel {
       if (view.mode === 'empty') body.append(...this.buildEmpty());
       else if (view.mode === 'quest') body.append(...this.buildQuest(view));
       if (view.mode === 'quest') body.appendChild(this.buildFooter(view));
-      else if (view.mode === 'disabled') body.appendChild(this.buttons(this.pinsButton()));
+      else if (view.mode === 'disabled') body.appendChild(this.el('div', 'dwqp-note', QP_DISABLED_TEXT));
       parts.push(body);
     }
     if (!this.ui.collapsed) parts.push(this.buildGrip()); // a collapsed window is its title bar: nothing to resize
@@ -515,7 +516,7 @@ export class QuestsPinsPanel {
     const h = root.offsetHeight;
     // At the CSS height cap the body scrolls (otherwise it never does when unsized, so the reward tooltip is not clipped by a scroll box).
     root.classList.toggle('dwqp-capped', h >= (this.doc.defaultView?.innerHeight ?? 768) - QUESTS_PINS_DEFAULT_DY - 1);
-    if (h === this.lastHeight) return;
+    if (h === this.lastHeight || this.deps.snapHooks?.()?.isDragging(QUEST_TRACKER_WINDOW_ID)) return;
     this.lastHeight = h;
     const p = this.deps.placeFor?.(w, h);
     if (p) placePanel(root, p.x, p.y);
@@ -567,9 +568,10 @@ export class QuestsPinsPanel {
     title.append(fold, text, x);
     title.title = 'Drag to move';
     wireSnapPanelDrag({
-      doc: this.doc, handle: title, root: () => this.root, windowId: 21, hooks: () => this.deps.snapHooks?.() ?? null,
+      doc: this.doc, handle: title, root: () => this.root, windowId: QUEST_TRACKER_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
       ignore: (t) => t.classList.contains('dwqp-x') || t.classList.contains('dwqp-fold'),
-      moved: (r) => this.deps.saveGeometry({ ...this.deps.loadGeometry(), x: r.x, y: r.y, w: r.w }),
+      // The drop placed the followers for the height at the press; the content may have changed under the drag.
+      moved: (r) => { this.deps.saveGeometry({ ...this.deps.loadGeometry(), x: r.x, y: r.y, w: r.w }); this.lastHeight = -1; this.place(); },
     });
     return title;
   }
@@ -629,7 +631,7 @@ export class QuestsPinsPanel {
   private buildEmpty(): HTMLElement[] {
     return [
       this.el('div', 'dwqp-note', TRACKER_EMPTY_TEXT),
-      this.buttons([['List', () => this.deps.openList()], ...this.pinsButton(), this.randomButton()]),
+      this.buttons([['List', () => this.deps.openList()], this.randomButton()]),
     ];
   }
 
@@ -903,14 +905,8 @@ export class QuestsPinsPanel {
     const btns: ButtonDef[] = [];
     if (view.wikiUrl) btns.push([QP_SOURCE_WIKI_TEXT, () => this.deps.openUrl(view.wikiUrl), false, view.attributionText ?? QP_SOURCE_WIKI_FALLBACK_TIP]);
     if (view.manualFinish) btns.push([TRACKER_MARK_COMPLETE_TEXT, () => this.sendDone(), this.doneBusy]);
-    btns.push(['Untrack', () => this.deps.untrack()], ['List', () => this.deps.openList()], ...this.pinsButton(), this.randomButton()); // the die is the last button on the right
+    btns.push(['Untrack', () => this.deps.untrack()], ['List', () => this.deps.openList()], this.randomButton()); // the die is the last button on the right
     return this.buttons(btns);
-  }
-
-  /** The small Pins button (opens the Pins window): in the footer, and in the empty and disabled states where there is no footer. */
-  private pinsButton(): Array<[string, () => void, boolean?, string?]> {
-    const open = this.deps.openPins;
-    return open ? [['Pins', () => open(), false, 'Open the Pins window']] : [];
   }
 
   private randomButton(): HTMLButtonElement {

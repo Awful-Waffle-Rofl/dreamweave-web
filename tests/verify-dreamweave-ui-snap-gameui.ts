@@ -38,6 +38,7 @@ function fakeHooks(over: Partial<WindowSnapHooks> = {}): { hooks: WindowSnapHook
     drop: (id, r, alt) => { calls.drop.push([id, { ...r }, alt]); return { ...r }; },
     cancelDrag: (id) => { calls.cancel.push(id); },
     adjustResize: (id, r) => { calls.resize.push([id, { ...r }]); return { ...r }; },
+    placeFollowers: () => {}, heightAnchor: () => null, followsChain: () => false,
     screenResized: () => { calls.screenResized++; },
     resetLayout: () => { calls.reset++; },
     isDragging: () => false,
