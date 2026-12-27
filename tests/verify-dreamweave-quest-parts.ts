@@ -1,6 +1,7 @@
 /**
  * DreamWeave quests: a step with parts (2a to 2d, any order), quest tracker wire v10. Real parser, feed, store, view model, Quests & Pins
- * window, Directions and pin watch; only the nav feed is a recorder with an injected clock. Every quest here is made up.
+ * window, Directions and pin watch; only the nav feed is a recorder with an injected clock (pending on Start, the route when the test
+ * answers, Cleared(Stopped) on Stop, as the real feed publishes). Every quest here is made up.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -10,7 +11,7 @@ import { qpDeps } from './_harness/questsPins.js';
 import { NavStore } from './_harness/navMessageStore.js';
 import { START_WAIT_MS } from '../packages/renderer/src/dreamweave/nav/navFeed.js';
 import { type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
-import { parseNavRoute, type NavRouteMsg } from '../packages/renderer/src/dreamweave/nav/navWire.js';
+import { NavClearReason, parseNavRoute, type NavRouteMsg } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { createMemoryCatalogCache } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
 import { QuestDirections } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
 import { QuestPinWatch } from '../packages/renderer/src/dreamweave/quests/questPin.js';
@@ -89,8 +90,11 @@ async function make(expanded = true, first: Body | null = {}) {
   feed.subscribeOnce();
   const directions = new QuestDirections({
     nav: () => navState,
-    start: () => { calls.push('start'); navState = routeState(0); return true; },
-    stop: () => { calls.push('stop'); navState = { kind: 'none' }; },
+    start: () => { calls.push('start'); navState = { kind: 'pending', indicator: 0 }; return true; },
+    stop: () => {
+      calls.push('stop');
+      if (navState.kind === 'pending' || navState.kind === 'route') navState = { kind: 'cleared', indicator: navState.indicator, reason: NavClearReason.Stopped };
+    },
     now: () => now,
     tripRunning: () => false,
     choosePart: (i, p, id) => feed.choosePart(i, p, id),
@@ -111,13 +115,16 @@ async function make(expanded = true, first: Body | null = {}) {
   const starts = () => calls.filter((c) => c === 'start').length;
   /** The op 12 requests sent: [page, questId]. */
   const chosen = () => sent.filter((b) => b[8] === 12).map((b): [number, string] => [b[10]! | (b[11]! << 8), new TextDecoder().decode(b.subarray(14))]);
+  const elapse = (ms: number) => { now += ms; return frame(); };
   if (first) receive(first);
   return {
     doc, store, feed, directions, calls, q, buttons, button, press, receive, frame, starts, chosen,
     pressed: () => buttons().filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.directions),
     legs: () => q('.dwqp-legs').map((e) => e.dataset.legs),
-    elapse: (ms: number) => { now += ms; return frame(); },
+    elapse,
     setNav: (s: NavState) => { navState = s; },
+    /** The server's route for the Start that is pending. */
+    answer: () => { expect(navState.kind).toBe('pending'); navState = routeState(0); return elapse(1000); },
   };
 }
 const rowKey = (e: HTMLElement): string | undefined => (e.classList.contains('dwqp-sub') ? `s${e.dataset.sub}` : e.dataset.step);
@@ -195,6 +202,8 @@ describe('Directions on a part', () => {
     expect(r.directions.active).toBe(true);
     r.receive({ current: 1 });
     expect(r.starts()).toBe(1);
+    expect(r.q('.dwqp-legs')[0]!.textContent).toBe(NAV_PENDING_TEXT);
+    r.answer();
     r.receive({ current: 1 });
     r.elapse(START_WAIT_MS * 2);
     expect(r.starts()).toBe(1);
@@ -249,17 +258,20 @@ describe('Directions on a part', () => {
     expect(r.directions.active).toBe(false);
   });
 
-  it('a press back on the current part while another is chosen tells the server, and waits out the earlier answer', async () => {
+  it('a press on the current part while another is chosen does nothing; once the choice lands, a press works as usual', async () => {
     const r = await make();
     r.press(1);
     r.press(0);
-    expect(r.chosen()).toEqual([[0x0201, QID], [0x0101, QID]]);
-    expect(r.starts()).toBe(0);
+    expect(r.chosen()).toEqual([[0x0201, QID]]);
+    expect(r.pressed()).toEqual(['1.1']);
+    expect(r.legs()).toEqual(['2b']);
+    expect(r.calls).toEqual([]);
     r.receive({ current: 1 });
-    expect(r.starts()).toBe(0);
-    r.receive({ current: 0 });
-    expect(r.starts()).toBe(1);
+    expect(r.calls).toEqual(['start']);
+    r.press(0);
+    expect(r.chosen()).toEqual([[0x0201, QID], [0x0101, QID]]);
     expect(r.pressed()).toEqual(['1.0']);
+    expect(r.calls).toEqual(['start', 'stop']);
   });
 
   it('a player route held since before the press does not end the wait by moving; a newly asked one does', async () => {
@@ -305,10 +317,11 @@ describe('the window on a step with parts', () => {
     expect(r.q('.dwqp-open')).toHaveLength(0);
   });
 
-  it('a switch between parts alone redraws the pressed button', async () => {
+  it('a switch between parts alone redraws the pressed button, with no click to force it', async () => {
     const r = await make();
     r.press(1);
-    r.press(2);
+    r.directions.pressPart(QID, 1, 2, false);
+    r.frame();
     expect(r.pressed()).toEqual(['1.2']);
     expect(r.legs()).toEqual(['2c']);
   });
@@ -318,6 +331,17 @@ describe('the window on a step with parts', () => {
     r.button(2).focus();
     r.press(2);
     expect((r.doc.activeElement as HTMLElement).dataset.directions).toBe('1.2');
+  });
+
+  it('an ordered wrapped step on v10 keeps its rows and its one button, whatever the mask says', async () => {
+    const r = await make(false, { anyOrder: false, mask: 0b0111 });
+    expect(r.q('.dwqp-step').map(rowKey)).toEqual(['1', 's0']);
+    expect(r.buttons().map((b) => b.dataset.directions)).toEqual(['1.0']);
+    expect(r.buttons()[0]!.getAttribute('aria-label')).toBe('Directions to Part 1 place');
+    expect(r.buttons()[0]!.dataset.part).toBeUndefined();
+    r.press(0);
+    expect(r.calls).toEqual(['start']);
+    expect(r.chosen()).toEqual([]);
   });
 
   it('the compact view lists the step and every open part; expanded lists all', async () => {

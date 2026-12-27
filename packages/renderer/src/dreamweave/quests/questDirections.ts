@@ -112,8 +112,6 @@ interface DirectionsRequest {
   questId: string; stepIndex: number; subIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState;
   /** A part was chosen and the tracker does not yet say it is current: no route has been started. */
   waiting: boolean;
-  /** While waiting, an earlier choice not yet seen as current (-1 none): its update would still undo this one. */
-  behind: number;
 }
 
 /**
@@ -159,29 +157,29 @@ export class QuestDirections {
     const sentMs = this.deps.now();
     const stateAtSend = this.deps.nav();
     if (!this.deps.start()) return; // nothing went out (a debounced repeat or a failed send): the button stays off
-    this.req = { questId, stepIndex, subIndex, sentMs, seen: false, stateAtSend, waiting: false, behind: -1 };
+    this.req = { questId, stepIndex, subIndex, sentMs, seen: false, stateAtSend, waiting: false };
     this.version++;
   }
 
   /**
    * The Directions button of a part of an any-order step. On the part already asked for: off. Else the old route is dropped, and the
    * current part starts at once while another part is chosen first (`waiting`). `current`: the tracker says this part is current.
+   * While another part's choice is on its way, a press on the current part does nothing: a choice sent is not taken back.
    */
   pressPart(questId: string, stepIndex: number, partIndex: number, current: boolean): void {
     if (this.takenOver()) this.cancel(false);
     const r = this.req;
     const here = !!r && r.questId === questId && r.stepIndex === stepIndex;
-    // Pressing the current part while another's choice is still on its way: the server must be told, or it ends on the other one.
-    const behind = current && here && r.waiting ? r.subIndex : -1;
+    if (current && here && r!.waiting) return;
     if (r) {
       this.cancel(true);
       if (here && r.subIndex === partIndex) return;
     }
-    if (current && behind < 0) { this.toggle(questId, stepIndex, partIndex); return; }
+    if (current) { this.toggle(questId, stepIndex, partIndex); return; }
     const sentMs = this.deps.now();
     const stateAtSend = this.deps.nav();
     if (!this.deps.choosePart?.(stepIndex, partIndex, questId)) return;
-    this.req = { questId, stepIndex, subIndex: partIndex, sentMs, seen: false, stateAtSend, waiting: true, behind };
+    this.req = { questId, stepIndex, subIndex: partIndex, sentMs, seen: false, stateAtSend, waiting: true };
     this.version++;
   }
 
@@ -226,16 +224,14 @@ export class QuestDirections {
   /** A chosen part: the route starts once the tracker says it is current; no such update within START_WAIT_MS ends the request. */
   private syncWaiting(r: DirectionsRequest, subIndex: number): void {
     if (this.takenOver() || this.deps.nav().kind === 'disabled') { this.cancel(false); return; }
-    const late = this.deps.now() - r.sentMs >= START_WAIT_MS;
-    if (r.behind >= 0 && subIndex === r.behind) r.behind = -1;
-    if (subIndex !== r.subIndex || (r.behind >= 0 && !late)) {
-      if (late) this.cancel(false);
+    if (subIndex !== r.subIndex) {
+      if (this.deps.now() - r.sentMs >= START_WAIT_MS) this.cancel(false);
       return;
     }
     const sentMs = this.deps.now();
     const stateAtSend = this.deps.nav();
     if (!this.deps.start()) { this.cancel(false); return; }
-    this.req = { ...r, sentMs, stateAtSend, waiting: false, behind: -1 };
+    this.req = { ...r, sentMs, stateAtSend, waiting: false };
     this.version++;
   }
 
