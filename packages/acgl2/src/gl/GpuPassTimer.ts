@@ -162,6 +162,12 @@ export class GpuPassTimer {
 
   constructor(gl: TimerGl) { this.gl = gl; }
 
+  /** The number of the newest host-bracketed frame (`frameBegin`) that got a slot: the `frame` of the records it gives. */
+  private hostNo = 0;
+  get hostFrame(): number { return this.hostNo; }
+  /** Told each completed record as it is read, so a reader that wants them all loses none to `latest()`. A sink that throws is dropped: this runs inside a draw. */
+  sink: ((rec: GpuPassRecord) => void) | null = null;
+
   // ---- the CPU time at the same brackets (DreamWeave `/perfview record`) -----------------------------------------------------------------------------
 
   /** While set, `begin` / `end` also add the main thread's ms into `cpuMs`, whether or not the GPU timer is on or the extension exists. Null = not timed. */
@@ -242,6 +248,7 @@ export class GpuPassTimer {
     this.closeSlot();
     this.openSlot(true);
     this.hostedDropped = this.slot === null;
+    if (this.slot !== null) this.hostNo = this.frameNo;
   }
 
   /** The host's frame end: ends the whole-frame query and closes the frame. Idempotent. */
@@ -370,6 +377,7 @@ export class GpuPassTimer {
       if (this.done.length > MAX_DONE) this.done.splice(0, this.done.length - MAX_DONE);
       this.last = rec;
       this.st.completed++;
+      if (this.sink !== null) { try { this.sink(rec); } catch { this.sink = null; } }
     }
   }
 

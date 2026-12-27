@@ -155,9 +155,14 @@ export interface RecordingInfo {
   switches: Record<string, boolean | number>;
 }
 
+export interface GpuRecord { frame: number; frameMs: number | null; ms: Readonly<Record<string, number>> }
+
 export interface RecorderGpu {
   enable(on: boolean, o?: { mode?: 'passes' | 'frame' | 'alternate'; capacity?: number }): boolean;
-  latest(): { frame: number; frameMs: number | null; ms: Readonly<Record<string, number>> } | null;
+  /** Reads what has landed (each record goes to the sink). */
+  latest(): unknown;
+  hostFrame(): number;
+  setSink(fn: ((rec: GpuRecord) => void) | null): void;
   stats(): { enabled: boolean; mode: 'passes' | 'frame' | 'alternate'; capacity: number };
 }
 
@@ -169,7 +174,7 @@ export interface RecorderParticles {
 }
 
 export interface RecorderDeps {
-  phases: Pick<FramePhaseTimer, 'frameMs' | 'enabled'>;
+  phases: Pick<FramePhaseTimer, 'frameMs' | 'routineMs' | 'enabled'>;
   streamMeter: Pick<HandlerMeter, 'tap'>;
   gpu: () => RecorderGpu | null | undefined;
   particles: () => RecorderParticles | null | undefined;
@@ -228,7 +233,9 @@ interface Run {
   nextSample: number;
   samples: Sample[];
   chatAt: number;
-  gpuSeen: number;
+  /** The timer's frame number each row was drawn in (0 = none): a result is filed on its own row, however late it lands. */
+  gpuFrameOf: Int32Array;
+  gpuNo: number;
   /** GPU ms per REC_PASSES group, summed over the per-pass frames read. */
   gpuPassMs: Float64Array;
   gpuPassFrames: number;
@@ -272,7 +279,7 @@ export class FrameRecorder {
       const r: Run = {
         label: name, date: this.now(), armed: false, num: new Float64Array(5), rows: 0, tail: -1,
         hidden: this.deps.hidden(), shadowFrames: 0, nextSample: 0, samples: [],
-        chatAt: this.deps.chatLines(), gpuSeen: -1, gpuPassMs: new Float64Array(REC_PASSES.length), gpuPassFrames: 0, t: new Float64Array(RECORD_CAPACITY), cols,
+        chatAt: this.deps.chatLines(), gpuFrameOf: new Int32Array(RECORD_CAPACITY), gpuNo: 0, gpuPassMs: new Float64Array(REC_PASSES.length), gpuPassFrames: 0, t: new Float64Array(RECORD_CAPACITY), cols,
         phases: new Float32Array(RECORD_CAPACITY * FRAME_PHASES.length), phasesWere: this.deps.phases.enabled,
         gpu: null, gpuWas: null, gpuOn: false, particles: null, canvas: null,
       };
@@ -290,7 +297,7 @@ export class FrameRecorder {
         const s = r.gpu.stats();
         r.gpuWas = { enabled: s.enabled, mode: s.mode, capacity: s.capacity };
         r.gpuOn = r.gpu.enable(true, { mode: 'alternate', capacity: GPU_CAPACITY }); // whole frame and per pass on alternate frames
-        if (r.gpuOn) r.gpuSeen = r.gpu.latest()?.frame ?? -1;
+        if (r.gpuOn) { r.gpu.setSink(this.gpuSink); r.gpuNo = r.gpu.hostFrame(); }
       }
       r.canvas = this.deps.canvas() ?? null;
       r.canvas?.addEventListener('webglcontextlost', this.onLost);
@@ -319,7 +326,7 @@ export class FrameRecorder {
     if (this.deps.leaving()) { this.stop('teleport'); return; }
     if (this.deps.hidden()) r.hidden = true;
     if (r.tail >= 0) {
-      this.readGpu(r, r.rows - 1);
+      if (r.gpuOn) r.gpu!.latest();
       if (r.tail-- === 0) this.stop('time');
       return;
     }
@@ -335,10 +342,14 @@ export class FrameRecorder {
         this.record(r);
       }
       num[NUM.lastFrameTime] = num[NUM.frameTime];
+    } else {
+      // A beat that drew nothing: what it marked belongs to no row. The message totals stay: the next row's interval spans the same gap.
+      recorderMarks.ms.fill(0);
+      if (r.particles) { r.particles.particlePrepMs = 0; r.particles.gpuTimer?.cpuMs.fill(0); }
     }
     const elapsed = now - num[NUM.start];
     if (r.armed && elapsed >= r.nextSample) {
-      r.nextSample += SAMPLE_EVERY_MS;
+      do r.nextSample += SAMPLE_EVERY_MS; while (r.nextSample <= elapsed); // one sample after a stall, not one a frame until caught up
       this.sample(r, elapsed);
     }
     if (elapsed >= RECORD_SECONDS * 1000 || r.rows >= RECORD_CAPACITY) r.tail = r.gpuOn ? GPU_TAIL_FRAMES : 0;
@@ -373,22 +384,28 @@ export class FrameRecorder {
     cols[C.draw][i] = stats ? stats.submitMs : NaN;
     if (this.deps.shadowDrawn()) r.shadowFrames++;
     cols[C.gpu][i] = NaN;
-    this.readGpu(r, i);
-  }
-
-  /** A GPU result lands one to three frames after its frame: it is filed on the row being written when it arrives. */
-  private readGpu(r: Run, row: number): void {
-    if (!r.gpuOn || row < 0) return;
-    const rec = r.gpu!.latest();
-    if (!rec || rec.frame === r.gpuSeen) return;
-    r.gpuSeen = rec.frame;
-    if (rec.frameMs !== null) { r.cols[C.gpu][row] = rec.frameMs; return; }
-    r.gpuPassFrames++;
-    for (const name in rec.ms) {
-      const p = name === 'sky0' || name === 'sky1' ? 1 : name.startsWith('post.') ? 5 : (REC_PASSES as readonly string[]).indexOf(name);
-      if (p >= 0) r.gpuPassMs[p] += rec.ms[name];
+    if (r.gpuOn) {
+      const no = r.gpu!.hostFrame();
+      if (no !== r.gpuNo) r.gpuFrameOf[i] = r.gpuNo = no; // unchanged: acgl2 opened no frame for this one
+      r.gpu!.latest();
     }
   }
+
+  /** A GPU result lands one to three frames after its frame: it goes to the row that frame wrote, or nowhere. */
+  private readonly gpuSink = (rec: GpuRecord): void => {
+    const r = this.run;
+    if (!r) return;
+    for (let i = r.rows - 1; i >= 0 && i >= r.rows - 64; i--) {
+      if (r.gpuFrameOf[i] !== rec.frame) continue;
+      if (rec.frameMs !== null) { r.cols[C.gpu][i] = rec.frameMs; return; }
+      r.gpuPassFrames++;
+      for (const name in rec.ms) {
+        const p = name === 'sky0' || name === 'sky1' ? 1 : name.startsWith('post.') ? 5 : (REC_PASSES as readonly string[]).indexOf(name);
+        if (p >= 0) r.gpuPassMs[p] += rec.ms[name];
+      }
+      return;
+    }
+  };
 
   private sample(r: Run, elapsedMs: number): void {
     const cam = this.deps.camera();
@@ -418,9 +435,12 @@ export class FrameRecorder {
     recorderMarks.on = false;
     const tryIt = (f: () => void): void => { try { f(); } catch { /* the rest must still be restored */ } };
     tryIt(() => { (this.deps.phases as { enabled: boolean }).enabled = r.phasesWere; });
+    // A timer that is off no longer clears its arrays each frame: leave them as they were, empty.
+    tryIt(() => { if (!r.phasesWere) { this.deps.phases.frameMs.fill(0); this.deps.phases.routineMs.fill(0); } });
     tryIt(() => { this.deps.streamMeter.tap = null; });
     tryIt(() => { if (r.particles) r.particles.particleClock = null; });
     tryIt(() => { r.particles?.gpuTimer?.setCpuClock(null); });
+    tryIt(() => { r.gpu?.setSink(null); });
     tryIt(() => { if (r.gpu && r.gpuWas) r.gpu.enable(r.gpuWas.enabled, { mode: r.gpuWas.mode, capacity: r.gpuWas.capacity }); });
     tryIt(() => { r.canvas?.removeEventListener('webglcontextlost', this.onLost); });
   }

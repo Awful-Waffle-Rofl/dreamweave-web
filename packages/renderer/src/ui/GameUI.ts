@@ -18058,6 +18058,9 @@ export class GameUI {
     }
   }
 
+  /** Lines appended to chat tabs since the page loaded (`/perfview record` reports the difference). */
+  chatLinesAdded = 0;
+
   /**
    * THE one place a chat line is appended to a chat window's log (main = window 8, floaties 2..5).
    * Appends, applies the era's chat cap (FAITHFUL.267: EraWorldRules.chatHistory - end of retail past
@@ -18067,8 +18070,6 @@ export class GameUI {
    * counts only while that tab is docked and not the active one) and coalesces the strip redraw.
    * Retail routing (targeted vs untargeted, per-window filters) is decided by the callers, unchanged.
    */
-  /** Lines appended to chat tabs since the page loaded (`/perfview record` reports the difference). */
-  chatLinesAdded = 0;
   private appendLineToTab(windowId: number, makeLine: (wrapWidth: number | undefined) => HTMLElement): void {
     this.chatLinesAdded++;
     const log = this.chatLogForWindow(windowId);
