@@ -16,6 +16,7 @@ export const AUTO_COPY = {
   patrolTourIncomplete: '[Auto] Patrol is still reading this dungeon\'s map. Try again in a moment.',
   patrolTourTooSmall: '[Auto] Patrol found no room to walk a route from here. Auto Fight works here.',
   patrolNoPosition: '[Auto] Patrol is waiting for your position. Try again in a moment.',
+  patrolLater: '[Auto] No patrol route here yet, so Auto Fight stays in place. Turn Nav off and on to try again.',
 } as const;
 
 export type AutoCopyKey = keyof typeof AUTO_COPY;

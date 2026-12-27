@@ -238,11 +238,11 @@ export function createLootFilterPicker(o: {
     else {
       // The stored choice stays: the same file loaded again brings it back.
       inForce = preset(DEFAULT_LOOT_PRESET);
-      const starter = LOOT_PRESETS[DEFAULT_LOOT_PRESET].label;
+      const fallback = LOOT_PRESETS[DEFAULT_LOOT_PRESET].label;
       if (failed) unread = choice;
-      said = loaded ? `${loaded.message}: using ${starter}`
-        : failed ? `"${choice.name}" couldn't be read from this browser's storage: using ${starter}`
-          : `"${choice.name}" is gone: using ${starter}`;
+      said = loaded ? `${loaded.message}: using ${fallback}`
+        : failed ? `"${choice.name}" couldn't be read from this browser's storage: using ${fallback}`
+          : `"${choice.name}" is gone: using ${fallback}`;
     }
     changed();
   }

@@ -21,7 +21,7 @@ VirindiTank or RynthAi. A new player should get them from the same button, witho
 - Loot or Buff while the player plays by hand (owner: auto-play only for now). The takeover rule is unchanged.
 - Editing filters, item management, vendoring, combining salvage bags, draining items into mana stones, tidying packs.
 - Chests, World Event reward chests, the player's own corpse, fellows' or strangers' corpses.
-- Bundling anyone's personal filter: the presets are Starter and Light only (owner).
+- Bundling anyone's personal filter: the presets were Starter and Light only (owner); Quest Items joined them on 2026-12-27 (see "Presets").
 - Any of the upstream VirindiTank, UtilityBelt or Mag-Tools windows and commands. `automationAllowed()` stays false.
 
 ## Anti-goals
@@ -159,8 +159,8 @@ only a result the owner finds slow opens a follow-up.
 
 ## Filters
 
-**Picker.** A dropdown under the Loot switch: Starter, Light, each loaded file by name, "Load a file...". The choice is stored per server and
-character, with Starter as the default. A loaded file is stored in the browser (IndexedDB), shared by all characters, replaced when a file of the same
+**Picker.** A dropdown under the Loot switch: Quest Items, Starter, Light, each loaded file by name, "Load a file...". The choice is stored per server and
+character, with Quest Items as the default (owner 2026-12-27; Starter before). A choice already made is kept. A loaded file is stored in the browser (IndexedDB), shared by all characters, replaced when a file of the same
 name is loaded, and removable from the dropdown. Nothing is uploaded.
 
 **Item-id rules.** Decal's key 218103808 is the item's class id. `vtank.ts:733` maps it to the item type, so such rules never match and no
@@ -206,6 +206,11 @@ Data in the repo, in the engine's own rule form, with a test that runs each rule
 - Rule 3's list: Marae Lassel Doubloon 1004101, ML Treasure Map 1004100, Prismatic Drift Stone 1001600, Raw Drift Crystal 1002531, the Atlan Drift
   infusions 1007400 to 1007402, Fiber, Knot, Knotting Pouch, Pattern and Knotted Thread Cache 1007000 to 1007004, and class ability tokens 1000500 to 1000999 and
   1002000 to 1002499. Only publicly announced items go in; nothing that reveals a quest step.
+- Quest Items (owner 2026-12-27, the default): the "DreamWeave" and "Quest & Trophies" parts of the Beginner loot template on
+  www.acdreamweave.com, and nothing kept for its worth. It keeps rares, trade notes, keys, rule 3's list, DreamWeave's quest drops (by class id,
+  under one label, so no name gives a quest away) and the trophies that are on in the template. The template leaves some trophies off,
+  the Lucky Gold Letter among them; those that take a creature's drop a step of our quest guides waits for by class id are on here. Pyreals, components, healing kits and gear stay on the corpse.
+  The other drops our quest guides ask for (about 400, such as Virindi masks and tesserae) are left out on purpose (owner 2026-12-27).
 - Rules 7 and 8 use starting values (call). They are tuned from the live runs, against how fast a starting pack fills.
 
 ## Panel

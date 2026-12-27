@@ -306,7 +306,7 @@ export class AutoPlayController {
    * Nav: Patrol (with Fight); Nav only: the patrol route walked with combat off; neither: stop. A run going is restarted
    * quietly with the new set. Nothing here touches the HUD's stored Attack/Nav preferences.
    */
-  async setRun(attack: boolean, nav: boolean, questTarget?: QuestTargetMatch | null, assist?: AutoPlayAssist): Promise<void> {
+  async setRun(attack: boolean, nav: boolean, questTarget?: QuestTargetMatch | null, assist?: AutoPlayAssist, navOptional = false): Promise<void> {
     this.inFlight++;
     // The agent test build's rule (undefined: the HUD's call, which leaves it alone). Set before the run starts, and again after
     // a stop of this method's own (switching between Nav only and Fight stops the old run, which clears the rule).
@@ -322,7 +322,7 @@ export class AutoPlayController {
       const navOnlyNow = this.patrol && !this.fight;
       if (attack && nav) {
         if (navOnlyNow) { this.end('player'); this.lastStop = null; quest(); }
-        await this.patrolTo(true);
+        await this.patrolTo(true, navOptional);
       } else if (attack) {
         if (navOnlyNow) { this.end('player'); this.lastStop = null; quest(); }
         if (this.patrol) await this.patrolTo(false); else await this.fightTo(true);
@@ -336,6 +336,14 @@ export class AutoPlayController {
       if (!this.fight && !this.patrol && !this.running) this.questMatch = null;
       this.switchRefused();
     }
+  }
+
+  /**
+   * The auto-play panel's start. Nav is on at first there (owner 2026-12-27), so where no route can be planned a run with
+   * Attack on fights in place instead of not starting. Every other caller asked for the route and is still refused.
+   */
+  runFromPanel(m: { attack: boolean; nav: boolean }, assist: AutoPlayAssist): Promise<void> {
+    return this.setRun(m.attack, m.nav, undefined, assist, true);
   }
 
   /**
@@ -557,7 +565,7 @@ export class AutoPlayController {
     await this.launch(gen, null);
   }
 
-  private async patrolTo(on: boolean): Promise<void> {
+  private async patrolTo(on: boolean, navOptional = false): Promise<void> {
     if (!on) {
       if (!this.patrol) return;
       if (!this.fight) { this.stop('player'); return; }
@@ -583,10 +591,12 @@ export class AutoPlayController {
     }
     if (gen !== this.gen || !this.patrol) return;
     if ('refused' in plan) {
-      // Nothing changes but Patrol: Fight that was on stays on (its gather, if this bumped it, is begun again).
-      if (wasFight) {
+      // Nothing changes but Patrol: Fight that was on stays on (its gather, if this bumped it, is begun again), and from
+      // the panel one that was off starts without a route.
+      if (wasFight || navOptional) {
         this.setState(true, false);
-        this.deps.say(plan.refused);
+        // "Try again in a moment" would be wrong there: the run goes on, and does not plan again by itself.
+        this.deps.say(navOptional && plan.refused !== AUTO_COPY.patrolTourTooSmall ? AUTO_COPY.patrolLater : plan.refused);
         if (!this.running) await this.launch(gen, null);
       } else {
         this.end('player');

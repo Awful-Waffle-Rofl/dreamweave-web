@@ -183,7 +183,7 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
 The separate Fight and Patrol toggles are replaced (owner request). The Automations icon is one on/off button; a down
 arrow beside it opens the details panel, which holds two switches, Attack (was Fight) and Nav (was Patrol), then the
 Status section. Attack and Nav are stored preferences (localStorage `dw-autoplay-attack` / `dw-autoplay-nav`; Attack on and
-Nav off at first), not run state: they choose what the master button runs. Attack only runs Fight; Attack and Nav run
+Nav off at first; since 2026-12-27 Nav is on too (owner), and where no route can be planned the panel's run says so and fights in place), not run state: they choose what the master button runs. Attack only runs Fight; Attack and Nav run
 Patrol; Nav only walks the patrol route with the combat module off (no fighting, no fletching, healing kept); neither
 enabled starts nothing and the Status section says to enable one. Changing a switch while running restarts the run with
 the new set. A stop the controller makes (takeover, portal, death, Thread, fault) turns the master off and leaves the
