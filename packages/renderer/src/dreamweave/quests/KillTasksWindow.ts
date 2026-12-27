@@ -5,6 +5,7 @@
  * this file only draws it. Server text only ever reaches the DOM through textContent and attributes.
  */
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { KILL_TASK_PIN_COLOR } from './questPin.js';
 import { KILL_TASKS_WINDOW_ID, clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
@@ -108,14 +109,14 @@ ${r} .dwkt-line .dwkt-count,${r} .dwkt-line button{flex:none}
 ${r} button.dwkt-show{border:1px solid #c9a04a;border-radius:6px;padding:1px 8px;color:#e4cc83;font-size:12px}
 ${r} .dwkt-ok{color:#8fd08f}
 ${r} .dwkt-wait{color:#b9ae8a}
-${r} .dwkt-legs{margin:0 0 2px 6px;border-left:2px solid #ffd24a;padding:2px 0 2px 8px;font-size:12px}
+${r} .dwkt-legs{margin:0 0 2px 6px;border-left:2px solid ${KILL_TASK_PIN_COLOR};padding:2px 0 2px 8px;font-size:12px}
 ${r} .dwkt-legs-note{border-color:#7a5d2a;color:#e9d58e}
 ${r} .dwkt-leg{display:grid;grid-template-columns:2.4em minmax(0,1fr) auto;gap:6px;align-items:baseline;padding:1px 0;color:#e9e1c8}
 ${r} .dwkt-leg-n{color:#b9ae8a;text-align:right}
 ${r} .dwkt-leg-text{overflow-wrap:anywhere}
 ${r} .dwkt-leg-d{color:#b9ae8a;white-space:nowrap}
 ${r} .dwkt-leg-done{color:#8a8266;text-decoration:line-through}
-${r} .dwkt-leg-cur{color:#ffd24a;font-weight:600}
+${r} .dwkt-leg-cur{color:${KILL_TASK_PIN_COLOR};font-weight:600}
 `;
 }
 

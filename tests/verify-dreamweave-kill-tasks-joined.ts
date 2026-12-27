@@ -114,12 +114,12 @@ function running(id = 'Hunt', ...rows: KillTaskRow[]) {
   r.click(`go:${id}`);
   r.say('snapshot');
   expect(r.control(`go:${id}`)!.textContent).toBe(`Stop directions to Hunter ${id}`);
-  expect(r.directions.ownsGoldPin()).toBe(true);
+  expect(r.directions.pin()).not.toBeNull();
   return r;
 }
 
 const ended = (r: ReturnType<typeof rig>): void => {
-  expect(r.directions.ownsGoldPin()).toBe(false);
+  expect(r.directions.pin()).toBeNull();
   expect(r.directions.activeId()).toBeNull();
   expect(r.state).toMatchObject({ kind: 'cleared', reason: NavClearReason.Stopped });
   expect(r.all('.dwkt-leg')).toHaveLength(0);

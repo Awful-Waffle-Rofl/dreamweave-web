@@ -8,7 +8,7 @@ import {
   collectDungeonPins, feedPinRadar, navShowsOnRadar, pinShowsOnRadar, type DungeonPin, type PinRadarFeed,
 } from '../packages/renderer/src/dreamweave/pins/pinRadar.js';
 import { NAV_COLOR } from '../packages/renderer/src/dreamweave/nav/navWaypoint.js';
-import { QUEST_PIN_COLOR } from '../packages/renderer/src/dreamweave/quests/questPin.js';
+import { KILL_TASK_PIN_COLOR, QUEST_PIN_COLOR } from '../packages/renderer/src/dreamweave/quests/questPin.js';
 import type { RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
 
 const DUNGEON = 0xa9b4ffff;
@@ -46,6 +46,8 @@ const FEEDS: Array<[string, PinRadarFeed]> = [
   ['quest in', feed({ store: withPins(pin()), questPin: qpin() })],
   ['quest out (other landblock)', feed({ store: withPins(pin()), questPin: qpin({ cellId: 0xaab40105 }) })],
   ['quest unreachable', feed({ questPin: qpin({ mode: 'unreachable' }) })],
+  ['kill task in, quest in', feed({ store: withPins(pin()), questPin: qpin(), killTaskPin: qpin({ label: 'Hunter', x: 9 }) })],
+  ['kill task out (other landblock)', feed({ killTaskPin: qpin({ cellId: 0xaab40105 }) })],
   ['nav in', feed({ store: withPins(pin()), questPin: qpin(), nav: { state: route(), playerRealm: 0 } })],
   ['nav other realm', feed({ nav: { state: route({ realm: 3 }), playerRealm: 0 } })],
   ['nav other landblock', feed({ nav: { state: route({ cell: 0xaab40107 }), playerRealm: null } })],
@@ -73,6 +75,13 @@ describe('dungeon 3D pin decisions', () => {
     expect(out.slice(0, 3).map(p => [p.kind, p.x, p.y, p.z])).toEqual([['pin', 10, 20, -9], ['quest', 5, 6, -12], ['nav', 7, 8, -3]]);
     expect(out[1]!.color).toBe(QUEST_PIN_COLOR);
     expect(out[2]!.color).toBe(NAV_COLOR);
+  });
+
+  it('collectDungeonPins_killTaskPin_hasItsOwnKindAndColour_andNeverReadsAsTheQuestPin', () => {
+    const out: DungeonPin[] = [];
+    const r = collectDungeonPins(out, feed({ killTaskPin: qpin({ label: 'Hunter' }) }));
+    expect([r.count, r.questOutside, out[0]!.kind, out[0]!.color, out[0]!.name]).toEqual([1, false, 'killTask', KILL_TASK_PIN_COLOR, 'Hunter']);
+    expect(collectDungeonPins([], feed({ killTaskPin: qpin({ cellId: 0xaab40105 }) })).questOutside).toBe(false);
   });
 
   it('collectDungeonPins_outdoorQuestPinSameLandblock_isOutsideAndAbsent', () => {

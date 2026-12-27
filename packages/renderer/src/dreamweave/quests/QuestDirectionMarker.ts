@@ -7,10 +7,13 @@
  * coordinates) under questDirectionMarkerVisible (questPin.ts). Two steps per frame: setTarget (with the beam update, early in the
  * frame) decides whether and what to show; place (after the camera moved and the world rendered) projects it, so it never lags the
  * canvas. Per frame it allocates nothing: reused vectors and result, DOM writes only on change.
+ *
+ * A kill task route's pin has a second one of these (KILL_TASK_DIRECTION_STYLE): cyan, its arrows on a ring further in, so two arrows
+ * pointing the same way never cover each other.
  */
 import { worldToViewInto, type CameraMatrices, type PointOut } from '@ac/world-geom/cameraMatrices.js';
 import type { TrackerPin } from './questTracker.js';
-import { QUEST_PIN_COLOR, questDirectionMarkerVisible } from './questPin.js';
+import { KILL_TASK_PIN_COLOR, QUEST_PIN_COLOR, questDirectionMarkerVisible } from './questPin.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { formatPinDistance, pinWorld, type Vec3 } from '../pins/pinPlacement.js';
 import {
@@ -19,6 +22,11 @@ import {
 } from './questDirectionMath.js';
 
 export const QUEST_DIRECTION_ROOT_ID = 'dw-quest-direction';
+export const KILL_TASK_DIRECTION_ROOT_ID = 'dw-kill-task-direction';
+/** What tells one marker from another: its root's id, its colour, and how far from the viewport's edges its arrows stand (CSS px). */
+export interface QuestDirectionStyle { readonly id: string; readonly color: string; readonly inset: number }
+export const QUEST_DIRECTION_STYLE: QuestDirectionStyle = { id: QUEST_DIRECTION_ROOT_ID, color: QUEST_PIN_COLOR, inset: QUEST_DIRECTION_EDGE_INSET };
+export const KILL_TASK_DIRECTION_STYLE: QuestDirectionStyle = { id: KILL_TASK_DIRECTION_ROOT_ID, color: KILL_TASK_PIN_COLOR, inset: 2 * QUEST_DIRECTION_EDGE_INSET };
 /** Marker sizes in CSS px: the in-view diamond and the edge arrow. The svg viewBox stays -10 -10 20 20, so each scales by size / 20. */
 export const QUEST_DIAMOND_PX = 30;
 export const QUEST_ARROW_PX = 32;
@@ -71,6 +79,7 @@ export class QuestDirectionMarker {
   constructor(
     private readonly doc: Document | null = typeof document === 'undefined' ? null : document,
     private readonly mount: ((el: HTMLElement) => void) | null = null,
+    private readonly look: QuestDirectionStyle = QUEST_DIRECTION_STYLE,
   ) {}
 
   /** True while the marker is on screen (tests). */
@@ -106,7 +115,7 @@ export class QuestDirectionMarker {
     const w = this.world;
     worldToViewInto(this.view, camera, w.x, w.y + QUEST_DIRECTION_LIFT, w.z);
     const pe = camera.projection;
-    const p = placeDirection(this.view.x, this.view.y, this.view.z, pe[0]!, pe[5]!, width, height, QUEST_DIRECTION_EDGE_INSET, this.out);
+    const p = placeDirection(this.view.x, this.view.y, this.view.z, pe[0]!, pe[5]!, width, height, this.look.inset, this.out, QUEST_DIRECTION_EDGE_INSET);
     this.apply(p, this.dist);
   }
 
@@ -115,7 +124,7 @@ export class QuestDirectionMarker {
     const d = this.doc;
     if (!d || !d.body) return false;
     const root = d.createElement('div');
-    root.id = QUEST_DIRECTION_ROOT_ID;
+    root.id = this.look.id;
     root.style.cssText = `position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:${zLayer(ZLayer.QUEST_DIRECTION)};display:none;`
       + `opacity:${OPACITY};will-change:transform;user-select:none;`;
     const style = d.createElement('style');
@@ -132,7 +141,7 @@ export class QuestDirectionMarker {
       if (animateSvg) s.setAttribute('class', cls);
       const p = d.createElementNS(SVG_NS, 'path');
       p.setAttribute('d', path);
-      p.setAttribute('fill', QUEST_PIN_COLOR);
+      p.setAttribute('fill', this.look.color);
       p.setAttribute('stroke', OUTLINE);
       p.setAttribute('stroke-width', '2');
       p.setAttribute('stroke-linejoin', 'round');
@@ -145,7 +154,7 @@ export class QuestDirectionMarker {
     this.arrow = mk('M9 0 L-6 -8 L-2 0 L-6 8 Z', QUEST_ARROW_PX, QUEST_ARROW_CLASS, false);
     this.text = d.createElement('div');
     this.text.style.cssText = `position:absolute;left:-40px;top:${QUEST_ARROW_PX / 2 + 1}px;width:80px;text-align:center;`
-      + `font:600 ${QUEST_LABEL_FONT_PX}px/1.1 sans-serif;color:${QUEST_PIN_COLOR};text-shadow:0 0 2px ${OUTLINE},0 0 2px ${OUTLINE},1px 1px 1px ${OUTLINE};pointer-events:none;`;
+      + `font:600 ${QUEST_LABEL_FONT_PX}px/1.1 sans-serif;color:${this.look.color};text-shadow:0 0 2px ${OUTLINE},0 0 2px ${OUTLINE},1px 1px 1px ${OUTLINE};pointer-events:none;`;
     root.appendChild(this.text);
     this.attach(root);
     this.root = root;

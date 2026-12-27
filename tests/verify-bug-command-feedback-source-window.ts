@@ -28,6 +28,7 @@ import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
 import {
   FLOATY_CHAT_WINDOWS, FLOATY_LOG_TEXT_ID, FLOATY_ENTRY_ID, FLOATY_SEND_ID, MAIN_CHAT_WINDOW_ID,
 } from '../packages/renderer/src/ui/FloatyChatModel.js';
+import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { CLIENT_NOTICES, raiseClientNotice } from '../packages/renderer/src/ui/ClientNotices.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -125,6 +126,23 @@ describe('BUG.main-chat-shows-error-lines-in-retail — command feedback targets
     input.value = msg;
     floatyHandle(index).clickHandlers.get(FLOATY_SEND_ID)();
   };
+
+  it('DreamWeave: a chat window\'s own entry turns "/r " into a tell to the last teller', () => {
+    const input = (floatyHandle(3).elements.get(FLOATY_ENTRY_ID) as HTMLElement).querySelector('input') as HTMLInputElement;
+    const type = (text: string): string => {
+      input.value = text;
+      input.setSelectionRange(text.length, text.length);
+      input.dispatchEvent(new domWindow.Event('input', { bubbles: true }));
+      return input.value;
+    };
+    ui.callbacks.replyPartnerName = () => 'Asha';
+    try {
+      setEdition({ edition: 'dreamweave', features: { automation: false } });
+      expect(type('/r ')).toBe('/tell Asha, ');
+      setEdition({ edition: 'webac', features: { automation: true } });
+      expect(type('/r ')).toBe('/r ');
+    } finally { resetEdition(); input.value = ''; delete ui.callbacks.replyPartnerName; }
+  });
 
   it('Errors is off in the main window by default (the premise: filtered 0x1a stays out)', () => {
     expect(ui.optionsSettings.chatMainWindowErrors).toBe(false);

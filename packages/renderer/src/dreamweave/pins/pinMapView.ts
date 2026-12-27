@@ -40,20 +40,20 @@ export function pinsToMapPins(entries: readonly PinEntry[]): MapPin[] {
  * The quest pin as a map pin (the effective pin; null for none): a gold diamond, or an X at an unreachable target. Null when it has no
  * landscape cell. Same cell rule as the player pins: an indoor pin sits at its landblock's outdoor cell, but only while the viewer is in
  * that landblock (`viewerCellId`, the radar's viewer cell): a dungeon's "outside" cell is no place on the world map, so from anywhere
- * else an indoor pin has no dot. An omitted `viewerCellId` is the viewer being elsewhere.
+ * else an indoor pin has no dot. An omitted `viewerCellId` is the viewer being elsewhere. A kill task route's pin is the same mark in its own `color`.
  */
-export function questMapPin(pin: TrackerPin | null, viewerCellId = 0): MapPin | null {
+export function questMapPin(pin: TrackerPin | null, viewerCellId = 0, color = QUEST_PIN_COLOR): MapPin | null {
   const kind = pin ? questPinDecision(pin, false, 0).map : null;
   if (!pin || !kind) return null;
   if (!questPinMapVisible(pin, viewerCellId)) return null;
   const l = gidToLcoord(pin.cellId) ?? getOutsideLcoord({ cell: pin.cellId, x: pin.x, y: pin.y });
   if (!l) return null;
-  return { cell: houseToMapHouse(l.x, l.y), color: QUEST_PIN_COLOR, label: pin.label, kind: kind === 'x' ? 'quest-x' : 'quest' };
+  return { cell: houseToMapHouse(l.x, l.y), color, label: pin.label, kind: kind === 'x' ? 'quest-x' : 'quest' };
 }
 
-/** The pins both maps draw: the Nav-to route marks (drawn under the rest), the player pins, then the quest pin when there is one. */
-export function combineMapPins(pins: readonly MapPin[], quest: MapPin | null, nav: readonly MapPin[] = []): readonly MapPin[] {
-  return quest || nav.length > 0 ? [...nav, ...pins, ...(quest ? [quest] : [])] : pins;
+/** The pins both maps draw: the Nav-to route marks (drawn under the rest), the player pins, then the quest pin and a kill task route's pin when there is one. */
+export function combineMapPins(pins: readonly MapPin[], quest: MapPin | null, nav: readonly MapPin[] = [], killTask: MapPin | null = null): readonly MapPin[] {
+  return quest || killTask || nav.length > 0 ? [...nav, ...pins, ...(quest ? [quest] : []), ...(killTask ? [killTask] : [])] : pins;
 }
 
 /** An 8 px box centred on a click, in client px. */

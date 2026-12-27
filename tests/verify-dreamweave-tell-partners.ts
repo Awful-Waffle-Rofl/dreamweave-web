@@ -32,6 +32,16 @@ describe('TellPartners', () => {
     expect([p.tellerGuid, p.tellerName, p.telleeName, p.replyTellName()]).toEqual([0, '', '', null]);
   });
 
+  it('the @monarch and @patron speakers are kept apart from the teller, and per character too', () => {
+    const p = new TellPartners(() => me);
+    p.heard('Asha', ASHA);
+    p.spoke('monarch', 'Borelean');
+    p.spoke('patron', 'Celdon');
+    expect([p.nameFor('reply'), p.nameFor('monarch'), p.nameFor('patron')]).toEqual(['Asha', 'Borelean', 'Celdon']);
+    me = 0x50000002;
+    expect([p.nameFor('reply'), p.nameFor('monarch'), p.nameFor('patron')]).toEqual(['', '', '']);
+  });
+
   it('outside DreamWeave the reply stays by guid', () => {
     setEdition({ edition: 'webac', features: { automation: true } });
     const p = new TellPartners(() => me);

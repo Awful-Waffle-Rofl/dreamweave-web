@@ -603,6 +603,7 @@ import {
 import { CHAT_POPUP_CHANNELS, createChatTabPopup, type ChatTabPopup } from '../dreamweave/ui/chatTabs/popup.js';
 import { attachChatCommandSuggest, type ChatSuggestHandle } from '../dreamweave/ui/chatCommandSuggestView.js';
 import type { SuggestCommand } from '../dreamweave/ui/chatCommandSuggest.js';
+import { attachReplyTypeAhead, type ReplyNameOf } from '../dreamweave/ui/replyTypeAhead.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -1262,6 +1263,8 @@ export interface GameUICallbacks {
   chatSuggestClientCommands?: () => readonly SuggestCommand[];
   /** DreamWeave chat command suggestions: the server's command rows (dreamweave/chat/commandList.ts), empty until it answers. */
   chatSuggestServerCommands?: () => readonly SuggestCommand[];
+  /** DreamWeave reply type-ahead: who "/r ", "/mr " or "/pr " answers, '' = nobody (dreamweave/ui/replyTypeAhead.ts). */
+  replyPartnerName?: ReplyNameOf;
   /** Link Status panel (gmLinkStatusUI) — send a PingRequest
    *  (CM_Character::Event_RequestPing, GameAction 0x01E9). The matching
    *  PingResponse comes back through `recvLinkStatusPing`. */
@@ -2311,6 +2314,7 @@ export class GameUI {
   private chatHistoryIndex = -1;
   /** DreamWeave: the command suggestion popup on the main chat input (rebuilt with the input). */
   private chatSuggest: ChatSuggestHandle | null = null;
+  private readonly replyNameOf: ReplyNameOf = (kind) => (isDreamWeave() ? this.callbacks.replyPartnerName?.(kind) ?? '' : '');
   /** BUG.chat-history-leaks-across-characters — re-scope the chat recall
    *  buffer to this account+character's own storage key so it doesn't
    *  carry over another character's history from earlier in the same
@@ -13595,12 +13599,14 @@ export class GameUI {
 
     const chatInput = document.getElementById('chat-input') as HTMLInputElement;
     if (chatInput) {
+      const replyTypeAhead = attachReplyTypeAhead(chatInput, this.replyNameOf);
       // DreamWeave: the command suggestion popup. Attached BEFORE the keydown handler below so it sees the keys first.
       this.chatSuggest?.destroy();
       this.chatSuggest = isDreamWeave()
         ? attachChatCommandSuggest(chatInput, {
           clientCommands: () => this.callbacks.chatSuggestClientCommands?.() ?? [],
           serverCommands: () => this.callbacks.chatSuggestServerCommands?.() ?? [],
+          onCompleted: replyTypeAhead,
           zIndex: zLayer(ZLayer.CONTEXT_MENU),
         })
         : null;
@@ -17017,6 +17023,7 @@ export class GameUI {
         // RECON.dom-chrome-sweep — the entry's own DAT font, caret and selection.
         const entryRef = this.datRefOf(entryArea, FLOATY_ENTRY_ID);
         if (entryRef) this.bindDatEditField(input, entryArea, entryRef);
+        attachReplyTypeAhead(input, this.replyNameOf);
         // The green entry focus box 0x1000052b is hidden by default
         // (p59=true in the template) and shown only in state 4 — the
         // ChatInterface entry-focused state. LayoutRenderer doesn't consume
@@ -26212,9 +26219,10 @@ export class GameUI {
     this.pinMapVersion = version;
     this.questPinMapVersion = qVersion;
     const questPin = this.pinsMap.questPin?.() ?? null;
-    if (!on && !questPin) { clearPinMapIcons(box); return; }
+    const killTaskPin = this.pinsMap.killTaskPin?.() ?? null;
+    if (!on && !questPin && !killTaskPin) { clearPinMapIcons(box); return; }
     const map = this.clientRules.mapPanel;
-    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(on ? this.pinsMap.entries() : [], map.markerArea, map.placement, questPin, this.pinsMap.viewerCell?.() ?? 0));
+    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(on ? this.pinsMap.entries() : [], map.markerArea, map.placement, questPin, this.pinsMap.viewerCell?.() ?? 0, killTaskPin));
   }
 
   /** The map picture missed a streamed file: load it again when files land (onStreamedFilesArrived). */

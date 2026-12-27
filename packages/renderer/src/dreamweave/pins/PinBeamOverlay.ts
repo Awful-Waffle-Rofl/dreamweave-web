@@ -13,7 +13,7 @@
  */
 import { nametagTextCanvas } from '../../scene/Nametags.js';
 import type { PinEntry } from './pinWire.js';
-import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
+import { KILL_TASK_PIN_COLOR, QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
 import { PIN_COLORS, beamPlacementInto, beamVisible, type BeamPlace, formatPinDistance, pinWorld, type Vec3 } from './pinPlacement.js';
 import { flatRing, linearOfHex } from '../markerGeometry.js';
@@ -156,7 +156,7 @@ export function pinRingGeometry(): ColorMesh {
 export type PinLabelFactory = (text: string, css: string) => MarkerTextureSourceRec | null;
 export const canvasPinLabelFactory: PinLabelFactory = (text, css) => nametagTextCanvas(text, css);
 
-/** What a slot draws: any pin-shaped place (a player pin entry or the quest pin). */
+/** What a slot draws: any pin-shaped place (a player pin entry, the quest pin or a kill task route's pin). */
 type PinPoint = Pick<PinEntry, 'cellId' | 'x' | 'y' | 'z' | 'label'>;
 
 /** One slot's drawn state, read by `emit` (and by tests through `slotOf`). */
@@ -164,6 +164,7 @@ export interface PinSlot {
   /** CSS colour of the beam and label, and its LINEAR r, g, b. */
   readonly css: string;
   readonly rgb: readonly [number, number, number];
+  /** The quest pin's slot or the kill task pin's: dimmer up close, and no world label. */
   readonly isQuest: boolean;
   /** The label's texture id in the record. */
   readonly tex: number;
@@ -206,6 +207,7 @@ export class PinBeamOverlay {
     record.defineMesh(this.poolMesh, pool.positions, pool.indices, null, pool.colors);
     for (let i = 0; i < PIN_SLOT_COUNT; i++) this.slots.push(this.makeSlot(PIN_COLORS[i], false));
     this.slots.push(this.makeSlot(QUEST_PIN_COLOR, true));
+    this.slots.push(this.makeSlot(KILL_TASK_PIN_COLOR, true));
   }
 
   private makeSlot(css: string, isQuest: boolean): PinSlot {
@@ -251,6 +253,8 @@ export class PinBeamOverlay {
 
   /** The quest pin's slot (tests). */
   get questSlotIndex(): number { return PIN_SLOT_COUNT; }
+  /** The kill task pin's slot (tests). */
+  get killTaskSlotIndex(): number { return PIN_SLOT_COUNT + 1; }
 
   /**
    * Each frame: the quest pin in its own pooled entry (gold; it never takes a player slot). `pin` is the EFFECTIVE pin (questPin.ts effectiveQuestPin: null when disabled, untracked, hidden by the player; an other-realm target shows only as the current route leg while Directions are on). Mode Beam draws the tall beam
@@ -258,7 +262,15 @@ export class PinBeamOverlay {
    * pin's landblock; Unreachable draws nothing in the world. `viewerCellId` is the radar's viewer cell.
    */
   updateQuest(pin: TrackerPin | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number, camera: CameraLike): void {
-    const s = this.slots[PIN_SLOT_COUNT];
+    this.updateTarget(this.slots[this.questSlotIndex], pin, viewer, viewerIndoors, viewerCellId, camera);
+  }
+
+  /** Each frame: a kill task route's pin (killTaskDirections.ts pin; null: none) in its own cyan entry, under the quest pin's rules. */
+  updateKillTask(pin: TrackerPin | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number, camera: CameraLike): void {
+    this.updateTarget(this.slots[this.killTaskSlotIndex], pin, viewer, viewerIndoors, viewerCellId, camera);
+  }
+
+  private updateTarget(s: PinSlot, pin: TrackerPin | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number, camera: CameraLike): void {
     const d = questPinDecision(pin, viewerIndoors, viewerCellId);
     if (pin && d.beam) { this.place(s, pin, viewer, camera); return; }
     if (pin && d.indoorMarker) { this.placeIndoor(s, pin, viewer, camera); return; }

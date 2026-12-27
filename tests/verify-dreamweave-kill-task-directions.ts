@@ -1,6 +1,6 @@
 /**
  * DreamWeave Kill Tasks: Directions to a task's NPC (quests/killTaskDirections.ts) through the whole client session: the nav wire,
- * the trip watch, the real kill task, quest tracker and pin stores, the quest's own Directions and the gold quest pin's watch.
+ * the trip watch, the real kill task, quest tracker and pin stores, the quest's own Directions, the gold quest pin's watch and the route's cyan pin.
  * Simulated clock only, made-up tasks only.
  */
 import { readFileSync } from 'node:fs';
@@ -12,9 +12,10 @@ import {
 } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { wireNav } from '../packages/renderer/src/dreamweave/nav/wireNav.js';
 import { TeleportHandoff, navPositionReader, type ServerTeleport } from '../packages/renderer/src/dreamweave/nav/navHost.js';
-import { NAV_COLOR, grayWaypoint } from '../packages/renderer/src/dreamweave/nav/navWaypoint.js';
+import { grayWaypoint } from '../packages/renderer/src/dreamweave/nav/navWaypoint.js';
 import { navRouteMapPins } from '../packages/renderer/src/dreamweave/nav/navMapPins.js';
 import { MovementSync, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
+import type { NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import type { WatchPos } from '../packages/renderer/src/dreamweave/nav/navWatch.js';
 import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
 import { feedPinRadar, type PinRadarFeed } from '../packages/renderer/src/dreamweave/pins/pinRadar.js';
@@ -24,7 +25,7 @@ import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/qu
 import type { QuestTrackerUpdate, TrackerPin, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { QuestDirections, buildLegBox } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
 import { KillTaskDirections } from '../packages/renderer/src/dreamweave/quests/killTaskDirections.js';
-import { QUEST_PIN_COLOR, QuestPinWatch } from '../packages/renderer/src/dreamweave/quests/questPin.js';
+import { KILL_TASK_PIN_COLOR, QUEST_PIN_COLOR, QuestPinWatch } from '../packages/renderer/src/dreamweave/quests/questPin.js';
 import type { RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
 import { full, ktRig, ktRow } from './_harness/killTasks.js';
 
@@ -108,7 +109,7 @@ function rig(opts: { list?: boolean; pinHidden?: boolean } = {}) {
     now: () => now,
     tripRunning: () => busy,
   });
-  const watch = new QuestPinWatch({ isDreamWeave: () => true, store: tracker, panel: { pinHidden: opts.pinHidden === true }, directions: quest, goldClaim: kills });
+  const watch = new QuestPinWatch({ isDreamWeave: () => true, store: tracker, panel: { pinHidden: opts.pinHidden === true }, directions: quest });
   const pass = (ms: number): void => {
     const until = now + ms;
     for (;;) {
@@ -149,8 +150,9 @@ function rig(opts: { list?: boolean; pinHidden?: boolean } = {}) {
       place = { ...to };
       pass(2000);
     },
-    /** One frame of the client: the gold pin as every reader gets it, and the quest button. */
+    /** One frame of the client: the gold and the cyan pin as every reader gets them, and the quest button. */
     gold: () => watch.get(),
+    cyan: () => kills.pin(),
     questOn: () => quest.active,
     get state() { return session.store.state; },
   };
@@ -365,7 +367,7 @@ describe('the row it was started for', () => {
     r.kt.store.clear();
     expect(r.kills.activeId()).toBeNull();
     expect(r.kills.legs()).toBeNull();
-    expect(r.kills.ownsGoldPin()).toBe(false);
+    expect(r.kills.pin()).toBeNull();
     r.session.onLoginComplete();
     r.kt.list(ktRow('SampleHunt', full()));
     r.teleport(elsewhere);
@@ -493,44 +495,61 @@ describe('one route at a time', () => {
   });
 });
 
-describe('one gold marker', () => {
+describe('the route has a pin of its own', () => {
   const dots = (r: ReturnType<typeof rig>): RadarDot[] => {
-    const q = r.gold();
     const w = pinWorld({ cellId: walkStep.cell, x: walkStep.x, y: walkStep.y, z: walkStep.z });
     const state = r.state;
     const f: PinRadarFeed = {
       isDreamWeave: true, store: null, viewer: { x: w.x - 20, y: walkStep.z, z: w.z - 20 }, playerInDungeon: false, dungeonLandblockId: 0,
-      currentSurfaceCellId: walkStep.cell, questPin: q, nav: state.kind === 'route' ? { state, playerRealm: null } : null,
+      currentSurfaceCellId: walkStep.cell, questPin: r.gold(), killTaskPin: r.cyan(), nav: state.kind === 'route' ? { state, playerRealm: null } : null,
     };
     const out: RadarDot[] = [];
     feedPinRadar(out, f);
     return out;
   };
+  const WALK_PIN = { cellId: walkStep.cell, x: walkStep.x, y: walkStep.y, z: walkStep.z, label: walkStep.label, mode: 'beam' };
 
-  it('while the route runs the gold pin is its current leg, everywhere, and the quest pin comes back after', () => {
+  it('the cyan pin stands at the current leg while the gold one stays on the quest\'s target', () => {
     const r = rig();
     expect(r.gold()).toEqual(QUEST_PIN);
-    const before = r.watch.version;
+    expect(r.cyan()).toBeNull();
+    const goldVersion = r.watch.version;
     r.kills.toggle('SampleHunt');
-    expect(r.gold()).toBeNull(); // planning: the quest pin is already gone
-    expect(r.watch.version).toBeGreaterThan(before);
+    expect(r.cyan()).toBeNull(); // planning the first route: nowhere to point yet
     r.say('snapshot');
     r.advance();
-    const pin = r.gold()!;
-    expect(pin).toMatchObject({ cellId: walkStep.cell, x: walkStep.x, y: walkStep.y, z: walkStep.z, label: walkStep.label, mode: 'beam' });
-    expect(r.gold()).toBe(pin); // the same object while the leg holds
+    const before = r.kills.pinVersion;
+    const pin = r.cyan()!;
+    expect(pin).toMatchObject(WALK_PIN);
+    expect(r.kills.pinVersion).toBe(before + 1);
+    expect(r.cyan()).toBe(pin); // the same object while the leg holds
+    expect(r.kills.pinVersion).toBe(before + 1);
+    expect(r.gold()).toEqual(QUEST_PIN);
+    expect(r.watch.version).toBe(goldVersion);
     expect(grayWaypoint(r.state)).toBeNull();
-    const out = dots(r);
-    expect(out.map((d) => d.color)).toEqual([QUEST_PIN_COLOR]);
-    expect(out.map((d) => d.color)).not.toContain(NAV_COLOR);
-    expect(questMapPin(pin, walkStep.cell)).toMatchObject({ color: QUEST_PIN_COLOR });
+    expect(dots(r).map((d) => d.color)).toEqual([QUEST_PIN_COLOR, KILL_TASK_PIN_COLOR]);
+    expect(questMapPin(pin, walkStep.cell, KILL_TASK_PIN_COLOR)).toMatchObject({ color: KILL_TASK_PIN_COLOR, kind: 'quest' });
     expect(navRouteMapPins(r.state, null).map((p) => p.kind)).not.toContain('nav');
     r.kills.toggle('SampleHunt');
+    expect(r.cyan()).toBeNull();
+    expect(r.kills.pinVersion).toBe(before + 2);
     expect(r.gold()).toEqual(QUEST_PIN);
-    expect(r.kills.ownsGoldPin()).toBe(false);
   });
 
-  it('a player pin route keeps its gray dot beside the gold quest pin', () => {
+  it('a route that replaces the quest\'s Directions puts the gold pin back on the step\'s target', () => {
+    const r = rig();
+    r.quest.toggle('SampleQuest', 0);
+    r.say('snapshot');
+    r.gold();
+    r.advance();
+    expect(r.gold()).toMatchObject({ cellId: walkStep.cell });
+    r.kills.toggle('SampleHunt');
+    r.say('snapshot');
+    expect(r.gold()).toEqual(QUEST_PIN);
+    expect(r.cyan()).not.toBeNull();
+  });
+
+  it('a player pin route keeps its gray dot and has no cyan pin', () => {
     const r = rig();
     r.session.feed.startNav(2);
     r.say('snapshot');
@@ -538,34 +557,47 @@ describe('one gold marker', () => {
     expect(grayWaypoint(r.state)).not.toBeNull();
     expect(navRouteMapPins(r.state, null).map((p) => p.kind)).toContain('nav');
     expect(r.gold()).toEqual(QUEST_PIN);
+    expect(r.cyan()).toBeNull();
   });
 
-  it('a re-plan keeps the last leg, a new task does not show the old one, and a recall leg shows none', () => {
+  it('a re-plan keeps the last leg, and a new task does not show the old one', () => {
     const r = rig();
     r.kills.toggle('SampleHunt');
     r.say('snapshot');
     r.teleport(dungeonLanding);
-    const leg = r.gold()!;
+    const leg = r.cyan()!;
     expect(leg).toMatchObject({ cellId: portal.cell });
     r.teleport(elsewhere);
     expect(r.state.kind).toBe('pending');
-    expect(r.gold()).toBe(leg);
+    expect(r.cyan()).toBe(leg);
     r.kills.toggle('SampleChoice');
-    expect(r.gold()).toBeNull();
-    r.say('snapshot'); // the current leg is a recall
+    expect(r.cyan()).toBeNull();
+  });
+
+  it('a recall leg shows the route\'s end, unless that is in another realm', () => {
     expect(recall.kind).toBe(NavStepKind.Recall);
-    expect(r.gold()).toBeNull();
+    expect(recall.flags & NavStepFlag.NoWaypoint).not.toBe(0);
+    const r = rig();
+    r.kills.toggle('SampleHunt');
+    r.say('snapshot');
+    expect(r.cyan()).toMatchObject(WALK_PIN);
+
+    const state: NavState = { kind: 'route', indicator: KILL_TASK_NAV_INDICATOR, current: 0, steps: [recall, portal, { ...walkStep, realm: recall.realm + 1 }] };
+    const away = new KillTaskDirections({
+      store: r.kt.store, tripRunning: () => false, nav: () => ({ store: { state }, feed: { startGuide: () => true, stopNav: () => {} } }),
+    });
+    expect(away.pin()).toBeNull();
   });
 
   it('shows with the quest pin hidden and with no quest tracked', () => {
     const r = rig({ pinHidden: true });
-    expect(r.gold()).toBeNull();
     r.kills.toggle('SampleHunt');
     r.say('snapshot');
     r.advance();
-    expect(r.gold()).toMatchObject({ cellId: walkStep.cell });
+    expect(r.gold()).toBeNull();
+    expect(r.cyan()).toMatchObject(WALK_PIN);
     r.tracker.clear();
-    expect(r.gold()).toMatchObject({ cellId: walkStep.cell });
+    expect(r.cyan()).toMatchObject(WALK_PIN);
   });
 
   it('the quest\'s own route still carries the quest pin along its legs', () => {
