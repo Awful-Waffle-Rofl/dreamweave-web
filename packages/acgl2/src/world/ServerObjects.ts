@@ -126,7 +126,7 @@ export interface ServerObjectLib {
  * What the layer needs of the band it poses into: `DynamicParts` (the world's band) implements it, and so does a second viewport's band
  * (`Viewport`, A4.8), which reserves rows in the same part texture but writes them for its own camera instead of filing them in the world.
  */
-export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setPartUvVelocity' | 'setObjectNoDegrade' | 'setObjectDoorwayExempt' | 'setObjectCharacter' | 'isFiled'> & { setObjectShadowAnchor?(h: number, holderH: number): boolean };
+export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setPartUvVelocity' | 'setObjectNoDegrade' | 'setObjectDoorwayExempt' | 'setObjectCharacter' | 'isFiled'> & { setObjectShadowAnchor?(h: number, holderH: number): boolean; objectBounds?(h: number, out: Float64Array): boolean };
 
 export interface ServerObjectStats {
   /** Live objects, and how many of them are attached to a holder. */
@@ -391,6 +391,19 @@ export class ServerObjects {
 
   /** Whether any part of the object is filed in a cell list now (`DynamicParts.isFiled`): false for a dead handle, an unposed or hidden object, one that touches nothing loaded. An attached item reports its own filing. */
   isFiled(h: number): boolean { return this.lookup(h) !== null && this.dyn.isFiled(h); }
+
+  /**
+   * The bounds a host may cull object `h` by before posing it (`out` = [radius, height], `DynamicParts.objectBounds` grown by an ObjScale above 1), or false when it
+   * must be posed wherever it is: a dead handle, or it or an item it holds has Setup lights or a glow (those light ground the camera may see).
+   */
+  offCameraBounds(h: number, out: Float64Array): boolean {
+    const o = this.lookup(h);
+    if (o === null || o.lightDefs !== null && o.lightDefs.length > 0 || o.glow !== null) return false;
+    for (let k = 0; k < o.held.length; k++) { const it = o.held[k]; if (it.lightDefs !== null && it.lightDefs.length > 0 || it.glow !== null) return false; }
+    if (this.dyn.objectBounds === undefined || !this.dyn.objectBounds(o.h, out)) return false;
+    if (o.scale > 1) { out[0] *= o.scale; out[1] *= o.scale; }
+    return true;
+  }
 
   private readonly pickRay = new Float64Array(PICK_RAY_FLOATS);
   private readonly pickOut = new PickResult();

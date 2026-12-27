@@ -199,6 +199,9 @@ import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, do
 import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
+import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseSource, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
+import { ProjectileThrottle, offCameraProjectileStats, offCameraProjectilesOn, offCameraProjectilesOverride, setOffCameraProjectilesOverride } from './dreamweave/perf/offCameraProjectiles.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
@@ -10645,6 +10648,8 @@ async function main() {
     serverObjectManager.setPortalDb(worldPortalDb);
     // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
     installActivityGate(serverObjectManager);
+    // dreamweave/perf/offCameraProjectiles.ts: missiles nobody can see step about 10 times a second. ?offcameraprojectiles=0 turns it off.
+    serverObjectManager.projectileThrottle = new ProjectileThrottle(() => sceneManager.cameraRecord);
     // dreamweave/perf/animLod.ts: the player's selected object and current target keep animating at any distance.
     installAnimLodExempt(serverObjectManager, () => selectedObjectId(), () => currentTargetGuid);
     {
@@ -18429,6 +18434,20 @@ async function main() {
         particleCullStats.frozenView = 0; particleCullStats.frozenDistance = 0; particleCullStats.updates = 0;
         return { on: particleViewFreezeOn(), override: particleViewFreezeOverride(), frozenView, frozenDistance, updates, emitters: spellEffects.activeCount };
       },
+      /** DreamWeave perf - A/B: off-camera limb posing (dreamweave/perf/offCameraPose.ts). true / false force it, null = the page switch. Counts reset per report. */
+      setOffCameraPose: (on?: boolean | null) => {
+        if (on !== undefined) setOffCameraPoseOverride(on === null ? null : !!on);
+        const { skipped, posed } = offCameraPoseStats;
+        offCameraPoseStats.skipped = 0; offCameraPoseStats.posed = 0;
+        return { on: offCameraPoseOn(), override: offCameraPoseOverride(), skipped, posed };
+      },
+      /** DreamWeave perf - A/B: off-camera projectile throttle (dreamweave/perf/offCameraProjectiles.ts). Same shape as setOffCameraPose. */
+      setOffCameraProjectiles: (on?: boolean | null) => {
+        if (on !== undefined) setOffCameraProjectilesOverride(on === null ? null : !!on);
+        const c = { ...offCameraProjectileStats };
+        offCameraProjectileStats.held = 0; offCameraProjectileStats.stepped = 0; offCameraProjectileStats.offSteps = 0; offCameraProjectileStats.caughtUp = 0;
+        return { on: offCameraProjectilesOn(), override: offCameraProjectilesOverride(), ...c };
+      },
       /**
        * The outdoor doorway cull (world-geom doorwayCull.ts; `?doorwaycull=0` is the page switch). true / false force it, null hands it back to the page switch, no argument
        * reports only. The same-frame A/B (tools/acgl2-doorway-twin.ts) flips it between captures of one still frame.
@@ -23521,6 +23540,7 @@ async function main() {
       cameraRig.commit(camPos);
       // C13a: the frame's final viewer (the rig's clipped position and its quaternion) is published to the camera record, which every reader reads; the three camera is fed from it.
       sceneManager.publishCameraPose(camPos.x, camPos.y, camPos.z, cameraRig.soughtQuaternion);
+      serverObjectManager?.catchUpProjectiles(); // a missile this camera can see is flown up to now before it is drawn
       playerFeetY = characterFeetY;
       // CORE.18.b.a — CameraSet::UpdateCamera: the player is fully translucent
       // in the head and fades as the (collision-clipped) viewer closes within
@@ -24402,6 +24422,7 @@ async function main() {
         feed: (acgl2PickFeed = new Acgl2ObjectFeed({
           objects: () => serverObjectManager?.getAllObjects() ?? NO_SERVER_OBJECTS,
           frames: (guid) => serverObjectManager?.partFramesOf(guid) ?? null,
+          offCamera: offCameraPoseSource(() => sceneManager.cameraRecord.frustum, shadowRecord),
           cellHeld: (id) => acgl2CellHub.holds(id),
           cellVersion: () => acgl2CellHub.version,
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,

@@ -744,6 +744,15 @@ export class DynamicParts {
   /** Whether dynamic row `i` is posed now (its object was placed and not hidden since): the shadow-caster query lists only posed rows. */
   isRowPosed(i: number): boolean { return this.posedRow[i] === 1; }
 
+  /** `out` = [the radius of the sphere about the object's origin that holds its parts (`addObject`), how high its top stands above it], at ObjScale 1. False for a dead handle. */
+  objectBounds(h: number, out: Float64Array): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const i = this.objFirst[x];
+    out[0] = this.w.objRad[i]; out[1] = this.w.objH[i];
+    return true;
+  }
+
   /** Unfile the object: it draws nothing until its next `setObjectPose` (which always re-files it). */
   hideObject(h: number): boolean {
     const x = this.slotOfHandle(h);

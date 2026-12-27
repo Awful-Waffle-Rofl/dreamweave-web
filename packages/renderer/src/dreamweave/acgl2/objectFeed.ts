@@ -3,6 +3,7 @@ import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
 import type { Acgl2ObjectKnobs } from './switch.js';
+import { bodyOffCamera, offCameraPoseStats, type OffCameraView } from '../perf/offCameraPose.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /**
@@ -118,6 +119,8 @@ export interface Acgl2ObjectTarget {
    */
   setDrawn?(h: number, drawn: boolean): boolean;
   remove(h: number): boolean;
+  /** The bounds the off-camera cull reads (`ServerObjects.offCameraBounds`), false = pose it wherever it is. Absent: nothing is skipped. */
+  offCameraBounds?(h: number, out: Float64Array): boolean;
   /** Whether the object is filed in any cell list now (see `DynamicParts.isFiled`). */
   isFiled(h: number): boolean;
   /** The object's ObjScale changed after create (a holder rescaled live, a script's scale ramp): the layer multiplies it into the pose and into its held items' chain. */
@@ -174,6 +177,8 @@ export interface ObjectFeedSources {
   appearanceOf?(obj: FeedObject): FeedAppearance | null;
   /** The local player (A4.7b), or null (no character, logged out). Called once per frame; the answer is ONE object the host rewrites in place (nothing is allocated per call). Absent: three draws the player. */
   player?(): FeedPlayer | null;
+  /** DreamWeave perf (dreamweave/perf/offCameraPose.ts): the frame's camera and shadow, read once per `update`; null or absent = every drawn body is posed. */
+  offCamera?(): OffCameraView | null;
   /** The colour a white Setup light of this object takes (DreamWeave's spell projectile glow), or null for the dat's. Called once per create. Absent: the dat colours. */
   lightTintOf?(obj: FeedObject): readonly [number, number, number] | null;
   /**
@@ -323,6 +328,10 @@ class ObjRec extends PartCache {
   animPartChanges: unknown = null;
   /** Posed and filed on the last update: three's part nodes are hidden this frame. */
   posed = false;
+  /** The env cell of the last pose that reached the layer (0 outdoors), -1 = none since it was built or unfiled: only a body last posed outdoors is skipped off camera. */
+  poseCell = -1;
+  /** Hidden in the layer because it is off camera (dreamweave/perf/offCameraPose.ts); its next pose re-files it. */
+  culled = false;
   /** The layer's object is undrawn (`setDrawn(h, false)`) and posed into its cell for its Setup lights only: NoDraw / Hidden / cell-culled and lit (retail keeps its lights in the cell). */
   undrawn = false;
   /** The layer still holds this object's Setup lights in a cell while it is not drawn (it was unfiled with its lights kept, or kept undrawn): a `leaveWorld` unfile takes them out even when `posed` is already false. */
@@ -425,6 +434,9 @@ export class Acgl2ObjectFeed {
   private drawnN = 0;
   private readonly entry = new Float64Array(16);
   private readonly cellBuf = new Int32Array(1);
+  /** This frame's off-camera view (null: pose everything) and the bounds scratch. */
+  private offView: OffCameraView | null = null;
+  private readonly boundsBuf = new Float64Array(2);
   /** partStateOf's result: [uniform part translucency, parts seen]. */
   private readonly partScratch = new Float64Array(3);
   /** The same for a held copy (the holder's `partScratch` is still needed after the copies are synced). */
@@ -599,6 +611,7 @@ export class Acgl2ObjectFeed {
     if (!this.target) return;
     if (knobs.off) { this.release(); return; }
     this.gen++;
+    this.offView = this.sources.offCamera !== undefined && this.target.offCameraBounds !== undefined ? this.sources.offCamera() : null;
     this.sources.objects().forEach(this.visit);
     this.recs.forEach(this.dropStale);
     this.visitSelf(knobs);
@@ -724,12 +737,25 @@ export class Acgl2ObjectFeed {
     let nCells = 0;
     if (cell !== 0) { this.cellBuf[0] = cell; nCells = 1; }
     const ps = stateOf(obj);
+    const changedNow = ps !== rec.physicsState || scaleOf(rc.objScale) !== rec.scale;
     if (ps !== rec.physicsState) { rec.physicsState = ps; t.setPhysicsState(rec.h, ps); }
     const sc = scaleOf(rc.objScale);
     if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; } rec.scale = sc; }
+    // DreamWeave perf (`?offcamerapose=`): an outdoor body whose sphere and shadow both miss the frustum is hidden in the layer once and not posed. Never the local
+    // player, a lit body, one whose cell, scale or physics state changed this frame, or one not yet posed (a new look is a new layer object).
+    if (this.offView !== null && !self && cell === 0 && rec.poseCell === 0 && !changedNow
+      && t.offCameraBounds!(rec.h, this.boundsBuf) && bodyOffCamera(this.offView, rc.pos, this.boundsBuf)) {
+      if (!rec.culled) { t.hide(rec.h, false); rec.culled = true; }
+      this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, rc.viewerFadeQ, this.partScratch, mixed, rc);
+      rec.posed = true; rec.lightsKept = false;
+      offCameraPoseStats.skipped++;
+      return;
+    }
     this.writeEntry(rc);
     const ok = t.setPose(rec.h, this.entry, self ? this.player!.frames : this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
+    rec.poseCell = cell; rec.culled = false;
+    offCameraPoseStats.posed++;
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, rc.viewerFadeQ, this.partScratch, mixed, rc);
     rec.posed = true; rec.lightsKept = false;
     rc.drawnFrame = this.frame;
@@ -1031,7 +1057,7 @@ export class Acgl2ObjectFeed {
     if (t && rec.h >= 0) this.removeFrom(t, rec.h);
     // The layer frees the held copies with their holder (ServerObjects.remove): their handles go too.
     for (let i = 0; i < rec.held.length; i++) if (rec.held[i].h >= 0) this.guidOfHandle.delete(rec.held[i].h);
-    rec.h = -1; rec.posed = false; rec.undrawn = false; rec.lightsKept = false; rec.held.length = 0;
+    rec.h = -1; rec.posed = false; rec.poseCell = -1; rec.culled = false; rec.undrawn = false; rec.lightsKept = false; rec.held.length = 0;
   }
 
   private removeFrom(t: Acgl2ObjectTarget, h: number): void {
@@ -1053,7 +1079,7 @@ export class Acgl2ObjectFeed {
    */
   private unfile(rec: ObjRec, leaveWorld = true): void {
     if (!rec.posed && !(leaveWorld && rec.lightsKept)) return;
-    rec.posed = false;
+    rec.posed = false; rec.poseCell = -1; rec.culled = false;
     rec.lightsKept = !leaveWorld;
     const t = this.target;
     if (t && rec.h >= 0) { try { t.hide(rec.h, leaveWorld); } catch (err) { this.faults++; this.onError('hide', err); this.fault(rec); } }
