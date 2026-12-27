@@ -266,7 +266,10 @@ Where this section and the text above differ, this section is what the code does
 - What is held when auto-play starts is what it fights with (owner). A wielded weapon whose skill is not yet read counts as usable; only one known to be
   untrained falls to the wand. Gear a round still owes counts as held at a restart, and the round's wand does not; a weapon the client only shows as
   wielded, not yet confirmed by the server, is still owed.
-- While the run's weapon cannot be wielded again (just refused) and a caster is in hand, the fight waits for it rather than fighting with the caster.
+- A refused wield of the run's weapon is asked again after 5 seconds, not the minute other items wait. Meanwhile, with a caster or nothing in the main
+  hand, the fight waits: no war spell with the caster, no punching. After 3 refusals in a row one chat line names the weapon and the client's words.
+- A weapon the client shows in hand and the server has not confirmed is not asked for again and holds nothing up; it is still owed if refused later.
+- Once a put-back is confirmed nothing is owed: what the player does with the hands afterwards is what the next run fights with.
 - With Buff or Loot on, a healing, stamina or mana spell refused 3 times in a row rests 10 seconds, or until there is mana for it if that was the reason, so
   that the buffs and the fight get their turn. Refusals that pass by themselves (busy, in the air, broken by movement) count apart: 10 in a row, 3 seconds.
 - Status says `Buffs: N up, M to cast` while buffs are due and wait their turn; the time of the next one is shown only when none is due.

@@ -9601,6 +9601,23 @@ export class AgentApi {
   /** A wield of `guid` is shown in hand by the client and not yet answered by the server (which may take it back). */
   wieldPending(guid: number): boolean { return !!this.host.inventoryPending?.(guid); }
 
+  /** Wields (double-click) that did not go through, by item, since it was last in hand: the last one's time, how many in a row, its words. */
+  private wieldFailed = new Map<number, { at: number; count: number; why: string }>();
+
+  /** The wields of `guid` that have failed in a row, or null: none since it was last in hand (shown there and answered). */
+  wieldRefusal(guid: number): { ageMs: number; count: number; why: string } | null {
+    const f = this.wieldFailed.get(guid >>> 0);
+    if (!f) return null;
+    if (!this.wieldPending(guid) && this.host.inventory().some((i) => i.guid === guid && i.where === 'equipped')) { this.wieldFailed.delete(guid >>> 0); return null; }
+    return { ageMs: this.host.now() - f.at, count: f.count, why: f.why };
+  }
+
+  /** Drops a held wield (equipHeld) at least `ms` old, so the next ask goes out. Auto-play's own weapon only (vtMacro.ts). */
+  releaseEquipHold(guid: number, ms: number): void {
+    const h = this.equipRefused.get(guid >>> 0);
+    if (h && this.host.now() - h.at >= ms) this.equipRefused.delete(guid >>> 0);
+  }
+
   /**
    * Why a wield of `guid` would be refused again now, or null: the client turned it down (WIELD_REFUSED_BY_STATE) and
    * neither the packs nor the gear have changed since, within EQUIP_REFUSED_HOLD_MS. equip() answers with it and sends
@@ -9848,6 +9865,8 @@ export class AgentApi {
     if (heldKind) {
       this.equipRefused.set(g >>> 0, { key: this.wieldStateKey(heldKind), at: this.host.now(), why: r.message.slice(`not equipped: ${name}: `.length).split('\n')[0], kind: heldKind });
     } else this.equipRefused.delete(g >>> 0);
+    if (r.ok) this.wieldFailed.delete(g >>> 0);
+    else this.wieldFailed.set(g >>> 0, { at: this.host.now(), count: (this.wieldFailed.get(g >>> 0)?.count ?? 0) + 1, why: r.message.replace(`not equipped: ${name}: `, '').split('\n')[0] });
     if (!r.ok) {
       // What came off on the way (taken off here, or the double-click's own dequip of a blocker) is said: it is in the pack now.
       const nowWorn = new Set(this.host.inventory().filter((i) => i.where === 'equipped').map((i) => i.guid));

@@ -556,22 +556,32 @@ export class VtMacro {
     return this.api.inventory().some((i) => isCaster(i) && (i.where === 'equipped' || (!this.api.equipHeld(i.guid) && p.vtank.items.some((x) => vtItemIs(x, i)))));
   }
 
-  /** The weapon whose held wield the fight has said it waits for (waitForWeapon). */
+  /**
+   * DreamWeave fork, auto-play (profile.ts DreamWeaveKeepWeapon): the run's own weapon (the <DEFAULT> row's, a melee weapon
+   * or launcher) while it is carried and not in hand; else null.
+   */
+  private keptWeaponAway(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): AgentItem | null {
+    const id = settings.DreamWeaveKeepWeapon === true ? p.vtank.monsters[0]?.weaponId : undefined;
+    const weapon = id === undefined ? undefined : this.api.inventory().find((i) => (i.guid >>> 0) === (id >>> 0));
+    return weapon && weapon.where !== 'equipped' && !isCaster(weapon) ? weapon : null;
+  }
+
+  /** The weapon the fight has said it waits for (waitForWeapon). */
   private waitingSaid: number | null = null;
 
   /**
-   * DreamWeave fork, auto-play (profile.ts DreamWeaveKeepWeapon): the run's weapon is carried, a caster is in hand and the
-   * weapon's wield is held (just refused: equipHeld leaves it out of the plan). Planned without it, the caster would be the
-   * weapon, or the offhand would be asked for beside it for ever. The fight waits for the weapon instead.
+   * DreamWeave fork, auto-play: the run's weapon was just refused, and a caster or nothing is in the main hand. Planned
+   * now, the run would fight with the caster, punch, or ask for the offhand beside the caster for ever: the fight waits.
+   * After PUT_BACK_RETRY_MS the plan runs again and asks for the weapon.
    */
   private waitForWeapon(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
-    const id = settings.DreamWeaveKeepWeapon === true ? p.vtank.monsters[0]?.weaponId : undefined;
-    const weapon = id === undefined ? undefined : this.api.inventory().find((i) => (i.guid >>> 0) === (id >>> 0));
-    const why = weapon && weapon.where !== 'equipped' && !isCaster(weapon) && this.casterInHand() ? this.api.equipHeld(weapon.guid) : null;
-    if (!weapon || !why) { this.waitingSaid = null; return null; }
+    const weapon = this.keptWeaponAway(p, settings);
+    const refused = weapon ? this.api.wieldRefusal(weapon.guid) : null;
+    if (!weapon || !refused) { this.waitingSaid = null; return null; }
+    if (refused.ageMs >= PUT_BACK_RETRY_MS || !(this.casterInHand() || !wieldedWeapon(this.api.inventory()))) return null;
     const quiet = this.waitingSaid === weapon.guid;
     this.waitingSaid = weapon.guid;
-    return { label: `combat: waiting to take ${weapon.name} back`, quiet, run: async () => { await new Promise((ok) => setTimeout(ok, 250)); return { ok: true, message: why }; } };
+    return { label: `combat: waiting to take ${weapon.name} back`, quiet, run: async () => { await new Promise((ok) => setTimeout(ok, 250)); return { ok: true, message: refused.why }; } };
   }
 
   /** The buff assist's caster (buffRound.ts): its id, 'wait' while one is examined, null with none you can use. */
@@ -628,6 +638,10 @@ export class VtMacro {
     const weapon = gear.weapon !== null;
     const guid = gear.weapon ?? gear.offhand;
     if (guid === null || this.api.equipHeld(guid)) return null;
+    // Shown in hand and not yet answered: nothing to ask. The record stays and the fight goes on.
+    if (inv.some((i) => i.guid === guid && i.where === 'equipped')) return null;
+    // Auto-play: the fight's own ask was refused a moment ago; the weapon is not asked for twice in PUT_BACK_RETRY_MS.
+    if (weapon && this.lastSettings.DreamWeaveKeepWeapon === true && (this.api.wieldRefusal(guid)?.ageMs ?? Infinity) < PUT_BACK_RETRY_MS) return null;
     const name = inv.find((i) => i.guid === guid)?.name ?? `#${guid.toString(16)}`;
     const swap = async (): Promise<AgentResult> => {
       // A shield alone to put back: the caster comes off first (the server takes no shield beside one).
@@ -1564,6 +1578,9 @@ export class VtMacro {
     // Death strips item enchantments (VTank's death handler clears its item timers too).
     if (me.dead) { this.itemTimers.clear(); this.targets.clear(); this.gate.reset(); this.lastTarget = null; this.sticky.idle(); return null; }
     this.lastSettings = settings;
+    // DreamWeave fork, auto-play: a refusal of the run's own weapon holds it PUT_BACK_RETRY_MS, not the minute every other item waits.
+    const kept = this.keptWeaponAway(p, settings);
+    if (kept) this.api.releaseEquipHold(kept.guid, PUT_BACK_RETRY_MS);
     this.itemTimers.bind({ guid: me.guid, name: me.name });
     this.itemTimers.expire();
     this.noteGearLines();

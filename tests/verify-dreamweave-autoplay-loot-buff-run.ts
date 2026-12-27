@@ -9,14 +9,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi, toGlobal } from '../packages/renderer/src/agent/AgentApi.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { AutoPlayController, type AutoPlayAssist, type AutoPlayDeps, type PatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
-import { AUTO_STATUS } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
+import { AUTO_STATUS, autoWeaponRefused } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import { createAutoGear } from '../packages/renderer/src/dreamweave/autoplay/gear.ts';
 import { createEngageFilter } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { loadLootFilterFile } from '../packages/renderer/src/dreamweave/autoplay/lootFilter.ts';
 import { LOOT_PRESETS } from '../packages/renderer/src/dreamweave/autoplay/lootPresets.ts';
 import { FakeHost, HOLTBURG } from './_harness/agentFake.ts';
 
-const SWORD = 0x50000e01, SHIELD = 0x50000e02, WAND = 0x50000e03, BLADE = 0x50000e04;
+const SWORD = 0x50000e01, SHIELD = 0x50000e02, WAND = 0x50000e03, BLADE = 0x50000e04, AXE = 0x50000e05;
+/** What the client prints when the caster cannot come off for the weapon (AgentApi holds the wield on it). */
+const CANNOT = 'Moving Training Wand to your backpack - cannot unwield the Training Wand';
 const EM_MELEE = 0x00100000, EM_SHIELD = 0x00200000, EM_HELD = 0x01000000;
 /** `packFits` / `packValid`: what a pack row states where it differs from the slot worn (a dual-wield blade is a melee weapon). */
 const GEAR: Record<number, { name: string; itemType: number; slot: string; mask: number; int: Record<number, number>; packFits?: string; packValid?: number }> = {
@@ -24,6 +26,7 @@ const GEAR: Record<number, { name: string; itemType: number; slot: string; mask:
   [SHIELD]: { name: 'Practice Shield', itemType: 0x2, slot: 'Shield', mask: EM_SHIELD, int: {} },
   [WAND]: { name: 'Training Wand', itemType: 0x8000, slot: 'Held', mask: EM_HELD, int: {} },
   [BLADE]: { name: 'Practice Blade', itemType: 0x1, slot: 'Shield', mask: EM_SHIELD, int: { 48: 44 }, packFits: 'MeleeWeapon', packValid: EM_MELEE },
+  [AXE]: { name: 'Practice Axe', itemType: 0x1, slot: 'MeleeWeapon', mask: EM_MELEE, int: { 48: 44 } },
 };
 
 const STRENGTH = 1, BLOOD = 2, ACID = 3, QUICK = 4, FLAME_BOLT = 27;
@@ -80,6 +83,10 @@ class Game extends FakeHost {
   busyWhileCasting = false;
   /** Wields the server refuses, by item, with its words. */
   refusals = new Map<number, string>();
+  /** A refused wield leaves the main hand empty: the client took the wand off before it asked. */
+  refusalEmptiesHand = false;
+  /** Items the client shows in hand whose wield the server has not answered. */
+  stuckPending = new Set<number>();
   /** Examinations the server never answers. */
   unanswered = new Set<number>();
   /** The inventory request the client is waiting on (one at a time). */
@@ -112,7 +119,7 @@ class Game extends FakeHost {
   constructor(setup: GameSetup = {}) {
     super();
     if (setup.dual) { this.off = BLADE; this.worn = new Set([SWORD, BLADE]); }
-    this.inventoryPending = (g) => this.pendingWield === g;
+    this.inventoryPending = (g) => this.pendingWield === g || this.stuckPending.has(g);
     this.busy = () => this.request !== null || (this.casting && !this.busyWhileCasting) || this.using;
     this.lineOfFire = () => ({ dist: 0, blockedAt: null });
     this.me.combatMode = 'peace';
@@ -139,6 +146,7 @@ class Game extends FakeHost {
         const refused = this.refusals.get(g) ?? (this.busyWhileCasting && this.casting ? "You're too busy!" : null)
           ?? (this.worn.has(WAND) ? `You must remove your Training Wand to wield the ${GEAR[g]!.name}` : null);
         if (refused) { this.api.pushChat(refused, 0); return; }
+        this.mainHand.delete(g);
         this.worn.add(g);
         this.sync();
       });
@@ -248,11 +256,14 @@ class Game extends FakeHost {
   private wieldItem(g: number): boolean {
     this.note(`wield ${g.toString(16)}`);
     if (this.request) { this.overlaps.push(`wield ${g.toString(16)} while ${this.request}`); return false; }
-    const it = GEAR[g];
+    // A double-click puts the blade in the main hand; only the drag onto the shield slot (wieldAt) puts it there.
+    if (g === BLADE) this.mainHand.add(g);
+    const maskOf = (x: number): number => (this.mainHand.has(x) ? EM_MELEE : GEAR[x]!.mask);
+    const it = { ...GEAR[g]!, mask: maskOf(g) };
     if (g === SHIELD && this.worn.has(WAND)) { this.api.pushChat('You must remove your Training Wand to wield the Practice Shield', 0); return true; }
     const before = new Set(this.worn);
-    if (it.mask & (EM_MELEE | EM_HELD)) for (const x of [...this.worn]) if (GEAR[x]!.mask & (EM_MELEE | EM_HELD)) this.worn.delete(x);
-    if (g === WAND) for (const x of [...this.worn]) if (GEAR[x]!.mask & EM_SHIELD) this.worn.delete(x);
+    if (it.mask & (EM_MELEE | EM_HELD)) for (const x of [...this.worn]) if (maskOf(x) & (EM_MELEE | EM_HELD)) this.worn.delete(x);
+    if (g === WAND) for (const x of [...this.worn]) if (maskOf(x) & EM_SHIELD) this.worn.delete(x);
     const late = g === WAND && this.emptyHandsFirst;
     if (!late) this.worn.add(g);
     this.pendingWield = g;
@@ -261,7 +272,7 @@ class Game extends FakeHost {
     return this.inventoryRequestOf(`wield ${g.toString(16)}`, g === WAND ? this.wandLag : LAG.wield, () => {
       this.pendingWield = null;
       // Refused: the client rolls its optimistic wield back.
-      if (refused) { this.worn = before; this.sync(); this.api.pushChat(refused, 0); return; }
+      if (refused) { this.worn = before; if (this.refusalEmptiesHand) this.worn.delete(WAND); this.sync(); this.api.pushChat(refused, 0); return; }
       if (late) { this.worn.add(g); this.sync(); }
       // A wield in a combat stance takes the stance of what is now in hand.
       if (this.me.combatMode !== 'peace') this.me.combatMode = this.me.serverMode = (this.worn.has(WAND) ? 'magic' : 'melee') as never;
@@ -274,7 +285,7 @@ class Game extends FakeHost {
   /** The inventory as it stands: the gear, then what has been looted. */
   sync(): void {
     const looted = this.inv.filter((i) => !GEAR[i.guid]);
-    const gear = Object.entries(GEAR).filter(([k]) => Number(k) !== BLADE || this.off === BLADE).map(([k, { name, itemType, slot, mask, packFits, packValid }]) => {
+    const gear = Object.entries(GEAR).filter(([k]) => (Number(k) !== BLADE && Number(k) !== AXE) || this.off === BLADE).map(([k, { name, itemType, slot, mask, packFits, packValid }]) => {
       const guid = Number(k);
       if (this.worn.has(guid) && this.mainHand.has(guid)) return { guid, name, itemType, where: 'equipped', slot: 'MeleeWeapon', mask: EM_MELEE };
       return this.worn.has(guid) ? { guid, name, itemType, where: 'equipped', slot, mask } : { guid, name, itemType, where: 'main pack', fits: packFits ?? slot, validLocations: packValid ?? mask };
@@ -373,6 +384,8 @@ describe('auto-play with Buff and Loot, end to end', () => {
   let wanted: Set<string>;
   let assistNow: AutoPlayAssist;
   let patrol: PatrolPlan | null;
+  /** Off: the controller gets no frame (a hidden tab). */
+  let frames: boolean;
 
   const rig = (setup: GameSetup = {}) => {
     game = new Game(setup);
@@ -387,6 +400,7 @@ describe('auto-play with Buff and Loot, end to end', () => {
     wanted = new Set(['Pyreal', 'Lead Scarab', 'Gold Goblet']);
     assistNow = { buff: false, loot: null };
     patrol = null;
+    frames = true;
     const engage = createEngageFilter({ lineOfFire: (g) => game.lineOfFire!(g), petOwner: () => 0, now: () => game.t, rangeM: () => 8 });
     const gear = () => ({
       items: game.inv.map((i) => ({ ...i, ...(game.appraisalDatas.get(i.guid) ? { ints: game.appraisalDatas.get(i.guid)!.int, appraised: true } : {}) })) as never,
@@ -417,7 +431,7 @@ describe('auto-play with Buff and Loot, end to end', () => {
       game.advance(100);
       game.physics(100);
       api.tick();
-      c.tick({ teleporting: false });
+      if (frames) c.tick({ teleporting: false });
       if (game.sent.length !== sentSeen || game.busy() || !due()) { lastDone = game.t; sentSeen = game.sent.length; }
       if (game.t - lastDone > 15_000) { idle.push(`idle from ${lastDone} to ${game.t}`); lastDone = game.t; }
     }
@@ -1045,8 +1059,8 @@ describe('auto-play with Buff and Loot, end to end', () => {
       dual();
       await start();
       await until(() => up() === 1, 30_000, 'the first buff');
-      // A refusal for the gear as it is: AgentApi.equip holds the sword until the gear changes or a minute passes.
-      game.refusals.set(SWORD, "You're already wearing that");
+      // The wand stays in hand: AgentApi.equip holds the sword until the packs or gear change or a minute passes.
+      game.refusals.set(SWORD, CANNOT);
       await until(() => up() === 4, 40_000, 'the buffs');
       const m = game.monster();
       await step(20_000);
@@ -1063,7 +1077,7 @@ describe('auto-play with Buff and Loot, end to end', () => {
       game.sync();
       await start();
       await until(() => up() === 1, 30_000, 'the first buff');
-      game.refusals.set(SWORD, "You're already wearing that");
+      game.refusals.set(SWORD, CANNOT);
       await until(() => up() === 4, 40_000, 'the buffs');
       const m = game.monster();
       await step(20_000);
@@ -1092,19 +1106,209 @@ describe('auto-play with Buff and Loot, end to end', () => {
       await until(() => game.worn.has(SWORD) && game.request === null, 30_000, 'the sword back');
     });
 
-    it('another weapon taken in hand since the stop is kept: the choice is not undone', async () => {
+    for (const buff of [false, true]) {
+      it(`another weapon taken in hand since the stop is kept, Buff ${buff ? 'on' : 'off'}: the choice is not undone`, async () => {
+        dual();
+        await start();
+        await until(() => up() === 1, 30_000, 'the first buff');
+        game.refusals.set(SWORD, "You're too busy!");
+        c.stop('player');
+        await step(8000);
+        expect(game.worn.has(WAND), trace()).toBe(true);
+        game.refusals.clear();
+        // The player puts the wand away and takes a third weapon.
+        game.worn = new Set([AXE]);
+        game.sync();
+        await start({ buff, loot: null });
+        expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Axe'));
+        await step(60_000);
+        expect(inHands(), trace()).toEqual([AXE]);
+        expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Axe'));
+      });
+    }
+
+    /** Stopped after the first buff, the weapons back in hand and confirmed. */
+    const stoppedAndBack = async () => {
       dual();
       await start();
       await until(() => up() === 1, 30_000, 'the first buff');
-      game.refusals.set(SWORD, "You're too busy!");
       c.stop('player');
-      await step(8000);
+      await until(back, 30_000, 'the weapons put back');
+      await step(3000);
+    };
+    /** What the player did with the hands since. */
+    const nowHolding = (worn: number[], main: number[] = []) => {
+      game.worn = new Set(worn);
+      for (const g of main) game.mainHand.add(g);
+      game.sync();
+    };
+    /** A run with the sword weapons as they stand: a minute on, the hands and the line are still these. */
+    const keptAs = async (worn: number[], status: string) => {
+      expect(lines[0], trace()).toBe(status);
+      await step(60_000);
+      expect(inHands(), trace()).toEqual([...worn].sort());
+      expect(lines[0], trace()).toBe(status);
+      const m = game.monster();
+      await until(() => !game.monsters.has(m), 40_000, 'the kill');
+      expect(inHands(), trace()).toEqual([...worn].sort());
+    };
+
+    it('the offhand moved to the main hand after a stop, started with Buff on: it is the weapon', async () => {
+      await stoppedAndBack();
+      nowHolding([BLADE], [BLADE]);
+      await start();
+      await keptAs([BLADE], AUTO_STATUS.fighting('Practice Blade'));
+      expect(warCasts(), trace()).toEqual([]);
+    });
+
+    it('the offhand taken off after a stop: it stays off', async () => {
+      await stoppedAndBack();
+      nowHolding([SWORD]);
+      await start();
+      await keptAs([SWORD], AUTO_STATUS.fighting('Practice Sword'));
+      expect(warCasts(), trace()).toEqual([]);
+    });
+
+    for (const buff of [false, true]) {
+      it(`the weapons put down and the wand taken by hand after a stop, Buff ${buff ? 'on' : 'off'}: the run fights with the wand`, async () => {
+        await stoppedAndBack();
+        nowHolding([WAND]);
+        const swings = attacks().length;
+        await start({ buff, loot: null });
+        await keptAs([WAND], AUTO_STATUS.fighting('Training Wand'));
+        expect(warCasts().length, trace()).toBeGreaterThan(0);
+        expect(attacks().length, trace()).toBe(swings);
+      });
+    }
+
+    it('the offhand taken off after a stop with no frame drawn (a hidden tab): it stays off', async () => {
+      dual();
+      await start();
+      await until(() => up() === 1, 30_000, 'the first buff');
+      frames = false;
+      c.stop('player');
+      await until(back, 30_000, 'the weapons put back');
+      await step(3000);
+      nowHolding([SWORD]);
+      frames = true;
+      await start();
+      await keptAs([SWORD], AUTO_STATUS.fighting('Practice Sword'));
+    });
+
+    it('a put-back the server confirms late is settled then: the offhand taken off afterwards stays off', async () => {
+      dual();
+      await start();
+      await until(() => up() === 1, 30_000, 'the first buff');
+      game.stuckPending.add(SWORD);
+      c.stop('player');
+      await step(12_000);
+      game.stuckPending.clear();
+      await step(3000);
+      nowHolding([SWORD]);
+      await start();
+      await keptAs([SWORD], AUTO_STATUS.fighting('Practice Sword'));
+    });
+
+    it('a put-back shown in hand and never confirmed does not hold up the fight', async () => {
+      dual();
+      await start();
+      await until(() => up() === 1, 30_000, 'the first buff');
+      game.stuckPending.add(SWORD);
+      await until(() => up() === 4, 40_000, 'the buffs');
+      await step(20_000);
+      const m = game.monster();
+      await until(() => !game.monsters.has(m), 40_000, 'the kill while unconfirmed');
+      expect(game.stuckPending.has(SWORD)).toBe(true);
+      expect(attacks().length, trace()).toBeGreaterThan(0);
+      expect(warCasts(), trace()).toEqual([]);
+      expect(inHands(), trace()).toEqual(held());
+      expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Sword', 'Practice Blade'));
+    });
+
+    /** The buffs done, the sword refused at the end of the round, a monster waiting. */
+    const refusedAtRoundEnd = async (emptyHand = false) => {
+      dual();
+      await start();
+      await until(() => up() === 1, 30_000, 'the first buff');
+      game.refusalEmptiesHand = emptyHand;
+      game.refusals.set(SWORD, CANNOT);
+      await until(() => up() === 4, 40_000, 'the buffs');
+      const m = game.monster();
+      await until(() => wieldsOf(SWORD).length > 0, 20_000, 'the sword asked for');
+      return m;
+    };
+    const waitingLines = () => said.filter((l) => l.startsWith('[Auto] Auto Fight is waiting to wield'));
+
+    it('one refusal that holds the wield: the sword is asked for again within seconds and the fight goes on', async () => {
+      await refusedAtRoundEnd();
+      const asked = wieldsOf(SWORD)[0]!.at;
+      await step(1000);
+      game.refusals.clear();
+      await until(() => attacks().length > 0, 60_000, 'a swing');
+      expect(attacks()[0]!.at - asked, trace()).toBeLessThan(8000);
+      expect(warCasts(), trace()).toEqual([]);
+      await until(back, 20_000, 'the weapons');
+      expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Sword', 'Practice Blade'));
+      expect(waitingLines()).toEqual([]);
+    });
+
+    it('a lasting refusal: asked every few seconds and no oftener, no war spell, and said once', async () => {
+      const m = await refusedAtRoundEnd();
+      await step(200_000);
+      expect(warCasts(), trace()).toEqual([]);
+      expect(attacks(), trace()).toEqual([]);
       expect(game.worn.has(WAND), trace()).toBe(true);
-      // The player puts the wand away and takes the blade in the main hand.
-      game.worn = new Set([BLADE]);
-      GEAR_AS_MAIN(game, BLADE);
-      await start({ buff: false, loot: null });
-      expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Blade'));
+      const asks = wieldsOf(SWORD).map((w) => w.at);
+      expect(asks.length, trace()).toBeGreaterThan(20);
+      expect(Math.min(...asks.slice(1).map((t, i) => t - asks[i]!)), trace()).toBeGreaterThanOrEqual(5000);
+      expect(waitingLines()).toEqual([autoWeaponRefused('Practice Sword', CANNOT)]);
+      expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Sword', 'Practice Blade'));
+      game.refusals.clear();
+      await until(() => !game.monsters.has(m), 30_000, 'the fight once the wield is taken');
+      expect(warCasts(), trace()).toEqual([]);
+    });
+
+    it('a refusal that leaves the main hand empty: the fight waits, no punching, then the sword', async () => {
+      const m = await refusedAtRoundEnd(true);
+      await step(30_000);
+      expect(game.worn.has(SWORD) || game.worn.has(WAND), trace()).toBe(false);
+      expect(attacks(), `punched with empty hands\n${trace()}`).toEqual([]);
+      expect(warCasts(), trace()).toEqual([]);
+      game.refusals.clear();
+      await until(() => !game.monsters.has(m), 30_000, 'the fight');
+      expect(attacks().length, trace()).toBeGreaterThan(0);
+      await until(back, 20_000, 'the weapons');
+      expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Sword', 'Practice Blade'));
+    });
+
+    it('the second weapon refused with words that hold a wield: it is not left out for a minute', async () => {
+      dual();
+      await start();
+      await until(() => up() === 1, 30_000, 'the first buff');
+      game.refusals.set(BLADE, CANNOT);
+      await until(() => up() === 4, 40_000, 'the buffs');
+      await until(() => game.log.some((l) => l.what.startsWith(`wieldAt ${hex(BLADE)}`)), 20_000, 'the blade asked for');
+      await step(1000);
+      game.refusals.clear();
+      await until(back, 8000, 'the blade within seconds');
+    });
+
+    it('a put-back that lands while the loadout is gathered still counts at the pick', async () => {
+      dual();
+      game.emptyHandsFirst = true;
+      game.wandLag = 3000;
+      await start();
+      await until(() => wieldsOf(WAND).length === 1, 20_000, 'the wand asked for');
+      c.stop('player');
+      // The next gather reads the hands at once (empty) and its loadout takes long: the wand lands and the weapons go back meanwhile.
+      const deps = (c as unknown as { deps: AutoPlayDeps }).deps;
+      const loadout = deps.loadout;
+      deps.loadout = async () => { await new Promise((r) => setTimeout(r, 8000)); return loadout(); };
+      await start();
+      expect(lines[0], trace()).toBe(AUTO_STATUS.fighting('Practice Sword', 'Practice Blade'));
+      deps.loadout = loadout;
+      await until(() => up() === 4 && back(), 60_000, 'the buffs and the weapons back');
+      await fightsWithSwords();
     });
   });
 });

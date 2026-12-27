@@ -521,6 +521,8 @@ export class RoutineEngine {
   }
   /** DreamWeave fork: what a buff round took out of the hands and has not put back (kept past a stop); null: nothing. */
   displacedGear(): DisplacedGear | null { return this.vt?.displacedGear() ?? null; }
+  /** DreamWeave fork: the failed wields of an item in a row (AgentApi.wieldRefusal); null: none. */
+  wieldRefusal(guid: number): { count: number; why: string } | null { return this.api.wieldRefusal(guid); }
   /** DreamWeave fork: the nearest monster within Monster Range the last macro step refused, and why (skipped()). */
   private skipNow: { name: string; dist: number; why: string; at: number } | null = null;
   private skipNotedKey = '';
