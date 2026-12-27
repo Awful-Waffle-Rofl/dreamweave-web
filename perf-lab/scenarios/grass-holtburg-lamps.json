@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "grass-holtburg-lamps",
+  "teleport": "@teleloc 0xA9B40032 [147 28 94] 0.8988 0 0 -0.4384",
+  "heading": 52,
+  "pitch": -8,
+  "cameraDistance": 10,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.9533,
+    "dayGroup": 15,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-27T00:00:00.000Z"
+  },
+  "notes": "Two lamp posts at the edge of Holtburg's grass at night, with more than eight lit statics of the town within the pick distance, so all eight glow slots are in use: the longest loop the grass vertex stage can run (GLSL_GRASS_GLOW). Landblock 0xA9B4, flat Grassland at 94 m; the lamp posts 0x020005D8 stand at local (153.2, 35.6) and (156.8, 32.5), falloff 6 (glow range 12.6 m), about 10 m ahead. Position, aim and lamps come from the dat (Setup lights of the landblock's statics, terrain types, vertex heights); the framing is checked by the live shots of the PR that added it. Pins: High preset, night (timeOfDay 0.9533, day group 15, as eastham-square-night), so the lamp gain is full."
+}

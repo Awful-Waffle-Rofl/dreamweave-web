@@ -30,6 +30,7 @@ import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
 import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
 import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
+import { preGlowGrass } from '../../tests/_harness/preGlowGrass.js';
 import { buildTerrainGeometry, remapLayers } from '../../packages/acgl2/src/world/Terrain.js';
 import { CELL_TEXELS_PER_ROW } from '../../packages/acgl2/src/world/Terrain.js';
 import { retailBlockLod } from '../../packages/world-geom/src/LandblockMesh.js';
@@ -645,7 +646,7 @@ function main(): unknown {
     const build = (receive: boolean, progs: GrassStyleProgram[]): { set: ProgramSet; pass: GrassPass; fail: string | null } => {
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, receive));
       const fail = set.finish(); // blocks on the link
-      const pass = new GrassPass({ gl, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); } });
+      const pass = new GrassPass({ gl, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); } });
       return { set, pass, fail };
     };
     const made = shp.ensureMap(256);
@@ -735,7 +736,7 @@ function main(): unknown {
       const progs = grassProgramsNeeded(input);
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
       const fail = set.finish();
-      const pass = new GrassPass({ gl, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); } });
+      const pass = new GrassPass({ gl, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); } });
       const tag = `style ${style} (${progs.join('+')})`;
       results.push({ name: `grass distance ${tag}: the grass programs link on this driver`, samples: [], ok: fail === null, note: fail ?? 'ok' });
       if (fail === null) {
@@ -770,6 +771,68 @@ function main(): unknown {
       }
       pass.dispose(); set.dispose();
     }
+  }
+
+  // 8b2c. The lamp, torch and weapon light on the grass (shaders/grass.ts GLSL_GRASS_GLOW), on the real GL: the shipped grass programs against the same programs with the glow edits undone (preGlowGrass:
+  //       the grass before). The flat grassland block and the patch of 8b2, no sun shadow, one warm lamp 0.5 m above the ground at the patch's west edge with a 1 m range, so it reaches the west side only.
+  //       Frames: before (its program has no Lights block), after with no glow light (byte-identical), after with the lamp: the west blades brighter and redder, the east side byte-identical.
+  {
+    const BX = 100, BY = 100, CAMY = 20.5;
+    const cam = [BX * 192 + 96, CAMY, BY * 192 + 96];
+    const blockT: GrassBlockTerrain = { heights: new Array(81).fill(10), terrain: new Array(81).fill(1 << 2) };
+    const src: GrassTerrainSource = { grassTerrain: (bx, by) => (bx === BX && by === BY ? blockT : null), grassBuildingCell: () => false, grassGeneration: () => 1 };
+    const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
+    const TOP_DOWN = [0.5, 0, 0, 0, 0, 0, -0.25, 0, 0, 0.5, 0, 0, 0, 0, 0, 1]; // shells, as in 8b2
+    const scene = { view: ident(), proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.1, 0.1, 0.1], ambient: [0.2, 0.2, 0.2], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0, hemi: false }; // display values: a night scene in linear 8 bit is 1 or 2 steps above black
+    for (const style of [0, 1, 5, 6, GRASS_DEFAULT_STYLE]) {
+      const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
+      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
+      const progs = grassProgramsNeeded(input);
+      const tag = `style ${style} (${progs.join('+')})`;
+      const build = (before: boolean): { set: ProgramSet; pass: GrassPass; fail: string | null } => {
+        const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false).map((p) => (before ? { ...p, vertex: preGlowGrass(p.vertex) } : p)));
+        const fail = set.finish();
+        const pass = new GrassPass({ gl, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); } });
+        return { set, pass, fail };
+      };
+      const render = (p: { pass: GrassPass }, lamp: boolean): Uint8Array => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        a.invalidateGlState(); a.cache.resetFrame();
+        e.frame({ ...scene, view: style === 6 ? TOP_DOWN : ident() }, [0, 0, 0], cam);
+        a.lightTable.reset(cam);
+        if (lamp) a.lightTable.addGlow(cam[0] - 1, 20.5, cam[2], 3, 1.5, 0.5, 1);
+        a.lights!.update(a.lightTable);
+        p.pass.stage(input, cam, src);
+        p.pass.draw(0);
+        e.err(`grass glow ${tag}: draw (lamp ${lamp ? 'on' : 'off'})`);
+        const b = new Uint8Array(W * H * 4);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        return b;
+      };
+      // Mean red and blue of the blade pixels in a column range.
+      const mean = (b: Uint8Array, x0: number, x1: number): { n: number; r: number; b: number } => {
+        let n = 0, rr = 0, bb = 0;
+        for (let y = 0; y < H; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; if (b[i] + b[i + 1] + b[i + 2] > 0) { n++; rr += b[i]; bb += b[i + 2]; } }
+        return { n, r: n ? rr / n : 0, b: n ? bb / n : 0 };
+      };
+      const eastEqual = (x: Uint8Array, y: Uint8Array, x0: number): boolean => { for (let r = 0; r < H; r++) for (let c = x0; c < W; c++) for (let k = 0; k < 4; k++) if (x[(r * W + c) * 4 + k] !== y[(r * W + c) * 4 + k]) return false; return true; };
+      const before = build(true), after = build(false);
+      const linked = before.fail === null && after.fail === null;
+      results.push({ name: `grass glow ${tag}: the grass programs link on this driver, before and after`, samples: [], ok: linked, note: `before ${before.fail ?? 'ok'}, after ${after.fail ?? 'ok'}` });
+      if (linked) {
+        // The lamp reaches roots up to 0.87 m east of itself, i.e. x < -0.13 m. East of that by a tuft's width and lean (a shell: by one ground quad) no pixel belongs to a lit instance.
+        const eastFrom = progs.includes('grassShell') ? 32 + Math.ceil(grassStyleDef(style).shellGridM * 16) + 2 : 32 + Math.ceil((grassStyleDef(style).cardWidthM / 2 + 0.2) * 32);
+        const b0 = render(before, true), off = render(after, false), on = render(after, true);
+        const w0 = mean(b0, 0, 25), w1 = mean(on, 0, 25), e0 = mean(b0, eastFrom, W);
+        results.push({ name: `grass glow ${tag}: control - blades on both sides of the scene`, samples: [], ok: w0.n > 50 && e0.n > 50, note: `${w0.n} west, ${e0.n} east (from column ${eastFrom})` });
+        results.push({ name: `grass glow ${tag}: no glow light - byte-identical to the grass before`, samples: [], ok: eq(off, b0) });
+        results.push({ name: `grass glow ${tag}: the lamp brightens the blades in its range, red most (its colour)`, samples: [], ok: w1.n === w0.n && w1.r > w0.r * 1.15 && w1.r / w0.r > w1.b / Math.max(w0.b, 0.001), note: `west mean red ${w0.r.toFixed(1)} -> ${w1.r.toFixed(1)}, blue ${w0.b.toFixed(1)} -> ${w1.b.toFixed(1)}` });
+        results.push({ name: `grass glow ${tag}: past the lamp's range the blades are byte-identical to the grass before`, samples: [], ok: eastEqual(on, b0, eastFrom) });
+      }
+      before.pass.dispose(); after.pass.dispose(); before.set.dispose(); after.set.dispose();
+    }
+    a.lightTable.reset(CAM); a.lights!.update(a.lightTable);
   }
 
   // 8b3. Grass placement over the DRAWN ground, on the real GL (shaders/grassGround.ts): the grass programs read the land's own per-cell layer texture (RGBA32UI), alpha-map array and block-offset texture.
@@ -845,7 +908,7 @@ function main(): unknown {
         const field = new GrassField();
         const pass = new GrassPass({
           gl, cache: a.cache, executor: inner.executor, field, program: (n = 'grass') => set.programs.get(n) ?? null,
-          bindFrame: () => { a.ubos!.bind(); a.cache.bindTextureArray(4, alphaTex); a.cache.bindTexture2D(5, cellsTex); },
+          bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); a.cache.bindTextureArray(4, alphaTex); a.cache.bindTexture2D(5, cellsTex); },
         });
         gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
@@ -974,7 +1037,7 @@ function main(): unknown {
         const field = new GrassField();
         const pass = new GrassPass({
           gl, cache: a.cache, executor: inner.executor, field, program: (n = 'grass') => set.programs.get(n) ?? null,
-          bindFrame: () => { a.ubos!.bind(); a.cache.bindTextureArray(4, alphaTex); a.cache.bindTexture2D(5, cellsTex); },
+          bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); a.cache.bindTextureArray(4, alphaTex); a.cache.bindTexture2D(5, cellsTex); },
         });
         gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);

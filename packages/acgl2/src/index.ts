@@ -2035,7 +2035,7 @@ export class Acgl2 {
     return new GrassPass({
       gl: this.gl, cache: this.cache, executor: this.executor, field,
       program: (name = 'grass') => this.grassProgs?.programs.get(name) ?? null,
-      bindFrame: () => { this.ubos?.bind(); this.bindGroundTextures(); },
+      bindFrame: () => { this.ubos?.bind(); this.lights?.bind(); this.bindGroundTextures(); }, // the Lights block: the glow term (GLSL_GRASS_GLOW)
     });
   }
 

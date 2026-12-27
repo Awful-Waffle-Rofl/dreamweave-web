@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "grass-eastham-lamp",
+  "teleport": "@teleloc 0xCE940031 [167 9 18] 0.5664 0 0 -0.8241",
+  "heading": 111,
+  "pitch": -8,
+  "cameraDistance": 10,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.9533,
+    "dayGroup": 15,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-27T00:00:00.000Z"
+  },
+  "notes": "A lamp standing in full grass at night: the scene the lamp, torch and weapon light on the grass (acgl2 shaders/grass.ts GLSL_GRASS_GLOW) is looked at and costed at. Landblock 0xCE94 (Eastham), flat LushGrass at 18 m; the lit static 0x020005AE stands at local (176.8, 5.2), falloff 10 (glow range 21 m), about 11 m ahead, so most of the 32 m grass radius in view is inside its pool. Position, aim and lamps come from the dat (Setup lights of the landblock's statics, terrain types, vertex heights); the framing is checked by the live shots of the PR that added it. Pins: High preset, night (timeOfDay 0.9533, day group 15, as eastham-square-night), so the lamp gain is full."
+}
