@@ -40,3 +40,23 @@ export const DEBUFF_MAX_ROWS = 24;
 export const NAME_RESOLVE_RANGE_M = 60;
 export const FIRST_PERSON_ANCHOR_Y = 0.40;
 export const CHOOSE_INTERVAL_MS = 250;
+
+/** Hovering health bars (docs/superpowers/specs/2026-12-26-health-bars-design.md). Sizes are 1080p values, scaled like the numbers. */
+export const HP_BAR_WIDTH_PX = 72;
+export const HP_BAR_HEIGHT_PX = 8;
+/** The outline is inside the width and height: the inner width the fill and dividers use is width minus twice this. */
+export const HP_BAR_OUTLINE_PX = 1;
+export const HP_BAR_RADIUS_PX = 2;
+/** Between the bar and the debuff row (or the numbers) standing on it. */
+export const HP_BAR_GAP_PX = 3;
+export const HP_BAR_DIVIDER_PX = 1;
+/** Fractions of the inner width. */
+export const HP_BAR_DIVIDERS = [0.25, 0.5, 0.75] as const;
+export const HP_BAR_BACKING = 'rgba(0,0,0,0.62)';
+export const HP_BAR_OUTLINE_COLOR = 'rgba(0,0,0,0.85)';
+export const HP_BAR_DIVIDER_COLOR = 'rgba(255,255,255,0.7)';
+export const HP_BAR_MONSTER_FILL = '#D8402F';
+export const HP_BAR_FRIENDLY_FILL = '#4CB06A';
+/** A creature that is not the selection gets a bar only this close; the selection at any range. */
+export const HP_BAR_RANGE_M = 35;
+export const HP_BAR_MAX = 24;

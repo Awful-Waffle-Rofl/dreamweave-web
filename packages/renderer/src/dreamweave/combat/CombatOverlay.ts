@@ -1,8 +1,8 @@
 /**
- * CombatOverlay: the pooled screen-space DOM layer for floating combat numbers and debuff icon rows.
+ * CombatOverlay: the pooled screen-space DOM layer for floating combat numbers, debuff icon rows and health bars.
  *
  * Performance rules (the reason this is not a few `appendChild` calls):
- *  - Nothing is built until the first number or row; with both toggles off `frame()` returns before it touches the host.
+ *  - Nothing is built until the first number, row or bar; with every toggle off `frame()` returns before it touches the host.
  *  - Elements are pooled: a number that expires, or is dropped by a cap, goes back to a free list and is reused.
  *  - A target's anchor is projected once per frame however many numbers or icons hang from it.
  *  - Every style write skips when the rounded value is unchanged, so a still scene writes nothing.
@@ -18,12 +18,16 @@ import {
   CHOOSE_INTERVAL_MS, CT_COLOR, CT_CRIT_KEYS_MS, CT_CRIT_PX, CT_CRIT_SHAKE_PX, CT_CRIT_STAMP_SCALE, CT_FONT_PX, CT_HIT_PX,
   CT_HOLD_FRACTION, CT_LIFE_MS, CT_MAX_PER_TARGET, CT_MISS_PX, CT_POOL_MAX, CT_RISE_PX, CT_SMALL_FONT_PX, CT_STAMP_MS,
   CT_STAMP_SCALE, CT_DESIGN_HEIGHT_PX, CT_SCALE_MAX, CT_SCALE_MIN, DEBUFF_BLINK_MS, DEBUFF_BLINK_PERIOD_MS, DEBUFF_GAP_PX, DEBUFF_ICON_PX,
-  DEBUFF_MAX_ICONS, DEBUFF_MAX_ROWS, DEBUFF_RANGE_M,
+  DEBUFF_MAX_ICONS, DEBUFF_MAX_ROWS, DEBUFF_RANGE_M, HP_BAR_BACKING, HP_BAR_DIVIDER_COLOR, HP_BAR_DIVIDER_PX,
+  HP_BAR_DIVIDERS, HP_BAR_FRIENDLY_FILL, HP_BAR_GAP_PX, HP_BAR_HEIGHT_PX, HP_BAR_MAX, HP_BAR_MONSTER_FILL,
+  HP_BAR_OUTLINE_COLOR, HP_BAR_OUTLINE_PX, HP_BAR_RADIUS_PX, HP_BAR_RANGE_M, HP_BAR_WIDTH_PX,
 } from './constants.js';
 import type { CombatOverlayToggles } from './combatOverlaySettings.js';
 import { debuffOverride } from './debuffOverrides.js';
 import type { DebuffStore } from './debuffStore.js';
 import { firstPersonAnchor, projectToScreen, type ScreenPoint } from './headAnchor.js';
+import type { HealthBarSource } from './healthBars.js';
+import { NearestN } from './nearestN.js';
 import type { CombatTextEvent, DebuffSlot, Vec3Like } from './types.js';
 
 const ROOT_ID = 'dw-combat-overlay';
@@ -53,6 +57,7 @@ const ICON_RETRY_MS = 2000;
 const TIP_EST_H_PX = 20;
 const ICON_PITCH_PX = DEBUFF_ICON_PX + DEBUFF_GAP_PX;
 const RANGE2 = DEBUFF_RANGE_M * DEBUFF_RANGE_M;
+const HP_RANGE2 = HP_BAR_RANGE_M * HP_BAR_RANGE_M;
 const NO_URL_BG = '#808080';
 
 export interface CombatOverlayHost {
@@ -136,8 +141,19 @@ interface RowView {
   chipExtra: number;
 }
 
+interface BarView {
+  el: HTMLElement; c: StyleCache;
+  fill: HTMLElement;
+  dividers: HTMLElement[];
+  /** What the fill and the sizes were last written for. */
+  fillScale: number; color: string; k: number;
+}
+
 interface Target {
   guid: number;
+  bar: BarView | null;
+  barChosenId: number;
+  barShown: boolean;
   nums: NumberSlot[];
   row: RowView | null;
   anchor: ScreenPoint;
@@ -149,6 +165,9 @@ interface Target {
 
 interface IconUrlEntry { url: string | null; retryAtMs: number }
 
+/** Nothing hangs from the target, so it can go back to the pool. */
+const idle = (t: Target): boolean => t.nums.length === 0 && !t.row && !t.bar;
+
 function hasLive(slots: readonly DebuffSlot[], nowMs: number): boolean {
   for (let i = 0; i < slots.length; i++) if (slots[i].expiresAtMs > nowMs) return true;
   return false;
@@ -157,7 +176,7 @@ function hasLive(slots: readonly DebuffSlot[], nowMs: number): boolean {
 export class CombatOverlay {
   readonly stats = { liveNumbers: 0, rows: 0, elementsCreated: 0, styleWrites: 0 };
 
-  private toggles: CombatOverlayToggles = { debuffIcons: true, combatText: true };
+  private toggles: CombatOverlayToggles = { debuffIcons: true, combatText: true, healthBars: false };
   private root: HTMLElement | null = null;
   private rootHidden = false;
   private disposed = false;
@@ -196,9 +215,27 @@ export class CombatOverlay {
   private lastChooseVersion = -1;
   private lastChooseSelected = -1;
   private lastChooseStore: DebuffStore | null = null;
-  private readonly candGuid: number[] = [];
-  private readonly candD2: number[] = [];
+  private readonly nearest = new NearestN();
   private readonly chosen: number[] = [];
+
+  // Health bar choice (4 Hz, and at once when the source's signature changes).
+  private readonly barPool: BarView[] = [];
+  private liveBars = 0;
+  private barChooseId = 0;
+  private lastBarChooseMs = -Infinity;
+  private lastBarSignature = 0;
+  private lastBarSelected = -1;
+  private lastBarSource: HealthBarSource | null = null;
+  private readonly barChosen: number[] = [];
+  private barSelected = 0;
+  private barSelfGuid = 0;
+  /** Set only while choosing, for offerBar. */
+  private choosing: HealthBarSource | null = null;
+  private readonly offerBar = (guid: number): void => {
+    if (guid === this.barSelfGuid || guid === this.barSelected) return;
+    const f = this.choosing!.fractionOf(guid);
+    if (f > 0 && f < 1) this.offerIfNear(guid, HP_RANGE2);
+  };
 
   private readonly iconUrls = new Map<number, IconUrlEntry>();
 
@@ -210,10 +247,11 @@ export class CombatOverlay {
   }
 
   setToggles(t: CombatOverlayToggles): void {
-    this.toggles = { debuffIcons: t.debuffIcons, combatText: t.combatText };
+    this.toggles = { debuffIcons: t.debuffIcons, combatText: t.combatText, healthBars: t.healthBars };
     if (!t.combatText) this.destroyNumbers();
     if (!t.debuffIcons) this.destroyRows();
-    if (!t.combatText && !t.debuffIcons && this.root) {
+    if (!t.healthBars) this.destroyBars();
+    if (!t.combatText && !t.debuffIcons && !t.healthBars && this.root) {
       // Nothing left to draw: take the empty layer out of the page too.
       this.root.remove();
       this.root = null;
@@ -257,7 +295,7 @@ export class CombatOverlay {
     s.bornMs = nowMs;
     s.crit = crit;
     s.seq = ++this.seq;
-    s.liftPx = t.rowShown ? ROW_NUMBER_LIFT_PX : 0;
+    s.liftPx = (t.rowShown ? ROW_NUMBER_LIFT_PX : 0) + this.barLiftPx(t);
     if (s.c.text !== text) { s.el.textContent = text; s.c.text = text; }
     if (s.c.color !== color) { s.el.style.color = color; s.c.color = color; this.stats.styleWrites++; }
     const base = muted ? CT_MISS_PX : crit ? CT_CRIT_PX : CT_HIT_PX;
@@ -287,10 +325,10 @@ export class CombatOverlay {
     this.releaseTarget(t);
   }
 
-  frame(nowMs: number, debuffs: DebuffStore | null, hidden: boolean): void {
+  frame(nowMs: number, debuffs: DebuffStore | null, hidden: boolean, health: HealthBarSource | null = null): void {
     if (this.disposed) return;
     this.hitCount = 0; // the icon rects are rebuilt each frame, so a vanished icon stops answering at once
-    this.frameInner(nowMs, debuffs, hidden);
+    this.frameInner(nowMs, debuffs, hidden, health);
     this.updateTooltip();
   }
 
@@ -359,14 +397,17 @@ export class CombatOverlay {
     if (!this.tipShown) { this.tip.style.display = ''; this.tipShown = true; this.stats.styleWrites++; }
   }
 
-  private frameInner(nowMs: number, debuffs: DebuffStore | null, hidden: boolean): void {
+  private frameInner(nowMs: number, debuffs: DebuffStore | null, hidden: boolean, health: HealthBarSource | null): void {
     const wantRows = this.toggles.debuffIcons && debuffs !== null && debuffs.size > 0;
     const wantText = this.toggles.combatText && this.stats.liveNumbers > 0;
     if (!wantRows) { if (this.liveRows > 0) this.releaseAllRows(); this.stats.rows = 0; }
-    if (!wantText && !wantRows) return;
+    const wantBars = this.toggles.healthBars && health !== null;
+    if (!wantBars && this.liveBars > 0) this.releaseAllBars();
+    if (!wantText && !wantRows && !wantBars) return;
 
     this.frameNo++;
     if (wantRows) this.chooseIfDue(nowMs, debuffs!);
+    if (wantBars) this.chooseBarsIfDue(nowMs, health!);
     if (this.targetList.length === 0) { this.stats.rows = 0; return; }
 
     if (this.root && hidden !== this.rootHidden) {
@@ -381,22 +422,26 @@ export class CombatOverlay {
       this.cam = this.host.camera();
       this.selfG = this.host.selfGuid();
       this.firstPerson = this.host.isFirstPerson();
+      if (wantBars) this.barSelected = this.host.selectedGuid();
     }
 
     let rowsShown = 0;
     for (let i = this.targetList.length - 1; i >= 0; i--) {
       const t = this.targetList[i];
       t.rowShown = false;
-      // Hidden: the root is display:none already, so rows and numbers are left as they are (numbers still age).
+      t.barShown = false;
+      // Hidden: the root is display:none already, so bars, rows and numbers are left as they are (numbers still age).
+      // The bar goes first: the row stands on it.
+      if (t.bar && !hidden && !this.updateBar(t, t.bar, health!)) this.setDisplay(t.bar.el, t.bar.c, 'none');
       if (t.row && !hidden && !this.updateRow(t, t.row, debuffs!, nowMs)) this.hideRow(t.row);
       if (t.rowShown) rowsShown++;
       if (t.nums.length > 0) this.updateNumbers(t, nowMs, hidden);
-      if (t.nums.length === 0 && !t.row) this.recycleTarget(t);
+      if (idle(t)) this.recycleTarget(t);
     }
     this.stats.rows = rowsShown;
   }
 
-  /** Drops every live number and row; pooled elements stay for reuse. */
+  /** Drops every live number, row and bar; pooled elements stay for reuse. */
   clear(): void {
     for (let i = this.targetList.length - 1; i >= 0; i--) this.releaseTarget(this.targetList[i]);
     this.stats.rows = 0;
@@ -406,6 +451,7 @@ export class CombatOverlay {
     this.clear();
     this.numberPool.length = 0;
     this.rowPool.length = 0;
+    this.barPool.length = 0;
     this.root?.remove();
     this.root = null;
     this.dropTip();
@@ -541,25 +587,15 @@ export class CombatOverlay {
       this.chosen.push(sel);
       selIn = true;
     }
-    const cap = DEBUFF_MAX_ROWS - (selIn ? 1 : 0);
-    let n = 0;
+    this.nearest.reset(DEBUFF_MAX_ROWS - (selIn ? 1 : 0));
     if (haveSelf) {
       for (const guid of debuffs.guids()) {
         if (guid === self || guid === sel) continue;
         if (!hasLive(debuffs.entriesOf(guid), nowMs)) continue; // expired locally, not yet pruned by the host
-        if (!this.host.anchorOf(guid, this.world)) continue; // visibility gate only; the distance is origin to origin
-        if (!this.host.originOf(guid, this.world)) continue;
-        const dx = this.world.x - this.selfWorld.x, dy = this.world.y - this.selfWorld.y, dz = this.world.z - this.selfWorld.z;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > RANGE2) continue;
-        if (n === cap && d2 >= this.candD2[n - 1]) continue;
-        let j = n < cap ? n : n - 1;
-        while (j > 0 && this.candD2[j - 1] > d2) { this.candGuid[j] = this.candGuid[j - 1]; this.candD2[j] = this.candD2[j - 1]; j--; }
-        this.candGuid[j] = guid; this.candD2[j] = d2;
-        if (n < cap) n++;
+        this.offerIfNear(guid, RANGE2);
       }
     }
-    for (let i = 0; i < n; i++) this.chosen.push(this.candGuid[i]);
+    for (let i = 0; i < this.nearest.count; i++) this.chosen.push(this.nearest.guids[i]);
 
     this.chooseId++;
     for (let i = 0; i < this.chosen.length; i++) {
@@ -571,9 +607,153 @@ export class CombatOverlay {
       const t = this.targetList[i];
       if (t.row && t.chosenId !== this.chooseId) {
         this.releaseRowOf(t);
-        if (t.nums.length === 0) this.recycleTarget(t);
+        if (idle(t)) this.recycleTarget(t);
       }
     }
+  }
+
+  /** Offers a drawn creature within range to the nearest-N choice; the distance is origin to origin from selfWorld. */
+  private offerIfNear(guid: number, range2: number): void {
+    if (!this.host.anchorOf(guid, this.world)) return; // visibility gate only
+    if (!this.host.originOf(guid, this.world)) return;
+    const dx = this.world.x - this.selfWorld.x, dy = this.world.y - this.selfWorld.y, dz = this.world.z - this.selfWorld.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 <= range2) this.nearest.offer(guid, d2);
+  }
+
+  // --- health bars ---------------------------------------------------------------------------------------------
+
+  /** Picks the bars: the selection at any range, then the nearest HURT creatures within 35 m, at most 24. */
+  private chooseBarsIfDue(nowMs: number, health: HealthBarSource): void {
+    const sel = this.host.selectedGuid();
+    const signature = health.signature();
+    if (nowMs - this.lastBarChooseMs < CHOOSE_INTERVAL_MS && health === this.lastBarSource
+      && signature === this.lastBarSignature && sel === this.lastBarSelected) return;
+    this.lastBarChooseMs = nowMs;
+    this.lastBarSource = health;
+    this.lastBarSignature = signature;
+    this.lastBarSelected = sel;
+
+    const haveSelf = this.host.selfPos(this.selfWorld);
+    this.barChosen.length = 0;
+    const selIn = sel !== 0 && health.fractionOf(sel) > 0 && this.host.anchorOf(sel, this.world);
+    if (selIn) this.barChosen.push(sel);
+    this.nearest.reset(HP_BAR_MAX - (selIn ? 1 : 0));
+    if (haveSelf) {
+      this.barSelfGuid = this.host.selfGuid();
+      this.barSelected = sel;
+      this.choosing = health;
+      health.forEachHurt(this.offerBar);
+      this.choosing = null;
+    }
+    for (let i = 0; i < this.nearest.count; i++) this.barChosen.push(this.nearest.guids[i]);
+
+    this.barChooseId++;
+    for (let i = 0; i < this.barChosen.length; i++) {
+      const t = this.targetFor(this.barChosen[i]);
+      t.barChosenId = this.barChooseId;
+      if (!t.bar) { this.ensureRoot(); t.bar = this.acquireBar(); this.liveBars++; }
+    }
+    for (let i = this.targetList.length - 1; i >= 0; i--) {
+      const t = this.targetList[i];
+      if (t.bar && t.barChosenId !== this.barChooseId) {
+        this.releaseBarOf(t);
+        if (idle(t)) this.recycleTarget(t);
+      }
+    }
+  }
+
+  private acquireBar(): BarView {
+    const pooled = this.barPool.pop();
+    if (pooled) return pooled;
+    const el = this.make('div');
+    el.setAttribute('data-dw-hp', '');
+    el.setAttribute(HIT_INERT_ATTR, ''); // pointer-events:none on the bar; its fill and dividers inherit it
+    const s = el.style;
+    s.position = 'absolute';
+    s.left = '0'; s.top = '0';
+    s.display = 'none';
+    s.boxSizing = 'border-box';
+    s.overflow = 'hidden';
+    s.background = HP_BAR_BACKING;
+    s.borderStyle = 'solid';
+    s.borderColor = HP_BAR_OUTLINE_COLOR;
+    s.pointerEvents = 'none';
+    s.willChange = 'transform';
+    const fill = this.make('div');
+    fill.setAttribute('data-dw-hp-fill', '');
+    const f = fill.style;
+    f.position = 'absolute';
+    f.left = '0'; f.top = '0'; f.width = '100%'; f.height = '100%';
+    f.transformOrigin = '0 0';
+    el.appendChild(fill);
+    // After the fill in document order, so they draw over both the filled and the empty part.
+    const dividers = HP_BAR_DIVIDERS.map((at) => {
+      const d = this.make('div');
+      d.setAttribute('data-dw-hp-mark', '');
+      const ds = d.style;
+      ds.position = 'absolute';
+      ds.top = '0'; ds.height = '100%';
+      ds.left = `${at * 100}%`;
+      ds.background = HP_BAR_DIVIDER_COLOR;
+      ds.transform = 'translateX(-50%)';
+      el.appendChild(d);
+      return d;
+    });
+    this.root!.appendChild(el);
+    return { el, c: newCache('none'), fill, dividers, fillScale: NaN, color: '', k: NaN };
+  }
+
+  /** How far a shown bar lifts what stands on it: its height plus the gap; 0 when none is shown. */
+  private barLiftPx(t: Target): number {
+    return t.barShown ? Math.round(HP_BAR_HEIGHT_PX * this.ctScale) + Math.round(HP_BAR_GAP_PX * this.ctScale) : 0;
+  }
+
+  /** Draws one target's bar; false when it has none to show or its anchor is off screen. */
+  private updateBar(t: Target, b: BarView, health: HealthBarSource): boolean {
+    const f = health.fractionOf(t.guid);
+    // A creature that healed to full keeps its bar only while selected.
+    if (!(f > 0) || (f >= 1 && t.guid !== this.barSelected) || !this.anchorOf(t)) return false;
+
+    const k = this.ctScale;
+    const width = Math.round(HP_BAR_WIDTH_PX * k), height = Math.round(HP_BAR_HEIGHT_PX * k);
+    if (b.k !== k) {
+      b.k = k;
+      b.el.style.width = `${width}px`;
+      b.el.style.height = `${height}px`;
+      b.el.style.borderWidth = `${Math.max(1, Math.round(HP_BAR_OUTLINE_PX * k))}px`;
+      b.el.style.borderRadius = `${Math.round(HP_BAR_RADIUS_PX * k)}px`;
+      for (const d of b.dividers) d.style.width = `${Math.max(1, Math.round(HP_BAR_DIVIDER_PX * k))}px`;
+      this.stats.styleWrites++;
+    }
+    const scale = Math.round(f * 1000) / 1000;
+    if (b.fillScale !== scale) { b.fillScale = scale; b.fill.style.transform = `scaleX(${scale})`; this.stats.styleWrites++; }
+    const color = health.friendly(t.guid) ? HP_BAR_FRIENDLY_FILL : HP_BAR_MONSTER_FILL;
+    if (b.color !== color) { b.color = color; b.fill.style.background = color; this.stats.styleWrites++; }
+    this.setTransform(b.el, b.c, t.anchor.x + this.vpLeft - width / 2, t.anchor.y + this.vpTop - height, 1);
+    this.setDisplay(b.el, b.c, '');
+    t.barShown = true;
+    return true;
+  }
+
+  private releaseBarOf(t: Target): void {
+    const b = t.bar;
+    if (!b) return;
+    this.setDisplay(b.el, b.c, 'none');
+    this.barPool.push(b);
+    t.bar = null;
+    t.barShown = false;
+    this.liveBars--;
+  }
+
+  private releaseAllBars(): void {
+    for (let i = this.targetList.length - 1; i >= 0; i--) {
+      const t = this.targetList[i];
+      if (!t.bar) continue;
+      this.releaseBarOf(t);
+      if (idle(t)) this.recycleTarget(t);
+    }
+    this.lastBarSource = null;
   }
 
   private acquireRow(): RowView {
@@ -623,7 +803,7 @@ export class CombatOverlay {
       const t = this.targetList[i];
       if (!t.row) continue;
       this.releaseRowOf(t);
-      if (t.nums.length === 0) this.recycleTarget(t);
+      if (idle(t)) this.recycleTarget(t);
     }
     this.lastChooseStore = null;
   }
@@ -643,7 +823,8 @@ export class CombatOverlay {
     let start = slots.length;
     for (let need = shown; need > 0 && start > 0;) { start--; if (slots[start].expiresAtMs > nowMs) need--; }
     const rowX = Math.round(t.anchor.x + this.vpLeft - ((shown + (extra > 0 ? 1 : 0)) * ICON_PITCH_PX - DEBUFF_GAP_PX) / 2);
-    const rowY = Math.round(t.anchor.y + this.vpTop - DEBUFF_ICON_PX);
+    const rowTop = t.anchor.y + this.vpTop - DEBUFF_ICON_PX - this.barLiftPx(t);
+    const rowY = Math.round(rowTop);
     let k = 0;
     for (let i = start; i < slots.length && k < shown; i++) {
       const slot = slots[i];
@@ -676,7 +857,7 @@ export class CombatOverlay {
 
     const slotsWide = shown + (extra > 0 ? 1 : 0);
     const width = slotsWide * ICON_PITCH_PX - DEBUFF_GAP_PX;
-    this.setTransform(r.el, r.c, t.anchor.x + this.vpLeft - width / 2, t.anchor.y + this.vpTop - DEBUFF_ICON_PX, 1);
+    this.setTransform(r.el, r.c, t.anchor.x + this.vpLeft - width / 2, rowTop, 1);
     this.setDisplay(r.el, r.c, '');
     t.rowShown = true;
     return true;
@@ -722,11 +903,14 @@ export class CombatOverlay {
     let t = this.targets.get(guid);
     if (t) return t;
     t = this.targetPool.pop() ?? {
-      guid, nums: [], row: null, anchor: { x: 0, y: 0, visible: false }, anchorOk: false, anchorFrame: -1, chosenId: -1, rowShown: false,
+      guid, nums: [], row: null, bar: null, barChosenId: -1, barShown: false, anchor: { x: 0, y: 0, visible: false }, anchorOk: false, anchorFrame: -1, chosenId: -1, rowShown: false,
     };
     t.guid = guid;
     t.anchorFrame = -1;
     t.chosenId = -1;
+    t.barChosenId = -1;
+    t.barShown = false;
+    t.rowShown = false;
     this.targets.set(guid, t);
     this.targetList.push(t);
     return t;
@@ -743,6 +927,7 @@ export class CombatOverlay {
     for (let i = 0; i < t.nums.length; i++) this.releaseNumber(t.nums[i]);
     t.nums.length = 0;
     this.releaseRowOf(t);
+    this.releaseBarOf(t);
     this.recycleTarget(t);
   }
 
@@ -770,7 +955,7 @@ export class CombatOverlay {
       const t = this.targetList[i];
       for (let j = 0; j < t.nums.length; j++) this.releaseNumber(t.nums[j]);
       t.nums.length = 0;
-      if (!t.row) this.recycleTarget(t);
+      if (idle(t)) this.recycleTarget(t);
     }
     for (const s of this.numberPool) s.el.remove();
     this.numberPool.length = 0;
@@ -781,6 +966,12 @@ export class CombatOverlay {
     for (const r of this.rowPool) r.el.remove();
     this.rowPool.length = 0;
     this.stats.rows = 0;
+  }
+
+  private destroyBars(): void {
+    this.releaseAllBars();
+    for (const b of this.barPool) b.el.remove();
+    this.barPool.length = 0;
   }
 
   // --- the one place a style is written ------------------------------------------------------------------------

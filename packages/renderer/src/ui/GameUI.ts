@@ -82,7 +82,7 @@ import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import {
   readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
-  COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
+  COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL, setHealthBarsEnabled, HEALTH_BARS_OPTION_KEY, HEALTH_BARS_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
 import { HOVER_HIGHLIGHT_OPTION_KEY, HOVER_HIGHLIGHT_OPTION_LABEL, clearHoverHighlightChoice, hoverHighlightChoice, isHoverHighlightEnabled, restoreHoverHighlightChoice, setHoverHighlightEnabled } from '../dreamweave/hover/hoverHighlightSettings.js';
 import { markItemPopoverCell, itemPopoverReplacesTooltip } from '../dreamweave/ui/itemPopover/markCell.js';
@@ -26330,11 +26330,16 @@ export class GameUI {
    * (nothing drawn). Without it the agent's `fellows:` line and fellow-low froze at the join's full update: Bulwark
    * read Arcanist at 98% through the three Olthoi Arcade deaths (2026-10-15, "your health bar never moved on my end").
    */
-  private fellowVitalsWanted = false;
-  /** The agent's request for the fellows' updates (see {@link fellowVitalsWanted}); idempotent. */
-  setFellowVitalsWanted(on: boolean): void {
-    if (this.fellowVitalsWanted === on) return;
-    this.fellowVitalsWanted = on;
+  private readonly fellowVitalsWanters = new Set<'agent' | 'healthBars'>();
+  private get fellowVitalsWanted(): boolean { return this.fellowVitalsWanters.size > 0; }
+  /**
+   * A request for the fellows' updates with the pane closed (see above): the agent's, or the health bars'. Each asks and
+   * lets go on its own, so one letting go never cancels the other. Idempotent.
+   */
+  setFellowVitalsWanted(on: boolean, who: 'agent' | 'healthBars' = 'agent'): void {
+    if (this.fellowVitalsWanters.has(who) === on) return;
+    if (on) this.fellowVitalsWanters.add(who);
+    else this.fellowVitalsWanters.delete(who);
     this.syncFellowshipPaneVisibility();
   }
   /**
@@ -26345,7 +26350,7 @@ export class GameUI {
     this.fellowshipPaneShownSent = false;
   }
   private syncFellowshipPaneVisibility(): void {
-    // The pane shown, or an agent wanting its updates while in a fellowship (a want with no fellowship waits for the
+    // The pane shown, or a requester wanting its updates while in a fellowship (a want with no fellowship waits for the
     // join's full update: setFellowshipData syncs again).
     const shown = (this.socialPanelVisible && this.socialTab === 'fellowship') || (this.fellowVitalsWanted && !!this.fellowshipData);
     if (shown === this.fellowshipPaneShownSent) return;
@@ -31981,7 +31986,7 @@ export class GameUI {
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       if (this.questsPinsControl) this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
       if (this.killTasksControl) this.optionsSettings[KT_OPTION_KEY] = this.killTasksControl.wanted;
-      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown(); }
+      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[HEALTH_BARS_OPTION_KEY] = co.healthBars; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown(); }
       if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
@@ -32753,7 +32758,7 @@ export class GameUI {
       const word = rules.characterDefaultsWord;
       return {
         ...GameUI.OPTIONS_DEFAULTS, ...GameUI.CHARACTER_PAGE_DEFAULTS,
-        ...(isDreamWeave() ? { [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true } : {}), // Combat Overlays rows live on this page
+        ...(isDreamWeave() ? { [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [HEALTH_BARS_OPTION_KEY]: false } : {}), // Combat Overlays rows live on this page
         ...(word !== null && rules.characterOptionsPage ? eraCharacterPageDefaults(rules.characterOptionsPage, word) : {}),
       };
     }
@@ -32810,6 +32815,7 @@ export class GameUI {
     if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
     if (isDreamWeave() && DEBUFF_ICONS_OPTION_KEY in target) setDebuffIconsEnabled(!!this.optionsSettings[DEBUFF_ICONS_OPTION_KEY]);
     if (isDreamWeave() && COMBAT_TEXT_OPTION_KEY in target) setCombatTextEnabled(!!this.optionsSettings[COMBAT_TEXT_OPTION_KEY]);
+    if (isDreamWeave() && HEALTH_BARS_OPTION_KEY in target) setHealthBarsEnabled(!!this.optionsSettings[HEALTH_BARS_OPTION_KEY]);
     if (isDreamWeave() && ITEM_POPOVER_ENABLED_OPTION_KEY in target) setItemPopoverEnabled(!!this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY]);
     if (isDreamWeave() && ITEM_POPOVER_DWELL_OPTION_KEY in target) setItemPopoverDwellMs(Number(this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY]));
     if (isDreamWeave() && QUICK_MOVE_OPTION_KEY in target) setQuickMoveEnabled(!!this.optionsSettings[QUICK_MOVE_OPTION_KEY]);
@@ -33469,7 +33475,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [KT_OPTION_KEY]: _kt, [QUICK_MOVE_OPTION_KEY]: _quickMove, [QUEST_DIRECTION_OPTION_KEY]: _questDir, [HOVER_HIGHLIGHT_OPTION_KEY]: _hoverHl, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [HEALTH_BARS_OPTION_KEY]: _hpBars, [QP_OPTION_KEY]: _qp, [KT_OPTION_KEY]: _kt, [QUICK_MOVE_OPTION_KEY]: _quickMove, [QUEST_DIRECTION_OPTION_KEY]: _questDir, [HOVER_HIGHLIGHT_OPTION_KEY]: _hoverHl, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
@@ -33990,8 +33996,10 @@ export class GameUI {
     const co = readCombatOverlayToggles();
     this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons;
     this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
+    this.optionsSettings[HEALTH_BARS_OPTION_KEY] = co.healthBars;
     this.addToggleRow(container, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
     this.addToggleRow(container, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
+    this.addToggleRow(container, HEALTH_BARS_OPTION_LABEL, HEALTH_BARS_OPTION_KEY, (on) => setHealthBarsEnabled(on));
   }
 
   /**
