@@ -220,7 +220,7 @@ sim submit --class batch --no-page --mem 4 --budget 15m --source commit:<sha> --
 ```
 
 When the build has the WebSocket connector, it also starts a stand-in bridge on 127.0.0.1:9191 and saves screenshots of
-the Settings row. `--only core` or `--only ws` runs half. `--control` breaks the input of steps 10 and 11, which must then
+the status strip. `--only core` or `--only ws` runs half. `--control` breaks the input of steps 10 and 11, which must then
 fail. It writes `verification/rynthlink/` (report and screenshots, ignored by git). Exit 0: nothing failed, 1: a step
 or the cleanup failed, 2: rig fault. The number of skipped steps is printed beside the exit code.
 

@@ -8,7 +8,7 @@
  *
  * The browser's permission to reach this PC (permission.ts) decides the rest. While it is not answered (`prompt`) a
  * failed attempt is never tried again by a timer: Chrome blocks the site after its question is closed three times.
- * Ticking the box then asks at once, in the world too, on a socket that is closed as soon as it opens. While it is
+ * Turning the setting on then asks at once, in the world too, on a socket that is closed as soon as it opens. While it is
  * blocked (`denied`) nothing is tried.
  *
  * In the world a LOOK says whether Rynth is there, for the status strip icon (stripIcon.ts): the socket is opened and
@@ -16,7 +16,7 @@
  * the page is on screen; never without the setting, and with the permission unanswered never but from a click.
  *
  * The server can turn Rynth off for everybody (policy.ts). While it is off there is no link, no attempt, no retry and no
- * permission question; the box stays ticked. Allowed again, a link is made at character select only.
+ * permission question; the setting stays on. Allowed again, a link is made at character select only.
  */
 import { ChatMessageType, chatColorFor } from '@ac/shared';
 import type { ChatSender } from '../ui/chatTextLayer.js';
@@ -95,7 +95,7 @@ export interface RynthConnector {
   readonly serverAllows: boolean;
   /** An update from the game server (policy.ts). */
   serverPolicy(allowed: boolean): void;
-  /** How to ask the server, for a box ticked in the world; true when a subscribe went out. */
+  /** How to ask the server, for the setting turned on in the world; true when a subscribe went out. */
   bindPolicy(ask: () => boolean): void;
   status(): RynthStatus;
   /** The strip icon's line where the status text also says what to do (not found, not answered); else null. */
@@ -160,9 +160,9 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   /** The "turned off" chat line has been said since this world was entered. */
   let offSaid = false;
   let askPolicy: (() => boolean) | null = null;
-  /** The player ticked while turned off: the permission question that tick asks is still to be asked. */
+  /** The player turned it on while the server had it off: the permission question that asks is still to be asked. */
   let owesQuestion = false;
-  /** An "off" the player has been shown since the box was ticked: only then is "allowed again" news. */
+  /** An "off" the player has been shown since the setting was turned on: only then is "allowed again" news. */
   let offSeen = false;
   let say: ((line: string) => void) | null = null;
   /** A world's chat log is up. From character select until the next one is built, lines are held. */
@@ -298,7 +298,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   /** A link may be opened now: nothing else is linked or opening, and HELLO with the whole login would go out. */
   const wanted = (): boolean => d.setting.get() && allowed && d.runtime.state === 'idle' && !d.runtime.late && d.runtime.accountKnown;
 
-  /** `ask`: from the player's own tick, to bring up the browser's question even where no link can be made now. */
+  /** `ask`: from the player's own click, to bring up the browser's question even where no link can be made now. */
   const attempt = (ask = false): void => {
     if (!allowed || attempting || cancelRetry || permission.state === 'denied') return;
     const asking = ask && permission.state === 'prompt' && d.setting.get() && d.runtime.state === 'idle';
@@ -407,7 +407,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       stopRetry();
       // An open question stays on screen, so its attempt stays too: its answer is still to be heard.
       if (permission.state !== 'prompt') giveUp();
-      // `problem` stays: the row is only now on screen.
+      // `problem` stays: the icon is only now on screen.
       if (d.setting.get() && d.runtime.state !== 'linked') {
         if (d.runtime.state === 'handshake') lineAfterHandshake = true;
         else notConnected();
@@ -445,7 +445,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     publish();
   });
 
-  /** The setting is now `on`, changed here or in another tab. `ask`: by the player's own tick, in this page. */
+  /** The setting is now `on`, changed here or in another tab. `ask`: by the player's own click, in this page. */
   const apply = (on: boolean, ask = false): void => {
     stopRetry();
     problem = null;
@@ -456,7 +456,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       offSeen = inWorld && !allowed && !sent;
       owesQuestion = ask && !allowed;
       attempt(ask);
-      if (ask) look(); // the player's own tick or click
+      if (ask) look(); // the player's own click
     } else {
       answered = false;
       giveUp();

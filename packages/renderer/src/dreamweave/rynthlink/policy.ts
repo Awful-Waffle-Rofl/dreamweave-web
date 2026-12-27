@@ -7,8 +7,8 @@
  * As for auto-play's zone (autoplay/threadZone.ts), ClientConnection hands it over as { type: 'direct', opcode, payload }
  * with the opcode consumed. Only the game connection's events are read here: nothing Rynth sends reaches them.
  *
- * Asked only while "Connect Rynth" is ticked: at LoginComplete, before the zone subscribe (the server answers in order,
- * and Rynth cannot act before the zone answer), and when the box is ticked in the world. No answer means allowed. What
+ * Asked only while "Connect Rynth" is on: at LoginComplete, before the zone subscribe (the server answers in order,
+ * and Rynth cannot act before the zone answer), and when it is turned on in the world. No answer means allowed. What
  * the server last said is kept by the connector (connector.ts), which lasts as long as the page.
  */
 import { GameMessageGroup } from '@ac/network';
@@ -45,7 +45,7 @@ export interface RynthPolicyConnection {
 }
 
 export interface RynthPolicyWiring {
-  /** LoginComplete: asks the server when the setting is ticked, then runs `zoneSubscribe`, in that order. */
+  /** LoginComplete: asks the server when the setting is on, then runs `zoneSubscribe`, in that order. */
   atLogin(zoneSubscribe: () => void): void;
   /** Out of the world: the next login asks again. What the server last said is kept. */
   teardown(): void;

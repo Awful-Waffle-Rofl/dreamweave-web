@@ -67,7 +67,6 @@ import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, ryn
 import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
 import { syncChildren } from '../dreamweave/ui/syncChildren.js';
-import { addRynthLinkRow } from '../dreamweave/rynthlink/settingsRow.js';
 import { rynthConnector } from '../dreamweave/rynthlink/runtime.js';
 import { mountRynthStripIcon } from '../dreamweave/rynthlink/stripIcon.js';
 import { portalFastExitOn } from '../dreamweave/perf/perfSwitch.js';
@@ -32699,7 +32698,6 @@ export class GameUI {
         // Text and art (DreamWeave): Sharp / Classic / Auto, the last row of the section. The renderers read the store
         // themselves and redraw in place.
         if (vectorUiTextAvailable()) addTextModeRow(content, textModeStore());
-        const rynth = rynthLinkAllowed() ? rynthConnector() : null; if (rynth) addRynthLinkRow(content, rynth); // DreamWeave RynthLink
       } else {
         // ── Graphics Options ──
         this.addSectionHeader(content, configString('graphicsSection'));

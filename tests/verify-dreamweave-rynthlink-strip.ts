@@ -168,7 +168,7 @@ describe('after something that stopped it', () => {
     expect(r.light()).toBe('dull');
   });
 
-  it('a link already made stays green whatever the permission then says, as the row does', async () => {
+  it('a link already made stays green whatever the permission then says, as the status line does', async () => {
     const r = rig();
     r.select();
     await r.open();
@@ -303,7 +303,14 @@ function icon(r: ReturnType<typeof rig>) {
   const slot = document.createElement('div');
   document.body.appendChild(slot);
   mountRynthStripIcon(slot, r.connector, hud.host);
-  return { hud, slot, click: () => slot.dispatchEvent(new MouseEvent('click', { bubbles: true })), lines: () => hud.textOf(slot).split('\n') };
+  return { hud, slot, click: () => slot.dispatchEvent(new MouseEvent('click', { bubbles: true })), lines: () => hud.textOf(slot).split('\n'),
+    /** `pressed` false: the button went down somewhere else. */
+    rightClick: (pressed = true) => {
+      if (pressed) slot.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 2 }));
+      const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      slot.dispatchEvent(e);
+      return e;
+    } };
 }
 
 describe('the hover text', () => {
@@ -320,7 +327,7 @@ describe('the hover text', () => {
     const i = icon(r);
     await r.world();
     await r.fail();
-    expect(i.lines()).toEqual(['Rynth was not found on this PC.', 'Start RynthHost, then click to look again.', RYNTH_COPY.iconAbout]);
+    expect(i.lines()).toEqual(['Rynth was not found on this PC.', 'Start RynthHost, then click to look again.', 'Right-click to turn Connect Rynth off.', RYNTH_COPY.iconAbout]);
   });
 
   it.each([
@@ -337,23 +344,23 @@ describe('the hover text', () => {
     stop(r);
     i.click(); // does what the line says, and then no longer offers it
     expect(r.connector.enabled).toBe(true);
-    expect(i.lines()).toEqual([reason, RYNTH_COPY.iconAbout]);
+    expect(i.lines()).toEqual([reason, RYNTH_COPY.iconOff, RYNTH_COPY.iconAbout]);
   });
 
   it('yellow and green say what the click asks; blocked and server-off offer no click', async () => {
     const r = rig();
     const i = icon(r);
     await r.ready();
-    expect(i.lines()[1]).toBe(RYNTH_COPY.iconLogOut);
+    expect(i.lines().slice(1, 3)).toEqual([RYNTH_COPY.iconLogOut, RYNTH_COPY.iconOff]);
     r.select();
     await r.open();
     await r.ack();
-    expect(i.lines()[1]).toBe(RYNTH_COPY.iconDisconnect);
+    expect(i.lines().slice(1)).toEqual([RYNTH_COPY.iconDisconnect, RYNTH_COPY.iconAbout]);
     r.connector.serverPolicy(false);
-    expect(i.lines()).toEqual([RYNTH_COPY.serverOff, RYNTH_COPY.iconAbout]);
+    expect(i.lines()).toEqual([RYNTH_COPY.serverOff, RYNTH_COPY.iconOff, RYNTH_COPY.iconAbout]);
     r.connector.serverPolicy(true);
     r.permission('denied');
-    expect(rynthIconText(r.connector).split('\n')).toEqual([RYNTH_COPY.blocked, RYNTH_COPY.iconAbout]);
+    expect(rynthIconText(r.connector).split('\n')).toEqual([RYNTH_COPY.blocked, RYNTH_COPY.iconOff, RYNTH_COPY.iconAbout]);
   });
 
   it('follows a change while it shows, and is not brought up by one', async () => {
@@ -473,6 +480,68 @@ describe('a click', () => {
     expect([heard.mock.calls.length, down.defaultPrevented, slot.tabIndex]).toEqual([0, true, -1]);
     document.body.removeEventListener('mousedown', heard);
     document.body.removeEventListener('pointerdown', heard);
+  });
+});
+
+describe('a right-click', () => {
+  afterEach(() => { document.body.replaceChildren(); });
+
+  it.each([
+    ['dull, not found', async (r: ReturnType<typeof rig>) => { await r.world(); await r.fail(); }],
+    ['dull, a look in flight', async (r: ReturnType<typeof rig>) => { await r.world(); }],
+    ['yellow', async (r: ReturnType<typeof rig>) => { await r.ready(); }],
+    ['turned off by the server', async (r: ReturnType<typeof rig>) => { await r.ready(); r.connector.serverPolicy(false); }],
+    ['blocked by the browser', async (r: ReturnType<typeof rig>) => { await r.ready(); r.permission('denied'); }],
+  ])('%s: turns the setting off at once, says so, and nothing is looked for again', async (_what, arrange) => {
+    const r = rig();
+    await arrange(r);
+    const i = icon(r);
+    i.rightClick();
+    expect([r.connector.enabled, r.light(), i.hud.up() === i.slot]).toEqual([false, 'dull', true]);
+    expect(i.lines()).not.toContain(RYNTH_COPY.iconOff);
+    expect(i.hud.asked).toEqual([]);
+    const tries = r.attempts.length;
+    r.tick();
+    r.select();
+    const said = r.chat.length;
+    r.enter();
+    expect([r.attempts.length, r.chat.length]).toEqual([tries, said]);
+  });
+
+  it('green: asks first, as a click does', async () => {
+    const r = rig();
+    r.select();
+    await r.open();
+    await r.ack();
+    const i = icon(r);
+    i.rightClick();
+    expect(i.hud.asked.map((a) => a.question)).toEqual([RYNTH_COPY.askDisconnect]);
+    expect([r.connector.enabled, r.runtime.state]).toEqual([true, 'linked']);
+    i.hud.asked[0].answer(true);
+    expect([r.connector.enabled, r.runtime.state]).toEqual([false, 'idle']);
+  });
+
+  it('a right drag let go over the icon does nothing, nor one that began on it and left', async () => {
+    const r = rig();
+    await r.ready();
+    const i = icon(r);
+    expect(i.rightClick(false).defaultPrevented).toBe(true);
+    i.slot.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 }));
+    i.slot.dispatchEvent(new MouseEvent('pointerleave'));
+    i.rightClick(false);
+    expect([r.connector.enabled, i.hud.shows()]).toEqual([true, 0]);
+    i.rightClick();
+    expect(r.connector.enabled).toBe(false);
+  });
+
+  it('off: does nothing; the browser menu and the world behind never get it', () => {
+    const r = rig({ on: false });
+    const i = icon(r);
+    const heard = vi.fn();
+    document.body.addEventListener('contextmenu', heard);
+    const e = i.rightClick();
+    document.body.removeEventListener('contextmenu', heard);
+    expect([r.connector.enabled, i.hud.shows(), e.defaultPrevented, heard.mock.calls.length]).toEqual([false, 0, true, 0]);
   });
 });
 

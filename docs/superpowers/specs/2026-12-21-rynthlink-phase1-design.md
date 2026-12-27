@@ -76,7 +76,7 @@ browser as it does in the retail client.
 | `pose.ts` | POSE, SERVER_TIME, SELECTION |
 | `controller.ts` | Puts it together. The only class `main.ts` sees. |
 | `copy.ts` | Player-facing lines |
-| `webSocketTransport.ts`, `connector.ts`, `settingsRow.ts` | Last PR: the socket, when to connect, the Settings row |
+| `webSocketTransport.ts`, `connector.ts` | Last PR: the socket, when to connect. Its Settings row was removed on 2026-12-27 |
 
 ```ts
 interface LinkTransport {
@@ -252,8 +252,9 @@ With no link, those words behave as they do today.
 
 ### Connecting (last PR)
 
-- A **Connect Rynth** row in Settings: a checkbox, off by default and remembered (`dw.rynthLink` in localStorage),
-  with a line saying what the link is doing.
+- **Connect Rynth**, off by default and remembered (`dw.rynthLink` in localStorage). Its one control is Rynth's icon in
+  the status strip (`stripIcon.ts`): a click turns it on, a right-click turns it off, and the hover text says what the link
+  is doing. It was first a checkbox row in Settings, which the owner had removed on 2026-12-27.
 - The page dials `ws://127.0.0.1:9191`, the player's RynthLink browser bridge. There is no pairing link. The page's
   HELLO carries an empty token, which the bridge fills in.
 - It connects at character select, once the character list has named the account, and tries again 5 s after a failed
@@ -288,12 +289,12 @@ code switch for whether the client has the feature, and this is the server's say
 - **Wire** (`DW/rynthlink/policy.ts`). C2S `0x44570016` RynthPolicySubscribe: u32 version 1, u32 flags 0. S2C
   `0x44570017` RynthPolicyUpdate: u32 version 1, u32 flags, bit 0 = allowed. Sent once per subscribe and on every change
   of the setting. The server's side is specified in the game server's repository (`Docs/WebClient/rynth-policy-v1.md`).
-- **Asked** only while the setting is ticked: at login-complete, before the zone subscribe, and when the box is ticked
+- **Asked** only while the setting is on: at login-complete, before the zone subscribe, and when it is turned on
   in the world. No answer (an older server): allowed.
 - **Off:** the link is closed, what Rynth held is released, nothing is dialled or retried and no permission is asked.
-  The row and one chat line say so. The box stays ticked. The page remembers "off" until an update says otherwise,
+  The icon's hover text and one chat line say so. The setting stays on. The page remembers "off" until an update says otherwise,
   across logout and login, but not across a reload.
-- **On again:** nothing links by itself in the world; the row and one chat line say to log out to character select.
+- **On again:** nothing links by itself in the world; the hover text and one chat line say to log out to character select.
 - **Before the first answer of a page** the client does not know, so a dial at character select, or the permission
   question, can happen with the switch off. The link then closes at login-complete, before Rynth can act.
 - **Limits:** the server cannot tell Rynth's actions from the player's, so this switches off this client's own link and

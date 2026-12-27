@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult, payload,
-  iconDisconnectVerdict, iconLogOutVerdict, iconNotFoundVerdict, iconOffVerdict, lookOnlyVerdict, pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, rowTextVerdict, stillAfterStop, streamFrame, takeSignals, withoutSecrets,
+  iconDisconnectVerdict, iconLogOutVerdict, iconNotFoundVerdict, iconOffVerdict, lookOnlyVerdict, pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, stillAfterStop, streamFrame, takeSignals, withoutSecrets,
 } from '../tools/lib/rynthlink-live-lib.js';
 
 /** A message of u32 words, as the server frames them. */
@@ -122,17 +122,6 @@ describe('step verdicts', () => {
     expect(cleanupVerdict({ left: ['Book 7'] })).toBe('FAIL');
     expect(cleanupVerdict(null)).toBe('FAIL');
     expect(exitCode([{ verdict: 'PASS' }, { verdict: cleanupVerdict(null) }], false)).toBe(1);
-  });
-
-  it('wants the row text light grey and not faded', () => {
-    expect(ROW_TEXT).toBe('rgb(229, 229, 229) opacity 1');
-    const row = { status: ROW_TEXT, hint: ROW_TEXT, statusChars: 10, hintChars: 40 };
-    expect(rowTextVerdict(row)).toBe('PASS');
-    expect(rowTextVerdict({ ...row, statusChars: 0 })).toBe('FAIL');
-    expect(rowTextVerdict({ ...row, hintChars: 0 })).toBe('FAIL');
-    expect(rowTextVerdict({ ...row, status: 'rgb(0, 0, 0) opacity 1' })).toBe('FAIL');
-    expect(rowTextVerdict({ ...row, hint: 'rgb(229, 229, 229) opacity 0.75' })).toBe('FAIL');
-    expect(rowTextVerdict({})).toBe('FAIL');
   });
 
   it('passes each step of the strip icon only with every part of it', () => {

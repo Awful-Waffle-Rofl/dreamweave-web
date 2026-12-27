@@ -372,9 +372,9 @@ describe('the lines', () => {
   });
 });
 
-describe('the hint', () => {
-  it('covers every character of this browser and says to tick it only while Rynth runs', () => {
-    expect(RYNTH_COPY.rowHint).toContain('the characters you play in this browser');
-    expect(RYNTH_COPY.rowHint).toContain('connect only while you run Rynth');
+describe('what the icon says it is', () => {
+  it('covers every character of this browser and says to connect only while Rynth runs', () => {
+    expect(RYNTH_COPY.iconAbout).toContain('the characters you play in this browser');
+    expect(RYNTH_COPY.iconAbout).toContain('connect only while you run Rynth');
   });
 });
