@@ -304,7 +304,13 @@ function icon(r: ReturnType<typeof rig>) {
   document.body.appendChild(slot);
   mountRynthStripIcon(slot, r.connector, hud.host);
   return { hud, slot, click: () => slot.dispatchEvent(new MouseEvent('click', { bubbles: true })), lines: () => hud.textOf(slot).split('\n'),
-    rightClick: () => { const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true }); slot.dispatchEvent(e); return e; } };
+    /** `pressed` false: the button went down somewhere else. */
+    rightClick: (pressed = true) => {
+      if (pressed) slot.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 2 }));
+      const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      slot.dispatchEvent(e);
+      return e;
+    } };
 }
 
 describe('the hover text', () => {
@@ -513,6 +519,19 @@ describe('a right-click', () => {
     expect([r.connector.enabled, r.runtime.state]).toEqual([true, 'linked']);
     i.hud.asked[0].answer(true);
     expect([r.connector.enabled, r.runtime.state]).toEqual([false, 'idle']);
+  });
+
+  it('a right drag let go over the icon does nothing, nor one that began on it and left', async () => {
+    const r = rig();
+    await r.ready();
+    const i = icon(r);
+    expect(i.rightClick(false).defaultPrevented).toBe(true);
+    i.slot.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 }));
+    i.slot.dispatchEvent(new MouseEvent('pointerleave'));
+    i.rightClick(false);
+    expect([r.connector.enabled, i.hud.shows()]).toEqual([true, 0]);
+    i.rightClick();
+    expect(r.connector.enabled).toBe(false);
   });
 
   it('off: does nothing; the browser menu and the world behind never get it', () => {

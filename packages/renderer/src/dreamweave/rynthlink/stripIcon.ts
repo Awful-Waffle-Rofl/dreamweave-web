@@ -98,7 +98,9 @@ export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector
   const keep = (e: MouseEvent): void => { at = { x: e.clientX, y: e.clientY }; };
   slot.addEventListener('mousemove', keep);
   // The press stays here: the world behind does not get it, and the focused field and any held key are left alone.
-  slot.addEventListener('pointerdown', (e) => e.stopPropagation());
+  let pressed = false;
+  slot.addEventListener('pointerdown', (e) => { pressed = true; e.stopPropagation(); });
+  slot.addEventListener('pointerleave', () => { pressed = false; });
   slot.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
   const show = (): void => {
     host.tag(slot, rynthIconText(connector));
@@ -110,7 +112,9 @@ export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector
   slot.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!connector.enabled) return;
+    // Windows sends this on release, to whatever is under the pointer: a right drag of the camera let go here is no answer.
+    if (!pressed || !connector.enabled) return;
+    pressed = false;
     keep(e);
     // A link in use is asked about, as a click does.
     if (connector.light() === 'connected') { askDisconnect(); return; }
