@@ -8,28 +8,25 @@
  * Z order: the HUD toolbar tier, so the chat band sits under it and every panel (1000+) and the tips card over it.
  *
  * The master button is the one switch: a click starts auto-play with the enabled modules, or stops it. The details panel
- * (the arrow's click pins it; an outside pointerdown or Escape closes it) holds four switches, Attack, Nav, Buff and Loot.
+ * (the arrow's click pins it; an outside pointerdown or Escape closes it) is a row of four icon switches, Attack, Nav, Buff
+ * and Loot (owner 2026-12-27: these icons, no status section; the circling light says whether auto-play runs). Lit is on, dim off.
  * They are PREFERENCES (localStorage `dw-autoplay-attack` / `-nav` / `-buff` / `-loot`; Nav off and the others on at first,
  * any other stored value ignored): they choose what the master button runs, and a stop the controller makes (takeover,
  * portal, death, a Thread) never changes them. Changing Attack or Nav while auto-play runs restarts the run with the new set
  * (both off stops it); changing Buff, Loot or the loot filter is applied to the run going (setAssist). With neither Attack
- * nor Nav on, the master button starts nothing and the status section says to enable one.
+ * nor Nav on, the master button starts nothing and a line under the row says to enable one, until a switch is clicked.
  *
- * Under Loot, while it is on, is the filter row (lootFilterStore.ts's picker): a dropdown of the presets, the player's
- * loaded files (each removable) and "Load a file...", with the picker's notes below. It is built of buttons, not a native
- * <select>: a select keeps the keyboard while open and says nothing when it closes without a change.
+ * Loot is the last icon, and the right arrow on it opens the filter list (lootFilterStore.ts's picker) to the panel's right:
+ * the presets, the player's loaded files (each removable) and "Load a file...", with the picker's notes below. It stays open
+ * after a pick, so the pick and its notes are seen, and is there with Loot off too, so a filter can be picked first. It is
+ * built of buttons, not a native <select>: a select keeps the keyboard while open and says nothing when it closes unchanged.
  *
  * Keys: a button that keeps focus swallows WASD (the movement keys), and moving is what stops automation, so every
  * button is blurred right after its click.
- *
- * The panel's status section, under the switches (setStatus; owner 2026-12-03): what the run going fights with and what it
- * carries (weaponPick.ts buildStatusLines), or AUTO_STATUS.off while auto-play is off. It starts collapsed and a click
- * on its header expands or collapses it; the header never keeps focus (no focus on mousedown, blurred after the click),
- * so it never takes the movement keys either.
  */
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import type { AutoPlayAssist } from './controller.js';
-import { AUTO_STATUS } from './copy.js';
+import { AUTO_PICK_MODULE } from './copy.js';
 import { createLootFilterPicker, createLootFilterStore, memoryFilterBackend, type LootFilterPicker } from './lootFilterStore.js';
 
 export const AUTO_HUD_ROOT_ID = 'dw-autoplay-hud';
@@ -47,7 +44,7 @@ export interface AutoPlayHudDeps {
   setRun(mods: AutoPlayModules, assist: AutoPlayAssist): void;
   /** Buff, Loot or the filter changed while auto-play runs. */
   setAssist?(assist: AutoPlayAssist): void;
-  /** The loot filter in force and the dropdown's contents. Unset: the presets only, and nothing is kept. */
+  /** The loot filter in force and the list's contents. Unset: the presets only, and nothing is kept. */
   picker?: LootFilterPicker;
   /** The browser's file picker; a cancel calls nothing. Unset: a detached .utl file input. */
   pickFile?(onFile: (file: PickedFile) => void): void;
@@ -62,8 +59,6 @@ export interface AutoPlayHud {
   modules(): AutoPlayModules;
   /** Shown in the world, hidden in portal space and before the world. Cheap to call every frame. */
   setVisible(on: boolean): void;
-  /** The status section's lines (the controller's deps.status); `[]` shows AUTO_STATUS.off. */
-  setStatus(lines: string[]): void;
   dispose(): void;
 }
 
@@ -74,6 +69,22 @@ const COG_PLAY_SVG =
 
 const MORE_SVG =
   '<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2 3.5l3 3 3-3"/></svg>';
+
+/** The right arrow on Loot. */
+const EXPAND_SVG =
+  '<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3.5 2l3 3-3 3"/></svg>';
+
+/** A switch's icon, in the size and line of the row's other icons. */
+const toggleSvg = (body: string): string =>
+  `<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+/** Attack: crossed swords. */
+const ATTACK_SVG = toggleSvg('<path d="M5.5 5.5l21 21M26.5 5.5l-21 21"/><path stroke-width="2.6" d="M18.8 24.2l5.4-5.4M13.2 24.2l-5.4-5.4"/>');
+/** Nav: a route between two points. */
+const NAV_SVG = toggleSvg('<circle cx="7.5" cy="25" r="3.2"/><circle cx="24.5" cy="7" r="3.2"/><path d="M11 25h9.5a4.5 4.5 0 0 0 0-9h-9a4.5 4.5 0 0 1 0-9H21"/>');
+/** Buff: a shield with an arrow up. */
+const BUFF_SVG = toggleSvg('<path d="M16 3.5l10.5 3.8v8.2c0 6.2-4.3 10.7-10.5 13-6.2-2.3-10.5-6.8-10.5-13V7.3z"/><path d="M16 21.5v-10M11.6 15.6l4.4-4.4 4.4 4.4"/>');
+/** Loot: a chest. */
+const LOOT_SVG = toggleSvg('<path d="M4 14.5V12a6 6 0 0 1 6-6h12a6 6 0 0 1 6 6v13a1.5 1.5 0 0 1-1.5 1.5h-21A1.5 1.5 0 0 1 4 25z"/><path d="M4 14.5h9M19 14.5h9"/><rect x="13" y="12" width="6" height="7" rx="1.2"/>');
 
 /** localStorage keys of the four preferences (`dw-autoplay-` prefix), stored as "1" / "0". */
 export const AUTO_PREF_ATTACK = 'dw-autoplay-attack';
@@ -133,37 +144,38 @@ ${r} .dwap-auto{border-radius:6px 0 0 6px}
 ${r} .dwap-tray{position:absolute;left:0;top:100%;padding-top:6px}
 ${r} .dwap-tray[hidden]{display:none}
 ${r} .dwap-tray-in{display:flex;flex-direction:column;gap:6px;padding:6px;background:var(--dw-panel);border:1px solid var(--dw-edge);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.55)}
-${r} .dwap-toggle{box-sizing:border-box;min-width:120px;height:28px;padding:0 10px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--dw-panel);
-  border:1px solid rgba(201,160,74,.35);border-radius:6px;color:rgba(233,225,200,.55);font:inherit}
-${r} .dwap-toggle .dwap-state{font-size:11px;letter-spacing:.04em;text-transform:uppercase}
+${r} .dwap-toggles{display:flex;gap:6px}
+${r} .dwap-toggle,${r} .dwap-filter-btn{box-sizing:border-box;height:34px;margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:var(--dw-panel);
+  border:1px solid rgba(201,160,74,.35);border-radius:6px;color:rgba(233,225,200,.4);font:inherit}
+${r} .dwap-toggle{width:34px}
 ${r} .dwap-toggle[aria-checked="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi);box-shadow:0 0 9px rgba(228,204,131,.5),inset 0 0 6px rgba(228,204,131,.2)}
-${r} .dwap-toggle:hover{color:var(--dw-text);border-color:var(--dw-edge)}
-${r} .dwap-toggles{display:flex;flex-direction:column;gap:6px}
-${r} .dwap-filter{display:flex;flex-direction:column;gap:4px;max-width:240px}
+${r} .dwap-toggle:hover,${r} .dwap-filter-btn:hover{color:var(--dw-text);border-color:var(--dw-edge)}
+${r} .dwap-toggle[aria-checked="true"]:hover{color:#fff3c4}
+${r} .dwap-toggle[aria-checked="false"]:hover{color:rgba(233,225,200,.6)}
+${r} .dwap-hint{width:0;min-width:100%;font-size:11px;color:var(--dw-edge-hi)}
+${r} .dwap-hint[hidden]{display:none}
+${r} .dwap-loot-slot{position:relative;display:flex}
+${r} .dwap-loot-slot .dwap-toggle{position:relative;z-index:1;border-radius:6px 0 0 6px}
+${r} .dwap-filter-btn{width:16px;margin-left:-1px;border-radius:0 6px 6px 0;color:var(--dw-edge-hi)}
+${r} .dwap-filter-btn svg{transition:transform .15s ease}
+${r} .dwap-filter-btn[aria-expanded="true"]{color:#fff3c4;border-color:var(--dw-edge-hi)}
+${r} .dwap-filter-btn[aria-expanded="true"] svg{transform:rotate(180deg)}
+@media (prefers-reduced-motion:reduce){${r} .dwap-filter-btn svg{transition:none}}
+/* The filter list, beside the panel and level with its top: the panel's padding and border (7px), then a 6px gap. */
+${r} .dwap-filter{position:absolute;left:calc(100% + 13px);top:-7px;box-sizing:border-box;width:max-content;min-width:150px;max-width:min(240px,calc(100vw - 210px));display:flex;flex-direction:column;gap:4px;padding:6px;
+  background:var(--dw-panel);border:1px solid var(--dw-edge);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.55)}
 ${r} .dwap-filter[hidden]{display:none}
-${r} .dwap-filter-head{display:flex;align-items:center;gap:6px;padding-left:10px}
-${r} .dwap-filter-btn,${r} .dwap-filter-opt,${r} .dwap-filter-load,${r} .dwap-filter-remove{box-sizing:border-box;margin:0;padding:2px 8px;min-height:24px;
+${r} .dwap-filter-head{padding:0 2px;font-size:11px;opacity:.85}
+${r} .dwap-filter-opt,${r} .dwap-filter-load,${r} .dwap-filter-remove{box-sizing:border-box;margin:0;padding:2px 8px;min-height:24px;
   background:var(--dw-panel);border:1px solid rgba(201,160,74,.35);border-radius:6px;color:var(--dw-text);font:inherit;text-align:left}
-${r} .dwap-filter-btn:hover,${r} .dwap-filter-opt:hover,${r} .dwap-filter-load:hover,${r} .dwap-filter-remove:hover{color:#fff3c4;border-color:var(--dw-edge)}
-${r} .dwap-filter-btn{display:flex;align-items:center;justify-content:space-between;gap:6px;flex:1;min-width:0}
-${r} .dwap-filter-name,${r} .dwap-filter-opt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${r} .dwap-filter-opt:hover,${r} .dwap-filter-load:hover,${r} .dwap-filter-remove:hover{color:#fff3c4;border-color:var(--dw-edge)}
+${r} .dwap-filter-opt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ${r} .dwap-filter-list{display:flex;flex-direction:column;gap:2px;max-height:180px;overflow-y:auto}
-${r} .dwap-filter-list[hidden]{display:none}
 ${r} .dwap-filter-item{display:flex;gap:2px}
 ${r} .dwap-filter-opt{flex:1;min-width:0}
 ${r} .dwap-filter-opt[aria-selected="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi)}
+${r} .dwap-filter-notes:empty{display:none}
 ${r} .dwap-filter-note{font-size:11px;opacity:.85;overflow-wrap:anywhere}
-${r} .dwap-status{border-top:1px solid rgba(201,160,74,.35);padding-top:4px;min-width:120px;max-width:340px}
-${r} .dwap-status-head{display:flex;align-items:center;gap:4px;width:100%;padding:2px 0;margin:0;background:none;border:0;color:var(--dw-text);font:inherit;text-align:left}
-${r} .dwap-status-head:hover{color:#fff3c4}
-${r} .dwap-chevron{display:inline-block;width:10px;transition:transform .15s ease}
-${r} .dwap-status-head[aria-expanded="true"] .dwap-chevron{transform:rotate(90deg)}
-${r} .dwap-status-body{padding:2px 0 0 14px;user-select:none;white-space:nowrap}
-${r} .dwap-status-body[hidden]{display:none}
-${r} .dwap-status-line{overflow:hidden;text-overflow:ellipsis}
-${r} .dwap-status-line:first-child{color:var(--dw-edge-hi)}
-${r} .dwap-status-off{opacity:.65}
-@media (prefers-reduced-motion:reduce){${r} .dwap-chevron{transition:none}}
 /* No cursor rule: the game's own window-wide cursor (ui/GlobalCursor.ts) stays over these icons, as over every retail control (owner 2026-12-02). */
 `;
 }
@@ -214,7 +226,13 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   tray.appendChild(trayIn);
   const toggleRow = doc.createElement('div');
   toggleRow.className = 'dwap-toggles';
-  trayIn.appendChild(toggleRow);
+  // The master button clicked with neither Attack nor Nav on.
+  const hint = doc.createElement('div');
+  hint.className = 'dwap-hint';
+  hint.setAttribute('role', 'status');
+  hint.textContent = AUTO_PICK_MODULE;
+  hint.hidden = true;
+  trayIn.append(toggleRow, hint);
 
   let running = false;
   const prefs: AutoPlayModules = {
@@ -222,46 +240,45 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   };
   const picker = deps.picker ?? createLootFilterPicker({ store: createLootFilterStore({ files: memoryFilterBackend(), prefs: null }), who: () => '' });
   const assist = (): AutoPlayAssist => ({ buff: prefs.buff, loot: prefs.loot ? picker.rules() : null });
-  const toggles: Array<{ el: HTMLButtonElement; state: HTMLElement; get(): boolean }> = [];
+  const toggles: Array<{ el: HTMLButtonElement; label: string; get(): boolean }> = [];
   function paintToggles(): void {
-    for (const t of toggles) { const on = t.get(); t.el.setAttribute('aria-checked', on ? 'true' : 'false'); t.state.textContent = on ? 'On' : 'Off'; }
+    for (const t of toggles) { const on = t.get(); t.el.setAttribute('aria-checked', on ? 'true' : 'false'); t.el.title = `${t.label}: ${on ? 'on' : 'off'}`; }
   }
-  function addToggle(label: string, cls: string, key: PrefKey, field: keyof AutoPlayModules): void {
+  function addToggle(label: string, cls: string, svg: string, key: PrefKey, field: keyof AutoPlayModules): HTMLButtonElement {
     const b = doc.createElement('button');
     b.type = 'button';
     b.className = `dwap-toggle ${cls}`;
     b.setAttribute('role', 'switch');
     b.setAttribute('aria-label', label);
-    b.title = `${label}: enabled or disabled`;
-    const name = doc.createElement('span');
-    name.textContent = label;
-    const st = doc.createElement('span');
-    st.className = 'dwap-state';
-    b.append(name, st);
+    b.innerHTML = svg;
     b.addEventListener('click', () => {
       prefs[field] = !prefs[field];
       writePref(win, key, prefs[field]);
       paintToggles();
-      // The 'enable Attack or Nav' line was about the old choice: back to the off line.
-      if (!running) setStatus([]);
+      hint.hidden = true; // it was about the old choice
       // A run going restarts with the new Attack and Nav (both off stops it) and takes Buff and Loot as it is; nothing runs while the master is off.
-      if (field === 'loot') paintFilter();
       if (running) {
         if (field === 'attack' || field === 'nav') deps.setRun({ ...prefs }, assist());
         else deps.setAssist?.(assist());
       }
       b.blur();
     });
-    toggleRow.appendChild(b);
-    toggles.push({ el: b, state: st, get: () => prefs[field] });
+    toggles.push({ el: b, label, get: () => prefs[field] });
+    return b;
   }
-  addToggle('Attack', 'dwap-fight', AUTO_PREF_ATTACK, 'attack');
-  addToggle('Nav', 'dwap-patrol', AUTO_PREF_NAV, 'nav');
-  addToggle('Buff', 'dwap-buff', AUTO_PREF_BUFF, 'buff');
-  addToggle('Loot', 'dwap-loot', AUTO_PREF_LOOT, 'loot');
+  toggleRow.append(
+    addToggle('Attack', 'dwap-fight', ATTACK_SVG, AUTO_PREF_ATTACK, 'attack'),
+    addToggle('Nav', 'dwap-patrol', NAV_SVG, AUTO_PREF_NAV, 'nav'),
+    addToggle('Buff', 'dwap-buff', BUFF_SVG, AUTO_PREF_BUFF, 'buff'),
+  );
+  // Loot with the filter's arrow on its right edge; the list opens from here.
+  const lootSlot = doc.createElement('div');
+  lootSlot.className = 'dwap-loot-slot';
+  lootSlot.appendChild(addToggle('Loot', 'dwap-loot', LOOT_SVG, AUTO_PREF_LOOT, 'loot'));
+  toggleRow.appendChild(lootSlot);
   paintToggles();
 
-  // The loot filter row, under Loot. Its controls never keep the keyboard: no focus on a press, blurred after a click.
+  // The loot filter list. Its controls never keep the keyboard: no focus on a press, blurred after a click.
   const button = (cls: string, onClick: () => void): HTMLButtonElement => {
     const b = doc.createElement('button');
     b.type = 'button';
@@ -270,53 +287,47 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     b.addEventListener('click', () => { onClick(); b.blur(); });
     return b;
   };
-  const filterRow = doc.createElement('div');
-  filterRow.className = 'dwap-filter';
+  const filterPanel = doc.createElement('div');
+  filterPanel.className = 'dwap-filter';
+  filterPanel.id = `${AUTO_HUD_ROOT_ID}-filter`;
+  filterPanel.hidden = true;
   const filterHead = doc.createElement('div');
   filterHead.className = 'dwap-filter-head';
-  const filterLabel = doc.createElement('span');
-  filterLabel.textContent = 'Filter:';
-  const filterName = doc.createElement('span');
-  filterName.className = 'dwap-filter-name';
+  filterHead.textContent = 'Loot filter';
   const filterList = doc.createElement('div');
   filterList.className = 'dwap-filter-list';
   filterList.setAttribute('role', 'listbox');
-  filterList.hidden = true;
-  const showList = (open: boolean): void => {
-    filterList.hidden = !open;
+  filterList.setAttribute('aria-label', 'Loot filter');
+  const showFilter = (open: boolean): void => {
+    filterPanel.hidden = !open;
     filterBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   };
   const filterBtn = button('dwap-filter-btn', () => {
-    const open = filterList.hidden;
-    showList(open);
+    const open = filterPanel.hidden;
+    showFilter(open);
     if (open) void picker.open();
   });
-  filterBtn.setAttribute('aria-label', 'Loot filter');
-  filterBtn.setAttribute('aria-haspopup', 'listbox');
+  filterBtn.innerHTML = EXPAND_SVG;
+  filterBtn.setAttribute('aria-controls', filterPanel.id);
   filterBtn.setAttribute('aria-expanded', 'false');
-  const caret = doc.createElement('span');
-  caret.setAttribute('aria-hidden', 'true');
-  caret.innerHTML = MORE_SVG;
-  filterBtn.append(filterName, caret);
-  filterHead.append(filterLabel, filterBtn);
   const loadBtn = button('dwap-filter-load', () => {
-    showList(false);
     const pick = deps.pickFile ?? ((onFile: (file: PickedFile) => void) => pickLootFile(doc, onFile));
     pick((file) => { void picker.addFile(file); });
   });
   loadBtn.textContent = 'Load a file...';
   const filterNotes = doc.createElement('div');
-  filterRow.append(filterHead, filterList, filterNotes);
-  toggleRow.appendChild(filterRow);
+  filterNotes.className = 'dwap-filter-notes';
+  filterPanel.append(filterHead, filterList, loadBtn, filterNotes);
+  lootSlot.append(filterBtn, filterPanel);
 
   function paintFilter(): void {
-    filterRow.hidden = !prefs.loot;
-    if (!prefs.loot) showList(false);
-    filterName.textContent = picker.label();
+    const name = `Loot filter: ${picker.label()}`;
+    filterBtn.setAttribute('aria-label', name);
+    filterBtn.title = [name, ...picker.notes()].join('\n');
     const items = picker.options().map((o) => {
       const item = doc.createElement('div');
       item.className = 'dwap-filter-item';
-      const opt = button('dwap-filter-opt', () => { showList(false); void picker.choose(o.choice); });
+      const opt = button('dwap-filter-opt', () => { void picker.choose(o.choice); });
       opt.setAttribute('role', 'option');
       opt.setAttribute('aria-selected', o.selected ? 'true' : 'false');
       opt.textContent = o.label;
@@ -331,7 +342,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
       }
       return item;
     });
-    filterList.replaceChildren(...items, loadBtn);
+    filterList.replaceChildren(...items);
     filterNotes.replaceChildren(...picker.notes().map((line) => { const d = doc.createElement('div'); d.className = 'dwap-filter-note'; d.textContent = line; return d; }));
   }
   // The filter's rules change when the player picks one and when a stored file has been read.
@@ -345,42 +356,6 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   };
   paintFilter();
 
-  // The status section: a header that expands it (collapsed at first), and its lines.
-  const status = doc.createElement('div');
-  status.className = 'dwap-status';
-  const statusHead = doc.createElement('button');
-  statusHead.type = 'button';
-  statusHead.className = 'dwap-status-head';
-  statusHead.setAttribute('aria-expanded', 'false');
-  const chevron = doc.createElement('span');
-  chevron.className = 'dwap-chevron';
-  chevron.setAttribute('aria-hidden', 'true');
-  chevron.textContent = '>';
-  const headText = doc.createElement('span');
-  headText.textContent = AUTO_STATUS.header;
-  statusHead.append(chevron, headText);
-  const statusBody = doc.createElement('div');
-  statusBody.className = 'dwap-status-body';
-  statusBody.hidden = true;
-  statusBody.id = `${AUTO_HUD_ROOT_ID}-status`;
-  statusHead.setAttribute('aria-controls', statusBody.id);
-  status.append(statusHead, statusBody);
-  trayIn.appendChild(status);
-  // Never focused: no focus on mousedown, and blurred after the click (a focused button would take the movement keys).
-  statusHead.addEventListener('mousedown', (e) => { e.preventDefault(); });
-  statusHead.addEventListener('click', () => {
-    const open = statusBody.hidden;
-    statusBody.hidden = !open;
-    statusHead.setAttribute('aria-expanded', open ? 'true' : 'false');
-    statusHead.blur();
-  });
-  function setStatus(lines: string[]): void {
-    const shown = lines.length ? lines : [AUTO_STATUS.off];
-    statusBody.replaceChildren(...shown.map((l) => { const d = doc.createElement('div'); d.className = 'dwap-status-line'; d.textContent = l; return d; }));
-    statusBody.classList.toggle('dwap-status-off', lines.length === 0);
-  }
-  setStatus([]);
-
   // The details panel is pinned open by the arrow's click; a second click, an outside pointerdown or Escape closes it.
   let pinned = false;
   const sync = (): void => {
@@ -388,25 +363,23 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     // The Quests window docks just under this row (PANEL_BASE and up); an open tray lifts the row above every panel.
     root.style.zIndex = zLayer(pinned ? ZLayer.PANEL_MAX : ZLayer.HUD_TOOLBAR);
     more.setAttribute('aria-expanded', pinned ? 'true' : 'false');
-    if (!pinned) showList(false);
+    if (!pinned) { showFilter(false); hint.hidden = true; }
   };
   more.addEventListener('click', () => { pinned = !pinned; sync(); more.blur(); });
   // The master button: stops a run; starts one with the enabled modules; with neither enabled starts nothing and says so.
   icon.addEventListener('click', () => {
     if (running) deps.setRun({ ...prefs, attack: false, nav: false }, assist());
     else if (!prefs.attack && !prefs.nav) {
-      setStatus([AUTO_STATUS.pickModule]);
-      statusBody.hidden = false;
-      statusHead.setAttribute('aria-expanded', 'true');
+      hint.hidden = false;
       pinned = true; sync();
     } else deps.setRun({ ...prefs }, assist());
     icon.blur();
   });
   const onOutside = (e: Event): void => {
     const node = e.target instanceof (win?.Node ?? Node) ? (e.target as Node) : null;
-    // With the filter's dropdown open, a press elsewhere closes only that.
-    if (!filterList.hidden) {
-      if (node && !filterRow.contains(node)) showList(false);
+    // With the filter list open, a press outside it and Loot closes only that.
+    if (!filterPanel.hidden) {
+      if (node && !lootSlot.contains(node)) showFilter(false);
       return;
     }
     if (!pinned) return;
@@ -418,7 +391,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   // would never hear it: this one is on the document and does not stop the event (the use-on-target cancel also takes Escape).
   const onKey = (e: Event): void => {
     if ((e as KeyboardEvent).key !== 'Escape') return;
-    if (!filterList.hidden) showList(false);
+    if (!filterPanel.hidden) showFilter(false);
     else if (pinned) { pinned = false; sync(); }
   };
   doc.addEventListener('keydown', onKey);
@@ -435,6 +408,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
 
   function render(s: { fight: boolean; patrol: boolean }): void {
     running = s.fight || s.patrol;
+    if (running) hint.hidden = true;
     icon.setAttribute('aria-pressed', running ? 'true' : 'false');
     root.classList.toggle(ACTIVE_CLASS, running);
     // Static under prefers-reduced-motion: the light stays lit but does not turn.
@@ -451,7 +425,6 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
       if (on) void picker.sync();
       else { pinned = false; sync(); }
     },
-    setStatus,
     dispose(): void { picker.onChange = null; doc.removeEventListener('pointerdown', onOutside, true); doc.removeEventListener('keydown', onKey); root.remove(); },
   };
 }

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { AUTO_HUD_ROOT_ID, createAutoPlayHud } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.js';
 import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
-import { AUTO_STATUS } from '../packages/renderer/src/dreamweave/autoplay/copy.js';
+import { AUTO_PICK_MODULE } from '../packages/renderer/src/dreamweave/autoplay/copy.js';
 import { createLootFilterPicker, createLootFilterStore, memoryFilterBackend, type FilterFileBackend } from '../packages/renderer/src/dreamweave/autoplay/lootFilterStore.js';
 import { LOOT_PRESETS } from '../packages/renderer/src/dreamweave/autoplay/lootPresets.js';
 import { fakeFilterFile, fakeParse, fakePrefs, fakeRead } from './_harness/lootFilterFakes.js';
@@ -40,7 +40,10 @@ async function setup(opts: { reduced?: boolean; store?: Record<string, string>; 
   const options = (): HTMLElement[] => [...root.querySelectorAll('.dwap-filter-opt')] as HTMLElement[];
   const optionNames = (): Array<string | null> => options().map((o) => o.textContent);
   const notes = (): Array<string | null> => [...root.querySelectorAll('.dwap-filter-note')].map((d) => d.textContent);
-  const openFilter = async (): Promise<void> => { q('.dwap-filter-btn').click(); await settle(); };
+  /** The filter in force, as the arrow says it. */
+  const filterName = (): string => (q('.dwap-filter-btn').getAttribute('aria-label') ?? '').replace('Loot filter: ', '');
+  const hint = (): string | null => (q('.dwap-hint').hidden ? null : q('.dwap-hint').textContent);
+  const openFilter = async (): Promise<void> => { if (q('.dwap-filter').hidden) q('.dwap-filter-btn').click(); await settle(); };
   const loadFile = async (file: ReturnType<typeof fakeFilterFile> | null): Promise<void> => {
     await openFilter();
     pick.file = file;
@@ -48,7 +51,7 @@ async function setup(opts: { reduced?: boolean; store?: Record<string, string>; 
     await settle();
   };
   await settle();
-  return { win, doc, hud, root, icon, more, tray, attack, nav, buff, loot, q, options, optionNames, notes, openFilter, loadFile, pick, picker, filters, setRun, setAssist };
+  return { win, doc, hud, root, icon, more, tray, attack, nav, buff, loot, q, options, optionNames, notes, filterName, hint, openFilter, loadFile, pick, picker, filters, setRun, setAssist };
 }
 
 describe('auto-play HUD', () => {
@@ -147,14 +150,26 @@ describe('auto-play HUD', () => {
     expect(tray.hidden).toBe(false);
   });
 
-  it('turning a switch on while not running clears the "enable Attack or Nav" line back to the off line', async () => {
-    const { icon, attack, nav, root } = await setup();
+  it('neither enabled: the master button starts nothing and opens the panel on a line that says why; a switch, a start or a close clears it', async () => {
+    const { icon, attack, nav, more, tray, setRun, hud, hint } = await setup();
+    expect(hint()).toBeNull();
     attack.click();
     icon.click();
-    const lines = () => [...root.querySelectorAll('.dwap-status-line')].map((d) => d.textContent);
-    expect(lines()).toEqual([AUTO_STATUS.pickModule]);
+    expect(setRun).not.toHaveBeenCalled();
+    expect(tray.hidden).toBe(false);
+    expect(hint()).toBe(AUTO_PICK_MODULE);
     nav.click();
-    expect(lines()).toEqual([AUTO_STATUS.off]);
+    expect(hint()).toBeNull();
+    nav.click();
+    icon.click();
+    expect(hint()).toBe(AUTO_PICK_MODULE);
+    more.click();
+    more.click();
+    expect(tray.hidden).toBe(false);
+    expect(hint()).toBeNull();
+    icon.click();
+    hud.render({ fight: true, patrol: false });
+    expect(hint()).toBeNull();
   });
 
   it('Attack and Nav default to on and off, toggle, and persist under the dw-autoplay- keys', async () => {
@@ -190,19 +205,6 @@ describe('auto-play HUD', () => {
     const b = await setup({ store: { 'dw-autoplay-attack': '1', 'dw-autoplay-nav': '1' } });
     b.icon.click();
     expect(b.setRun).toHaveBeenLastCalledWith({ attack: true, nav: true, buff: true, loot: true }, expect.anything());
-  });
-
-  it('neither enabled: the master button starts nothing and the status says to enable Attack or Nav', async () => {
-    const { icon, attack, root, setRun, hud } = await setup();
-    attack.click();
-    icon.click();
-    expect(setRun).not.toHaveBeenCalled();
-    const lines = [...root.querySelectorAll('.dwap-status-line')].map((d) => d.textContent);
-    expect(lines).toEqual([AUTO_STATUS.pickModule]);
-    expect((root.querySelector('.dwap-status-body') as HTMLElement).hidden).toBe(false);
-    expect((root.querySelector('.dwap-tray') as HTMLElement).hidden).toBe(false);
-    hud.setStatus([]);
-    expect([...root.querySelectorAll('.dwap-status-line')].map((d) => d.textContent)).toEqual([AUTO_STATUS.off]);
   });
 
   it('changing a switch while running restarts with the new set; the last one off stops the run', async () => {
@@ -278,17 +280,35 @@ describe('auto-play HUD', () => {
 });
 
 describe('auto-play HUD: Buff, Loot and the loot filter', () => {
-  it('Buff and Loot are on at first, stored under the dw-autoplay- keys, after Attack and Nav; the filter row follows Loot', async () => {
+  it('the switches are a row of icons, Attack, Nav, Buff and Loot last, each naming itself and its state; there is no status section', async () => {
     const a = await setup();
-    expect([...a.root.querySelectorAll('.dwap-toggle')].map((b) => b.getAttribute('aria-label'))).toEqual(['Attack', 'Nav', 'Buff', 'Loot']);
+    const row = [...a.root.querySelectorAll('.dwap-toggle')] as HTMLElement[];
+    expect(row.map((b) => b.getAttribute('aria-label'))).toEqual(['Attack', 'Nav', 'Buff', 'Loot']);
+    expect(a.win.getComputedStyle(a.q('.dwap-toggles')).flexDirection).not.toBe('column');
+    for (const b of row) {
+      expect(b.querySelectorAll('svg').length, b.className).toBe(1);
+      expect(b.textContent, b.className).toBe('');
+    }
+    expect(new Set(row.map((b) => b.innerHTML)).size).toBe(4);
+    expect(row.map((b) => b.title)).toEqual(['Attack: on', 'Nav: off', 'Buff: on', 'Loot: on']);
+    a.nav.click();
+    expect(a.nav.title).toBe('Nav: on');
+    // The filter's arrow follows Loot, the last thing in the row.
+    const buttons = [...a.q('.dwap-toggles').querySelectorAll('button')].filter((b) => !a.q('.dwap-filter').contains(b));
+    expect(buttons.slice(-2)).toEqual([a.loot, a.q('.dwap-filter-btn')]);
+    expect([...a.q('.dwap-tray-in').children].map((e) => e.className)).toEqual(['dwap-toggles', 'dwap-hint']);
+  });
+
+  it('Buff and Loot are on at first and stored under the dw-autoplay- keys; the filter can be opened with Loot off', async () => {
+    const a = await setup();
     expect(a.buff.getAttribute('aria-checked')).toBe('true');
     expect(a.loot.getAttribute('aria-checked')).toBe('true');
-    expect(a.q('.dwap-filter').hidden).toBe(false);
     a.buff.click();
     a.loot.click();
     expect(a.win.localStorage.getItem('dw-autoplay-buff')).toBe('0');
     expect(a.win.localStorage.getItem('dw-autoplay-loot')).toBe('0');
-    expect(a.q('.dwap-filter').hidden).toBe(true);
+    await a.openFilter();
+    expect(a.q('.dwap-filter').hidden).toBe(false);
     expect(a.setRun).not.toHaveBeenCalled();
     expect(a.setAssist).not.toHaveBeenCalled();
     a.icon.click();
@@ -305,7 +325,7 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     a.attack.click();
     a.icon.click();
     expect(a.setRun).not.toHaveBeenCalled();
-    expect([...a.root.querySelectorAll('.dwap-status-line')].map((d) => d.textContent)).toEqual([AUTO_STATUS.pickModule]);
+    expect(a.hint()).toBe(AUTO_PICK_MODULE);
   });
 
   it('toggling Buff, Loot or the filter while running calls setAssist, not setRun', async () => {
@@ -338,28 +358,51 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     expect(a.setRun.mock.lastCall![1].loot).not.toBe(STARTER);
   });
 
-  it('the dropdown lists Starter, Light, the loaded files and Load a file...', async () => {
+  it('the arrow on Loot opens a list of Starter, Light, the loaded files and Load a file..., and closes it', async () => {
     const a = await setup();
-    expect(a.q('.dwap-filter-list').hidden).toBe(true);
-    expect(a.q('.dwap-filter-btn').textContent).toBe('Starter');
+    expect(a.q('.dwap-filter').hidden).toBe(true);
+    expect(a.q('.dwap-filter-btn').getAttribute('aria-expanded')).toBe('false');
+    expect(a.filterName()).toBe('Starter');
     await a.filters.save('mine.utl', '3,0,mine');
     await a.openFilter();
-    expect(a.q('.dwap-filter-list').hidden).toBe(false);
+    expect(a.q('.dwap-filter').hidden).toBe(false);
     expect(a.q('.dwap-filter-btn').getAttribute('aria-expanded')).toBe('true');
     expect(a.optionNames()).toEqual(['Starter', 'Light', 'mine.utl']);
     expect(a.q('.dwap-filter-load').textContent).toBe('Load a file...');
+    a.q('.dwap-filter-btn').click();
+    expect(a.q('.dwap-filter').hidden).toBe(true);
+    expect(a.q('.dwap-filter-btn').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('a pick keeps the list open and marks it; the arrow names the filter and its notes', async () => {
+    const a = await setup();
+    await a.openFilter();
+    const marked = (): Array<string | null> => a.options().filter((o) => o.getAttribute('aria-selected') === 'true').map((o) => o.textContent);
+    expect(marked()).toEqual(['Starter']);
+    a.options()[1].click();
+    await settle();
+    expect(a.q('.dwap-filter').hidden).toBe(false);
+    expect(marked()).toEqual(['Light']);
+    expect(a.q('.dwap-filter-btn').title).toBe('Loot filter: Light');
+    await a.loadFile(fakeFilterFile('mine.utl', '335,12,mine'));
+    expect(a.q('.dwap-filter').hidden).toBe(false);
+    expect(marked()).toEqual(['mine.utl']);
+    expect(a.q('.dwap-filter-btn').title).toBe("Loot filter: mine.utl\n12 of 335 rules can't be used");
+    // Closing the panel closes the list with it.
+    a.hud.setVisible(false);
+    expect(a.q('.dwap-filter').hidden).toBe(true);
   });
 
   it('a loaded file is used; a refused one keeps the choice and shows the reason; unusable rules are counted', async () => {
     const a = await setup();
     a.hud.render({ fight: true, patrol: false });
     await a.loadFile(fakeFilterFile('mine.utl', '335,12,mine'));
-    expect(a.q('.dwap-filter-btn').textContent).toBe('mine.utl');
+    expect(a.filterName()).toBe('mine.utl');
     expect(a.notes()).toEqual(["12 of 335 rules can't be used"]);
     expect(a.setAssist).toHaveBeenLastCalledWith({ buff: true, loot: [{ label: 'mine', action: 'keep', match: {} }] });
     const calls = a.setAssist.mock.calls.length;
     await a.loadFile(fakeFilterFile('notes.txt', 'BAD'));
-    expect(a.q('.dwap-filter-btn').textContent).toBe('mine.utl');
+    expect(a.filterName()).toBe('mine.utl');
     expect(a.notes()).toEqual(['notes.txt is not a VTank loot filter', "12 of 335 rules can't be used"]);
     expect(a.setAssist.mock.calls.length).toBe(calls);
   });
@@ -370,12 +413,12 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     a.hud.render({ fight: true, patrol: false });
     await a.loadFile(null);
     expect(a.pick.opened).toBe(1);
-    expect(a.q('.dwap-filter-btn').textContent).toBe('Starter');
+    expect(a.filterName()).toBe('Starter');
     expect(a.notes()).toEqual([]);
     expect(a.setAssist).not.toHaveBeenCalled();
     expect(a.setRun).not.toHaveBeenCalled();
     expect(a.tray.hidden).toBe(false);
-    expect(a.q('.dwap-filter-list').hidden).toBe(true);
+    expect(a.q('.dwap-filter').hidden).toBe(false);
   });
 
   it('the browser picker is a detached .utl file input; a chosen file is loaded, the panel stays open', async () => {
@@ -398,7 +441,7 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     const fail = async (): Promise<never> => { throw new Error('no storage'); };
     const a = await setup({ files: { all: fail, get: fail, put: fail, delete: fail } });
     await a.loadFile(fakeFilterFile('mine.utl', '3,0,mine'));
-    expect(a.q('.dwap-filter-btn').textContent).toBe('mine.utl');
+    expect(a.filterName()).toBe('mine.utl');
     expect(a.notes()).toEqual(['"mine.utl" won\'t be remembered after this visit']);
   });
 
@@ -412,7 +455,7 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     remove[0].click();
     await settle();
     expect(a.optionNames()).toEqual(['Starter', 'Light']);
-    expect(a.q('.dwap-filter-btn').textContent).toBe('Starter');
+    expect(a.filterName()).toBe('Starter');
     expect(a.setAssist.mock.lastCall![0].loot).toBe(STARTER);
   });
 
@@ -426,25 +469,28 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     a.hud.setVisible(false);
     a.hud.setVisible(true);
     await settle();
-    expect(a.q('.dwap-filter-btn').textContent).toBe('Starter');
+    expect(a.filterName()).toBe('Starter');
     who = 'Srv:Ann';
     a.hud.setVisible(false);
     a.hud.setVisible(true);
     await settle();
-    expect(a.q('.dwap-filter-btn').textContent).toBe('Light');
+    expect(a.filterName()).toBe('Light');
   });
 
-  it('with the dropdown open, Escape or a press elsewhere closes only the dropdown; again, the panel', async () => {
+  it('with the filter list open, Escape or a press elsewhere closes only the list; again, the panel', async () => {
     const a = await setup();
     a.more.click();
     const press = (el: Element): void => { el.dispatchEvent(new a.win.Event('pointerdown', { bubbles: true })); };
     const escape = (): void => { a.doc.body.dispatchEvent(new a.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); };
-    const list = (): boolean => a.q('.dwap-filter-list').hidden;
+    const list = (): boolean => a.q('.dwap-filter').hidden;
     await a.openFilter();
     press(a.attack);
     expect([list(), a.tray.hidden]).toEqual([true, false]);
     await a.openFilter();
     press(a.q('.dwap-filter-load'));
+    expect(list()).toBe(false);
+    // The arrow too: its press must not close what its click would then open again.
+    press(a.q('.dwap-filter-btn'));
     expect(list()).toBe(false);
     press(a.doc.body);
     expect([list(), a.tray.hidden]).toEqual([true, false]);
@@ -458,7 +504,7 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     expect(a.tray.hidden).toBe(true);
   });
 
-  it('opening the dropdown tries a file storage could not give', async () => {
+  it('opening the list tries a file storage could not give', async () => {
     const files = memoryFilterBackend();
     let broken = false;
     const a = await setup({ files: { ...files, get: async (n) => { if (broken) throw new Error('x'); return files.get(n); } } });
@@ -466,13 +512,13 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     broken = true;
     const again = await setup({ files: { ...files, get: async (n) => { if (broken) throw new Error('x'); return files.get(n); } } });
     await again.picker.choose({ kind: 'file', name: 'mine.utl' });
-    expect(again.q('.dwap-filter-btn').textContent).toBe('Starter');
+    expect(again.filterName()).toBe('Starter');
     broken = false;
     await again.openFilter();
-    expect(again.q('.dwap-filter-btn').textContent).toBe('mine.utl');
+    expect(again.filterName()).toBe('mine.utl');
   });
 
-  it('no control of the filter row keeps focus: not on a press, not after a click, open or closed', async () => {
+  it('no control of the filter list keeps focus: not on a press, not after a click, open or closed', async () => {
     const a = await setup();
     await a.filters.save('mine.utl', '3,0,mine');
     const press = (el: HTMLElement): boolean => {

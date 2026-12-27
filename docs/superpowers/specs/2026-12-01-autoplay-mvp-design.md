@@ -178,6 +178,8 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
 
 ## Update 2026-12-04: one master button, Attack and Nav preferences
 
+(2026-12-27: the switches are now icons in a row and the Status section is gone; see "Panel" in `2026-12-26-autoplay-loot-buff-design.md`.)
+
 The separate Fight and Patrol toggles are replaced (owner request). The Automations icon is one on/off button; a down
 arrow beside it opens the details panel, which holds two switches, Attack (was Fight) and Nav (was Patrol), then the
 Status section. Attack and Nav are stored preferences (localStorage `dw-autoplay-attack` / `dw-autoplay-nav`; Attack on and

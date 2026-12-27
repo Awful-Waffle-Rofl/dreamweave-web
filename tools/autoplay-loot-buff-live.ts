@@ -93,7 +93,7 @@ const SAMPLE_JS = `(since) => {
   const off = worn.find((i) => /(^|\\+)Shield/.test(i.slot || ''));
   const burden = /^(\\d+)%/.exec(me.burden || '');
   const rad = (d) => d * Math.PI / 180;
-  const events = a.events(since), eng = a.routineStatus(), cur = window.acDebug.cursorState();
+  const events = a.events(since), status = a.dwAutoplayStatus(), eng = a.routineStatus(), cur = window.acDebug.cursorState();
   return {
     // The engine's own word: what it is doing, its log, the client's mode beside the server's, what the client still waits for.
     eng: { acting: eng.acting, running: eng.running, paused: eng.paused, held: eng.heldFor || null, client: me.combatMode, server: me.serverMode || null, busy: cur.busy, teleport: cur.teleport },
@@ -110,7 +110,7 @@ const SAMPLE_JS = `(since) => {
       dead: !!me.dead,
       buffs: (o.buffs || []).map((b) => [b.name, Math.round(b.remaining)]),
       free: me.packSlots ? me.packSlots.free : -1, burden: burden ? Number(burden[1]) : -1,
-      status: [...document.querySelectorAll('.dwap-status-line')].map((e) => e.textContent),
+      status: status.length ? status : ['Auto-play is off.'],
       mon: o.nearby.filter((x) => x.kind === 'monster' && !x.dying).map((x) => ({ guid: x.guid, name: x.name, d: Math.round(x.dist * 10) / 10, attacking: !!(x.attackingYou > 0 || (x.comingAtYou && !x.comingAtYouStuck)) })),
       cor: o.nearby.filter((x) => x.kind === 'corpse').map((x) => ({ guid: x.guid, name: x.name, d: Math.round(x.dist * 10) / 10, x: me.pos.x + x.dist * Math.sin(rad(x.bearing)), y: me.pos.y + x.dist * Math.cos(rad(x.bearing)) })),
     },
@@ -287,10 +287,10 @@ class Hands {
     }
     return ok;
   }
-  /** Picks Starter, or loads `utl` through the panel's "Load a file..." entry. Returns the filter row's text. */
+  /** Picks Starter, or loads `utl` through the panel's "Load a file..." entry. Returns the filter in force and the list's text. */
   async filter(utl: string | null): Promise<string> {
     await this.openTray();
-    await this.page.click('.dwap-filter-btn');
+    if (await this.page.getAttribute('.dwap-filter-btn', 'aria-expanded') !== 'true') await this.page.click('.dwap-filter-btn');
     if (utl === null) await this.page.click('.dwap-filter-opt >> text=Starter');
     else {
       const chooser = this.page.waitForEvent('filechooser', { timeout: 15_000 });
@@ -298,7 +298,10 @@ class Hands {
       await (await chooser).setFiles({ name: 'live-check.utl', mimeType: 'text/plain', buffer: Buffer.from(utl, 'latin1') });
     }
     await this.wait(1000);
-    return String(await this.page.textContent('.dwap-filter'));
+    // The list closed again: it stays open after a pick.
+    const row = `${await this.page.getAttribute('.dwap-filter-btn', 'aria-label')} | ${await this.page.textContent('.dwap-filter')}`;
+    await this.page.click('.dwap-filter-btn');
+    return row;
   }
   async master(on: boolean): Promise<void> {
     if (await this.running() !== on) await this.page.click('.dwap-auto');

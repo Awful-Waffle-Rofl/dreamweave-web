@@ -4517,6 +4517,7 @@ async function main() {
   });
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
+  let autoPlayStatus: string[] = []; // agent test build only
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
   let frameRecorder: FrameRecorder | null = null; // DreamWeave `/perfview record`: built with the frame loop
   let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
@@ -10483,15 +10484,15 @@ async function main() {
       },
       // Every portal: the zone said before it is stale until the server's update for the arrival.
       teleported: () => threadZoneFeed.invalidate(),
-      // What it fights with (dreamweave/autoplay/weaponPick.ts), and its status lines in the auto-play menu.
+      // What it fights with (dreamweave/autoplay/weaponPick.ts).
       gear: () => (autoPlayRuntime ? autoPlayRuntime.gear.gather() : Promise.reject(new Error('the auto-play runtime is not running'))),
       gearNow: () => autoPlayRuntime?.gear.now() ?? { items: [], quickBar: [], recipes: null },
-      status: (lines) => autoPlayHud?.setStatus(lines),
       // The weapon a buff round took off, put back after a stop or before the next weapon pick.
       equip: async (guid, slot) => autoPlayRuntime?.agent.equip(guid, slot ?? null),
       unequip: async (guid) => autoPlayRuntime?.agent.unequip(guid),
       // Turn-on phase timings and holds, for the strict playtest's console evidence; a player build prints nothing.
-      ...(DW_AGENT_BUILD ? { trace: (text: string) => console.log(`[AC:Agent] ${text}`) } : {}),
+      // Its status lines too, for dwAutoplayStatus.
+      ...(DW_AGENT_BUILD ? { trace: (text: string) => console.log(`[AC:Agent] ${text}`), status: (lines: string[]) => { autoPlayStatus = lines; } } : {}),
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
     // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet @weblogin code (webLaunch).
@@ -20642,6 +20643,8 @@ async function main() {
           const r = worldObjectRecords.sourceOf(i.guid) as { weenieClassId?: number; value?: number; burden?: number; iconUnderlayId?: number } | null;
           return { guid: i.guid >>> 0, name: i.name, wcid: r?.weenieClassId ?? 0, value: r?.value ?? 0, burden: r?.burden ?? 0, itemType: i.itemType ?? 0, underlay: r?.iconUnderlayId ?? 0, stack: i.stackSize ?? 1 };
         }) } : null);
+        // What the auto-play run going is doing, line by line ([] while off), TEST surface only: tools/autoplay-loot-buff-live.ts judges its cases with it.
+        agentSurface.dwAutoplayStatus = () => autoPlayStatus;
         // Whether the cast pre-check above would refuse this spell for its components (null: no such spell), TEST surface only: the live check holds its component shortage against it.
         agentSurface.dwSpellShort = (id: number): boolean | null => {
           const t = spellTable?.spells.get(id);
