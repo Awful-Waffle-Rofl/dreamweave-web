@@ -89,7 +89,8 @@ else
   job_cmd="${pre_part}bash tools/sim-vitest.sh $(q "${vfilters[@]}")${tail_part}"
 fi
 
-job="$("$SIM" submit --class work --caps node --mem "$mem" --budget "$budget" --source "commit:$sha" --repo dreamweave-web --label "$label" \
+# --no-offload: the GitHub machine has no client dats, so sim-vitest.sh would stop there (exit 3) and the job would only start over locally.
+job="$("$SIM" submit --class work --caps node --no-offload --mem "$mem" --budget "$budget" --source "commit:$sha" --repo dreamweave-web --label "$label" \
   --pull .gate-cache-out/results.json -- bash -c "$job_cmd")" || { echo "gate-vitest: sim submit failed" >&2; exit 2; }
 job="$(printf '%s' "$job" | tail -1)"
 if [ -n "$plan" ]; then

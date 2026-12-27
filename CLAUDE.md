@@ -91,8 +91,9 @@ Skills: `dw-live-runs` (live tools against a game server), `privacy-scan` (refus
   tree on the sim queue and records the pass by tree, and the hook then skips its local run for a pushed commit
   with that exact tree (owner rule). Commit first; a later commit needs a new run.
 - **To run tests on another PC, use `tools/sim-vitest.sh` through the sim queue:**
-  `sim run --class work --caps node --mem 1 --budget 20m --source worktree:<path> --repo dreamweave-web --label <x> -- bash tools/sim-vitest.sh tests/verify-foo.ts`
-  (leave `--machine` off). It finds the dats on whichever machine runs it (`$ACJS_DAT_DIR`, then
+  `sim run --class work --caps node --no-offload --mem 1 --budget 20m --source worktree:<path> --repo dreamweave-web --label <x> -- bash tools/sim-vitest.sh tests/verify-foo.ts`
+  (leave `--machine` off; keep `--no-offload`: the GitHub machine has no game files, so the job would stop there with
+  exit 3 and start over locally). It finds the dats on whichever machine runs it (`$ACJS_DAT_DIR`, then
   `/mnt/c/Turbine/Asheron's Call`, then `~/ace-dats`; exit 3 if none), runs `npm ci` when `node_modules` is missing,
   sets `ACJS_TEST_LOCK=0`, and prints `VITEST_EXIT=<code>` last (`--tsc` runs `npx tsc -p . --noEmit` and prints
   `TSC_EXIT=<code>`). Check the skipped count in the vitest summary: tests that resolve `../dat` directly still

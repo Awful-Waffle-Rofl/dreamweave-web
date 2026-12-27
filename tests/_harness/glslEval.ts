@@ -58,7 +58,12 @@ const BUILTINS: Record<string, (...a: GVal[]) => GVal> = {
   length: (a) => Math.hypot(...(a as number[])),
   dot: (a, b) => (a as number[]).reduce((s, x, i) => s + x * (b as number[])[i], 0),
   smoothstep: (e0, e1, x) => map(x, (v) => smooth(num(e0), num(e1), v)),
-  vec3: (...a) => (a.length === 1 ? [num(a[0]), num(a[0]), num(a[0])] : a.map(num)),
+  vec3: (...a) => {
+    if (a.length === 1) return [num(a[0]), num(a[0]), num(a[0])];
+    const f = a.flatMap((x) => (typeof x === 'number' ? [x] : [...(x as readonly number[])])); // vec3( float, vec2 ) and vec3( vec2, float ) too
+    if (f.length !== 3) throw new Error(`glslEval: vec3 of ${f.length} components`);
+    return f;
+  },
   vec2: (...a) => (a.length === 1 ? [num(a[0]), num(a[0])] : a.map(num)),
   vec4: (...a) => { const f = a.flatMap((x) => (typeof x === 'number' ? [x] : [...(x as readonly number[])])); return f.length === 1 ? [f[0], f[0], f[0], f[0]] : f; },
   any: (a) => ((a as readonly number[]).some((x) => x !== 0) ? 1 : 0),

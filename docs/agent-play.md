@@ -78,7 +78,7 @@ through `tools/ac-agent` on the TEST build, and uses ACE's `/test` commands (Waf
   `acjs-agent=on`, `window.__acAgent`, `dataset.dwAgentApi=exposed`) | 10 live preflight skip. A failure writes `failure.txt`, `chat-tail.txt` and
   `screenshot.png` to `verification/playtest/<utc>/` (gitignored) and prints the path.
 - **Tests:** `tests/verify-playtest-shard-control.ts` (parser, waiting logic, the runner with a fake ACE; no stack). Run it through the queue:
-  `sim run --class work --caps node --mem 1 --repo dreamweave-web -- bash tools/sim-vitest.sh tests/verify-playtest-shard-control.ts`.
+  `sim run --class work --caps node --no-offload --mem 1 --repo dreamweave-web -- bash tools/sim-vitest.sh tests/verify-playtest-shard-control.ts`.
 
 ### Playing quest guides: the playbook, the planner and `run-guides`
 
@@ -205,7 +205,7 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
   deferred posts, unplanned latches, sha check, track refusals, resume, chains, stuck walking, travel and pickups), `tests/verify-playtest-travel-glue.ts` (the page's `travel`, the `ac_travel` text and port,
   the flags, the strict Vite port), `tests/verify-playtest-run-guides.ts` (arguments,
   chain file, report) and `tests/verify-playtest-parallel.ts` (the split, the merged report against the serial run, logins, the DevTools port seam, the sampler, the
-  daemon command, the bundle). Run them with `bash tools/sim-vitest.sh <files>` through the queue.
+  daemon command, the bundle). Run them with `bash tools/sim-vitest.sh <files>` through the queue, with `--no-offload`.
 
 ### RynthLink live check
 
