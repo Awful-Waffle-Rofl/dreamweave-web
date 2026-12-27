@@ -23,3 +23,6 @@ Named places where the client deliberately differs from the decompiled retail cl
   it the fade-out's first world draw links every remaining program in one frame (PERF.firefox-cover-compile-stall). Its binding caps are the
   ring's 4.5 s deadline and the 6 s `WORLD_READY_CAP_MS`; `TELEPORT_ANIM_WARM_HOLD_MAX_TIME` (30 s) is only the absolute backstop.
   LoginComplete goes out when the animation ends, so ACE keeps the player hidden and unable to act for that much less time too.
+- **Raise buttons (2026-12-26).** Retail frees them on the first quality change of any kind (m_bAwaitingRaise, gmStatManagementUI::ListenToElementMessage @ 004efbe0),
+  so a fast second press could pay the old price into part of the next rank. In the DreamWeave edition they stay off until the server's answer to that raise shows (`dreamweave/ui/raiseInFlight.ts`).
+- **XP for next level (2026-12-26).** Retail reads "Infinity!" from level 275. The DreamWeave edition extends the dat's level chart as the server does (`dreamweave/levelChart.ts`), so it does so only at the server's ceiling.
