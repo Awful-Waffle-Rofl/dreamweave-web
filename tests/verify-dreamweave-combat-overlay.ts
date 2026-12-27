@@ -90,7 +90,7 @@ const NO_EXPIRY = -1;
 
 let host: FakeHost;
 let overlay: CombatOverlay;
-const ON = { debuffIcons: true, combatText: true };
+const ON = { debuffIcons: true, combatText: true, healthBars: false };
 
 beforeEach(() => {
   VIEWPORT = VIEWPORT_DEFAULT;
@@ -542,7 +542,7 @@ describe('CombatOverlay', () => {
       overlay.setPointer(x + 5, y + 5);
       overlay.frame(16, store, false);
       expect(tipEl()!.style.transform).toBe(`translate(${x + 17}px, ${y + 23}px)`);
-      overlay.setToggles({ debuffIcons: false, combatText: false });
+      overlay.setToggles({ debuffIcons: false, combatText: false, healthBars: false });
       overlay.setToggles(ON);
       overlay.frame(32, store, false);
       expect(tipEl()!.style.transform).toBe(`translate(${x + 17}px, ${y + 23}px)`);
@@ -681,7 +681,7 @@ describe('CombatOverlay', () => {
   });
 
   it('both toggles off: frame touches nothing', () => {
-    overlay.setToggles({ debuffIcons: false, combatText: false });
+    overlay.setToggles({ debuffIcons: false, combatText: false, healthBars: false });
     const store = new DebuffStore();
     store.apply(snapshot(1, [[1, NO_EXPIRY]]), 0);
     overlay.spawn(1, ev(5), 0);
@@ -698,13 +698,13 @@ describe('CombatOverlay', () => {
     overlay.frame(0, store, false);
     expect(numbers().length).toBe(1);
     expect(rowEls().length).toBe(1);
-    overlay.setToggles({ debuffIcons: true, combatText: false });
+    overlay.setToggles({ debuffIcons: true, combatText: false, healthBars: false });
     expect(numbers().length).toBe(0);
     expect(overlay.stats.liveNumbers).toBe(0);
     expect(rowEls().length).toBe(1);
     overlay.spawn(1, ev(6), 10); // text is off: ignored
     expect(overlay.stats.liveNumbers).toBe(0);
-    overlay.setToggles({ debuffIcons: false, combatText: false });
+    overlay.setToggles({ debuffIcons: false, combatText: false, healthBars: false });
     expect(rowEls().length).toBe(0);
     expect(overlay.stats.rows).toBe(0);
   });
@@ -857,7 +857,7 @@ describe('CombatOverlay', () => {
     expect(sheet).toContain("font-family:'Space Grotesk'");
     expect(sheet).toContain("font-family:'Inter'");
     for (let i = 0; i < 3; i++) {
-      overlay.setToggles({ debuffIcons: false, combatText: false });
+      overlay.setToggles({ debuffIcons: false, combatText: false, healthBars: false });
       expect(root()).toBeNull();
       overlay.setToggles(ON);
       overlay.spawn(1, ev(2), 0);
@@ -896,9 +896,9 @@ describe('CombatOverlay', () => {
     overlay.spawn(1, ev(5), 0);
     overlay.frame(0, null, false);
     expect(root()).not.toBeNull();
-    overlay.setToggles({ debuffIcons: true, combatText: false });
+    overlay.setToggles({ debuffIcons: true, combatText: false, healthBars: false });
     expect(root()).not.toBeNull(); // the row feature is still on
-    overlay.setToggles({ debuffIcons: false, combatText: false });
+    overlay.setToggles({ debuffIcons: false, combatText: false, healthBars: false });
     expect(root()).toBeNull();
     overlay.setToggles(ON);
     overlay.spawn(1, ev(6), 10);
