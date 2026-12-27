@@ -23889,19 +23889,6 @@ export class GameUI {
     }
   }
 
-  /**
-   * BUG.char-panel-vitals-stale-on-tick — re-sync + refresh in one call for
-   * vital-only updates (damage/heal/regen ticks, vital training). Mirrors the
-   * syncFromPlayerState()+refreshCharPanel() pair already used by the
-   * attribute/skill update handlers; vital updates were missing it entirely,
-   * so the panel's Health/Stamina/Mana rows froze while the HUD (which reads
-   * playerState directly every frame) kept updating.
-   */
-  refreshVitalsPanel(state: PlayerStateLike, levelXpTable?: bigint[]): void {
-    this.syncFromPlayerState(state, levelXpTable);
-    this.refreshCharPanel();
-  }
-
   // FAITHFUL.471 — `setCharacterInfo` removed. It was a defined-but-
   // uncalled orphan: main.ts uses `syncFromPlayerState` (GameUI.ts:
   // ~10420) which fully replaces `this.charInfo` from a PlayerState

@@ -13570,8 +13570,9 @@ async function main() {
           // formula (SkillTable Run = Quickness, DAT 0x0E000004), and ACE
           // recomputes CreatureSkill.Current from the attribute on read with
           // no separate Run push, so EVERY attribute update re-derives the
-          // capacity + run rate (cheap) and re-syncs the panel.
+          // capacity + run rate (cheap) and re-syncs the panel (at once: an agent's next raise is priced from it).
           refreshBuffedStats();
+          statRefresh.panelChanged();
           // An Endurance / Self change moves a vital's max: gmVitalsUI repaints
           // on any of its qualities changing.
           gameUI.hudState.updateVitals(playerState);
