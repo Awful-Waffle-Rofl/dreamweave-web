@@ -40,7 +40,7 @@ function page() {
   const lines: string[] = [];
   const files: { name: string; text: string }[] = [];
   // acgl2's real pass timer and page handle over a fake context. A whole-frame query reads as the frame's number in ms; a pass query as what
-  // the pass was given. A result is available from the next frame on. The same timer's brackets time the main thread.
+  // the pass was given. A result is available three frames later. The same timer's brackets time the main thread.
   const gl = { now: 0, cost: null as number | null };
   const timer = new GpuPassTimer({
     QUERY_RESULT: 1, QUERY_RESULT_AVAILABLE: 2,
@@ -49,7 +49,7 @@ function page() {
     deleteQuery: () => {},
     beginQuery: (_target: number, q: { at: number; ms: number }) => { q.at = gl.now; q.ms = gl.cost ?? gl.now; },
     endQuery: () => {},
-    getQueryParameter: (q: { at: number; ms: number }, p: number) => (p === 2 ? gl.now > q.at : q.ms * 1e6),
+    getQueryParameter: (q: { at: number; ms: number }, p: number) => (p === 2 ? gl.now > q.at + 2 : q.ms * 1e6), // three frames late, as a driver can be
     getParameter: () => false,
   } as unknown as TimerGl);
   const gpu = makeGpuPassHandle(timer);
