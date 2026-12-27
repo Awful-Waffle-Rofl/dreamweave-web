@@ -3929,7 +3929,7 @@ export class GameUI {
   private selectedStatRow: { kind: 'attribute' | 'vital'; id: number } | null = null;
   private selectedSkillId: number | null = null;
   private statRaiseAwaiting = false;
-  /** DreamWeave: the XP raise statRaiseAwaiting waits on, until its stat's record shows it (dreamweave/ui/raiseInFlight.ts). */
+  /** DreamWeave: the XP raise statRaiseAwaiting waits on, until the server's answer shows it (dreamweave/ui/raiseInFlight.ts). */
   private readonly raiseInFlight = new RaiseInFlight(() => { this.statRaiseAwaiting = false; this.refreshCharPanel(); });
   /** m_bAwaitingRaise: a raise is in flight and the raise buttons ignore clicks. */
   get raiseAwaiting(): boolean { return this.statRaiseAwaiting; }
@@ -24821,6 +24821,8 @@ export class GameUI {
      * 0x10000247 in place of the button footer 0x10000241.
      */
     meterFraction?: number;
+    /** The rank the raise prices start from (none for training). */
+    rank?: number;
   } | null {
     // BUG.ac1999-eor-ui-values — the era client's footer wording (EraClientRules.statFooterText).
     const T = this.clientRules.statFooterText;
@@ -24837,6 +24839,7 @@ export class GameUI {
       if (!sel) return null;
       let name: string; let value = 0; let tone: 'normal' | 'buffed' | 'debuffed' = 'normal';
       let costs: { cost1: number; cost10: number };
+      let rank: number;
       // The 1999 wording of the same line (eraClientRules().statLineText; InfoBox::SetBase @ 0x00544a70).
       let titleRuns: TextRun[] | undefined;
       if (sel.kind === 'attribute') {
@@ -24847,6 +24850,7 @@ export class GameUI {
         value = data.buffed;
         tone = data.buffed > data.base ? 'buffed' : data.buffed < data.base ? 'debuffed' : 'normal';
         costs = GameUI.statRaiseCosts(this.xpCostTables.attribute, data.raises, data.xp);
+        rank = data.raises;
         // BUG.dw-stat-footer-title - end of retail titles an attribute the way it titles a
         // trained skill, "Endurance: 420 (+80)" (owner's retail capture 2026-12-01), not
         // "Endurance 420+". Vitae never touches primaries.
@@ -24861,6 +24865,7 @@ export class GameUI {
         name = getString(vitalStrs[key]) ?? key[0].toUpperCase() + key.slice(1);
         value = data.max;
         costs = GameUI.statRaiseCosts(this.xpCostTables.vital, data.raises, data.xp);
+        rank = data.raises;
         if (this.statLineMode === 'ac1999') {
           titleRuns = statLineRuns1999({
             kind: 'vital', name, value: data.current, max: data.max, base: data.baseMax ?? data.max,
@@ -24886,6 +24891,7 @@ export class GameUI {
         raise10Enabled: costs.cost10 > 0 && costs.cost10 <= availXp,
         onRaise: () => send(costs.cost1),
         onRaise10: () => send(costs.cost10),
+        rank,
       };
     }
 
@@ -24914,6 +24920,7 @@ export class GameUI {
         raise10Enabled: costs.cost10 > 0 && costs.cost10 <= availXp,
         onRaise: () => { this.holdForRaise('skill', skill.id, costs.cost1); this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost1); },
         onRaise10: () => { this.holdForRaise('skill', skill.id, costs.cost10); this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost10); },
+        rank: skill.raises,
         ...(this.clientRules.skillFooterMeter
           ? { meterFraction: GameUI.skillPartFraction(table, skill.raises, skill.pp) } : {}),
       };
@@ -24970,7 +24977,7 @@ export class GameUI {
     return rec && (rec.xp ?? (kind === 'attribute' ? T.attribute : T.vital)?.[rec.raises]);
   }
 
-  /** DreamWeave: a raise of `cost` is about to go out; no other may until its stat's record shows it. */
+  /** DreamWeave: a raise of `cost` is about to go out; no other may until the server's answer shows it. */
   private holdForRaise(kind: RaiseKind, id: number, cost: number): void {
     if (isDreamWeave()) this.raiseInFlight.sent(kind, id, this.raiseSpent(kind, id) ?? 0, cost);
   }
@@ -24978,11 +24985,11 @@ export class GameUI {
   /**
    * A press on a raise button drawn from `drawn`. DreamWeave prices it again from the records as they are now: an update
    * that lands while the mouse is down redraws the panel only after the click (PanelPressGuard), so the button under it
-   * still carries the older cost.
+   * still carries the older cost. If the stat has changed rank meanwhile the press buys nothing: its price was never shown.
    */
   private pressRaise(kind: 'attributes' | 'skills', drawn: NonNullable<ReturnType<GameUI['statFooterModel']>>, ten: boolean): void {
     const m = isDreamWeave() ? this.statFooterModel(kind) : drawn;
-    if (!m || !(ten ? m.raise10Enabled : m.raiseEnabled)) { this.statRaiseAwaiting = false; return; }
+    if (!m || m.rank !== drawn.rank || !(ten ? m.raise10Enabled : m.raiseEnabled)) { this.statRaiseAwaiting = false; return; }
     if (ten) m.onRaise10(); else m.onRaise();
   }
 
@@ -40054,13 +40061,14 @@ export class GameUI {
     // spendable pools (AvailableExperience / AvailableSkillCredits); that
     // clears the awaiting-raise click guard (retail msg 0x10000004 path in
     // gmStatManagementUI::ListenToElementMessage @ 004efbe0). A DreamWeave raise
-    // waits for its own stat's record instead (raiseInFlight, below).
+    // waits for its own answer instead (raiseInFlight, below).
     if (this.statRaiseAwaiting && !this.raiseInFlight.pending
         && (this.charInfo.unassignedXp !== Number(state.xp.availableXp)
           || this.charInfo.skillCredits !== (state.xp.availableSkillCredits ?? 0))) {
       this.statRaiseAwaiting = false;
     }
 
+    const poolDrop = this.charInfo.unassignedXp - Number(state.xp.availableXp);
     const vitalRaise = (id: number): { raises: number; xp?: number } => {
       const xp = state.vitals?.getExperienceSpent?.(id);
       const baseMax = state.getVitalBaseMax?.(id);
@@ -40100,7 +40108,7 @@ export class GameUI {
       },
       skills: skillList,
     };
-    if (this.raiseInFlight.landed((kind, id) => this.raiseSpent(kind, id))) this.statRaiseAwaiting = false;
+    if (this.raiseInFlight.landed(poolDrop, (kind, id) => this.raiseSpent(kind, id))) this.statRaiseAwaiting = false;
 
     // STATS.burden-capacity-augs-buffs — burdenMax is owned by setBurden /
     // setInventoryData (fed PlayerState.encumbranceCapacity: buffed Strength

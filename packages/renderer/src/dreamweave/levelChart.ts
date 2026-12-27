@@ -5,6 +5,9 @@
  * client's parsed XpTable, so "XP for next level", its meter and the fellowship split read the server's numbers and
  * "Infinity!" appears only at the real ceiling. Change it only together with the server's.
  */
+import { DatReader } from '@ac/dat-parser/DatReader.js';
+import { XpTable } from '@ac/dat-parser/file-types/XpTable.js';
+import { isDreamWeave } from './edition.js';
 
 /** EnlightenmentXpCurve.TotalCap: long.MaxValue / 2. */
 const TOTAL_CAP = (2n ** 63n - 1n) / 2n;
@@ -17,6 +20,13 @@ export interface LevelChart {
   characterLevelXpList: bigint[];
   /** Skill credits granted on reaching each level. */
   characterLevelSkillCreditList: number[];
+}
+
+/** portal.dat's XpTable (0x0E000018), with DreamWeave's levels past its last one in the DreamWeave edition. */
+export function readXpTable(data: ConstructorParameters<typeof DatReader>[0]): XpTable {
+  const table = new XpTable(new DatReader(data));
+  if (isDreamWeave()) extendLevelChart(table);
+  return table;
 }
 
 /** Append the server's levels past the dat's last one to both lists, in place. */

@@ -22,7 +22,7 @@ import { readDualDidMapper } from '@ac/dat-parser/file-types/DualDidMapper.js';
 import { SpellTable, isProjectileSpellType } from '@ac/dat-parser/file-types/SpellTable.js';
 // FAITHFUL.476 — `SpellBase` type import dropped; never referenced
 // in this file. Sibling of the orphan-helper cleanup audit.
-import { XpTable } from '@ac/dat-parser/file-types/XpTable.js';
+import type { XpTable } from '@ac/dat-parser/file-types/XpTable.js';
 import { SkillTable } from '@ac/dat-parser/file-types/SkillTable.js';
 import { SecondaryAttributeTable } from '@ac/dat-parser/file-types/SecondaryAttributeTable.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -153,7 +153,7 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
-import { extendLevelChart } from './dreamweave/levelChart.js';
+import { readXpTable } from './dreamweave/levelChart.js';
 import { installPageArtPolicy } from './dreamweave/ui/art/artRendering.js';
 import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
@@ -2487,8 +2487,7 @@ async function main() {
   try {
     const xpData = worldPortalDb.getFileData(0x0E000018);
     if (xpData) {
-      xpTable = new XpTable(new DatReader(xpData));
-      if (isDreamWeave()) extendLevelChart(xpTable); // DreamWeave levels past the dat's 275
+      xpTable = readXpTable(xpData); // DreamWeave levels run past the dat's 275
       console.log(`[AC] XpTable: ${xpTable.characterLevelXpList.length} level thresholds loaded`);
     }
   } catch (err) {

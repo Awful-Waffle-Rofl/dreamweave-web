@@ -6,9 +6,9 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import { DatReader, XpTable } from '../packages/dat-parser/src/index.js';
+import type { XpTable } from '../packages/dat-parser/src/index.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
-import { extendLevelChart } from '../packages/renderer/src/dreamweave/levelChart.js';
+import { extendLevelChart, readXpTable } from '../packages/renderer/src/dreamweave/levelChart.js';
 import { RAISE_GIVE_UP_MS } from '../packages/renderer/src/dreamweave/ui/raiseInFlight.js';
 import { GameUI } from '../packages/renderer/src/ui/GameUI.js';
 import { XpSystem } from '../packages/shared/src/character/XpSystem.js';
@@ -35,11 +35,15 @@ describe('extendLevelChart', () => {
   });
 
   describe.skipIf(!existsSync(DAT_PATHS.portal))('with the end-of-retail portal.dat', () => {
-    const chart = (): XpTable => {
-      const t = new XpTable(new DatReader(openDat(DAT_PATHS.portal).getFileData(0x0e000018)!));
-      extendLevelChart(t);
-      return t;
+    const chart = (edition: 'dreamweave' | 'webac' = 'dreamweave'): XpTable => {
+      setEdition({ edition, features: { automation: false } });
+      return readXpTable(openDat(DAT_PATHS.portal).getFileData(0x0e000018)!);
     };
+    afterAll(() => resetEdition());
+
+    it('the upstream edition keeps the dat chart', () => {
+      expect(chart('webac').characterLevelXpList).toHaveLength(276);
+    });
 
     it("matches the server: its ceiling (1445), its level 300 step, the dat's own levels unchanged", () => {
       const xp = chart().characterLevelXpList;
@@ -70,7 +74,7 @@ describe('extendLevelChart', () => {
 
 /** Cumulative XP by rank, for every stat. */
 const T = [0, 100, 300, 600, 1000, 1500, 2100, 2800, 3600, 4500, 5500, 6600, 7800];
-const rankOf = (spent: number): number => T.findLastIndex((x) => spent >= x);
+const rankOf = (spent: number): number => T.filter((x) => spent >= x).length - 1;
 const SWORD = 11;
 type Kind = 'attribute' | 'vital' | 'skill';
 
@@ -86,15 +90,20 @@ describe('pressing Raise faster than the server answers', () => {
   let sent: number[];
   let kind: Kind;
 
-  /** ACE HandleActionRaise*: takes the amount as told, whatever rank that lands on. */
-  const serverRaise = (amount: number): void => {
-    sent.push(amount);
-    if (amount > server.avail) return;
-    server.avail -= amount;
-    server.spent += amount;
-    const { avail, spent } = server;
-    wire.push(() => { client.avail = avail; }, () => { client.spent = spent; });
+  const serverPool = (by: number): void => {
+    const avail = (server.avail += by);
+    wire.push(() => { client.avail = avail; });
   };
+  /** ACE HandleActionRaise*: takes the amount as told, whatever rank that lands on. */
+  const serverSpend = (amount: number): void => {
+    if (amount > server.avail) return;
+    serverPool(-amount);
+    const spent = (server.spent += amount);
+    wire.push(() => { client.spent = spent; });
+  };
+  const serverRaise = (amount: number): void => { sent.push(amount); serverSpend(amount); };
+  /** ACE Proficiency.OnSuccessUse: 110% to the pool, then the skill's part spent from it. */
+  const serverUse = (pp: number): void => { serverPool(Math.round(pp * 1.1)); serverSpend(pp); };
   const sync = (): void => {
     const rec = (k: Kind) => ({ getRaises: () => (kind === k ? rankOf(client.spent) : 0), getExperienceSpent: () => (kind === k ? client.spent : 0) });
     ui.syncFromPlayerState({
@@ -173,15 +182,20 @@ describe('pressing Raise faster than the server answers', () => {
     expect(sent).toEqual([5500, 1100]);
   });
 
-  it('XP from a kill, or from using the skill, does not free the button early', () => {
-    start('skill', 100);
-    press();
-    client.avail += 50; sync(); draw();
-    press();
-    client.spent += 20; sync(); draw();
-    press();
-    expect(sent).toEqual([200]);
-  });
+  // 250 is more than the raise costs: the use alone takes the record past what the raise was meant to reach.
+  for (const pp of [20, 250]) {
+    it(`a kill and ${pp} XP from using the skill, answered first, do not free the button early`, () => {
+      start('skill', 100);
+      serverPool(50);
+      serverUse(pp);
+      press();
+      while (wire.length > 1) { deliver(); press(); }
+      expect(sent).toEqual([200]);
+      deliver();
+      press();
+      expect(sent).toEqual([200, T[rankOf(300 + pp) + 1] - (300 + pp)]);
+    });
+  }
 
   it('a button left on screen with an older price charges the current one', () => {
     start('skill', 100);
@@ -189,6 +203,16 @@ describe('pressing Raise faster than the server answers', () => {
     sync();
     press();
     expect(sent).toEqual([120]);
+  });
+
+  it('a press on a rank that filled up while the mouse was down buys nothing, then the next rank at its price', () => {
+    start('skill', 100);
+    client.spent = server.spent = 300;
+    sync();
+    press();
+    expect(sent).toEqual([]);
+    press();
+    expect(sent).toEqual([300]);
   });
 
   it('a raise the server refuses frees the button after a while, at the current price', () => {

@@ -13,6 +13,9 @@
  *    206482569 when maxed), "Unassigned Experience:" + pool (249332076),
  *    raise button 0x10000246 + raise-10 button 0x100005eb gated on
  *    affordability (state 1/13).
+ *  - A trained skill uses the meter footer 0x10000247 (page state 0x10000013)
+ *    instead: the same children plus the meter of XP banked toward the next
+ *    rank (tests/verify-ac1999-skill-xp-bar.ts).
  *  - Untrained/Unusable skills per DisplaySelectionFooter_Untrained
  *    (@ 0049b350): "Skill Credits To Train" (218797164) + "Skill Credits
  *    Available:" (230538876), raise-10 HIDDEN (SetVisible(0)), the raise
@@ -293,7 +296,9 @@ describe('CORE.7 — select-to-raise footer (behavioral)', () => {
     rowByText(body, 'Run')!.click();
     expect(ui.selectedSkillId).toBe(24);
     ui.renderStatPaneNative(body, 'skills');
-    const footer = byId(body, 0x10000241)!;
+    // Page state 0x10000013: a trained skill's footer is the one with the XP meter (gmSkillUI::UpdateSelection @ 0049c0a0).
+    expect(byId(body, 0x10000241)!.style.display).toBe('none');
+    const footer = byId(body, 0x10000247)!;
     expect(footer.style.display).toBe('block');
     expect(footer.textContent).toContain('Run');
     expect(footer.textContent).toContain('Experience To Raise:');
