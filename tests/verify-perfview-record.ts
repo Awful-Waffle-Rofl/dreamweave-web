@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  FrameRecorder, RECORDINGS_KEPT, REC_MARK, countScene, recordedDispatch, recorderMarks,
+  FrameRecorder, RECORDINGS_KEPT, REC_MARK, REC_PASSES, countScene, recordedDispatch, recorderMarks,
   type RecorderDeps, type RecorderGpu, type Recording, type SceneObject,
 } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
 import { perfViewChatHandled, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.js';
@@ -13,6 +13,7 @@ import { FRAME_PHASES, HandlerMeter, PHASE, FramePhaseTimer } from '../packages/
 import { WorldReporter } from '../packages/renderer/src/telemetry/WorldReporter.js';
 import { frameSignals } from '../packages/renderer/src/dreamweave/frameSignals.js';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '../packages/shared/src/index.js';
+import { CPU_PASS_NAMES, GpuPassTimer, type TimerGl } from '../packages/acgl2/src/gl/GpuPassTimer.js';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const SELF = 0x50000001;
@@ -32,13 +33,16 @@ function page() {
   const lines: string[] = [];
   const files: { name: string; text: string }[] = [];
   const gpuState = { enabled: false, mode: 'passes' as 'passes' | 'frame' | 'alternate', capacity: 8 };
-  const gpuRec = { frame: 0, frameMs: null as number | null };
+  const gpuRec = { frame: 0, frameMs: null as number | null, ms: {} as Record<string, number> };
   const gpu: RecorderGpu = {
     enable(on, o) { gpuState.enabled = on; if (o?.mode) gpuState.mode = o.mode; if (o?.capacity) gpuState.capacity = o.capacity; return on; },
     latest: () => (gpuRec.frame ? gpuRec : null),
     stats: () => ({ ...gpuState }),
   };
-  const particles = { particleClock: null as (() => number) | null, particlePrepMs: 0 };
+  // acgl2's real pass timer, on a context without the GPU extension: its brackets still time the main thread.
+  const timer = new GpuPassTimer({ getExtension: () => null } as unknown as TimerGl);
+  const particles = { particleClock: null as (() => number) | null, particlePrepMs: 0, gpuTimer: timer };
+  const pass = (name: string, ms: number, submit = 0): void => { timer.begin(name); t.ms += ms; if (submit) timer.cpuExclude(submit); timer.end(); };
   const stats = { draws: 0, cullMs: 0, submitMs: 0 };
   const canvas = new EventTarget();
   const listeners = { n: 0 };
@@ -107,10 +111,25 @@ function page() {
     const feed = recorderMarks.begin(); t.ms += 1; recorderMarks.end(REC_MARK.renderFeed, feed);
     if (particles.particleClock) particles.particlePrepMs = 0.5;
     stats.draws = 500; stats.cullMs = 2; stats.submitMs = 4;
-    t.ms += 8; phases.mark(PHASE.render);
+    // The passes: 3 of opaque's and 1 of alpha's bracket are the submission reported as render.draw. Sky and post run twice.
+    pass('shadow', 0.25);
+    pass('sky0', 0.125);
+    pass('opaque', 3.25, 3);
+    pass('sky1', 0.125);
+    pass('alpha', 1.25, 1);
+    pass('markers', 0.125);
+    pass('post.resolve', 0.125);
+    pass('post.composite', 0.125);
+    t.ms += 8 - 5.375; phases.mark(PHASE.render);
     frameNo++;
     // The GPU result of the frame before lands during this one.
-    if (frameNo > 1) { gpuRec.frame = frameNo - 1; gpuRec.frameMs = 3; }
+    // Odd GPU frames are whole-frame queries, even ones per pass (the timer's `alternate` mode).
+    if (frameNo > 1) {
+      gpuRec.frame = frameNo - 1;
+      const whole = gpuRec.frame % 2 === 1;
+      gpuRec.frameMs = whole ? 3 : null;
+      gpuRec.ms = whole ? {} : { shadow: 0.1, sky0: 0.2, sky1: 0.3, opaque: 1, alpha: 0.4, markers: 0.05, 'post.fxaa': 0.25, 'post.composite': 0.25, other: 9 };
+    }
     recorder.frame(frameNo * 20, t.ms - workStart, true);
     t.ms = start + 20;
   }
@@ -121,10 +140,11 @@ function page() {
     expect(recorderMarks.on).toBe(false);
     expect(stream.tap).toBeNull();
     expect(particles.particleClock).toBeNull();
+    expect(timer.cpuClock).toBeNull();
     expect(gpuState).toEqual({ enabled: false, mode: 'passes', capacity: 8 });
     expect(listeners.n).toBe(0);
   };
-  return { t, recorder, phases, stream, lines, files, gpuState, particles, stats, canvas, listeners, flags, frame, frames, restored, deps, dispatch };
+  return { t, recorder, timer, pass, phases, stream, lines, files, gpuState, particles, stats, canvas, listeners, flags, frame, frames, restored, deps, dispatch };
 }
 
 afterEach(() => { recorderMarks.on = false; });
@@ -207,11 +227,17 @@ describe('/perfview record: the numbers', () => {
     expect(new Set(at('phase.anim'))).toEqual(new Set([6]));
     expect(new Set(at('phase.render'))).toEqual(new Set([9]));
     for (const name of FRAME_PHASES) at(`phase.${name}`);
-    // Every row but the last has its GPU reading from the frame that wrote it (filed where it arrived).
-    expect(at('gpuMs').filter((v) => v === 3).length).toBeGreaterThanOrEqual(n - 1);
+    // The whole-frame GPU reading lands on every other frame; the rest are the per-pass ones.
+    expect(Math.abs(at('gpuMs').filter((v) => v === 3).length - n / 2)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rec.summary.gpuPassFrames - n / 2)).toBeLessThanOrEqual(1);
+    expect(rec.summary.gpuPasses).toEqual({ shadow: 0.1, sky: 0.5, opaque: 1, alpha: 0.4, markers: 0.05, post: 0.5 });
+    for (const [name, v] of [['shadow', 0.25], ['sky', 0.25], ['opaque', 0.25], ['alpha', 0.25], ['markers', 0.125], ['post', 0.25]] as const) {
+      expect(new Set(at(`render.${name}`)), name).toEqual(new Set([v]));
+    }
     expect(rec.summary).toMatchObject({ fps: 50, maxFps: 62.5, workMs: 16, gpuMs: 3 });
     expect(rec.summary.parts).toMatchObject({
-      nav: 1, 'anim.move': 2, 'anim.pose': 3, 'anim.other': 1, 'render.feed': 1, 'render.particles': 0.5, 'render.cull': 2, 'render.draw': 4, 'render.other': 1.5,
+      nav: 1, 'anim.move': 2, 'anim.pose': 3, 'anim.other': 1, 'render.feed': 1, 'render.particles': 0.5, 'render.cull': 2, 'render.draw': 4,
+      'render.shadow': 0.25, 'render.sky': 0.25, 'render.opaque': 0.25, 'render.alpha': 0.25, 'render.markers': 0.125, 'render.post': 0.25, 'render.other': 0.125,
     });
     expect(Object.values(rec.summary.parts).reduce((a, b) => a + b, 0)).toBeCloseTo(16, 6);
     expect(p.lines.at(-1)).toBe('Recorded "facing": 50 FPS, MaxFPS 63, work 16.0 ms, GPU 3.0 ms; largest (ms): render.draw 4.0, anim.pose 3.0, anim.move 2.0, render.cull 2.0. /perfview recordings saves all.');
@@ -278,7 +304,8 @@ describe('/perfview record: everything goes back', () => {
     expect(recorderMarks.on).toBe(true);
     expect(p.stream.tap).not.toBeNull();
     expect(p.particles.particleClock).not.toBeNull();
-    expect(p.gpuState).toEqual({ enabled: true, mode: 'frame', capacity: 16 });
+    expect(p.timer.cpuClock).not.toBeNull();
+    expect(p.gpuState).toEqual({ enabled: true, mode: 'alternate', capacity: 16 });
     expect(p.listeners.n).toBe(1);
     return p;
   };
@@ -379,6 +406,67 @@ describe('/perfview record: cost', () => {
       expect(reads).toBe(0);
     } finally { recorderMarks.clock = clock; }
   });
+});
+
+describe('/perfview record: the pass brackets', () => {
+  const noGl = { getExtension: () => null } as unknown as TimerGl;
+  function timed() {
+    let ms = 0, reads = 0;
+    const timer = new GpuPassTimer(noGl);
+    const clock = (): number => { reads++; return ms; };
+    const pass = (name: string, took: number): void => { timer.begin(name); ms += took; timer.end(); };
+    return { timer, clock, pass, reads: () => reads, advance: (d: number) => { ms += d; } };
+  }
+
+  it('the recorder reads the groups in acgl2 order', () => {
+    expect([...REC_PASSES]).toEqual([...CPU_PASS_NAMES]);
+  });
+
+  it('adds a pass run twice, puts both sky passes and every post pass together, and counts a nested one in the outer', () => {
+    const h = timed();
+    h.timer.setCpuClock(h.clock);
+    h.pass('opaque', 2); h.pass('opaque', 3);
+    h.pass('sky0', 1); h.pass('sky1', 4);
+    h.pass('post.fxaa', 1); h.pass('post.composite', 2);
+    h.timer.begin('alpha'); h.advance(1); h.pass('markers', 5); h.advance(1); h.timer.end();
+    h.pass('unknown', 7);
+    expect([...h.timer.cpuMs]).toEqual([0, 5, 5, 7, 0, 3]);
+    h.timer.cpuExclude(100); // outside a bracket: nothing to take it from
+    expect([...h.timer.cpuMs]).toEqual([0, 5, 5, 7, 0, 3]);
+    h.timer.end(); // an end with no begin is ignored
+    h.pass('shadow', 2);
+    expect(h.timer.cpuMs[0]).toBe(2);
+  });
+
+  it('clearing forgets an open bracket and the sums, and off reads no clock', () => {
+    const h = timed();
+    h.timer.setCpuClock(h.clock);
+    h.pass('opaque', 2);
+    h.timer.begin('alpha');
+    h.timer.setCpuClock(null);
+    expect([...h.timer.cpuMs]).toEqual([0, 0, 0, 0, 0, 0]);
+    const reads = h.reads();
+    h.pass('opaque', 2);
+    h.timer.end();
+    expect(h.reads()).toBe(reads);
+    h.timer.setCpuClock(h.clock);
+    h.pass('shadow', 3);
+    expect(h.timer.cpuMs[0]).toBe(3);
+  });
+
+  it('a bracket allocates nothing, timed or not', () => {
+    const timer = new GpuPassTimer(noGl);
+    const step = (): void => {
+      timer.begin('opaque'); timer.end(); timer.begin('sky1'); timer.end(); timer.begin('post.composite'); timer.end();
+    };
+    const off = allocPerFrame(step);
+    expect(off.bytesPerFrame, describeAlloc(off)).toBeLessThan(2);
+    let n = 0;
+    timer.setCpuClock(() => ++n);
+    const on = allocPerFrame(step);
+    expect(n).toBeGreaterThan(0);
+    expect(on.bytesPerFrame, describeAlloc(on)).toBeLessThan(2);
+  }, 60_000);
 });
 
 describe('/perfview record: what a player page sends is unchanged', () => {

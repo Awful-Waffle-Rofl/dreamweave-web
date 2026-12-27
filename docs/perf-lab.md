@@ -201,10 +201,21 @@ For a frame cost the lab scenes do not reproduce, such as a World Event. Staff a
 - `info`: build id, preset chosen and active, canvas size, DPR, GPU and browser strings, the `shadows` effect, the perf switches. `shadowFrames` is the number of frames that cast shadows.
 - `frames`: one array per column, one entry per frame. `atMs`, `intervalMs` (rAF to rAF), `workMs` (the number MaxFPS is made from), `netHandlerMs` and `streamHandlerMs` (message and streamed-DAT handling since the previous frame, outside `workMs`), `gpuMs` (null without the timer extension; a result lands one to three frames late and is filed where it lands), `draws`, `phase.*` (the FramePhaseTimer phases, which add up to `workMs`) and the finer parts below.
 - `anim.move`: remote bodies' physics step (movement and collision) and mesh sync. `anim.pose`: animation sequence and pose. Both are inside `phase.anim`.
-- `render.feed`: the cell and object feed into acgl2. `render.particles`: the world particle layer's layout and sort. `render.cull`: acgl2's cull and list fill. `render.draw`: submission of the world lists. All are inside `phase.render`; sky, shadows, post and the other particle draws are the rest of it.
+- The parts of `phase.render`, which do not overlap; with `render.other` they add up to it:
+  - `render.feed`: the cell and object feed into acgl2.
+  - `render.particles`: the world particle layer's layout and sort (before anything is drawn).
+  - `render.cull`: acgl2's cull and list fill.
+  - `render.draw`: submission of the world lists (opaque and alpha). **The blended particles (most spell effects) are drawn here**, merged into the alpha list by distance; in an indoor view with a landscape behind it, every world particle is.
+  - `render.shadow`: the shadow casters.
+  - `render.sky`: both sky passes, with the weather particles.
+  - `render.opaque`: the opaque pass less its world list: uploads and state, the opaque particles, the horizon ring, grass.
+  - `render.alpha`: the alpha pass less its world list: the soft-glow depth snapshot and the markers drawn with it.
+  - `render.markers`: deferred world markers.
+  - `render.post`: the post chain (resolve, each stage, composite).
+  - `render.other`: what is left: the frame input, the indoor view, the frame's set-up (`beginFrame` outside cull and particles), clears, adopters and the overlay.
 - `samples`, about twice a second: creatures, other players, pets, projectiles, emitter systems (all, drawing, frozen) and live particles, each `[within 25 m, within 60 m, in all]`; camera heading, pitch and distance; messages handled and chat lines appended since the previous sample (a line shown in two tabs counts twice).
-- `summary`: FPS, MaxFPS, mean work and GPU ms, and the mean ms of each part (`anim.other` and `render.other` are what the finer parts leave). The end line names the four largest.
+- `summary`: FPS, MaxFPS, mean work and GPU ms, and the mean ms of each part (`anim.other` and `render.other` are what the finer parts leave). The end line names the four largest. `gpuPasses` is the mean GPU ms per pass (`shadow`, `sky`, `opaque`, `alpha`, `markers`, `post`) over `gpuPassFrames` frames: GPU frames alternate between one whole-frame query (`gpuMs`, so that column is null on the other frames) and one query per pass.
 
 **Comparing two.** Compare `summary.workMs` first, then `summary.parts` part by part: the part whose difference covers most of the work difference is the one that grows. Check `samples` for what differed in view (counts, `draws`), and `info.presetActive` and `shadowFrames` for a shed or a setting change. Two recordings on different machines are not comparable.
 
-**Cost.** Off, each hook is one boolean test. While recording, the frame phase timer, per-body clock reads and a whole-frame GPU timer query run; the GPU timer allocates a small record a frame.
+**Cost.** Off, each hook is one boolean test. While recording, the frame phase timer, per-body and per-pass clock reads and the GPU timer queries run; the GPU timer allocates small records each frame.

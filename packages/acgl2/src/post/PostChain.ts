@@ -291,7 +291,7 @@ export class PostChain implements PostFrameApi {
       gl.viewport(0, 0, w, h);
       gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.colorMask(true, true, true, true); // a stage may leave its own state behind
       c.color = cur;
-      if (timer !== null && timer.enabled) timer.begin(this.passName(en[i].id)); // off: not even the name lookup
+      if (timer !== null && (timer.enabled || timer.cpuClock)) timer.begin(this.passName(en[i].id)); // off: not even the name lookup
       try { en[i].render(c); } finally { timer?.end(); }
       cur = curIsA ? g.texB : g.texA;
       curIsA = !curIsA;
