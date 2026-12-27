@@ -7,8 +7,9 @@ import { RynthProcess, portFree } from '../tools/lib/rynth-process.js';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
   longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
-  refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
+  refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, suiteFiles, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
+import { parseUtl } from '../packages/shared/src/routines/vtank.js';
 import { openWebSocketTransport } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.ts';
 
 const still = { samples: 10, attacks: 0, hits: 0, movedM: 0 };
@@ -236,6 +237,18 @@ describe('real Rynth verdicts', () => {
     expect(rulesRead([said.replace('now means', 'now\n means')])).toBe(true);
     expect(rulesRead(fight)).toBe(false);
     expect(rulesRead([])).toBe(false);
+  });
+
+  it('writes every profile its commands load, for the script empties the folder', () => {
+    const files = suiteFiles({ world: 'World', character: 'Some One', monsters: ['Drudge Skulker'], cell: 0xaab10027, points: [{ x: 106, y: 144 }], z: 120 });
+    const typed = Object.values(DEFAULT_COMMANDS).flat().map(String);
+    const loads = typed.flatMap((l) => { const m = /^\/(?:vt|ra) (loot|nav) load (\S+)$/.exec(l); return m ? [m[1] === 'loot' ? `LootProfiles/${m[2]}.utl` : `NavProfiles/${m[2]}.nav`] : []; });
+    expect(loads.sort()).toEqual(['LootProfiles/keepall.utl', 'NavProfiles/walk.nav']);
+    expect(Object.keys(files).sort()).toEqual([...loads, 'MonsterProfiles/World/Some_One.json', 'SettingsProfiles/World/Some_One/Default.json'].sort());
+    const rules = parseUtl(files['LootProfiles/keepall.utl']);
+    // Action 1 is Keep; without requirements the rule takes every item.
+    expect(rules).toMatchObject([{ name: 'Keep everything', action: 1, reqs: [] }]);
+    expect(JSON.parse(files['SettingsProfiles/World/Some_One/Default.json'])).toMatchObject({ EnableManaTapping: false });
   });
 
   it('refuses a commands file of the wrong shape', () => {

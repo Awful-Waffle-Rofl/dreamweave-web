@@ -8,8 +8,8 @@
  *   node --import tsx tools/rynthlink-real.ts --real <script> [--commands <json>] [--only R3,R4]
  *
  * The script is started with `--origin <page origin>`, prints `READY ...` when a page can connect, stays in the
- * foreground and stops everything on SIGTERM. It wipes `suite/` beside it at every start, so the monster rules and the
- * walk route are written there after READY and before the character enters. What is typed to drive RynthAi is in
+ * foreground and stops everything on SIGTERM. It wipes `suite/` beside it at every start, so the monster rules, the
+ * loot profile and the walk route are written there after READY and before the character enters. What is typed to drive RynthAi is in
  * tools/lib/rynthlink-real-lib.ts (DEFAULT_COMMANDS); `--commands <json>` replaces any of it. The script is never given
  * `--record`.
  *
@@ -49,8 +49,8 @@ import {
 } from './lib/rynthlink-page.ts';
 import { cleanupVerdict, exitCode, pickCreated, round, takeSignals, verdictOf, withoutSecrets, type StepResult } from './lib/rynthlink-live-lib.ts';
 import {
-  DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
+  DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
+  longestStill, lootVerdict, metres, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, rulesRead, settingsPath, soakVerdict, stopVerdict, suiteFiles, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
 } from './lib/rynthlink-real-lib.ts';
 import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, sameServer, stillOffVerdict, SWITCH_KEY,
@@ -761,7 +761,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
   /** Where the lines of the Rynth now running begin in the page's record of Rynth lines. */
   let rynthLinesFrom = 0;
   /**
-   * Rynth started and linked: READY, then this run's monster rules and route (the script wipes its suite folder at
+   * Rynth started and linked: READY, then this run's files (the script wipes its suite folder at
    * every start), then out to character select and in again, then the lock-down before anything else is typed.
    */
   const startAndLink = async (): Promise<{ ok: boolean; reason: string; seconds: number; openAtSelect: number; asked: number; confirmed: number; itemsListed: boolean; manaTappingOff: boolean }> => {
@@ -773,14 +773,12 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     const started = await rynth.start(origin);
     if (!started.ok) return { ...started, openAtSelect: 0, asked: 0, confirmed: 0, itemsListed: false, manaTappingOff: false };
     const suite = join(dirname(script!), 'suite', 'RynthAi');
-    mkdirSync(join(suite, 'MonsterProfiles', worldName), { recursive: true });
-    writeFileSync(join(suite, 'MonsterProfiles', worldName, `${fileNameOf(who)}.json`), monsterRules(FOE.name, DUMMY.name));
-    // Mana tapping is on for a new profile, has no chat command, and destroys items into a looted stone.
-    const profile = join(suite, 'SettingsProfiles', worldName, fileNameOf(who), 'Default.json');
-    mkdirSync(dirname(profile), { recursive: true });
-    writeFileSync(profile, `${JSON.stringify({ EnableManaTapping: false, ManaTapMacroOff: false })}\n`);
-    mkdirSync(join(suite, 'NavProfiles'), { recursive: true });
-    writeFileSync(join(suite, 'NavProfiles', 'walk.nav'), navFile(FIELD_CELL, ROUTE_POINTS, z));
+    const files = suiteFiles({ world: worldName, character: who, monsters: [FOE.name, DUMMY.name], cell: FIELD_CELL, points: ROUTE_POINTS, z });
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(suite, path)), { recursive: true });
+      writeFileSync(join(suite, path), text);
+    }
+    const profile = join(suite, settingsPath(worldName, who));
     const openAtSelect = await relink(page);
     const locked = await lockDown();
     // A profile written beforehand is not "new", so RynthAi does not list the pack's weapons by itself.

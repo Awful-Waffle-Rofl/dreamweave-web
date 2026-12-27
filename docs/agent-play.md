@@ -237,7 +237,8 @@ neither it nor anything that starts it.
 - within 60 s it prints one line starting `READY `, once a page can connect to the bridge on `ws://127.0.0.1:9191`;
 - it stays in the foreground and stops everything it started on SIGTERM, SIGINT or the death of its parent;
 - it keeps a `suite/` folder beside itself, emptied at every start, from which RynthAi reads its profiles. The tool
-  writes its monster rules, route and settings profile there after `READY` and before the character enters the world.
+  writes its monster rules, loot profile, route and settings profile there after `READY` and before the character enters
+  the world.
 
 **What the server needs.** The client keeps Rynth paused until the server says whether the character is in a Thread,
 because automation is off inside Threads. Without an answer it stays paused, on purpose. The client subscribes with
