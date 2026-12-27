@@ -7,7 +7,7 @@ import { RynthProcess, portFree } from '../tools/lib/rynth-process.js';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
   longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
-  refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
+  refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 import { openWebSocketTransport } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.ts';
 
@@ -225,6 +225,17 @@ describe('real Rynth verdicts', () => {
   it('sees a mana stone', () => {
     expect(hasManaStone(['Short Sword', 'Lesser Mana Stone'])).toBe(true);
     expect(hasManaStone(['Short Sword', 'Mana Scarab'])).toBe(false);
+  });
+
+  it('sees that RynthAi read the monster rules, though it says so only at its first start, before the fight', () => {
+    // Copied from a real run's log.
+    const said = "[RynthAi] Monsters: Priority 0 now means 'never attacked or tracked', even if the monster attacks you (rows with Priority 0: Default). Raise the row's Priority to fight it.";
+    const buffing = ['[RynthAi] Macro STARTED.', said];
+    const fight = ['[RynthAi] Macro STARTED.'];
+    expect(rulesRead([...buffing, ...fight])).toBe(true);
+    expect(rulesRead([said.replace('now means', 'now\n means')])).toBe(true);
+    expect(rulesRead(fight)).toBe(false);
+    expect(rulesRead([])).toBe(false);
   });
 
   it('refuses a commands file of the wrong shape', () => {

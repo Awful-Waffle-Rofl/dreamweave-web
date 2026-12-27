@@ -50,7 +50,7 @@ import {
 import { cleanupVerdict, exitCode, pickCreated, round, takeSignals, verdictOf, withoutSecrets, type StepResult } from './lib/rynthlink-live-lib.ts';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
+  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
 } from './lib/rynthlink-real-lib.ts';
 import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, sameServer, stillOffVerdict, SWITCH_KEY,
@@ -758,6 +758,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     return { asked, confirmed };
   };
 
+  /** Where the lines of the Rynth now running begin in the page's record of Rynth lines. */
+  let rynthLinesFrom = 0;
   /**
    * Rynth started and linked: READY, then this run's monster rules and route (the script wipes its suite folder at
    * every start), then out to character select and in again, then the lock-down before anything else is typed.
@@ -767,6 +769,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     const who = await ev<string>(page, 'String(window.__ac.playerState.name)');
     const z = await ev<number>(page, 'window.__ac.movementSync?.lastSentFrame?.z ?? 126');
     if (aborted) throw new Error(`not starting Rynth: ${aborted}`);
+    rynthLinesFrom = await ev<number>(page, 'window.__rlChat.length');
     const started = await rynth.start(origin);
     if (!started.ok) return { ...started, openAtSelect: 0, asked: 0, confirmed: 0, itemsListed: false, manaTappingOff: false };
     const suite = join(dirname(script!), 'suite', 'RynthAi');
@@ -790,6 +793,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     return { ...started, openAtSelect, ...locked, itemsListed, manaTappingOff };
   };
   let linked = false;
+  /** Every Rynth line the chat was given since this Rynth was started, those scrolled out of the log included. */
+  const rynthLines = (): Promise<string[]> => ev(page, `window.__rlChat.slice(${rynthLinesFrom}).map((c) => c.text)`);
 
   // R1 and the lock-down are what the rest stands on: they always run.
   try {
@@ -887,7 +892,6 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     const attacksFrom = attacks;
     const hitsFrom = hits;
     const from = Date.now();
-    const rulesBefore = await chatCount(page, 'Priority 0 now means');
     const macroStarted = await startRynthAi([...cmds.lootStart, ...cmds.fightStart]);
     // From here the tool only reads (a mana stone among the loot is the one thing that ends it).
     let dead = 0;
@@ -909,7 +913,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       rynthRates: await ratesSince(page, countsFrom, directions),
       swingsWithoutError: fought,
       corpsesNamingThisCharacter: own,
-      macroStarted, monsterRulesRead: (await chatCount(page, 'Priority 0 now means')) > rulesBefore, spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: started, seconds,
+      macroStarted, monsterRulesRead: rulesRead(await rynthLines()), spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: started, seconds,
     });
     if (!wanted('R5')) await stopRynthAi();
   });

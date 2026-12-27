@@ -221,6 +221,14 @@ export function navFile(cell: number, points: ReadonlyArray<{ x: number; y: numb
 /** RynthAi drains items into a mana stone and destroys them, so none may be carried. */
 export const hasManaStone = (names: readonly string[]): boolean => names.some((n) => /mana stone/i.test(n));
 
+/** RynthAi's line about a monster rule of Priority 0, which this run's rules hold: it shows that RynthAi read them. */
+const RULES_LINE = 'Priority 0 now means';
+/**
+ * Whether RynthAi has said that line among `lines`, whatever wrapping did to its spaces. It says it once, at its first
+ * start (R3 in a full run), so give it every line since Rynth was started, not those of one step.
+ */
+export const rulesRead = (lines: readonly string[]): boolean => lines.some((l) => l.replace(/\s/g, '').includes(RULES_LINE.replace(/\s/g, '')));
+
 /** A sample of the character: when, where it told the server it is, and how many attacks the server has started. */
 /** `attacks` counts every AttackDone, refused and cancelled ones too; `hits` only those without an error. */
 export interface Sample { t: number; cell: number; x: number; y: number; attacks: number; hits: number }
