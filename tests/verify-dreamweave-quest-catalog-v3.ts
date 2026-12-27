@@ -110,7 +110,7 @@ describe('v3 goldens (byte-exact from the contract)', () => {
     expect([m.hash, m.chunkIndex, m.chunkCount, m.totalGuides, m.entries.length]).toEqual([GOLDEN_HASH, 0, 1, 2, 2]);
     const [a, b] = m.entries as [CatalogEntry, CatalogEntry];
     expect(a).toEqual({
-      exclusive: false, hasCooldown: false, hasReset: false, tier: 1, levelMin: 1, levelRec: 10, levelMax: 15, giverWcid: 30991, questId: 'TrainingAcademy', title: 'Training Academy',
+      exclusive: false, hasCooldown: false, hasReset: false, tier: 1, levelMin: 1, levelRec: 10, levelRecMax: 0, levelMax: 15, giverWcid: 30991, questId: 'TrainingAcademy', title: 'Training Academy',
       giverName: 'Society Greeter', categories: 0x00108000,
       reward: { status: 'derived', random: true, varies: false, partial: false, lines: ['30,000,000 XP', 'Ring of Might', 'One of 2: Black Robe, Red Robe', 'Plus 5 pyreals'] },
     });
@@ -447,7 +447,7 @@ describe('list build cost at catalog scale', () => {
   it('builds the list view of 1,200 entries well inside a frame', () => {
     const entries = mergeCatalogStatus(
       { hash: GOLDEN_HASH, entries: Array.from({ length: 1200 }, (_, i): CatalogEntry => ({
-        exclusive: i % 7 === 0, hasCooldown: false, hasReset: false, tier: 1, levelMin: i % 120, levelRec: 0, levelMax: 0, giverWcid: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, giverName: 'Giver', categories: 0,
+        exclusive: i % 7 === 0, hasCooldown: false, hasReset: false, tier: 1, levelMin: i % 120, levelRec: 0, levelRecMax: 0, levelMax: 0, giverWcid: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, giverName: 'Giver', categories: 0,
         reward: { status: 'derived', random: i % 3 === 0, varies: false, partial: false, lines: ['1,000 XP', 'A Sword of Testing', 'One of 3: A, B, C', 'Plus 5 pyreals'] },
       })) },
       { hash: GOLDEN_HASH, serverNowUnix: NOW, records: Array.from({ length: 1200 }, (_, i) => ({ primary: i === 5, started: i % 11 === 0, complete: i % 5 === 0, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: (i % 5 === 0 ? 'complete' : i % 11 === 0 ? 'progress' : 'notStarted') as 'complete' | 'progress' | 'notStarted', availableAtUnix: 0 })) },
@@ -822,7 +822,7 @@ describe('F11: DOM build of 1,200 rows (happy-dom number)', () => {
   it('measures one full render of the list', async () => {
     const entries = mergeCatalogStatus(
       { hash: GOLDEN_HASH, entries: Array.from({ length: 1200 }, (_, i): CatalogEntry => ({
-        exclusive: i % 7 === 0, hasCooldown: false, hasReset: false, tier: 1, levelMin: i % 120, levelRec: 0, levelMax: 0, giverWcid: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, giverName: 'Giver', categories: 0,
+        exclusive: i % 7 === 0, hasCooldown: false, hasReset: false, tier: 1, levelMin: i % 120, levelRec: 0, levelRecMax: 0, levelMax: 0, giverWcid: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, giverName: 'Giver', categories: 0,
         reward: { status: 'derived', random: i % 3 === 0, varies: false, partial: false, lines: ['1,000 XP', 'A Sword of Testing', 'One of 3: A, B, C', 'Plus 5 pyreals'] },
       })) },
       { hash: GOLDEN_HASH, serverNowUnix: NOW, records: Array.from({ length: 1200 }, () => ({ primary: false, started: false, complete: false, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: 'notStarted' as const, availableAtUnix: 0 })) },
@@ -864,7 +864,7 @@ describe('F11: DOM build of 1,200 rows (happy-dom number)', () => {
 describe('Quest List: debounced search and incremental rows (happy-dom)', () => {
   const mkEntries = (n: number, started: (i: number) => boolean = () => false): ReturnType<typeof mergeCatalogStatus> => mergeCatalogStatus(
     { hash: GOLDEN_HASH, entries: Array.from({ length: n }, (_, i): CatalogEntry => ({
-      exclusive: false, hasCooldown: false, hasReset: false, tier: 1, levelMin: i % 40, levelRec: 0, levelMax: 0, giverWcid: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, giverName: '', categories: 0,
+      exclusive: false, hasCooldown: false, hasReset: false, tier: 1, levelMin: i % 40, levelRec: 0, levelRecMax: 0, levelMax: 0, giverWcid: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, giverName: '', categories: 0,
       reward: { status: 'derived', random: false, varies: false, partial: false, lines: ['1,000 XP', 'A Sword', 'One of 2: A, B', 'Plus 5 pyreals'] },
     })) },
     { hash: GOLDEN_HASH, serverNowUnix: NOW, records: Array.from({ length: n }, (_, i) => ({ primary: false, started: started(i), complete: false, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: (started(i) ? 'progress' : 'notStarted') as 'progress' | 'notStarted', availableAtUnix: 0 })) },
@@ -1035,7 +1035,7 @@ describe('Quest List: debounced search and incremental rows (happy-dom)', () => 
 
 describe('Quest List: row cache and focus', () => {
   const entry = (i: number, over: Partial<CatalogEntry['reward']> = {}): CatalogEntry => ({
-    exclusive: false, hasCooldown: false, hasReset: false, tier: 1, levelMin: 0, levelRec: 0, levelMax: 0, giverWcid: 0, questId: `q${i}`, title: `Quest ${i}`, giverName: '', categories: 0,
+    exclusive: false, hasCooldown: false, hasReset: false, tier: 1, levelMin: 0, levelRec: 0, levelRecMax: 0, levelMax: 0, giverWcid: 0, questId: `q${i}`, title: `Quest ${i}`, giverName: '', categories: 0,
     reward: { status: 'derived', random: false, varies: false, partial: false, lines: ['100 XP', 'A Ring'], ...over },
   });
   const status = (n: number) => Array.from({ length: n }, () => ({ primary: false, started: false, complete: false, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: 'notStarted' as const, availableAtUnix: 0 }));

@@ -99,6 +99,8 @@ export interface ListRowView {
   /** "Lv 12+", or null when levelMin is 0. */
   pillText: string | null;
   pillRed: boolean;
+  /** "Rec 80", or "Rec 20-80" for a range; null when there is no recommended level (and on v1/v2). Never red. */
+  recText: string | null;
   dim: boolean;
   onCooldown: boolean;
   canTrack: boolean;
@@ -200,6 +202,14 @@ export function rewardHintOf(r: QuestReward): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
+/** The recommended-level pill: `levelRec` alone, or the range up to `levelRecMax` when that is above it. */
+export function recommendedText(e: LogEntry): string | null {
+  const low = e.levelRec ?? 0;
+  if (low <= 0) return null;
+  const top = e.levelRecMax ?? 0;
+  return top > low ? `Rec ${low}-${top}` : `Rec ${low}`;
+}
+
 export interface ListGroupView { id: GroupId; label: string; count: number; rows: ListRowView[] }
 
 export interface ListView {
@@ -277,7 +287,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
     else subText = e.started ? 'In progress' : 'Ready to start';
     return {
       questId: e.questId, title: e.title, tracked, exclusive: e.exclusive, subText,
-      pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, dim: isAbove || locked || outOfSeason, onCooldown, locked, outOfSeason,
+      pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, recText: recommendedText(e), dim: isAbove || locked || outOfSeason, onCooldown, locked, outOfSeason,
       canTrack: !tracked && g !== 'complete' && !onCooldown && !isAbove && !locked && !outOfSeason,
       rewardLines: e.reward && e.reward.status === 'derived' ? e.reward.lines.slice(0, 4) : [],
       rewardHint: e.reward ? rewardHintOf(e.reward) : null,
