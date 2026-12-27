@@ -10536,7 +10536,7 @@ async function main() {
       who: () => (worldCharacterName ? `${launcherWorldName ?? chargenWorldKey(connectUrl)}:${worldCharacterName}` : ''),
     });
     const hud = createAutoPlayHud(document, document.body, {
-      setRun: (m, assist) => { void autoPlay?.setRun(m.attack, m.nav, undefined, assist); },
+      setRun: (m, assist) => { void autoPlay?.runFromPanel(m, assist); },
       setAssist: (assist) => { autoPlay?.setAssist(assist); },
       problems: () => autoPlay?.problems() ?? { buff: [], loot: [] },
       picker: lootPicker,

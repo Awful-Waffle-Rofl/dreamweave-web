@@ -38,31 +38,31 @@ describe('the loot filter store', () => {
     expect(await store(files).load('b.utl')).toEqual(fakeParse('b.utl', '2,0,kept'));
   });
 
-  it('the choice is kept per who, Starter by default', () => {
+  it('the choice is kept per who, Quest Items by default', () => {
     const prefs = fakePrefs();
     const s = store(memoryFilterBackend(), prefs);
-    expect(s.choice('Srv:Ann')).toEqual({ kind: 'preset', id: 'starter' });
+    expect(s.choice('Srv:Ann')).toEqual({ kind: 'preset', id: 'quest' });
     s.choose('Srv:Ann', { kind: 'preset', id: 'light' });
     s.choose('Srv:Bo', { kind: 'file', name: 'a.utl' });
     expect(s.choice('Srv:Ann')).toEqual({ kind: 'preset', id: 'light' });
     expect(s.choice('Srv:Bo')).toEqual({ kind: 'file', name: 'a.utl' });
-    expect(s.choice('Other:Ann')).toEqual({ kind: 'preset', id: 'starter' });
+    expect(s.choice('Other:Ann')).toEqual({ kind: 'preset', id: 'quest' });
     // Kept for the next page too.
     expect(store(memoryFilterBackend(), prefs).choice('Srv:Ann')).toEqual({ kind: 'preset', id: 'light' });
   });
 
-  it('a garbage stored choice is Starter; prefs that throw keep the choice for this page', () => {
+  it('a garbage stored choice is Quest Items; prefs that throw keep the choice for this page', () => {
     const prefs = fakePrefs();
     prefs.setItem('dw-autoplay-loot-filter:x', '{"kind":"preset","id":"nope"}');
     prefs.setItem('dw-autoplay-loot-filter:y', 'not json');
     const s = store(memoryFilterBackend(), prefs);
-    expect(s.choice('x')).toEqual({ kind: 'preset', id: 'starter' });
-    expect(s.choice('y')).toEqual({ kind: 'preset', id: 'starter' });
+    expect(s.choice('x')).toEqual({ kind: 'preset', id: 'quest' });
+    expect(s.choice('y')).toEqual({ kind: 'preset', id: 'quest' });
     const broken = createLootFilterStore({
       files: memoryFilterBackend(), parse: fakeParse,
       prefs: { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } },
     });
-    expect(broken.choice('x')).toEqual({ kind: 'preset', id: 'starter' });
+    expect(broken.choice('x')).toEqual({ kind: 'preset', id: 'quest' });
     broken.choose('x', { kind: 'preset', id: 'light' });
     expect(broken.choice('x')).toEqual({ kind: 'preset', id: 'light' });
   });
@@ -97,32 +97,32 @@ describe('the loot filter picker', () => {
     return { s, p: createLootFilterPicker({ store: s, who: o.who ?? (() => 'Srv:Ann'), read: fakeRead }) };
   };
 
-  it('starts on Starter, with the preset rules', async () => {
+  it('starts on Quest Items, with the preset rules', async () => {
     const { p } = picker();
     await p.sync();
-    expect(p.label()).toBe('Starter');
-    expect(p.rules()).toBe(LOOT_PRESETS.starter.rules);
-    expect(p.options().map((o) => [o.label, o.removable, o.selected])).toEqual([['Starter', false, true], ['Light', false, false]]);
+    expect(p.label()).toBe('Quest Items');
+    expect(p.rules()).toBe(LOOT_PRESETS.quest.rules);
+    expect(p.options().map((o) => [o.label, o.removable, o.selected])).toEqual([['Quest Items', false, true], ['Starter', false, false], ['Light', false, false]]);
     expect(p.notes()).toEqual([]);
   });
 
-  it('a chosen file that is gone gives Starter and is reported; the stored choice stays', async () => {
+  it('a chosen file that is gone gives Quest Items and is reported; the stored choice stays', async () => {
     const { s, p } = picker();
     s.choose('Srv:Ann', { kind: 'file', name: 'gone.utl' });
     await p.sync();
-    expect(p.label()).toBe('Starter');
-    expect(p.rules()).toBe(LOOT_PRESETS.starter.rules);
-    expect(p.notes()).toEqual(['"gone.utl" is gone: using Starter']);
+    expect(p.label()).toBe('Quest Items');
+    expect(p.rules()).toBe(LOOT_PRESETS.quest.rules);
+    expect(p.notes()).toEqual(['"gone.utl" is gone: using Quest Items']);
     expect(s.choice('Srv:Ann')).toEqual({ kind: 'file', name: 'gone.utl' });
   });
 
-  it('a stored file that no longer reads gives Starter and says why', async () => {
+  it('a stored file that no longer reads gives Quest Items and says why', async () => {
     const { s, p } = picker();
     await s.save('a.utl', 'BAD');
     s.choose('Srv:Ann', { kind: 'file', name: 'a.utl' });
     await p.sync();
-    expect(p.rules()).toBe(LOOT_PRESETS.starter.rules);
-    expect(p.notes()).toEqual(['a.utl is not a VTank loot filter: using Starter']);
+    expect(p.rules()).toBe(LOOT_PRESETS.quest.rules);
+    expect(p.notes()).toEqual(['a.utl is not a VTank loot filter: using Quest Items']);
   });
 
   it('rules are null while the character\'s stored file is being read, and follow a character switch', async () => {
@@ -187,18 +187,18 @@ describe('the loot filter picker', () => {
     expect(p.notes()).toEqual(['"mine.utl" won\'t be remembered after this visit']);
   });
 
-  it('removing the file in use falls back to Starter; removing another keeps the one in use', async () => {
+  it('removing the file in use falls back to Quest Items; removing another keeps the one in use', async () => {
     const { s, p } = picker();
     await p.sync();
     await p.addFile(fakeFilterFile('a.utl', '3,0,a'));
     await p.addFile(fakeFilterFile('b.utl', '3,0,b'));
-    expect(p.options().map((o) => o.label)).toEqual(['Starter', 'Light', 'a.utl', 'b.utl']);
+    expect(p.options().map((o) => o.label)).toEqual(['Quest Items', 'Starter', 'Light', 'a.utl', 'b.utl']);
     await p.remove('a.utl');
     expect(p.label()).toBe('b.utl');
     await p.remove('b.utl');
-    expect(p.label()).toBe('Starter');
+    expect(p.label()).toBe('Quest Items');
     expect(p.notes()).toEqual([]);
-    expect(s.choice('Srv:Ann')).toEqual({ kind: 'preset', id: 'starter' });
+    expect(s.choice('Srv:Ann')).toEqual({ kind: 'preset', id: 'quest' });
     expect(await s.list()).toEqual([]);
   });
 
@@ -227,7 +227,7 @@ describe('the loot filter picker', () => {
     expect(p.label()).toBe('Light');
     expect(p.rules()).toBe(LOOT_PRESETS.light.rules);
     expect(s.choice('Srv:Ann')).toEqual({ kind: 'preset', id: 'light' });
-    expect(p.options().map((o) => o.label)).toEqual(['Starter', 'Light', 'slow.utl']);
+    expect(p.options().map((o) => o.label)).toEqual(['Quest Items', 'Starter', 'Light', 'slow.utl']);
   });
 
   it('nor does one still being saved', async () => {
@@ -277,10 +277,10 @@ describe('the loot filter picker', () => {
     s.choose('Srv:Ann', { kind: 'file', name: 'a.utl' });
     f.gate.broken = true;
     await p.sync();
-    expect(p.rules()).toBe(LOOT_PRESETS.starter.rules);
-    expect(p.notes()).toEqual(['"a.utl" couldn\'t be read from this browser\'s storage: using Starter']);
+    expect(p.rules()).toBe(LOOT_PRESETS.quest.rules);
+    expect(p.notes()).toEqual(['"a.utl" couldn\'t be read from this browser\'s storage: using Quest Items']);
     await p.open();
-    expect(p.label()).toBe('Starter');
+    expect(p.label()).toBe('Quest Items');
     f.gate.broken = false;
     await p.open();
     expect(p.label()).toBe('a.utl');
@@ -308,7 +308,7 @@ describe('the loot filter picker', () => {
     expect(p.notes()).toHaveLength(1);
     await p.remove('a.utl');
     expect(p.notes()).toEqual([]);
-    expect(s.choice('Srv:Ann')).toEqual({ kind: 'preset', id: 'starter' });
+    expect(s.choice('Srv:Ann')).toEqual({ kind: 'preset', id: 'quest' });
     expect(await s.list()).toEqual([]);
   });
 });

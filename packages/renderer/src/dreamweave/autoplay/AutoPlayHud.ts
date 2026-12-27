@@ -10,7 +10,7 @@
  * The master button is the one switch: a click starts auto-play with the enabled modules, or stops it. The details panel
  * (the arrow's click pins it; an outside pointerdown or Escape closes it) is a row of four icon switches, Attack, Nav, Buff
  * and Loot (owner 2026-12-27: these icons, no status section; the circling light says whether auto-play runs). Lit is on, dim off.
- * They are PREFERENCES (localStorage `dw-autoplay-attack` / `-nav` / `-buff` / `-loot`; Nav off and the others on at first,
+ * They are PREFERENCES (localStorage `dw-autoplay-attack` / `-nav` / `-buff` / `-loot`; all on at first,
  * any other stored value ignored): they choose what the master button runs, and a stop the controller makes (takeover,
  * portal, death, a Thread) never changes them. Changing Attack or Nav while auto-play runs restarts the run with the new set
  * (both off stops it); changing Buff, Loot or the loot filter is applied to the run going (setAssist). With neither Attack
@@ -96,7 +96,7 @@ export const AUTO_PREF_ATTACK = 'dw-autoplay-attack';
 export const AUTO_PREF_NAV = 'dw-autoplay-nav';
 export const AUTO_PREF_BUFF = 'dw-autoplay-buff';
 export const AUTO_PREF_LOOT = 'dw-autoplay-loot';
-const PREF_DEFAULT = { [AUTO_PREF_ATTACK]: true, [AUTO_PREF_NAV]: false, [AUTO_PREF_BUFF]: true, [AUTO_PREF_LOOT]: true } as const;
+const PREF_DEFAULT = { [AUTO_PREF_ATTACK]: true, [AUTO_PREF_NAV]: true, [AUTO_PREF_BUFF]: true, [AUTO_PREF_LOOT]: true } as const;
 type PrefKey = keyof typeof PREF_DEFAULT;
 
 function readPref(win: Window | null, key: PrefKey): boolean {

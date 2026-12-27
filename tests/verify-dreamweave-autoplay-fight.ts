@@ -1161,6 +1161,22 @@ describe('auto-play Loot and Buff: the controller', () => {
       expect(events).toEqual([`equip ${SWORD}`]);
     });
 
+    it('from the panel, Nav only to Attack and Nav with no patrol plan: the weapon back first, then it fights with it', async () => {
+      const r = refusing();
+      const c = withGear({ patrolPlan: r.patrolPlan });
+      await c.runFromPanel({ attack: false, nav: true }, BOTH);
+      events = [];
+      midRound(null);
+      r.turn();
+      await c.runFromPanel({ attack: true, nav: true }, BOTH);
+      await flush();
+      expect(c.state).toEqual({ fight: true, patrol: false });
+      expect(events).toEqual([`equip ${SWORD}`, 'gear']);
+      const p = api.routine.loadedProfile!;
+      expect(p.navRoute).toBeUndefined();
+      expect(p.vtank!.monsters.find((m) => m.name === '<DEFAULT>')!.weaponId).toBe(SWORD);
+    });
+
     it('Attack to Nav only with the zone unknown', async () => {
       const c = withGear({ patrolPlan: async () => plan(HOLD) });
       await c.setRun(true, false, undefined, BOTH);
