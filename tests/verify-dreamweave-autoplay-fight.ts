@@ -1148,7 +1148,7 @@ describe('auto-play Loot and Buff: the controller', () => {
       expect(events.filter((e) => e !== 'gear')).toEqual([`equip ${SWORD}`]);
     });
 
-    it('Nav only to Attack and Nav with no patrol plan: the weapon back first, then it fights with it, without a route', async () => {
+    it('Nav only to Attack and Nav with no patrol plan', async () => {
       const r = refusing();
       const c = withGear({ patrolPlan: r.patrolPlan });
       await c.setRun(false, true, undefined, BOTH);
@@ -1156,6 +1156,19 @@ describe('auto-play Loot and Buff: the controller', () => {
       midRound(null);
       r.turn();
       await c.setRun(true, true, undefined, BOTH);
+      await flush();
+      expect(c.state).toEqual({ fight: false, patrol: false });
+      expect(events).toEqual([`equip ${SWORD}`]);
+    });
+
+    it('from the panel, Nav only to Attack and Nav with no patrol plan: the weapon back first, then it fights with it', async () => {
+      const r = refusing();
+      const c = withGear({ patrolPlan: r.patrolPlan });
+      await c.runFromPanel({ attack: false, nav: true }, BOTH);
+      events = [];
+      midRound(null);
+      r.turn();
+      await c.runFromPanel({ attack: true, nav: true }, BOTH);
       await flush();
       expect(c.state).toEqual({ fight: true, patrol: false });
       expect(events).toEqual([`equip ${SWORD}`, 'gear']);
@@ -1379,9 +1392,8 @@ describe('auto-play Loot and Buff: the controller', () => {
 
   it('a refused new start keeps waiting for a wand still on its way', async () => {
     const noPlan = await stoppedWhileQueued({ patrolPlan: async () => ({ refused: 'No room to patrol.' }) });
-    // Nav only: with Attack on, a refused plan starts a fight instead.
-    await noPlan.setRun(false, true, undefined, BOTH);
-    expect(noPlan.state).toEqual({ fight: false, patrol: false });
+    await noPlan.setRun(true, true, undefined, BOTH);
+    expect(noPlan.state.fight).toBe(false);
     inHand = [WAND];
     await tick(noPlan, 1000);
     expect(events.filter((e) => e !== 'gear')).toEqual([`equip ${SWORD}`]);

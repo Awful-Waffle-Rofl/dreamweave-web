@@ -172,23 +172,48 @@ describe('Patrol on the real engine', () => {
     expect(said).toEqual([AUTO_COPY.thread]);
   });
 
-  it('a refused plan: one line, and the run fights without a route (Nav is on at first)', async () => {
+  it('a refused plan: one line, nothing started', async () => {
     const c = controller({ patrolPlan: async () => ({ refused: 'No patrol here.' }) });
-    await c.setRun(true, true);
-    expect(c.state).toEqual({ fight: true, patrol: false });
-    expect(api.routine.loadedProfile?.name).toBe(AUTO_PROFILE_NAME);
-    expect(api.routine.loadedProfile?.navRoute).toBeUndefined();
-    expect(said).toEqual(['No patrol here.']);
-    await c.setRun(false, false);
-    expect(c.state).toEqual({ fight: false, patrol: false });
-  });
-
-  it('a refused plan with Attack off: one line, nothing started', async () => {
-    const c = controller({ patrolPlan: async () => ({ refused: 'No patrol here.' }) });
-    await c.setRun(false, true);
+    await c.setPatrol(true);
     expect(c.state).toEqual({ fight: false, patrol: false });
     expect(api.routine.loadedProfile).toBeNull();
     expect(said).toEqual(['No patrol here.']);
+  });
+
+  it('from the panel, a refused plan: one line, and the run fights without a route; Nav alone still starts nothing', async () => {
+    const none = { buff: false, loot: null };
+    for (const [refused, line] of [[AUTO_COPY.patrolTourTooSmall, AUTO_COPY.patrolTourTooSmall], [AUTO_COPY.patrolTourIncomplete, AUTO_COPY.patrolLater], [AUTO_COPY.patrolNoPosition, AUTO_COPY.patrolLater]]) {
+      said.length = 0;
+      const c = controller({ patrolPlan: async () => ({ refused }) });
+      await c.runFromPanel({ attack: true, nav: true }, none);
+      expect(c.state).toEqual({ fight: true, patrol: false });
+      expect(api.routine.loadedProfile?.name).toBe(AUTO_PROFILE_NAME);
+      expect(api.routine.loadedProfile?.navRoute).toBeUndefined();
+      expect(said).toEqual([line]);
+      await c.runFromPanel({ attack: false, nav: false }, none);
+      expect(c.state).toEqual({ fight: false, patrol: false });
+      said.length = 0;
+      await c.runFromPanel({ attack: false, nav: true }, none);
+      expect(c.state).toEqual({ fight: false, patrol: false });
+      expect(api.routine.loadedProfile).toBeNull();
+      expect(said).toEqual([refused]);
+    }
+  });
+
+  it('from the panel, a retry (Nav off and on) that finds a route patrols', async () => {
+    let ready = false;
+    const base = controller();
+    const planned = (base as unknown as { deps: { patrolPlan: () => Promise<unknown> } }).deps.patrolPlan;
+    const c = controller({ patrolPlan: (async () => (ready ? planned() : { refused: AUTO_COPY.patrolTourIncomplete })) as never });
+    const none = { buff: false, loot: null };
+    await c.runFromPanel({ attack: true, nav: true }, none);
+    ready = true;
+    await c.runFromPanel({ attack: true, nav: false }, none);
+    expect(c.state).toEqual({ fight: true, patrol: false });
+    await c.runFromPanel({ attack: true, nav: true }, none);
+    expect(c.state).toEqual({ fight: true, patrol: true });
+    expect(api.routine.loadedProfile?.navRoute).toBe(PATROL_ROUTE_NAME);
+    await c.setFight(false);
   });
 
   it('a refused plan while fighting: Fight stays on and keeps running', async () => {

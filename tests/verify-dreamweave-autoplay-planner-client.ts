@@ -1341,15 +1341,13 @@ describe('the controller with a plan that comes from the worker', () => {
   });
 
   it('a worker that fails while the plan is pending: the main-thread plan starts the run', async () => {
-    const { api, c, w, calls } = setup();
+    const { c, w, calls } = setup();
     const on = c.setPatrol(true);
     w.workers[0].onerror?.({});
     await on;
-    // The fallback here is a refusal (LOCAL_PLAN): it fights without a route - the point is that the request settled.
-    expect(c.state).toEqual({ fight: true, patrol: false });
-    expect(api.routine.loadedProfile?.navRoute).toBeUndefined();
+    // The fallback here is a refusal (LOCAL_PLAN): said, nothing started - the point is that the request settled.
+    expect(c.state).toEqual({ fight: false, patrol: false });
     expect(calls).toEqual([]);
-    await c.setFight(false);
   });
 });
 

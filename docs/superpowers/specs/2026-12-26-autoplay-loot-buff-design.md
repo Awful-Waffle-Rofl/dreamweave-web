@@ -209,7 +209,7 @@ Data in the repo, in the engine's own rule form, with a test that runs each rule
 - Quest Items (owner 2026-12-27, the default): the "DreamWeave" and "Quest & Trophies" parts of the Beginner loot template on
   www.acdreamweave.com, and nothing kept for its worth. It keeps rares, trade notes, keys, rule 3's list, DreamWeave's quest drops (by class id,
   under one label, so no name gives a quest away) and the trophies that are on in the template. The template leaves some trophies off,
-  the Lucky Gold Letter among them; those one of our quest guides asks for are on here. Pyreals, components, healing kits and gear stay on the corpse.
+  the Lucky Gold Letter among them; those a step of our quest guides waits for by class id are on here. Pyreals, components, healing kits and gear stay on the corpse.
   The other drops our quest guides ask for (about 400, such as Virindi masks and tesserae) are left out on purpose (owner 2026-12-27).
 - Rules 7 and 8 use starting values (call). They are tuned from the live runs, against how fast a starting pack fills.
 

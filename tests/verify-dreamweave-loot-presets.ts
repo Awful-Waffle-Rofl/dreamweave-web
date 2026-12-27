@@ -80,8 +80,11 @@ const SAMPLES: Sample[] = [
   { name: 'Shattered Legendary Key', type: 'Misc', wcid: 48908, value: 0, burden: 20, ...questOnly('Shattered Legendary Key') },
   { name: 'Pyreal Mote', type: 'Misc', wcid: 30010, value: 1, burden: 1, ...questOnly('Pyreal motes, slivers, nuggets and bars') },
   { name: 'Barbed Fletching Tool', type: 'Misc', wcid: 30011, value: 1, burden: 10, ...all(null) },
-  { name: 'Female Tusker Tusk', type: 'Misc', wcid: 30012, value: 1, burden: 100, held: 9, ...questOnly('Tusker tusks') },
+  { name: 'Female Tusker Tusk', type: 'Misc', wcid: 30012, value: 1, burden: 100, held: 9, ...questOnly('Female Tusker Tusk') },
   { name: 'Female Tusker Tusk', type: 'Misc', wcid: 30012, value: 1, burden: 100, held: 10, ...all(null) },
+  { name: "Robber Baron Head", type: 'Misc', wcid: 30486, value: 0, burden: 10, ...questOnly('Robber Baron Head') },
+  { name: "Barbaric Mukkir Nest-lord's Head", type: 'Misc', wcid: 32925, value: 0, burden: 150, ...questOnly("Barbaric Mukkir Nest-lord's Head") },
+  { name: 'Coconut', type: 'Cooking Base', wcid: 22728, value: 7, burden: 30, ...questOnly('Coconut') },
   { name: 'Dark Tusker Paw', type: 'Misc', wcid: 30013, value: 1, burden: 500, ...all(null) },
   { name: 'Olthoi Slayer Carapace', type: 'Misc', wcid: 30014, value: 1, burden: 100, ...questOnly('Olthoi egg orchard trophies') },
   { name: 'Olthoi Carapace', type: 'Misc', wcid: 30015, value: 1, burden: 2400, ...all(null) },
@@ -265,6 +268,13 @@ describe('the loot pass with the Starter preset', () => {
     const carried = (n: number) => Array.from({ length: n }, (_, i) => ({ guid: 0x80007000 + i, name: 'Plentiful Healing Kit', where: 'main pack', objectDescFlags: HEALER, wcid: 629 }));
     expect((await loot(LOOT_PRESETS.starter.rules, [kit], carried(4))).took).toEqual(['Healing Kit']);
     expect((await loot(LOOT_PRESETS.starter.rules, [kit], carried(5))).took).toEqual([]);
+  });
+
+  it('Quest Items: ten of one tusk or pincer do not leave another kind; an eleventh of the same is left', async () => {
+    const thing = (name: string, wcid: number): Listed => ({ name, itemType: 0x80, wcid, value: 1, burden: 100, iconUnderlayDid: 0 });
+    const carried = ['Male Tusker Tusk', 'Soldier Pincer'].flatMap((name, k) => Array.from({ length: 10 }, (_, i) => ({ guid: 0x80007000 + k * 100 + i, name, where: 'main pack', itemType: 0x80 })));
+    const corpse = [thing('Male Tusker Tusk', 22427), thing('Female Tusker Tusk', 22423), thing('Snow Tusker Leader Tusk', 51351), thing('Soldier Pincer', 10847), thing('Worker Pincer', 27591)];
+    expect((await loot(LOOT_PRESETS.quest.rules, corpse, carried)).took).toEqual(['Female Tusker Tusk', 'Snow Tusker Leader Tusk', 'Worker Pincer']);
   });
 
   it('stamina and mana kits, healers to the server too, are neither counted nor taken', async () => {

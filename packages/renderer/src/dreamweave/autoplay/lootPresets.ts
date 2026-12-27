@@ -72,11 +72,14 @@ const MISC = ['Misc'];
 const trophy = (label: string, name: string, more: LootRule['match'] = {}): LootRule => ({ label, action: 'keep', match: { name, ...more } });
 const upTo = (count: number, label: string, name: string, more: LootRule['match'] = {}): LootRule => ({ label, action: 'keep-up-to', count, match: { name, ...more } });
 
+/** Up to `count` of each kind: one rule a kind, as a rule counts everything it matches and each kind is a quest of its own. */
+const eachUpTo = (count: number, names: string[]): LootRule[] => names.map((name) => upTo(count, name, `^${name}$`));
+
 /**
  * The "Quest & Trophies" part of the DreamWeave Beginner loot template on www.acdreamweave.com (its trophy list is
- * curated from LootSnob V4): every rule that is on there, and those off there whose item one of our quest guides asks
- * for (marked "guide"). Left out: Summoning essences, picked by rating as gear is, and Coconut, whose Decal object class
- * has no item type here.
+ * curated from LootSnob V4): every rule that is on there, and those off there whose item a step of our quest guides
+ * waits for by class id (marked "guide"). Left out: Summoning essences, picked by rating as gear is. No more of what the
+ * guides name is added (owner 2026-12-27).
  */
 const TROPHIES: LootRule[] = [
   // Quest trophies.
@@ -102,8 +105,12 @@ const TROPHIES: LootRule[] = [
   trophy('Flagging items', "Yellow Jewel|Swamp Stone|Sezzherei's Lair"), // guide
   // The gems that open a quest's dungeon.
   trophy('Quest portal gems', "Dark Monolith Caverns|Drudge Fight|Gold Hill Ruins|Lair of The Homunculus|Niffis Fighting Pits|Oubliette|Resting Place|Cavernous Olthoi Chasm|Dark Towers|Caul Asylum|The Orphanage", { types: ['Gem'] }), // guide
-  upTo(10, 'Tusker tusks', ' Tusk$', { types: MISC }), // guide
-  upTo(10, 'Olthoi pincers', ' Pincer$', { types: MISC }), // guide
+  // guide
+  ...eachUpTo(10, ['Armored Tusker Tusk', 'Assailer Tusk', 'Devastator Tusk', "Fledgemaster's Tusk", 'Female Tusker Tusk', 'Goldenback Tusker Tusk', 'Male Tusker Tusk', 'Plated Tusker Tusk',
+    'Rampager Tusk', 'Sharp Tusker Slave Tusk', 'Silver Tusker Tusk', 'Snow Tusker Leader Tusk', 'Tusker Crimsonback Tusk', 'Tusker Guard Tusk', 'Tusker Liberator Tusk', 'Tusker Redeemer Tusk', 'Tusker Slave Tusk']),
+  // guide
+  ...eachUpTo(10, ['Brood Matron Pincer', 'Eviscerator Pincer', 'Gardener Pincer', 'Harvester Pincer', 'Hive Eviscerator Pincer', 'Hive Warrior Pincer', 'Legionary Pincer', 'Mutilator Pincer',
+    'Soldier Pincer', 'Warrior Pincer', 'Worker Pincer']),
   upTo(20, 'Red Veined Grub', 'Red Veined Grub'),
   upTo(3, 'Olthoi scent glands', 'Coruscating Olthoi Scent Gland'),
   upTo(20, 'Blighted Mana Crystal', 'Blighted Mana Crystal'), // guide
@@ -117,7 +124,8 @@ const TROPHIES: LootRule[] = [
   upTo(15, "Engraved A'nekshay Bracers", "Engraved A'nekshay Bracers"), // guide
   upTo(15, 'Prickly Pear', 'Prickly Pear'), // guide
   upTo(1, 'Butterscotch Suckling', 'Butterscotch Suckling'), // guide
-  // Boss trophies: one of each kind of head is one quest's list, so each counts by itself.
+  // Boss trophies. The template's pyreal rule takes the first two by its bare "Bar"; ours names them.
+  ...eachUpTo(1, ['Robber Baron Head', "Barbaric Mukkir Nest-lord's Head"]),
   ...["Giant Blessed Moarsman's Severed Head", "Tchk'Tain the Tender's Severed Head", "Moarsman Blight-caller's Severed Head", "Tch'Keryk the Emissary's Severed Head"].map((name) => upTo(1, name, name)),
   ...['Stone Fists', 'Azaxis', "Crowley's", 'Demon Swarm', 'The Master', 'Gladiator Diemos', 'Pumpkin King', 'Thunder Chicken', 'Very Mad Cow'].map((name) => upTo(1, `${name} token`, `${name}.* Token$`)),
   upTo(1, 'Golden Egg', '^Golden Egg$'),
@@ -127,6 +135,7 @@ const TROPHIES: LootRule[] = [
   trophy('Shattered Legendary Key', 'Shattered Legendary Key'),
   trophy('Quest currency', "Colosseum Coin|A'nekshay Token|Small Olthoi Venom Sac|Ornate Gear Marker|Ancient Mhoire Coin|Mutated Olthoi Gland"),
   trophy('Ancient trinkets', 'Trinket', { types: ['Gem'] }),
+  trophy('Coconut', '^Coconut$', { types: ['Cooking Base'] }),
   trophy('Gem of Luminance', 'Luminance'),
   trophy('Identification Plate', 'Identification Plate'),
   trophy('Mattekar hides', '(Hoary|Canescent|Swarthy) Mattekar'),
