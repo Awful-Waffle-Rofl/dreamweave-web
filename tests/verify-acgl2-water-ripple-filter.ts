@@ -128,7 +128,9 @@ describe('the brightness stays: the reflection is averaged over the slopes a pix
       facet(unit([-gx, 1, -gz]), v, night, 1).forEach((x, k) => { truth[k] += x / N; });
     }
     const flat = facet([0, 1, 0], v, night, 1), got = facetMean(flat, [0, 1, 0], v, TOTAL, night, 1);
-    for (let k = 0; k < 4; k++) expect(Math.abs(got[k] - truth[k]), `lane ${k}`).toBeLessThan(0.025);
+    const miss = (a: V): number => Math.max(...truth.map((t, k) => Math.abs(a[k] - t))), tol = night > 0 ? 0.025 : 0.006;
+    expect(miss(flat), 'control: the one flat facet is not the average').toBeGreaterThan(tol);
+    expect(miss(got)).toBeLessThan(tol);
   });
   it('with nothing left over it is the one facet it was', () => {
     const v = unit([0, 0.2, 1]), own = facet([0, 1, 0], v, 0.5, 1);
@@ -148,6 +150,33 @@ describe('the brightness stays: the reflection is averaged over the slopes a pix
 });
 
 describe('the wiring in the shipped program', () => {
+  it('retailColorWater2 hands the leftover variance on: the averaged reflection goes into the composite, and the glints get 4 times the variance', () => {
+    const src = /vec3 retailColorWater2\([^)]*\)\s*\{[\s\S]*?\n\}\n/.exec(GLSL_WATER_FRAGMENT_L2)![0];
+    const run = (left: number): Record<string, GVal[]> => {
+      const seen: Record<string, GVal[]> = {};
+      const spy = (name: string, out: GVal) => (...a: GVal[]): GVal => { seen[name] = a; return out; };
+      glslFunction(src, {
+        names: {
+          DW_WA_PERIOD: 384, u_waMisc: [0, 2, 0, 0], u_waSun: [0, 1, 0, 0.5], u_waSunCol: [1, 1, 1, 1], u_waSkyH: [0.7, 0.8, 0.9, 1], u_waSkyZ: [0.1, 0.2, 0.9, 0], u_waMoon0: [0, 1, 0, 0], u_waMoon1: [0, 1, 0, 0],
+          u_look: [0, 1, 0, 0], u_fogParams: [0, 0, 1, 0], u_waAnchor: [0, 0, 0, 0],
+        },
+        fns: {
+          reflect: maths.reflect, dwWaRipple: spy('ripple', [0, 1, 0, left]), dwWaFacetMean: spy('mean', [0.2, 0.1, 0.05, 0.25]), dwWaGlints: spy('glints', [0.01, 0.02, 0.03]), dwWaShadeComposite: spy('composite', [0, 0, 0]),
+          dwWaSkyAt: () => [0.5, 0.6, 0.7], dwWaSchlick: () => 0.1, dwWaReflCap: (s) => s, dwWaFoamWeight: () => 0, retailColorWater: () => [0, 0, 0], acFogColor: () => [0, 0, 0], acSRGBToLinear: (c) => c,
+        },
+      })([0.3, 0.4, 0.5], [1, 1, 1], [0, 1], [3, -4, 0], 1, 1, 2.5);
+      return seen;
+    };
+    const far = run(0.005);
+    expect(far.ripple[2], 'the footprint reaches the ripple').toBe(2.5);
+    expect(far.mean[0]).toEqual([0.05, 0.06, 0.07, 0.1].map((x) => expect.closeTo(x, 12))); // the pixel's own facet, premultiplied
+    expect(far.mean[3]).toBe(0.005); expect(far.mean[4]).toBe(0.5); expect(far.mean[5]).toBe(1); // variance, night, sky
+    expect(far.glints[5]).toBeCloseTo(0.02, 12);
+    expect(far.composite[2]).toEqual([0.8, 0.4, 0.2].map((x) => expect.closeTo(x, 12))); expect(far.composite[3]).toEqual([0.01, 0.02, 0.03]); expect(far.composite[4]).toBe(0.25);
+    const close = run(0);
+    expect(close.mean, 'near water takes no average').toBeUndefined();
+    expect(close.glints[5]).toBe(0); expect(close.composite[2]).toEqual([0.5, 0.6, 0.7]); expect(close.composite[4]).toBeCloseTo(0.1, 12);
+  });
   const frag = waterLevel2ProgramSources({ partsPerRow: 256, surfacesPerRow: 512 })[0].fragment;
   it('the land program hands over the long axis of the pixel in metres', () => {
     const call = [...frag.matchAll(/o_color = vec4\(([^;]*retailColorWater2[^;]*), 1\.0\);/g)].pop()![1];

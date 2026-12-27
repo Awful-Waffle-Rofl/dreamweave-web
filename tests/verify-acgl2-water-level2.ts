@@ -71,7 +71,10 @@ describe('the level 2 program text', () => {
     const frag = l2[0].fragment;
     expect(frag).toContain('vec4 u_waRip;'); expect(frag).toContain('vec4 u_waFoam;');
     for (const t of ['+ u_waRip.xy,', '+ u_waRip.zw,', 'vec2( u_waFoam.x, 0.0 )', 'sin( u_waFoam.y + fn.x * 6.2832 )']) expect(frag, t).toContain(t);
-    const ripple = frag.slice(frag.indexOf('vec3 dwWaRipple'), frag.indexOf('float dwWaFoamBand'));
+    const from = frag.indexOf('float dwWaRippleKeep('), to = frag.indexOf('float dwWaFoamBand(');
+    expect(from).toBeGreaterThan(-1); expect(to, 'a missing name would leave an empty slice that contains nothing').toBeGreaterThan(from);
+    const ripple = frag.slice(from, to); // the keep share, the far ripples and the ripple
+    expect(ripple).toContain('vec2 dwWaRippleFar('); expect(ripple).toContain('vec4 dwWaRipple(');
     const foam = frag.slice(frag.indexOf('float dwWaFoamWeight'), frag.indexOf('float dwWaFoamWeight') + 700);
     expect(ripple).not.toContain('u_waMisc'); expect(foam).not.toContain('u_waMisc');
     expect(waterProgramSources(PARAMS)[0].fragment).not.toContain('u_waRip'); // level 1 never sees it

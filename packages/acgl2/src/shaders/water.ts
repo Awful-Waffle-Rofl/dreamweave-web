@@ -170,7 +170,7 @@ export const GLSL_WATER_FRAGMENT = waterFragment(false);
 
 // ------------------------------------------------------------------------------------------------ level 2 (E12)
 
-/** The share of an octave a pixel can still show: 1 while its cells (`cell` metres) are larger than the pixel's footprint `fp` (metres of water the pixel covers along its long axis), 0 once they are not. WATER_LOOK2.rippleKeep. */
+/** The share of an octave a pixel still shows, from its cells (`cell` metres) and the pixel's footprint `fp` (metres of water the pixel covers along its long axis): 1 while `fp` is at most 0.35 of a cell, fading to 0 as it reaches a whole cell. WATER_LOOK2.rippleKeep. */
 export const GLSL_WA_RIPPLE_KEEP = `float dwWaRippleKeep( float fp, float cell ) {
   return 1.0 - smoothstep( ${f(WATER_LOOK2.rippleKeep[0])}, ${f(WATER_LOOK2.rippleKeep[1])}, fp / cell );
 }`;
@@ -178,8 +178,8 @@ export const GLSL_WA_RIPPLE_KEEP = `float dwWaRippleKeep( float fp, float cell )
 /** The largest step k of the far ripples' cell ladder (cells of 2^k metres). */
 const FAR_TOP = Math.log2(WATER_LOOK2.rippleFar.maxCellM);
 /**
- * The far ripples' derivative (unit slope variance times WATER_NOISE_SLOPE_VAR): a ladder of cells of 1, 2, 4 ... metres, the two steps around `cellPerPixel` footprints cross-faded, so they are always wide enough for the
- * pixels to show. They ride octave 0's scroll in metres (its period, 384 m, is a whole number of cells at every step, so the wrap has no seam). The constant offset keeps the 1 m step off octave 0's own lattice: the
+ * The far ripples' derivative (unit slope variance times WATER_NOISE_SLOPE_VAR): a ladder of cells of 1, 2, 4 ... metres, the two steps around `cellPerPixel` footprints cross-faded, so the drawn cells
+ * stay about that many pixels long. They ride octave 0's scroll in metres (its period, 384 m, is a whole number of cells at every step, so the wrap has no seam). The constant offset keeps the 1 m step off octave 0's own lattice: the
  * same noise added to itself would double the slope where the two overlap. `floor( exp2 + 0.5 )`: exp2 need not be exact, and a lattice of 95.99 cells would tear at the wrap.
  */
 export const GLSL_WA_RIPPLE_FAR = `vec2 dwWaRippleFar( vec2 np, float fp ) {
@@ -196,7 +196,7 @@ export const GLSL_WA_RIPPLE_FAR = `vec2 dwWaRippleFar( vec2 np, float fp ) {
 /**
  * The ripples' normal (xyz) and the slope variance per axis the pixel cannot show (w): two value-noise lattices scrolling against each other, slope scaled and faded to flat with distance (patch.ts:213-218), each octave kept
  * only as far as the pixel's footprint `fp` can resolve it; the far ripples take over part of what was faded and w carries the rest to the shading. Where both octaves fit the pixel w is 0 and the normal is the old one.
- * Needs `dwWaNoised`, `u_waRip` (the scrolls, already reduced to each lattice on the host: WATER_PHASE_RATES).
+ * Needs `dwWaNoised`, `dwWaRippleKeep`, `dwWaRippleFar`, `DW_WA_PERIOD` and `u_waRip` (the scrolls, already reduced to each lattice on the host: WATER_PHASE_RATES).
  */
 export const GLSL_WA_RIPPLE = `vec4 dwWaRipple( vec2 np, float dist, float fp ) {
   float amp = ${f(WATER_LOOK2.rippleAmp)} * ( 1.0 - smoothstep( ${f(WATER_LOOK2.rippleFade[0])}, ${f(WATER_LOOK2.rippleFade[1])}, dist ) );
