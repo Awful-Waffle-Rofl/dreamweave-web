@@ -32,7 +32,7 @@ const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 
 
 const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event', 'MouseEvent'] as const;
 
-describe('BUG.char-panel-vitals-stale-on-tick — StatRefresh repaints the panel (behavioral)', () => {
+describe('BUG.char-panel-vitals-stale-on-tick - StatRefresh repaints the panel (behavioral)', () => {
   const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let ui: any;
@@ -153,7 +153,7 @@ describe('BUG.char-panel-vitals-stale-on-tick — StatRefresh repaints the panel
     expect(panelText()).toContain('5/5');
 
     state.vitals.setCurrent(VitalId.Health, 1, state.attributes);
-    // No StatRefresh/refreshCharPanel call — this is the exact
+    // No StatRefresh/refreshCharPanel call - this is the exact
     // pre-fix behavior (mutate playerState.vitals, never re-render).
     expect(panelText()).toContain('5/5');
     expect(panelText()).not.toContain('1 / 5');
