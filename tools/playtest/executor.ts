@@ -47,7 +47,7 @@ import { doorText, DOOR_UNOPENABLE_TEXT, guidTarget, openerDoorGuids, openLeverD
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { liveNavto, MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnPool, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { BlockerClock, corpseName, CORPSE_GRACE_MS, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_MIN_BUDGET_MS, FIGHT_WALKIN_WITHIN_M, MEASURED_LINE_BLOCK, walkInTimeoutS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, isTargetKind, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
+import { BlockerClock, corpseName, CORPSE_GRACE_MS, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_MIN_BUDGET_MS, FIGHT_WALKIN_WITHIN_M, MEASURED_LINE_BLOCK, walkInTimeoutS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, isWalkKillOf, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GrantedDrop, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -441,7 +441,7 @@ class Attempt implements AttemptApi {
    */
   private readonly ownCorpses = new Map<number, { name: string; looted: boolean }>();
   /** Monsters this step's own walks killed (WalkHooks.killed): the step's fight takes those of its creature. Emptied as each step starts. */
-  private walkKills: Array<{ name: string; guid: number; corpse?: number }> = [];
+  private walkKills: Array<{ name: string; guid: number; wcid?: number; corpse?: number }> = [];
   readonly stepMs: number;
   private readonly walkTries: number;
   /** Strict mode: the gate every shard call goes through (null in a plain run). */
@@ -1692,15 +1692,14 @@ class Attempt implements AttemptApi {
     if (first === null) throw new GuideFailure(label, 'runner', `fight-no-scene: the page gave no scene (not in the world?) for ${FIGHT_SCENE_WAIT_MS / 1000} s before the fight`);
     // Every corpse of the creature already there is ignored as a kill of THIS action; the ones this attempt made itself and has not looted are looted below (fightLoot only).
     const there = first.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid);
-    // What this step's own walks killed of this creature is this fight's: the kill counts, and its corpse is one to loot, not one that was "already there". A loot
-    // fight takes only those whose corpse is listed here; another is counted by the loop below if its corpse comes into view.
-    const walked = this.walkKills.filter((k) => isTargetKind(k, { wcid: creatureWcid, name: creature }));
+    // What this step's own walks killed of this creature is this fight's: the kill counts, and its corpse is one to loot, not one that was "already there".
+    // Only a kill whose corpse is listed here is taken now; any other is counted by the loop below, once, if its corpse comes into view.
+    const walked = this.walkKills.filter((k) => isWalkKillOf(k, { wcid: creatureWcid, name: creature }));
     this.walkKills = this.walkKills.filter((k) => !walked.includes(k));
-    const mine = loot === null ? walked : walked.filter((k) => k.corpse !== undefined && there.includes(k.corpse));
-    const myCorpses = mine.flatMap((k) => (k.corpse === undefined ? [] : [k.corpse]));
-    tally.ignore([...there, ...myCorpses]);
+    const mine = walked.flatMap((k) => (k.corpse !== undefined && there.includes(k.corpse) ? [k.corpse] : []));
+    tally.ignore(there);
     tally.hand(mine.length);
-    for (const g of myCorpses) if (there.includes(g)) this.ownCorpses.set(g, { name: corpse, looted: false });
+    for (const g of mine) this.ownCorpses.set(g, { name: corpse, looted: false });
     if (mine.length > 0) this.note(rec, `${describeAction(a)} => ${mine.length} ${creature} killed by this step's own walk(s) counted`);
     if (loot === null && tally.kills >= want) { this.note(rec, `${describeAction(a)} => ${tally.kills} kill(s)`); return; }
     const ownUnlooted = loot === null ? [] : there.filter((g) => this.ownCorpses.get(g)?.looted === false);
@@ -2010,7 +2009,7 @@ class Attempt implements AttemptApi {
       if (loot !== null) {
         // Corpses this attempt made itself and has not looted (an earlier `fight` step's kill): the item may be on one of them, so loot before fighting anything else.
         for (const guid of ownUnlooted) {
-          this.note(rec, `${describeAction(a)} => own unlooted corpse #${(guid >>> 0).toString(16)} of ${creature} from ${myCorpses.includes(guid) ? 'this step\'s walk' : 'an earlier action'}`);
+          this.note(rec, `${describeAction(a)} => own unlooted corpse #${(guid >>> 0).toString(16)} of ${creature} from ${mine.includes(guid) ? 'this step\'s walk' : 'an earlier action'}`);
           // No run is going (Auto Fight starts below), so nothing is held or resumed: recorded as a restart with no pause.
           const lc = await lootCorpse(guid, loot, this.now(), 'restart');
           this.log(lc.line());

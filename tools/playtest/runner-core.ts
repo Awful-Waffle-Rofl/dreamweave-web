@@ -192,7 +192,7 @@ export class StepFailure extends Error {
 export interface StepCtx { cancelled: boolean; last: string; extend?(ms: number): void }
 
 /** What a port's walks are told by the run (AgentPort.walkHooks). */
-export interface WalkHooks { leftMs(): number; note(line: string): void; /** A monster a walk's fight killed. */ killed?(kill: { name: string; guid: number; corpse?: number }): void }
+export interface WalkHooks { leftMs(): number; note(line: string): void; /** A monster a walk's fight killed. */ killed?(kill: { name: string; guid: number; wcid?: number; corpse?: number }): void }
 
 /** Run `run(ctx)`; after `ms` mark it cancelled and reject with the step name and the last thing it recorded. `ctx.extend` moves that moment later (a fight on a walk). */
 export async function within<T>(name: string, ms: number, run: (ctx: StepCtx) => Promise<T>): Promise<T> {

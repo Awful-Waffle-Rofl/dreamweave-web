@@ -263,6 +263,22 @@ describe('the travel host clears on every walk', () => {
 });
 
 describe('fightBlocker: what a kill leaves', () => {
+  it('the kill carries the class id of the monster as the body\'s list has it, to the runner\'s walk', async () => {
+    const f = hemmedApi([ARRIVED]);
+    const api = f.api as unknown as { nearby: () => Array<Record<string, unknown>> };
+    const before = api.nearby.bind(api);
+    api.nearby = () => before().map((o) => ({ ...o, wcid: 4711 }));
+    let t = 0;
+    const fought = await fightBlocker(f.api, [FOE], { now: () => (t += 500), sleep: () => Promise.resolve(), alive: () => true });
+    expect(fought).toMatchObject({ foe: { guid: FOE.guid, wcid: 4711 }, end: 'died' });
+    daemon([HELD, ARRIVED], () => fought);
+    const port = makeAgentPort('p');
+    const killed: unknown[] = [];
+    port.walkHooks!({ leftMs: () => 600_000, note: () => undefined, killed: (k) => killed.push(k) });
+    await viaTool(() => port.walkTo('Chest'));
+    expect(killed).toEqual([{ guid: FOE.guid, name: FOE.name, wcid: 4711 }]);
+  });
+
   const deps = () => { let t = 0; return { now: () => (t += 50), sleep: () => new Promise<void>((r) => setTimeout(r, 0)), alive: () => true }; };
   it('a body already falling is dead, and the corpse that appears after is named; one lying there before is not', async () => {
     const f = hemmedApi([ARRIVED]);

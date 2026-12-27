@@ -1744,13 +1744,14 @@ describe('a creature the step\'s own walk killed belongs to the step\'s fight (W
   /** The server's navto and the trip it starts: two actions of one step. */
   const trip: Action[] = [shard('navto npc 12698'), { kind: 'agent', op: 'travel', timeoutMs: 60_000 }];
   /** A rig whose trip fights: it kills `name` on the way, leaving CORPSE (listed in the scene; `drops` puts the item on it). `credit` marks the step done with the trip. */
-  const walking = (o: { name?: string; drops?: boolean; credit?: boolean } = {}) => {
+  const walking = (o: { name?: string; wcid?: number; drops?: boolean; credit?: boolean; /** The corpse the walk reports; null: none was seen. */ corpse?: number | null; /** false: the scene at the fight lists no corpse of it. */ listed?: boolean } = {}) => {
     const r = rig();
     let hooks: WalkHooks | null = null;
-    r.agent.kills = [{ at: 0, guid: CORPSE, drops: o.drops === true }];
+    r.agent.kills = o.listed === false ? [] : [{ at: 0, guid: CORPSE, drops: o.drops === true }];
+    const corpse = o.corpse === null ? {} : { corpse: o.corpse ?? CORPSE };
     const a = r.agent as unknown as { walkHooks: (h: WalkHooks) => void; travel: () => Promise<unknown> };
     a.walkHooks = (h) => { hooks = h; };
-    a.travel = async () => { hooks!.killed!({ name: o.name ?? GOLEM_NAME, guid: 0x500, corpse: CORPSE }); if (o.credit) r.w.done.add('s0'); return { ok: true, text: 'arrived', reason: null, elapsedMs: 1 }; };
+    a.travel = async () => { hooks!.killed!({ name: o.name ?? GOLEM_NAME, guid: 0x500, ...(o.wcid !== undefined ? { wcid: o.wcid } : {}), ...corpse }); if (o.credit) r.w.done.add('s0'); return { ok: true, text: 'arrived', reason: null, elapsedMs: 1 }; };
     return r;
   };
   const notesOf = (rec: Awaited<ReturnType<typeof runPlan>>): string => rec.steps.flatMap((s) => s.actions).join('\n');
@@ -1778,6 +1779,8 @@ describe('a creature the step\'s own walk killed belongs to the step\'s fight (W
     const rec = await runPlan(planOf([...trip, fight(2)]), ports, OPTS);
     expect(rec.failure).toBeNull();
     expect(notesOf(rec)).toContain('=> 2 kill(s)');
+    // The walk's corpse, still lying there, is not counted a second time: Auto Fight has to make the other kill.
+    expect(agent.calls).toContain('autoplay attack');
   });
 
   it('a loot fight whose whole cap the walk killed is notdropped, with no Auto Fight', async () => {
@@ -1786,6 +1789,53 @@ describe('a creature the step\'s own walk killed belongs to the step\'s fight (W
     expect(rec.failure?.reason).toMatch(/^notdropped: 1 kill\(s\) of Sparring Golem \(cap 1\)/);
     expect(agent.loots.map((l) => l.container)).toEqual([CORPSE]);
     expect(agent.calls).not.toContain('autoplay attack');
+  });
+
+  it('a namesake with another class id is not counted', async () => {
+    const { agent, ports } = walking({ wcid: GOLEM + 1, drops: true });
+    agent.kills.push({ at: 4000, guid: 0x80002, drops: true });
+    const rec = await runPlan(planOf([...trip, fightLoot(3)]), ports, OPTS);
+    expect(rec.failure).toBeNull();
+    expect(agent.loots.map((l) => l.container)).toEqual([0x80002]);
+  });
+
+  it('the class ids decide alone when both are known: the fought one under another name is counted', async () => {
+    const { agent, ports } = walking({ wcid: GOLEM, name: 'Golem of Another Name', drops: true });
+    const rec = await runPlan(planOf([...trip, fightLoot(3)]), ports, OPTS);
+    expect(rec.failure).toBeNull();
+    expect(agent.loots.map((l) => l.container)).toEqual([CORPSE]);
+  });
+
+  it('a kill with no class id is matched by its name', async () => {
+    const { agent, ports } = walking({ credit: true });
+    const rec = await runPlan(planOf([...trip, fight(1)]), ports, OPTS);
+    expect(notesOf(rec)).toContain('1 Sparring Golem killed by this step\'s own walk(s) counted');
+  });
+
+  it('a kill whose corpse was not seen is not counted at the handover', async () => {
+    const { agent, ports } = walking({ corpse: null, listed: false });
+    agent.kills.push({ at: 4000, guid: 0x80002, credit: true });
+    const rec = await runPlan(planOf([...trip, fight(1)]), ports, OPTS);
+    expect(agent.calls).toContain('autoplay attack');
+    expect(notesOf(rec)).not.toContain('own walk(s) counted');
+  });
+
+  it('a walk corpse that comes into view only later is counted once', async () => {
+    const { agent, ports } = walking({ listed: false });
+    agent.kills.push({ at: 4000, guid: CORPSE });
+    const rec = await runPlan(planOf([...trip, fight(2)]), ports, OPTS);
+    expect(rec.failure).not.toBeNull();
+    expect(notesOf(rec)).not.toContain('=> 2 kill(s)');
+  });
+
+  it('a loot step: a kill whose corpse is not listed neither counts nor blocks the spawn reload', async () => {
+    const { w, agent, ports } = walking({ listed: false });
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.near = () => [];
+    const spawns = { [String(GOLEM)]: [{ cell: '0x01E20010', x: 1, y: 10, z: 0, realm: 0, via: 'direct' as const, respawnS: 30 }] };
+    await runPlan(planOf([...trip, fightLoot(3)]), ports, { ...OPTS, spawns });
+    expect(w.reloads).toHaveLength(1);
   });
 
   it('a creature of another kind changes nothing', async () => {

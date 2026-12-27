@@ -171,7 +171,7 @@ export type TravelOutcome = {
   /** What the trip's walks fought to get on (blockerFight.ts), one line each; absent when nothing. */
   cleared?: string[];
   /** The monsters those fights killed. */
-  killed?: Array<{ name: string; guid: number; corpse?: number }> } & (
+  killed?: Array<{ name: string; guid: number; wcid?: number; corpse?: number }> } & (
   | { result: 'arrived'; reason: null; stepsDone: number; elapsedMs: number; lastStep: TravelStepInfo | null; detail: string }
   | { result: 'failed'; reason: TravelFailReason; stepsDone: number; elapsedMs: number; lastStep: TravelStepInfo | null; detail: string;
       /** Set when the LAST step ended at a door (HostResult.reason of that step): the runner reads `doors[].guid` here, not the `detail` text. */

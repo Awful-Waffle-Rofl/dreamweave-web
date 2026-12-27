@@ -18,13 +18,13 @@ export const HEMMED_FIGHTS_MAX = 4;
 /** The longest one fight with a hemming monster is waited for (ms). */
 export const HEMMED_FIGHT_MS = 60_000;
 
-export interface Blocker { guid: number; name: string; dist: number }
+export interface Blocker { guid: number; name: string; dist: number; /** The class id, read from the body's own list when the fight picks it. */ wcid?: number }
 /** How one fight ended. Only `died` and `gone` (no longer beside the body) are worth walking again for. */
 export type FightEnd = 'died' | 'gone' | 'still-there' | 'character-died' | 'stopped' | 'refused';
 export interface BlockerFight { foe: Blocker; end: FightEnd; /** The corpse it left, when one was seen to appear (`died` only). */ corpse?: number }
 /** A monster a walk's fight killed, as the runner's fight step reads it. */
-export interface BlockerKill { name: string; guid: number; corpse?: number }
-export const killOf = (f: BlockerFight): BlockerKill | null => (f.end === 'died' ? { name: f.foe.name, guid: f.foe.guid, ...(f.corpse !== undefined ? { corpse: f.corpse } : {}) } : null);
+export interface BlockerKill { name: string; guid: number; wcid?: number; corpse?: number }
+export const killOf = (f: BlockerFight): BlockerKill | null => (f.end === 'died' ? { name: f.foe.name, guid: f.foe.guid, ...(f.foe.wcid !== undefined ? { wcid: f.foe.wcid } : {}), ...(f.corpse !== undefined ? { corpse: f.corpse } : {}) } : null);
 /** The longest a killed monster's corpse is waited for (ms), and how far round the body it is looked for (m). */
 export const CORPSE_WAIT_MS = 5_000;
 const CORPSE_NEAR_M = 10;
@@ -41,10 +41,14 @@ export interface FightDeps {
 export async function fightBlocker(api: AgentApi, hemmedBy: readonly Blocker[], deps: FightDeps, maxMs = HEMMED_FIGHT_MS): Promise<BlockerFight | null> {
   const filter = api.routine.targetFilter;
   const macroOwnsFight = !!filter && api.routine.status().running;
-  const foe = hemmedBy.find((h) => {
+  let wcid: number | undefined;
+  const picked = hemmedBy.find((h) => {
     const o = api.nearby(BODY_NEAR_M + 1).find((x) => x.guid === h.guid);
-    return !!o && (!filter || filter({ guid: o.guid, dist: o.dist, bearing: o.bearing }));
+    if (!o || (filter && !filter({ guid: o.guid, dist: o.dist, bearing: o.bearing }))) return false;
+    wcid = o.wcid;
+    return true;
   });
+  const foe = picked && wcid !== undefined ? { ...picked, wcid } : picked;
   if (!foe || !deps.alive()) return null;
   deps.onFoe?.(foe);
   const corpses = (): number[] => api.nearby(CORPSE_NEAR_M).filter((o) => o.kind === 'corpse' && o.name.toLowerCase() === `corpse of ${foe.name}`.toLowerCase()).map((o) => o.guid);

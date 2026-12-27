@@ -323,6 +323,11 @@ export function isTargetKind(o: Pick<NearObject, 'wcid' | 'name'>, target: { wci
   return (o.wcid !== undefined && o.wcid === target.wcid) || sameName(o.name, target.name);
 }
 
+/** A walk's kill is of the fought creature's kind: the class ids decide when both are known (many creature names are shared by several), the name only when the kill has none. */
+export function isWalkKillOf(k: { wcid?: number; name: string }, target: { wcid: number; name: string }): boolean {
+  return k.wcid !== undefined ? k.wcid === target.wcid : sameName(k.name, target.name);
+}
+
 /** The guids of the live creatures of the target's kind among `objects` (not dying, not a corpse): what the approach reading must be about for it to say the TARGET is held off. */
 export function targetGuids(objects: readonly NearObject[], target: { wcid: number; name: string }): Set<number> {
   return new Set(objects.filter((o) => isTargetKind(o, target) && o.dying !== true && o.kind !== 'corpse').map((o) => o.guid >>> 0));

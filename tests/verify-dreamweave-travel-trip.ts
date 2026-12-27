@@ -166,10 +166,10 @@ describe('a trip whose walks fought', () => {
     const r = rig('once');
     const trip = await r.toTheWalk();
     const foe = { guid: 0x80000001, name: 'Blocker', dist: 1.2 };
-    r.hooks().onCleared('first', { foe, end: 'died', corpse: 0x91 });
+    r.hooks().onCleared('first', { foe: { ...foe, wcid: 4711 }, end: 'died', corpse: 0x91 });
     r.hooks().onCleared('second', { foe, end: 'gone' });
     await r.walked(target);
-    expect(trip.out).toMatchObject({ result: 'arrived', cleared: ['first', 'second'], killed: [{ guid: foe.guid, name: foe.name, corpse: 0x91 }] });
+    expect(trip.out).toMatchObject({ result: 'arrived', cleared: ['first', 'second'], killed: [{ guid: foe.guid, name: foe.name, wcid: 4711, corpse: 0x91 }] });
   });
 });
 
