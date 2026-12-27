@@ -313,6 +313,12 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     expect([point(a.attack), point(a.nav)]).toEqual(['Attack: on', 'Nav: off']);
     a.problems.loot = [];
     expect(point(a.loot), 'room again').toBe('Loot: on');
+    a.problems.loot = ['Not looting: carrying too much'];
+    a.loot.dispatchEvent(new a.win.Event('focus'));
+    expect(a.loot.title, 'by the keyboard').toBe('Loot: on\nNot looting: carrying too much');
+    a.hud.render({ fight: false, patrol: false });
+    expect(a.loot.title, 'the run ended').toBe('Loot: on');
+    a.hud.render({ fight: true, patrol: false });
     a.buff.click();
     expect(a.buff.title, 'switched off').toBe('Buff: off');
     expect(point(a.buff)).toBe('Buff: off');

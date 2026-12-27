@@ -47,7 +47,7 @@ export interface AutoPlayHudDeps {
   setRun(mods: AutoPlayModules, assist: AutoPlayAssist): void;
   /** Buff, Loot or the filter changed while auto-play runs. */
   setAssist?(assist: AutoPlayAssist): void;
-  /** Why Buff and Loot are not doing their part in the run going (the controller's `problems`), read as the pointer arrives on one. */
+  /** Why Buff and Loot are not doing their part in the run going (the controller's `problems`), read as the pointer or the keyboard arrives on one. */
   problems?(): AssistProblems;
   /** The loot filter in force and the list's contents. Unset: the presets only, and nothing is kept. */
   picker?: LootFilterPicker;
@@ -274,7 +274,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
       b.blur();
     });
     const toggle = { el: b, label, field };
-    b.addEventListener('pointerenter', () => { paintTitle(toggle); });
+    for (const type of ['pointerenter', 'focus']) b.addEventListener(type, () => { paintTitle(toggle); });
     toggles.push(toggle);
     return b;
   }
@@ -420,6 +420,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
 
   function render(s: { fight: boolean; patrol: boolean }): void {
     running = s.fight || s.patrol;
+    paintToggles(); // the last run's reasons go with it
     if (running) hint.hidden = true;
     icon.setAttribute('aria-pressed', running ? 'true' : 'false');
     root.classList.toggle(ACTIVE_CLASS, running);
