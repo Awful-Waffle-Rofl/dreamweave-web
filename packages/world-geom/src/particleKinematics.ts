@@ -82,6 +82,7 @@ const tmpEmit = v3();
 const tmpAxis = v3();
 const tmpQ: ParticleQuat = { x: 0, y: 0, z: 0, w: 1 };
 const IDENTITY: ParticleQuat = { x: 0, y: 0, z: 0, w: 1 };
+const NO_OUTPUT = new Float32Array(0);
 
 /**
  * AFrame::LocalToGlobalVec for an AC-axes vector, in place: rotate by the parent orientation. The quaternion acts on THREE
@@ -140,10 +141,10 @@ export class ParticleEmitterSim {
   readonly frameCell: ParticleVec3 = v3();
   /** BirthratePerMeter: the emitter origin at the last emission (RecordParticleEmission). */
   lastEmitOrigin: ParticleVec3 | null = null;
-  readonly positions: Float32Array;
-  readonly scales: Float32Array;
-  readonly alphas: Float32Array;
-  readonly quats: Float32Array;
+  positions: Float32Array;
+  scales: Float32Array;
+  alphas: Float32Array;
+  quats: Float32Array;
 
   /**
    * @param parentOffset the hook's offset (AC axes, the parent's local frame) when a parent frame rides the emitter, null for
@@ -256,6 +257,22 @@ export class ParticleEmitterSim {
     if (this.stopped) return;
     if (this.shouldEmitParticle()) this.recordParticleEmission();
     this.stopEmitter();
+  }
+
+  /**
+   * The persistent freeze without the walk over the particles, for an owner that has NOT advanced the clock this tick: instead of the clock and every birth moving on
+   * by `deltaTime`, neither moves and `lastEmitTime` moves back. A persistent emitter reads only differences of times (age = elapsed - birth, the emission interval =
+   * elapsed - lastEmitTime; it has no total-seconds to compare the clock with), so it behaves as `advance` + `stepDegradedOut` does, up to float rounding.
+   */
+  holdFrozen(deltaTime: number): void {
+    if (this.parentGone) { this.stepDegradedOut(deltaTime); return; }
+    this.lastEmitTime -= deltaTime;
+  }
+
+  /** The emitter will never step or be drawn again (stopped, no live particle): the output arrays and the particle pool go; the counters stay. */
+  releaseBuffers(): void {
+    this.positions = this.scales = this.alphas = this.quats = NO_OUTPUT;
+    this.pool.length = 0;
   }
 
   /** KillParticle for every live particle: lifetime >= lifespan. One stable compaction pass; dead ones go back to the pool. */

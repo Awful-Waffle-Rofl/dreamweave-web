@@ -18,6 +18,7 @@
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { ParticleEmitterSim } from '@ac/world-geom';
 import type { ParticleNode, ParticleSystem } from '../../effects/ParticleSystem.js';
+import { effectsFrozenCheapOn } from '../perf/frozenEmitters.js';
 
 /** The slice of acgl2's world particle manager this reads (checked by shape: the instance comes from a dynamic import). */
 export interface WorldParticleManager {
@@ -31,7 +32,8 @@ export interface WorldParticleSource {
   forEachSystem(visit: (system: ParticleSystem, node: ParticleNode) => void): void;
 }
 
-interface Entry { system: ParticleSystem; h: number; seen: number }
+/** `drawn`: the last word acgl2 was given for this handle. `owner` / `gen`: the adopter and manager generation the entry belongs to (it is cached on the system). */
+interface Entry { system: ParticleSystem; h: number; seen: number; drawn: boolean; owner: WorldParticleAdopter; gen: number }
 
 export class WorldParticleAdopter {
   private manager: WorldParticleManager | null = null;
@@ -41,6 +43,9 @@ export class WorldParticleAdopter {
   /** Systems acgl2 cannot or will not draw: asked once per manager, they stay absent. Replaced whenever the manager changes or is released (a new manager may take what the last refused). */
   private declined = new WeakSet<ParticleSystem>();
   private epoch = 0;
+  private gen = 0;
+  /** The frozen-cost switch, read once a frame. */
+  private cheap = false;
 
   constructor(private readonly source: WorldParticleSource) {}
 
@@ -53,6 +58,7 @@ export class WorldParticleAdopter {
     // A second `attachDats` swaps acgl2's manager and its handles die with the old one: the old copies are dropped, then the systems are adopted by the new one this frame.
     if (this.manager !== manager) { this.release(); this.manager = manager; }
     this.epoch++;
+    this.cheap = effectsFrozenCheapOn();
     this.source.forEachSystem(this.visit);
     const list = this.entries;
     for (let i = list.length - 1; i >= 0; i--) {
@@ -61,6 +67,7 @@ export class WorldParticleAdopter {
       // The source dropped it (done or disposed): acgl2's copy goes with it.
       manager.destroy(e.h);
       this.bySystem.delete(e.system);
+      e.system.drawEntry = null;
       const last = list.length - 1;
       if (i !== last) list[i] = list[last];
       list.pop();
@@ -77,6 +84,7 @@ export class WorldParticleAdopter {
     }
     list.length = 0;
     this.bySystem.clear();
+    this.gen++;
     this.declined = new WeakSet<ParticleSystem>();
     this.manager = null;
   }
@@ -87,18 +95,30 @@ export class WorldParticleAdopter {
   private readonly visit = (system: ParticleSystem, node: ParticleNode): void => {
     const m = this.manager;
     if (m === null || system.isDisposed) return;
+    // The entry kept on the system saves the lookup below, once per emitter per frame.
+    const held = system.drawEntry as Entry | null | undefined;
+    if (this.cheap && held && held.owner === this && held.gen === this.gen) { this.tell(m, held, system, node); return; }
     let e = this.bySystem.get(system);
     if (e === undefined) {
       if (this.declined.has(system)) return;
       const src = system.adoptionSource;
       const h = src === null ? 0 : m.adopt(src.info, src.sim, system.inLandCell);
       if (h === 0) { this.declined.add(system); return; }
-      e = { system, h, seen: 0 };
+      e = { system, h, seen: 0, drawn: false, owner: this, gen: this.gen };
       this.entries.push(e);
       this.bySystem.set(system, e);
     }
-    e.seen = this.epoch;
-    // Drawn: its owner shows it (a hidden static, a suspended object) and the system's own rule (ShouldDrawParticles, the view freeze) has not degraded it out.
-    m.setAdoptedDrawn(e.h, node.visible && !system.isDegradedOut, system.inLandCell, system.passCellId);
+    system.drawEntry = e;
+    this.tell(m, e, system, node);
   };
+
+  private tell(m: WorldParticleManager, e: Entry, system: ParticleSystem, node: ParticleNode): void {
+    e.seen = this.epoch;
+    // Frozen cost: a degraded-out emitter acgl2 already holds as not drawn needs no new word (acgl2 reads the cell flags of drawn emitters only).
+    if (this.cheap && !e.drawn && system.isDegradedOut) return;
+    // Drawn: its owner shows it (a hidden static, a suspended object) and the system's own rule (ShouldDrawParticles, the view freeze) has not degraded it out.
+    const drawn = node.visible && !system.isDegradedOut;
+    e.drawn = drawn;
+    m.setAdoptedDrawn(e.h, drawn, system.inLandCell, system.passCellId);
+  }
 }

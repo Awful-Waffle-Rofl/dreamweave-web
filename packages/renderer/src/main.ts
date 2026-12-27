@@ -235,6 +235,7 @@ import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './
 import {
   BlockZRanges, particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride,
 } from './dreamweave/perf/particleCull.js';
+import { effectsFrozenCheapOn, effectsFrozenCheapOverride, setEffectsFrozenCheapOverride } from './dreamweave/perf/frozenEmitters.js';
 import { CellCameraArrays } from './dreamweave/acgl2/frameInput.js';
 import { CellFloodFrame, DungeonCellFlood, cellDrawnWithFlood, cullObjectsByFlood, dungeonCellFloodOn, dungeonCellFloodOverride, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride, unreachedEmittersOn, unreachedEmittersOverride } from './dreamweave/perf/unreachedEmitters.js';
@@ -18448,6 +18449,11 @@ async function main() {
         const { skipped, posed, fixtures } = offCameraPoseStats;
         offCameraPoseStats.skipped = 0; offCameraPoseStats.posed = 0; offCameraPoseStats.fixtures = 0;
         return { on: offCameraPoseOn(), override: offCameraPoseOverride(), skipped, posed, fixtures };
+      },
+      /** DreamWeave perf - A/B: what a frozen or finished particle emitter costs per frame (dreamweave/perf/frozenEmitters.ts; `?effectsfrozen=0` is the page switch). true / false force it, null hands it back. Reaped emitters stay out after switching off, so an A/B in one page should start with the switch off, or compare emitter counts. */
+      setEffectsFrozenCheap: (on?: boolean | null) => {
+        if (on !== undefined) setEffectsFrozenCheapOverride(on === null ? null : !!on);
+        return { on: effectsFrozenCheapOn(), override: effectsFrozenCheapOverride(), emitters: spellEffects.activeCount };
       },
       /**
        * The outdoor doorway cull (world-geom doorwayCull.ts; `?doorwaycull=0` is the page switch). true / false force it, null hands it back to the page switch, no argument

@@ -46,6 +46,7 @@
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import type { ParticleNode } from '../../effects/ParticleSystem.js';
 import { pagePerfSwitch } from './perfSwitch.js';
+import { effectsFrozenCheapOn } from './frozenEmitters.js';
 import { isInteriorCellIndex } from '@ac/shared';
 import { objectFloodCell } from './dungeonCellFlood.js';
 
@@ -122,11 +123,14 @@ export class UnreachedEmitters {
   private examined = 0;
   /** This gated frame is the surface indoor view: emitters are judged by their pass cell and the cell-drawn answer alone. */
   private indoor = false;
+  /** The frozen-cost switch (frozenEmitters.ts), read once per gated frame: a frozen emitter is not drawn anyway, so it is not judged. */
+  private skipFrozen = false;
 
   constructor(private readonly deps: UnreachedEmittersDeps) {}
 
-  private readonly visit = (system: { readonly ownerCellId: number; readonly passCellId: number }, node: ParticleNode): void => {
+  private readonly visit = (system: { readonly ownerCellId: number; readonly passCellId: number; readonly isDegradedOut?: boolean }, node: ParticleNode): void => {
     this.examined++;
+    if (this.skipFrozen && system.isDegradedOut === true) return;
     if (!node.visible) return; // hidden by its owner already: not ours to restore
     if (!emitterCellHidden(judgedEmitterCell(this.indoor, system), this.flood, this.deps.cellDrawn, this.playerCell)) return;
     node.visible = false;
@@ -140,6 +144,7 @@ export class UnreachedEmitters {
     const source = this.deps.emitters();
     if (!source) return;
     this.indoor = indoorView;
+    this.skipFrozen = effectsFrozenCheapOn();
     // The indoor view is a surface view: the dungeon flood and the player's-cell exemption are dungeon rules, so only the cell-drawn answer judges it.
     this.flood = indoorView ? null : this.deps.floodCells(camera);
     this.playerCell = indoorView ? 0 : this.deps.playerCell();
