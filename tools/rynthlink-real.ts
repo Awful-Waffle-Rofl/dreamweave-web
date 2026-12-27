@@ -794,7 +794,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
   };
   let linked = false;
   /** Every Rynth line the chat was given since this Rynth was started, those scrolled out of the log included. */
-  const rynthLines = (): Promise<string[]> => ev(page, `window.__rlChat.slice(${rynthLinesFrom}).map((c) => c.text)`);
+  const linesOfThisRynth = (): Promise<string[]> => ev(page, `window.__rlChat.slice(${rynthLinesFrom}).map((c) => c.text)`);
 
   // R1 and the lock-down are what the rest stands on: they always run.
   try {
@@ -913,7 +913,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       rynthRates: await ratesSince(page, countsFrom, directions),
       swingsWithoutError: fought,
       corpsesNamingThisCharacter: own,
-      macroStarted, monsterRulesRead: rulesRead(await rynthLines()), spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: started, seconds,
+      macroStarted, monsterRulesRead: rulesRead(await linesOfThisRynth()), spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: started, seconds,
     });
     if (!wanted('R5')) await stopRynthAi();
   });

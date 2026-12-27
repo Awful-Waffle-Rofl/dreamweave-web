@@ -244,12 +244,12 @@ because automation is off inside Threads. Without an answer it stays paused, on 
 `0x44570005`; the server answers with `0x44570006` (`u32` version 1, `u32` flags, bit 0 = in a Thread), at once and
 again each time a teleport completes (`packages/renderer/src/dreamweave/autoplay/threadZone.ts`). A plain ACE server
 answers neither. There Rynth links and its chat commands work, but nothing moves or fights, and after 10 seconds the
-chat says "Rynth is waiting for the server to say whether you are in a Thread." An answer sent when a teleport starts
-is lost: the client forgets the zone at that moment.
+chat says "Rynth is waiting for the server to say whether you are in a Thread." Answer when the teleport completes, not
+when it starts: the client forgets the zone as the teleport begins, so an early answer can be lost.
 
-The steps that fight a practice dummy (R6, R8, W and `standing`) make weenie 1000300, `Ironhide Target Drudge`, which
-is DreamWeave content. A stand-in needs that name, must stay where it is, must never attack, and must have too much
-health to die. R4, R5 and R10 use the stock Drudge Skulker (5595).
+The steps that fight a practice dummy (R6, R8, R11, W and `standing`) make weenie 1000300, `Ironhide Target Drudge`,
+which is DreamWeave content. A stand-in needs that name, must stay where it is, must never attack, and must have too
+much health to die. R4, R5, R10, R11 and `standing` make the stock Drudge Skulker (5595).
 
 What is typed to drive RynthAi is `DEFAULT_COMMANDS` in `tools/lib/rynthlink-real-lib.ts`; `--commands <json>` replaces
 any of it. Until RynthLink is released it is compiled in only in the agent test build, so the dev server needs
