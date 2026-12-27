@@ -4,6 +4,7 @@ import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
 import type { Acgl2ObjectKnobs } from './switch.js';
 import { bodyOffCamera, offCameraPoseStats, type OffCameraView } from '../perf/offCameraPose.js';
+import type { PoseEnds } from '@ac/world-geom';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /**
@@ -120,7 +121,7 @@ export interface Acgl2ObjectTarget {
   setDrawn?(h: number, drawn: boolean): boolean;
   remove(h: number): boolean;
   /** The bounds the off-camera cull reads (`ServerObjects.offCameraBounds`), false = pose it wherever it is. Absent: nothing is skipped. */
-  offCameraBounds?(h: number, out: Float64Array): boolean;
+  offCameraBounds?(h: number, from: ArrayLike<FeedFrame | null | undefined> | null, to: ArrayLike<FeedFrame | null | undefined> | null, out: Float64Array): boolean;
   /** Whether the object is filed in any cell list now (see `DynamicParts.isFiled`). */
   isFiled(h: number): boolean;
   /** The object's ObjScale changed after create (a holder rescaled live, a script's scale ramp): the layer multiplies it into the pose and into its held items' chain. */
@@ -179,6 +180,8 @@ export interface ObjectFeedSources {
   player?(): FeedPlayer | null;
   /** DreamWeave perf (dreamweave/perf/offCameraPose.ts): the frame's camera and shadow, read once per `update`; null or absent = every drawn body is posed. */
   offCamera?(): OffCameraView | null;
+  /** The frame arrays `frames(guid)` lies between, without building the pose; false = not known (the body is posed). Absent: nothing is skipped. */
+  frameEnds?(guid: number, out: PoseEnds): boolean;
   /** The colour a white Setup light of this object takes (DreamWeave's spell projectile glow), or null for the dat's. Called once per create. Absent: the dat colours. */
   lightTintOf?(obj: FeedObject): readonly [number, number, number] | null;
   /**
@@ -440,6 +443,7 @@ export class Acgl2ObjectFeed {
   /** This frame's off-camera view (null: pose everything) and the bounds scratch. */
   private offView: OffCameraView | null = null;
   private readonly boundsBuf = new Float64Array(2);
+  private readonly poseEnds: PoseEnds = { from: [], to: [] };
   /** partStateOf's result: [uniform part translucency, parts seen]. */
   private readonly partScratch = new Float64Array(3);
   /** The same for a held copy (the holder's `partScratch` is still needed after the copies are synced). */
@@ -614,7 +618,7 @@ export class Acgl2ObjectFeed {
     if (!this.target) return;
     if (knobs.off) { this.release(); return; }
     this.gen++;
-    this.offView = this.sources.offCamera !== undefined && this.target.offCameraBounds !== undefined ? this.sources.offCamera() : null;
+    this.offView = this.sources.offCamera !== undefined && this.sources.frameEnds !== undefined && this.target.offCameraBounds !== undefined ? this.sources.offCamera() : null;
     this.sources.objects().forEach(this.visit);
     this.recs.forEach(this.dropStale);
     this.visitSelf(knobs);
@@ -744,10 +748,9 @@ export class Acgl2ObjectFeed {
     if (ps !== rec.physicsState) { rec.physicsState = ps; t.setPhysicsState(rec.h, ps); }
     const sc = scaleOf(rc.objScale);
     if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; } rec.scale = sc; }
-    // DreamWeave perf (`?offcamerapose=`): an outdoor body whose sphere and shadow both miss the frustum is hidden in the layer once and not posed. Never the local
-    // player, a lit body, one whose cell, scale or physics state changed this frame, or one not yet posed (a new look is a new layer object).
-    if (this.offView !== null && !self && cell === 0 && rec.poseCell === 0 && !changedNow
-      && t.offCameraBounds!(rec.h, this.boundsBuf) && bodyOffCamera(this.offView, rc.pos, this.boundsBuf)) {
+    // DreamWeave perf (`?offcamerapose=`): an outdoor creature or player whose every part and shadow miss the frustum is hidden in the layer once and not posed.
+    // Never the local player, a lit body, one whose cell, scale or physics state changed this frame, or one not yet posed (a new look is a new layer object).
+    if (this.offView !== null && !self && cell === 0 && rec.poseCell === 0 && !changedNow && this.offCameraBody(t, rec, kind, guid, rc)) {
       if (!rec.culled) { t.hide(rec.h, false); rec.culled = true; }
       this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, rc.viewerFadeQ, this.partScratch, mixed, rc);
       rec.posed = true; rec.lightsKept = false;
@@ -1256,6 +1259,18 @@ export class Acgl2ObjectFeed {
     return c === -1 ? -1 : isEnvCell(c) ? c : 0;
   }
 
+  /**
+   * Whether the body stays out of view, shadow and all, in any pose it could be drawn with this frame. Only creatures and players are
+   * skipped: a fixture (gate, tower, banner) that is off camera by its position is counted and posed.
+   */
+  private offCameraBody(t: Acgl2ObjectTarget, rec: ObjRec, kind: ObjectKind, guid: number, rc: ObjectRecord): boolean {
+    const view = this.offView!;
+    if (!bodyOffCamera(view, rc.pos, NO_REACH)) return false; // in view by its position: in view with any reach, so the reach is not worked out
+    if (kind === 'item') { offCameraPoseStats.fixtures++; return false; }
+    return this.sources.frameEnds!(guid, this.poseEnds) && t.offCameraBounds!(rec.h, this.poseEnds.from, this.poseEnds.to, this.boundsBuf)
+      && bodyOffCamera(view, rc.pos, this.boundsBuf);
+  }
+
   /** The record's position and rotation as a column-major Y-up matrix (no scale: acgl2's layer multiplies the ObjScale in). */
   private writeEntry(rc: ObjectRecord): void {
     const p = rc.pos, q = rc.quat, m = this.entry;
@@ -1269,6 +1284,9 @@ export class Acgl2ObjectFeed {
     m[12] = p[0]; m[13] = p[1]; m[14] = p[2]; m[15] = 1;
   }
 }
+
+/** A body of no size: what `offCameraBody` tests before it works the reach out. */
+const NO_REACH: readonly number[] = [0, 0];
 
 /** The kind of a world object for the per-kind opt-out. */
 export function kindOf(obj: Pick<FeedObject, 'itemType' | 'objectDescFlags'>): ObjectKind {

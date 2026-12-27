@@ -192,6 +192,8 @@ export class DynamicParts {
   private readonly partU: Float32Array;
   private readonly partV: Float32Array;
   private readonly rowSlot: Int32Array;
+  /** Per band row: how far the part's mesh reaches from the part's origin, scaled, over every level its chain can draw (`poseReach`). */
+  private readonly partReach: Float64Array;
   private readonly worldM: Float64Array;
   private readonly filed: Array<Int32Array | null>;
   private readonly filedN: Int32Array;
@@ -242,6 +244,7 @@ export class DynamicParts {
     this.partU = new Float32Array(cap);
     this.partV = new Float32Array(cap);
     this.rowSlot = new Int32Array(cap).fill(-1);
+    this.partReach = new Float64Array(cap);
     this.worldM = new Float64Array(cap * 16);
     this.filed = new Array<Int32Array | null>(cap).fill(null);
     this.filedN = new Int32Array(cap);
@@ -308,6 +311,19 @@ export class DynamicParts {
   private wideOn = false;
 
   // ===================================================================================================== objects
+  /** Distance from the part's origin to the farthest vertex of any mesh chain `chain` can draw, unscaled. */
+  private meshReach(chain: number): number {
+    const c = this.w.store.chains[chain];
+    let reach = 0;
+    for (let l = -1; l < c.levelMesh.length; l++) {
+      const mesh = this.w.store.meshes[l < 0 ? c.boundsMesh : c.levelMesh[l]];
+      if (!mesh) continue;
+      const r = Math.sqrt(mesh.cx * mesh.cx + mesh.cy * mesh.cy + mesh.cz * mesh.cz) + mesh.radius;
+      if (r > reach) reach = r;
+    }
+    return reach;
+  }
+
   /**
    * Reserve rows for every part of `rec` and make the object known (not yet filed: it draws once `setObjectPose` places it). Returns the handle,
    * or -1 when the band has no contiguous run big enough (`stats.refused` counts it). The record's parts are retained like `World.addObject`'s.
@@ -333,6 +349,7 @@ export class DynamicParts {
       this.partT[i] = 0; this.partL[i] = -1; this.partD[i] = 0; this.partU[i] = 0; this.partV[i] = 0; this.lvl[i] = 0;
       w.doorExempt[i] = 0;
       w.resetFadeState(i); // V4: the row may carry the previous object's level history and a running fade
+      this.partReach[i] = this.meshReach(p.chain) * Math.max(colLen(p.local, 0), colLen(p.local, 1), colLen(p.local, 2));
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
@@ -744,12 +761,27 @@ export class DynamicParts {
   /** Whether dynamic row `i` is posed now (its object was placed and not hidden since): the shadow-caster query lists only posed rows. */
   isRowPosed(i: number): boolean { return this.posedRow[i] === 1; }
 
-  /** `out` = [the radius of the sphere about the object's origin that holds its parts (`addObject`), how high its top stands above it], at ObjScale 1. False for a dead handle. */
-  objectBounds(h: number, out: Float64Array): boolean {
+  /**
+   * Into `out[0]`: the radius about the object's origin, in its own space (before the entry matrix), that holds every vertex of every part
+   * when `setObjectPose` poses it with frames anywhere on the lines between `from` and `to` (a part with no frame there stands at its rest
+   * place, as `setObjectPose` draws it). False for a dead handle. Allocates nothing.
+   */
+  poseReach(h: number, from: ArrayLike<PoseFrame | null | undefined> | null, to: ArrayLike<PoseFrame | null | undefined> | null, out: Float64Array): boolean {
     const x = this.slotOfHandle(h);
     if (x < 0) return false;
-    const i = this.objFirst[x];
-    out[0] = this.w.objRad[i]; out[1] = this.w.objH[i];
+    const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x];
+    let reach = 0;
+    for (let k = 0; k < n; k++) {
+      const p = rec.parts[k], L = p.local;
+      const rest = L[12] * L[12] + L[13] * L[13] + L[14] * L[14];
+      const a = from ? from[p.index] : null, b = to ? to[p.index] : null;
+      let d2 = a ? a.origin.x * a.origin.x + a.origin.y * a.origin.y + a.origin.z * a.origin.z : rest;
+      const e2 = b ? b.origin.x * b.origin.x + b.origin.y * b.origin.y + b.origin.z * b.origin.z : rest;
+      if (e2 > d2) d2 = e2;
+      const r = Math.sqrt(d2) + this.partReach[first + k];
+      if (r > reach) reach = r;
+    }
+    out[0] = reach;
     return true;
   }
 

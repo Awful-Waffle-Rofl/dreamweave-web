@@ -1,7 +1,7 @@
 /**
  * Page-source helpers for the perf-lab and probe tools that measure SERVER OBJECTS. Since C1b-3f-5 a server object has no three.js node: it is its ObjectRecord
  * (`obj.record`; `record.geometry === true` when it has parts) and acgl2 files and draws it only while `record.drawn` is true, from the object feed that runs inside
- * the world draw (`__ac.acgl2.objectFeed()`; `feed.drewRecord(rec)` is "the feed filed and posed this record in the last frame it ran"). So:
+ * the world draw (`__ac.acgl2.objectFeed()`; `feed.drewRecord(rec)` is "the feed filed and posed this record, or held it unposed as off camera, in the last frame it ran"). So:
  *   - the draw gate a tool closes to hide objects is `record.drawn` (what `ServerObjectManager.applyVisibility` writes every frame), not a node's `visible`;
  *   - "drawn by acgl2" is the feed's own stamp (`drewRecord`), not a count of three draws under a root;
  *   - an object's place is `record.pos` (Float64Array x, y, z, the Y-up render frame a three root used) and its size `record.objScale`; its parts are `partLive` / `partHidden`.
@@ -11,7 +11,7 @@
  *   `recId(o)`            the id a restore check names the object by (`rec:<guid hex>`; the scene fingerprint carries `drawn` under the same key);
  *   `remoteObjects(som)`  the objects with parts, the local player excluded (what the three-era OBJECT_ROOTS_JS answered);
  *   `objectFeed()`        the acgl2 object feed, THROWING when the page has none (a page without acgl2 draws no server object, so there is nothing to measure);
- *   `remoteDrawn(som)`    how many remote objects with parts the feed filed and posed in its last frame.
+ *   `remoteDrawn(som)`    how many remote objects with parts the feed filed and posed (or held as off camera) in its last frame.
  */
 export const SERVER_OBJECT_RECORDS_JS = `const recOf = (o) => { if (!o || !o.record) return null; const g = o.record.geometry; if (typeof g !== 'boolean') throw new Error('server object ' + ((o.guid >>> 0).toString(16)) + ' has a record whose geometry is not a boolean: the ObjectRecord shape changed, so a read of the objects would be empty and every tool would pass vacuously'); return g === true ? o.record : null; };
   const recId = (o) => 'rec:' + (o.guid >>> 0).toString(16);

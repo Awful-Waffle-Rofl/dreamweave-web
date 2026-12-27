@@ -21,6 +21,9 @@ import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { LIGHT_HIGH } from '../packages/renderer/src/world/SelectionLighting.ts';
 import { offCameraPoseSource, setOffCameraPoseOverride } from '../packages/renderer/src/dreamweave/perf/offCameraPose.ts';
 import type { OffCameraView } from '../packages/renderer/src/dreamweave/perf/offCameraPose.ts';
+import type { PoseEnds } from '../packages/world-geom/src/AnimationPlayer.ts';
+
+const NO_ENDS: PoseEnds['from'] = [];
 
 const N = 80, PARTS = 6, FRAMES = 1500;
 const K: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: false };
@@ -87,7 +90,7 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held' | 'kept', low = 
   const fr: FeedFrame[] = [0, 1, 2, 3, 4, 5].map((k) => ({ origin: { x: k, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }));
   const frames = new Map<number, FeedFrame[]>();
   if (variant === 'frames') for (const k of world.keys()) frames.set(k, fr);
-  const feed = new Acgl2ObjectFeed({ objects: () => world, frames: (g) => frames.get(g) ?? null, cellHeld: () => true, cellVersion: () => 1, ...(offCamera ? { offCamera } : {}) }, () => {});
+  const feed = new Acgl2ObjectFeed({ objects: () => world, frames: (g) => frames.get(g) ?? null, cellHeld: () => true, cellVersion: () => 1, ...(offCamera ? { offCamera, frameEnds: (_g: number, out: PoseEnds) => { out.from = NO_ENDS; out.to = NO_ENDS; return true; } } : {}) }, () => {});
   feed.attach(target);
   // The driver: positions from a precomputed table, indexed by frame (no arithmetic that makes a number in the window).
   const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
@@ -146,13 +149,13 @@ describe('server-object feed: bytes per update, isolated', () => {
 /** DreamWeave perf (`?offcamerapose=`): the skip path, every body off camera with the sun shadow on (the longer test), through the real source function. */
 describe('server-object feed: an off-camera body costs no allocation', () => {
   it('80 skipped bodies stay under the same ceiling', () => {
-    class Bounded extends NullTarget { offCameraBounds(_h: number, out: Float64Array): boolean { out[0] = 3; out[1] = 3; return true; } }
+    class Bounded extends NullTarget { offCameraBounds(_h: number, _from: unknown, _to: unknown, out: Float64Array): boolean { out[0] = 3; out[1] = 3; return true; } }
     setOffCameraPoseOverride(true);
     try {
       // Only x >= 1000 is in view; every body stands at 5..11. The map's sun is straight up, so the shadow lands under the body.
       const planes = new Float64Array([1, 0, 0, -1000, ...Array.from({ length: 5 }, () => [0, 0, 0, 1]).flat()]);
       const map = new Float64Array(16); map[6] = -1;
-      const r = build('outdoor', false, new Bounded(), offCameraPoseSource(() => planes, { valid: true, map }));
+      const r = build('outdoor', false, new Bounded(), offCameraPoseSource(() => planes, { valid: true, map, charAnchored: true, wholeObjects: true }));
       r.step();
       expect(r.feed.counts.offCamera).toBe(N); // the measured loop is the skip path
       expect(r.feed.counts.drawn).toBe(0);

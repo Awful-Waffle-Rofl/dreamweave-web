@@ -126,6 +126,12 @@ export function poseBlendEnabled(): boolean {
 /** Operation counts for the blend (tests: work done per call, allocation-free steady state). */
 export const poseBlendStats = { computes: 0, partsBlended: 0 };
 
+/** The two frame arrays a drawn pose lies between (`AnimationPlayer.poseEnds`); both empty when the object is at rest. */
+export interface PoseEnds {
+  from: readonly Frame[];
+  to: readonly Frame[];
+}
+
 const EMPTY_POSE: readonly Frame[] = [];
 const newFrame = (): Frame => ({ origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } });
 
@@ -499,6 +505,33 @@ export class AnimationPlayer {
     return partFrame ? partFrame.frames.slice() : [];
   }
 
+  /**
+   * Where the pose `getPartTransforms()` would hand out now lies, without computing it: each part's origin is `to[i]`'s, `from[i]`'s, or a
+   * point on the line between them. Read-only and valid until the sequence next changes. Allocates nothing.
+   */
+  poseEnds(out: PoseEnds): void {
+    const keyframe = this.keyframePose();
+    out.from = keyframe;
+    out.to = keyframe;
+    if (!poseBlendOn || keyframe.length === 0 || !this.computePhase()) return;
+    const prev = this.blendStart(keyframe);
+    if (prev !== null) out.from = prev;
+  }
+
+  /** The pose the blend into `keyframe` starts from, or null (no blend). Only asked while a step phase exists. */
+  private blendStart(keyframe: readonly Frame[]): readonly Frame[] | null {
+    const n = keyframe.length;
+    if (!this.animation) return null;
+    if (this.atEntry) return this.entryLen === n ? this.entry : null;
+    // The keyframe before f in play direction; past a loop's end it is the node's other end.
+    const dir = this.framerate * this.speed > 0 ? 1 : -1;
+    const f = this.currentFrameIndex;
+    let pi = f - dir;
+    if (pi < this.lowFrame || pi > this.highFrame) pi = dir > 0 ? this.highFrame : this.lowFrame;
+    const pf = this.animation.partFrames[pi];
+    return pf && pf.frames.length === n && pf.frames !== keyframe ? pf.frames : null;
+  }
+
   /** Fill `out` with the pose to draw: `keyframe` blended from the previous one by the step phase. */
   private blendInto(keyframe: readonly Frame[]): void {
     const n = keyframe.length;
@@ -508,20 +541,7 @@ export class AnimationPlayer {
     poseBlendStats.computes++;
     const hasPhase = this.computePhase();
     const phase = hasPhase ? this.phaseBuf[0] : 0;
-    let prev: readonly Frame[] | null = null;
-    if (hasPhase && this.animation) {
-      if (this.atEntry) {
-        prev = this.entryLen === n ? this.entry : null;
-      } else {
-        // The keyframe before f in play direction; past a loop's end it is the node's other end.
-        const dir = this.framerate * this.speed > 0 ? 1 : -1;
-        const f = this.currentFrameIndex;
-        let pi = f - dir;
-        if (pi < this.lowFrame || pi > this.highFrame) pi = dir > 0 ? this.highFrame : this.lowFrame;
-        const pf = this.animation.partFrames[pi];
-        prev = pf && pf.frames.length === n && pf.frames !== keyframe ? pf.frames : null;
-      }
-    }
+    const prev = hasPhase ? this.blendStart(keyframe) : null;
     if (prev === null || !hasPhase || !(phase > 0)) {
       // No blend: the whole keyframe (phase 0 is exactly the previous pose, the entry pose at a node's start).
       copyFramesInto(out, hasPhase && phase === 0 && prev !== null ? prev : keyframe, n);

@@ -7,6 +7,7 @@
  * The geometry is the shadow pass's own (@ac/acgl2 draw/ShadowPass.ts): the object's sphere, and that sphere carried along the light to where its shadow meets
  * the ground, against the camera frustum. The pass's 64 / 69 m caster band is not read here (a far body only ever poses more than it needs to).
  */
+import type { PoseEnds } from '@ac/world-geom';
 import { pagePerfSwitch } from './perfSwitch.js';
 import { capsuleOutsideFrustum } from './offCamera.js';
 
@@ -19,7 +20,7 @@ export function setOffCameraPoseOverride(on: boolean | null): void { override = 
 export function offCameraPoseOverride(): boolean | null { return override; }
 export function offCameraPoseOn(): boolean { return override ?? page(); }
 
-/** Added to the body's bounding radius (m): a held item or an animation reaching past the layer's object sphere. */
+/** Added to the body's reach (m, `ServerObjects.offCameraBounds`, which already holds every drawn part and held item): slack for the drawn place against the record's. */
 export const OFF_CAMERA_BODY_MARGIN_M = 2;
 /** draw/ShadowCoverage.ts `SHADOW_COVER_SLACK_M` and `SHADOW_COVER_MIN_SUN_Y` (this package cannot import @ac/acgl2 at runtime; a test pins them equal). */
 export const OFF_CAMERA_SHADOW_SLACK_M = 2;
@@ -28,7 +29,7 @@ export const OFF_CAMERA_MIN_SUN_Y = 0.05;
 /** What the test reads: the frame's camera frustum and the frame's shadow record (`valid` false: no shadow is drawn this frame). */
 export interface OffCameraView {
   frustum: ArrayLike<number>;
-  shadow: { readonly valid: boolean; readonly map: ArrayLike<number> };
+  shadow: { readonly valid: boolean; readonly map: ArrayLike<number>; readonly charAnchored: boolean; readonly wholeObjects: boolean };
 }
 
 const capsule = new Float64Array(7);
@@ -52,15 +53,42 @@ export function bodyOffCamera(view: OffCameraView, pos: ArrayLike<number>, bound
   return capsuleOutsideFrustum(view.frustum, c);
 }
 
-/** Counters since the last acDebug report: bodies skipped and bodies posed, summed over frames. */
-export const offCameraPoseStats = { skipped: 0, posed: 0 };
+/** Counters since the last acDebug report, summed over frames: bodies skipped, bodies posed, and fixtures posed although off camera by position. */
+export const offCameraPoseStats = { skipped: 0, posed: 0, fixtures: 0 };
 
-/** The feed source main.ts installs: the switch decides, the answer is one object rewritten in place. Null = today's path. */
+/**
+ * The feed source `createGameObjectFeed` installs: the switch decides, the answer is one object rewritten in place. Null = pose every body.
+ * A shadow drawn without the character anchor or without whole objects is not the shape the capsule assumes (a caster above a cliff),
+ * so nothing is skipped while either holds.
+ */
 export function offCameraPoseSource(frustum: () => ArrayLike<number>, shadow: OffCameraView['shadow']): () => OffCameraView | null {
   const view: OffCameraView = { frustum: [], shadow };
   return () => {
     if (!offCameraPoseOn()) return null;
+    if (shadow.valid && (!shadow.charAnchored || !shadow.wholeObjects)) return null;
     view.frustum = frustum();
     return view;
+  };
+}
+
+/** What the off-camera cull needs from the game. */
+export interface OffCameraHost {
+  /** The frame's camera frustum (the camera record's six planes). */
+  frustum(): ArrayLike<number>;
+  shadow: OffCameraView['shadow'];
+  /** The server object manager, read fresh: it is built at login. */
+  objects(): { partFrameEndsOf(guid: number, out: PoseEnds): void } | null | undefined;
+}
+
+/** The object feed's two off-camera sources. */
+export function offCameraFeedSources(host: OffCameraHost): { offCamera: () => OffCameraView | null; frameEnds: (guid: number, out: PoseEnds) => boolean } {
+  return {
+    offCamera: offCameraPoseSource(host.frustum, host.shadow),
+    frameEnds: (guid, out) => {
+      const m = host.objects();
+      if (!m) return false;
+      m.partFrameEndsOf(guid, out);
+      return true;
+    },
   };
 }
