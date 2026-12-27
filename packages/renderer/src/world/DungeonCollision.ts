@@ -2404,21 +2404,18 @@ export class DungeonCollision {
     // over the body (an attic's roof seen from inside) and is never a floor.
     // Real risers are climbed by the step up, whose lift is in `fromY`.
     const above = this.stairFloorAbove(candidates, fromY, this.lowerSphereHeight);
+    // The nearest floor under the centre at or below the search height, never one overhead.
+    let below: number | null = null;
+    for (const y of candidates) if (y <= fromY + STEP_SEARCH_SLACK && (below === null || y > below)) below = y;
     // The contact stands even where the body does not fit (pressed under an
     // attic's eave): it is the floor the body is on; stepDownBlocked keeps
     // it from walking there.
     if (contact) {
       if (above !== null && above > contact.y + STEP_SEARCH_SLACK) return above;
-      let under: number | null = null;
-      for (const y of candidates) {
-        if (y <= fromY + STEP_SEARCH_SLACK && y > contact.y + STEP_SEARCH_SLACK && (under === null || y > under)) under = y;
-      }
-      return under ?? contact.y;
+      return below !== null && below > contact.y + STEP_SEARCH_SLACK ? below : contact.y;
     }
     if (above !== null) return above;
-    // No contact: the nearest floor below (a walk-off or drop), never one overhead.
-    let below: number | null = null;
-    for (const y of candidates) if (y <= fromY + STEP_SEARCH_SLACK && (below === null || y > below)) below = y;
+    // No contact: the floor below (a walk-off or drop).
     return below;
   }
 
