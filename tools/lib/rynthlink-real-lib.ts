@@ -218,6 +218,22 @@ export function navFile(cell: number, points: ReadonlyArray<{ x: number; y: numb
   return `${out.join('\r\n')}\r\n`;
 }
 
+/** R5's loot profile, as `/vt loot load keepall` finds it: one rule without conditions, which keeps everything. */
+const KEEP_ALL = 'UTL\n1\n1\nKeep everything\n\n0;1\n';
+/** Where RynthAi keeps a character's settings, under its folder. */
+export const settingsPath = (world: string, character: string): string => `SettingsProfiles/${world}/${fileNameOf(character)}/Default.json`;
+/**
+ * Every file the commands and rules above need in RynthAi's folder, path to content. The script empties that folder at
+ * each start, so nothing may be expected to be there.
+ */
+export const suiteFiles = (v: { world: string; character: string; monsters: readonly string[]; cell: number; points: ReadonlyArray<{ x: number; y: number }>; z: number }): Record<string, string> => ({
+  [`MonsterProfiles/${v.world}/${fileNameOf(v.character)}.json`]: monsterRules(...v.monsters),
+  // Mana tapping is on for a new profile, has no chat command, and destroys items into a looted stone.
+  [settingsPath(v.world, v.character)]: `${JSON.stringify({ EnableManaTapping: false, ManaTapMacroOff: false })}\n`,
+  'NavProfiles/walk.nav': navFile(v.cell, v.points, v.z),
+  'LootProfiles/keepall.utl': KEEP_ALL,
+});
+
 /** RynthAi drains items into a mana stone and destroys them, so none may be carried. */
 export const hasManaStone = (names: readonly string[]): boolean => names.some((n) => /mana stone/i.test(n));
 
