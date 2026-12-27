@@ -121,7 +121,7 @@ export class SpellEffects {
       gone++;
     }
     if (gone === 0) return;
-    // One pass, order kept (acgl2 adopts in list order, which breaks its draw-order ties): many can leave on one frame.
+    // One pass, order kept (acgl2 adopts in list order and keeps it on removal, and that order breaks its draw-order ties): many can leave on one frame.
     let w = 0;
     for (let r = 0; r < list.length; r++) if (!list[r].gone) list[w++] = list[r];
     list.length = w;

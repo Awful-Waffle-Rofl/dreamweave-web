@@ -8,7 +8,7 @@ import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
-import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.js';
+import { ParticleNode, ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { makeRecordEmitterFrameSource } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
@@ -126,6 +126,17 @@ function makeWorld() {
   return { effects, particles, adopter, systems, movingSystem, step, run };
 }
 
+/** The acgl2 layer over one alpha mesh, the effects feeding it and their adopter. */
+function makeAlphaRig() {
+  const r = rig();
+  const rec = makeRec(HW, [addChain(r, [addMesh(r, [PIPE_MESH_ALPHA])], null)]);
+  const lib = { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: () => rec, retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
+  const particles = new Particles(particleHostOf(r.a, lib), { getFileData: () => null });
+  const effects = new SpellEffects();
+  effects.setParticleView({ viewer: { x: CX, y: CY, z: CZ } });
+  return { particles, effects, adopter: new WorldParticleAdopter(effects) };
+}
+
 interface Seen { viewFrozen: number; farFrozen: number; thaws: number; movingThaws: number; drawn: number; instances: number; reaped: number }
 
 /** Run the switch off against the arm `cheapAt` and compare what acgl2 lays out, every frame. */
@@ -140,7 +151,9 @@ function twin(cheapAt: (f: number) => boolean, frames = 800): Seen {
     a.step(f, dt, false);
     b.step(f, dt, cheapAt(f));
     expect(b.particles.stats.instances, `instance count, frame ${f}`).toBe(a.particles.stats.instances);
-    // Per emitter, not the buffer as a whole: acgl2's removal moves its last slot into the gap, so where an emitter's run lies depends on who has left.
+    // The buffer as a whole, so draw order counts too (a reaped emitter has no run and acgl2 keeps its slot order), then per emitter to name the one that differs.
+    const whole = a.particles.instanceData, other = b.particles.instanceData;
+    for (let i = 0; i < a.particles.instanceCount * INSTANCE_FLOATS; i++) if (!(Math.abs(whole[i] - other[i]) < 1e-3)) expect.fail(`frame ${f} instance float ${i}: ${whole[i]} against ${other[i]}`);
     for (let i = 0; i < a.systems.length; i++) {
       const x = a.systems[i], y = b.systems[i], at = `frame ${f} emitter ${i}`;
       const ia = a.run(i), ib = b.run(i);
@@ -192,6 +205,70 @@ describe('frozen emitters draw what they drew (the switch off against on)', () =
     expect(seen.thaws).toBeGreaterThan(100);
     expect(seen.reaped).toBeGreaterThan(3);
   }, 60_000);
+});
+
+describe('acgl2 draw order of emitters whose sort keys tie', () => {
+  it('is the same when a reaped emitter leaves from in front of them', () => {
+    const order = [false, true].map((on) => {
+      setEffectsFrozenCheapOverride(on);
+      const w = makeAlphaRig();
+      const spawn = (kind: ParticleEmitterInfo, x: number): ParticleSystem => {
+        const r = new ObjectRecord();
+        r.pos[0] = x; r.pos[1] = CY; r.pos[2] = CZ; r.quat[3] = 1;
+        return w.effects.spawnParticleEffect(kind, { x: 0, y: 0, z: 0 }, undefined, { gfx }, { frameSource: makeRecordEmitterFrameSource(r, { x: 0, y: 0, z: 0.5 }, -1) });
+      };
+      // B first (far away, so it records its emissions, stops and is never done), then A and C at one spot: 2 and 3 particles tell their records apart.
+      const gone = spawn(info({ totalParticles: 4, birthrate: 0.05, lifespan: 0.3, lifespanRand: 0, initialParticles: 1 }), CX + 400);
+      for (const n of [2, 3]) spawn(info({ initialParticles: n, maxParticles: n, lifespan: 100, lifespanRand: 0, startTrans: 0.5 }), CX + 10);
+      for (let f = 0; f < 30; f++) {
+        w.effects.update(0.1);
+        w.adopter.frame(w.particles);
+        w.particles.beginFrame({ cameraPos: new Float64Array([CX, CY, CZ]), degMul: 0, particleDistance2dSq: 16 });
+      }
+      expect([gone.isStopped, gone.activeCount, gone.isDone, gone.isReaped]).toEqual([true, 0, false, on]);
+      expect(w.adopter.adoptedCount).toBe(on ? 2 : 3);
+      return Array.from({ length: w.particles.recordCount(1) }, (_, i) => w.particles.recordInfo(1, i).instCount);
+    });
+    expect(order[0]).toEqual([2, 3]);
+    expect(order[1]).toEqual(order[0]);
+  });
+});
+
+describe('the unreached gate with the switch on', () => {
+  it('still hides a live emitter in an undrawn cell and does not judge a frozen one', () => {
+    setEffectsFrozenCheapOverride(true);
+    setUnreachedEmittersOverride(true);
+    const nodes = [new ParticleNode(), new ParticleNode()];
+    const systems = [false, true].map((isDegradedOut) => ({ ownerCellId: 0x01230101, passCellId: 0x01230101, isDegradedOut }));
+    const gate = new UnreachedEmitters({ emitters: () => ({ forEachSystem: (visit) => systems.forEach((s, i) => visit(s as never, nodes[i])) }), floodCells: () => null, cellDrawn: () => false, playerCell: () => 0 });
+    gate.beforeDraw(null as never, false);
+    expect(nodes.map((n) => n.visible)).toEqual([false, true]);
+    gate.afterDraw();
+    expect(nodes.map((n) => n.visible)).toEqual([true, true]);
+  });
+});
+
+describe('the adopter and a frozen emitter', () => {
+  it('says nothing to acgl2 while it stays frozen, and says the thaw on its frame', () => {
+    for (const on of [false, true]) {
+      setEffectsFrozenCheapOverride(on);
+      const effects = new SpellEffects();
+      const view = { viewer: { x: CX + 400, y: CY, z: CZ } };
+      effects.setParticleView(view);
+      const r = new ObjectRecord();
+      r.pos[0] = CX; r.pos[1] = CY; r.pos[2] = CZ; r.quat[3] = 1;
+      effects.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, { gfx }, { frameSource: makeRecordEmitterFrameSource(r, { x: 0, y: 0, z: 0 }, -1) });
+      const said = vi.fn((_h: number, _drawn: boolean) => true);
+      const manager = { adopt: () => 1, setAdoptedDrawn: said, destroy: () => true };
+      const adopter = new WorldParticleAdopter(effects);
+      const frame = (): number => { said.mockClear(); effects.update(0.1); adopter.frame(manager); return said.mock.calls.length; };
+      frame();
+      expect(frame(), `second frozen frame, switch ${on}`).toBe(on ? 0 : 1);
+      view.viewer.x = CX + 5;
+      expect(frame()).toBe(1);
+      expect(said.mock.calls[0][1]).toBe(true);
+    }
+  });
 });
 
 describe('the held clock of a frozen persistent emitter', () => {
@@ -308,8 +385,22 @@ describe('a finished emitter retail never calls done is reaped', () => {
     expect(sys.isReaped).toBe(true);
     expect(owner.wantPartFrames).toBe(0);
     owner.wantPartFrames = 1; // another emitter's claim
+    expect(sys.isDisposed).toBe(false);
     effects.removeParticleSystem(sys);
+    expect(sys.isDisposed).toBe(true);
     expect(owner.wantPartFrames).toBe(1);
+  });
+
+  it('a finished emitter that rides a node frame stays walked: its parent can only be asked by walking it', () => {
+    setEffectsFrozenCheapOverride(true);
+    const effects = new SpellEffects();
+    effects.setParticleView(far);
+    const node: ParticleFrameSource = { offset: { x: 0, y: 0, z: 0 }, getFrame(p, q) { p.x = CX; p.y = CY; p.z = CZ; q.x = q.y = q.z = 0; q.w = 1; return true; } };
+    const sys = effects.spawnParticleEffect(BOUNDED, { x: 0, y: 0, z: 0 }, undefined, { gfx }, { frameSource: node });
+    run(effects);
+    expect([sys.parentKind, sys.isStopped, sys.activeCount, sys.isDone]).toEqual(['node', true, 0, false]);
+    expect(sys.isReaped).toBe(false);
+    expect(effects.activeCount).toBe(1);
   });
 
   it('keeps the list order when some leave from the middle (acgl2 adopts in list order)', () => {

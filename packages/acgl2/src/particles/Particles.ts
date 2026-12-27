@@ -612,8 +612,12 @@ export class Particles {
   }
 
   private remove(s: Slot): void {
-    const i = this.slots.indexOf(s);
-    if (i >= 0) { this.slots[i] = this.slots[this.slots.length - 1]; this.slots.pop(); }
+    const slots = this.slots, i = slots.indexOf(s);
+    if (i >= 0) {
+      // Slot order is kept: records with equal sort keys draw in slot order, so moving the last slot into the gap would swap two such emitters whenever a third one left.
+      for (let j = i + 1; j < slots.length; j++) slots[j - 1] = slots[j];
+      slots.pop();
+    }
     this.byHandle.delete(s.h);
     if (--s.model.users === 0) {
       this.models.delete(s.model.gfxId);

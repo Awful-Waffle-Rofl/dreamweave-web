@@ -18438,7 +18438,7 @@ async function main() {
         particleCullStats.frozenView = 0; particleCullStats.frozenDistance = 0; particleCullStats.updates = 0;
         return { on: particleViewFreezeOn(), override: particleViewFreezeOverride(), frozenView, frozenDistance, updates, emitters: spellEffects.activeCount };
       },
-      /** DreamWeave perf - A/B: what a frozen or finished particle emitter costs per frame (dreamweave/perf/frozenEmitters.ts; `?effectsfrozen=0` is the page switch). true / false force it, null hands it back. */
+      /** DreamWeave perf - A/B: what a frozen or finished particle emitter costs per frame (dreamweave/perf/frozenEmitters.ts; `?effectsfrozen=0` is the page switch). true / false force it, null hands it back. Reaped emitters stay out after switching off, so an A/B in one page should start with the switch off, or compare emitter counts. */
       setEffectsFrozenCheap: (on?: boolean | null) => {
         if (on !== undefined) setEffectsFrozenCheapOverride(on === null ? null : !!on);
         return { on: effectsFrozenCheapOn(), override: effectsFrozenCheapOverride(), emitters: spellEffects.activeCount };
