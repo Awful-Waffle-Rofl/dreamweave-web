@@ -1,7 +1,7 @@
 /**
  * The hookups between GameUI's Options and the quest windows, in one place so main.ts and the tests share them:
  * the shared window-opacity options the windows read, the window's open/closed notice that moves the UI Options checkbox,
- * the checkbox's control of the Quests & Pins window, and the slider-move repaint of both windows' backgrounds.
+ * the checkbox's control of the Quests window, and the slider-move repaint of both windows' backgrounds.
  */
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 
@@ -28,7 +28,7 @@ export function createQuestWindowOptions(host: QuestWindowOptionsHost) {
   return {
     /** For both windows' `windowOpacity` dep. */
     windowOpacity: (): ChatOpacityOptions => host.windowOpacityOptions(),
-    /** For the Quests & Pins window's icon-visible dep (the icon shows while the window is closed): moves the checkbox. */
+    /** For the Quests window's icon-visible dep (the icon shows while the window is closed): moves the checkbox. */
     onWantedChanged: (open: boolean): void => host.questsPinsWindowChanged(open),
     /** For the Kill Tasks window, when a Track turns it on: moves its checkbox. */
     onKillTasksWantedChanged: (wanted: boolean): void => host.killTasksWindowChanged(wanted),

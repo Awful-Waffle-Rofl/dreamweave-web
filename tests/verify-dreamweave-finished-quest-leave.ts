@@ -1,5 +1,5 @@
 /**
- * DreamWeave quest tracker: a finished main quest leaves the Quests & Pins window by itself (finishedQuestLeave.ts).
+ * DreamWeave quest tracker: a finished main quest leaves the Quests window by itself (finishedQuestLeave.ts).
  * Five minutes after the client first sees the tracked quest complete, on the server's clock, and ten seconds into the
  * session's own view of it, it sends op 2 with the quest's id once (sessions of version 8 and up only). Driven through the real store and feed; quests are made up.
  */

@@ -61,7 +61,7 @@ describe('square radar inputs from main.ts', () => {
   };
 
   it('squareRadarViewRadius: the zoom for the square radar, null for the 1999 disc and a classic disc', () => {
-    expect(makeUI().squareRadarViewRadius()).toBe(75);
+    expect(makeUI().squareRadarViewRadius()).toBeCloseTo(75 * 310 / 180, 9); // the default side shows more ground at the same scale
     expect(makeUI(eraClientRules(eraProfile('ac1999-retail'))).squareRadarViewRadius()).toBeNull();
     expect(makeUI(eraClientRules(eraProfile('classic-dereth'))).squareRadarViewRadius()).toBeNull();
   });

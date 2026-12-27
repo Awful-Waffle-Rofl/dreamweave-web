@@ -1,5 +1,5 @@
 /**
- * DreamWeave Pins window (window id 23) on a happy-dom document: the player's pin management split out of the Quests & Pins window.
+ * DreamWeave Pins window (window id 23) on a happy-dom document: the player's pin management split out of the Quests window.
  * Rows (the quest pin, then each used slot), eyes, clear, rename, Hide all / Show all, Clear all, Pin target, the pins-off state,
  * open / close / the saved choice, the snap placement and drag hooks, and the route button on a player pin's row (the new signpost
  * icon; the quest pin has none, its Directions live on its quest step). The model is in verify-dreamweave-quests-pins-model.ts.
@@ -15,7 +15,7 @@ import { PinFlag, PinOp, type PinEntry, type PinRequestArgs } from '../packages/
 import { DIRECTIONS_ICON_SHAPES } from '../packages/renderer/src/dreamweave/quests/directionsIcon.js';
 import type { WindowSnapHooks } from '../packages/renderer/src/dreamweave/ui/snap/snapController.js';
 import { ZLayer, zLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
-import { PINS_DEFAULT_DOCK, QUESTS_PINS_DEFAULT_DX, QUESTS_PINS_DEFAULT_DY, defaultLayout, isFollow } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
+import { PINS_DEFAULT_DOCK, defaultLayout, isFollow } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
 
 const NOW_MS = 1_000_000_000_000;
 const SERVER_NOW = NOW_MS / 1000 + 5000;
@@ -184,7 +184,7 @@ describe('Pins window DOM', () => {
     click(root()!.querySelectorAll('.dwqp-ind-row')[1].querySelector('.dwqp-label'));
     click(root()!.querySelector('.dwqp-x'));
     expect(panel.isOpen).toBe(false);
-    panel.reveal();
+    panel.toggle();
     panel.update(10, 2, 0, () => withPins());
     expect(root()!.querySelector('input.dwqp-rename')).toBeNull();
   });
@@ -228,11 +228,11 @@ describe('Pins window DOM', () => {
   });
   // ---- open, close, placement
 
-  it('is closed until opened: a closed saved choice draws nothing, and the Pins button path (reveal) opens and saves it', async () => {
+  it('is closed until opened: a closed saved choice draws nothing, and the button and keybind path (toggle) opens and saves it', async () => {
     const { panel, root, opens } = await make({ open: false });
     panel.update(0, 1, 0, () => withPins());
     expect(root()).toBeNull();
-    panel.reveal();
+    panel.toggle();
     expect(root()).not.toBeNull();
     expect(opens).toEqual([true]);
     expect(root()!.querySelectorAll('.dwqp-ind-row')).toHaveLength(0); // no input held yet: the next update fills it
@@ -285,15 +285,15 @@ describe('Pins window DOM', () => {
     panel.update(1300, 2, 1, build);
     expect(builds).toBe(5);
   });
-  it('the fallback place is the top-left spot under the HUD row; a saved spot is used', async () => {
+  it('the fallback place is the right edge under a radar of the default size; a saved spot is used', async () => {
     const a = await make();
     a.panel.update(0, 1, 0, () => withPins());
-    expect([a.root()!.style.left, a.root()!.style.top]).toEqual([`${QUESTS_PINS_DEFAULT_DX}px`, `${QUESTS_PINS_DEFAULT_DY}px`]);
+    expect([a.root()!.style.left, a.root()!.style.top]).toEqual([`${(a.win as any).innerWidth - 310}px`, '310px']);
     const b = await make({ loadPosition: () => ({ x: 120, y: 200 }) });
     b.panel.update(0, 1, 0, () => withPins());
     expect([b.root()!.style.left, b.root()!.style.top]).toEqual(['120px', '200px']);
   });
-  it('the snap layout places it each redraw (it docks under the Quests window, whose height moves), and one with no entry is left alone', async () => {
+  it('the snap layout places it each redraw (it docks under the radar, whose size moves), and one with no entry is left alone', async () => {
     let at: { x: number; y: number } | null = { x: 8, y: 300 };
     const asked: Array<[number, number]> = [];
     const { panel, root } = await make({ placeFor: (w, h) => { asked.push([w, h]); return at; } });
@@ -305,18 +305,18 @@ describe('Pins window DOM', () => {
     at = null;
     panel.update(2000, 1, 0, () => withPins());
     expect(root()!.style.top).toBe('340px');
-    expect(asked[0]![0]).toBe(320);
+    expect(asked[0]![0]).toBe(310);
   });
-  it('the default layout docks window 23 directly under window 21, left-aligned', () => {
+  it('the default layout docks window 23 under the radar, right edges aligned', () => {
     const s = defaultLayout().windows.get(PINS_WINDOW_ID)!;
-    expect(isFollow(s) && s.to === 21 && s.edge === 'bottom' && s.align === 'left').toBe(true);
+    expect(isFollow(s) && s.to === 14 && s.edge === 'bottom' && s.align === 'right').toBe(true);
     expect(s).toEqual(PINS_DEFAULT_DOCK);
   });
   it('dragging the title bar goes through the snap hooks (window 23) and the dropped spot is saved', async () => {
     const log: string[] = [];
     const hooks: WindowSnapHooks = {
       placeFor: () => null, dragMove: (id) => log.push(`move ${id}`), drop: (id, r) => { log.push(`drop ${id}`); return r; }, cancelDrag: () => log.push('cancel'),
-      adjustResize: (_id, r) => r, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
+      adjustResize: (_id, r) => r, placeFollowers: () => {}, heightAnchor: () => null, followsChain: () => false, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
     };
     const { doc, panel, root, positions } = await make({ snapHooks: () => hooks });
     panel.update(0, 1, 0, () => withPins());

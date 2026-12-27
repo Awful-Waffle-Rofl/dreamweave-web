@@ -1,20 +1,23 @@
 /**
- * DreamWeave Pins window (window id 23): the player's pin management, split out of the Quests & Pins window so each does one job. One
+ * DreamWeave Pins window (window id 23): the player's pin management, split out of the Quests window so each does one job. One
  * row per used pin (and the tracked quest's pin) with its eye, rename and clear, Hide all / Show all, Clear all, Pin target, and the
- * route button and route list of a player pin (Nav-to). A DOM window on the page, snap-managed like the Quests window (it docks under
- * it by default), closed until the player opens it (the Quests window's Pins button, or the Pins keybind). It holds no pin state:
+ * route button and route list of a player pin (Nav-to). A DOM window in the HUD layer (the game's panels draw over it), snap-managed: it docks
+ * under the radar by default and is closed until the player opens it (the radar's pin button, or the Pins keybind). It holds no pin state:
  * main.ts hands it the pin rows and every action is a callback in `deps`. Pin labels only ever reach the DOM through textContent / input.value.
  */
 import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
-import { PINS_WINDOW_ID, clampWindowPosition } from '../../ui/FloatyWindowModel.js';
+import { PINS_WINDOW_ID, TOOLBAR_WIDTH, clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { PinOp, type PinRequestArgs } from './pinWire.js';
 import { PINS_OFF_TEXT, pinSelectedTarget, type PinsPanelRow } from './pinsPanelModel.js';
 import type { NavState } from '../nav/navStore.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
-import { QUESTS_PINS_DEFAULT_DX, QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapModel.js';
+import { QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapModel.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
+import { capHeight } from '../ui/snap/snapHeight.js';
+import { hudDesignScale } from '../map/worldMapHost.js';
+import { RADAR_SIZE_DEFAULT } from '../../ui/radar/RadarView.js';
 import { WindowOpacity } from '../ui/windowOpacity.js';
 import type { TrackerView } from '../quests/questTrackerPanelModel.js';
 import { DIRECTIONS_ICON_ATTRS, DIRECTIONS_ICON_SHAPES } from '../quests/directionsIcon.js';
@@ -26,9 +29,11 @@ import {
 export { PINS_WINDOW_ID };
 export const PINS_WINDOW_ROOT_ID = 'dw-pins-window';
 export const PINS_WINDOW_TITLE = 'Pins';
-export const PINS_WINDOW_WIDTH = 320;
+export const PINS_WINDOW_WIDTH = TOOLBAR_WIDTH;
 const STYLE_ID = 'dw-pins-window-style';
 const LABEL_MAX = 32;
+/** The smallest height the window is capped to. */
+const HEIGHT_MIN = 120;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** What main.ts builds for each redraw: the same input the Quests window gets (its pin rows and the tracked quest's pin line). */
@@ -52,6 +57,12 @@ export interface PinsWindowDeps {
   savePosition(p: { x: number; y: number }): void;
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   snapHooks?(): WindowSnapHooks | null;
+  /** Windows a window growing downward stops above and scrolls instead (the toolbar, the main chat, the panels). Asked at each redraw. */
+  keepClear?(): ReadonlyArray<{ id?: number; x: number; y: number; w: number; h: number }>;
+  /** The window changed its height by itself: whatever is docked to it has to follow. */
+  resized?(): void;
+  /** The window opened or closed, by whatever means. */
+  onOpenChanged?(open: boolean): void;
   windowOpacity?(): ChatOpacityOptions;
   /** Nav-to for player pins: the route state, its change counter and the two requests. Absent: no route buttons. */
   nav?: { state(): NavState; version(): number; start(indicator: number): void; stop(): void };
@@ -110,6 +121,8 @@ export class PinsWindow {
   /** What the window currently shows: an identical redraw is skipped, so scroll, selection and focus survive a tick. */
   private lastSig = '';
   private lastHeight = -1;
+  /** The snap layout placed the window: its height cap is stale. */
+  private stale = false;
   private renaming = false;
   private renameInput: HTMLInputElement | null = null;
   /** Ends the active rename in place (the label comes back, no redraw), so the control that was pressed stays in the DOM. */
@@ -127,6 +140,9 @@ export class PinsWindow {
   /** The window-opacity options changed (a slider moved): repaint the background in place. */
   refreshOpacity(): void { this.opacity?.apply(); }
 
+  /** The snap layout placed the window, moved or not: the next update() caps its height again. */
+  markPlaced(): void { this.stale = true; }
+
   // ---- open / close
 
   open(): void {
@@ -142,14 +158,12 @@ export class PinsWindow {
     root.style.zIndex = zLayer(ZLayer.PANEL_BASE);
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', PINS_WINDOW_TITLE);
-    const w = this.doc.defaultView;
-    const saved = this.deps.loadPosition();
-    if (saved) {
-      const c = clampWindowPosition(saved.x, saved.y, PINS_WINDOW_WIDTH, 120, w?.innerWidth ?? 1024, w?.innerHeight ?? 768);
-      root.style.left = `${c.x}px`; root.style.top = `${c.y}px`;
-    } else {
-      root.style.left = `${QUESTS_PINS_DEFAULT_DX}px`; root.style.top = `${QUESTS_PINS_DEFAULT_DY}px`;
-    }
+    root.style.pointerEvents = 'auto'; // the HUD layer it sits in lets the world be clicked through
+    const vp = this.viewport();
+    // The saved place, or the right edge under a radar of the default size.
+    const saved = this.deps.loadPosition() ?? { x: vp.w - PINS_WINDOW_WIDTH, y: RADAR_SIZE_DEFAULT };
+    const c = clampWindowPosition(saved.x, saved.y, PINS_WINDOW_WIDTH, HEIGHT_MIN, vp.w, vp.h);
+    root.style.left = `${c.x}px`; root.style.top = `${c.y}px`;
     // Keys typed in the rename field must not reach the game's key handlers.
     root.addEventListener('keydown', (e) => { if (isKeyboardField(e.target as Element | null)) e.stopPropagation(); });
     this.host.appendChild(root);
@@ -161,10 +175,19 @@ export class PinsWindow {
     this.lastSig = '';
     this.lastHeight = -1;
     if (this.lastInput) this.render(this.lastInput);
+    this.deps.onOpenChanged?.(true);
+  }
+
+  /** The screen in the HUD's design px, which everything here is in (below 800x600 the HUD is drawn scaled down). */
+  private viewport(): { w: number; h: number } {
+    const k = hudDesignScale(this.host);
+    const w = this.doc.defaultView;
+    return { w: (w?.innerWidth ?? 1024) / k.x, h: (w?.innerHeight ?? 768) / k.y };
   }
 
   /** Removes the window without touching the player's choice (teardown). */
   close(): void {
+    const was = this.root !== null;
     this.root?.remove();
     this.root = null;
     this.opacity = null;
@@ -172,6 +195,7 @@ export class PinsWindow {
     this.renameInput = null;
     this.cancelRename = null;
     this.confirmClearAll = false;
+    if (was) this.deps.onOpenChanged?.(false);
   }
 
   /** The world session ended: the window goes; the next character's saved choice is read when it next updates. */
@@ -184,24 +208,16 @@ export class PinsWindow {
     this.wantOpen = null;
   }
 
-  /** The window's own close control: the player closed it, so it stays closed until a Pins button or the keybind opens it. */
+  /** The window's own close control: the player closed it, so it stays closed until the radar's pin button or the keybind opens it. */
   userClose(): void {
     this.wantOpen = false;
     this.deps.saveOpen(false);
     this.close();
   }
 
-  /** The Pins button and the keybind: closes an open window as the player's choice, or opens it. */
+  /** The radar's pin button and the keybind: closes an open window as the player's choice, or opens it. */
   toggle(): void {
     if (this.root) { this.userClose(); return; }
-    this.wantOpen = true;
-    this.deps.saveOpen(true);
-    this.open();
-  }
-
-  /** Opens the window as the player's choice (no-op when open). */
-  reveal(): void {
-    if (this.root) return;
     this.wantOpen = true;
     this.deps.saveOpen(true);
     this.open();
@@ -212,7 +228,9 @@ export class PinsWindow {
    * QP_REFRESH_MS passed (pin distances change as the player moves). Opens the window when the saved choice says so.
    */
   update(nowMs: number, revision: number, pinVersion: number, build: () => PinsWindowInput): void {
+    if (this.root && !this.root.isConnected) { this.close(); this.lastRevision = -1; } // the HUD was built again, and our window went with it
     if (!this.root && !this.wanted) return;
+    if (this.root && this.stale) { this.stale = false; this.place(); }
     const navVersion = this.deps.nav?.version() ?? 0;
     const changed = revision !== this.lastRevision || pinVersion !== this.lastPinVersion || navVersion !== this.lastNavVersion;
     this.lastNavVersion = navVersion;
@@ -278,19 +296,23 @@ export class PinsWindow {
   }
 
   /**
-   * Keeps the window where the snap layout says (it docks under the Quests window, whose height moves with its content), unless the
-   * layout has no entry for it. Not while the player drags it.
+   * Keeps the window where the snap layout says (it docks under the radar), unless the layout has no entry for it, and no taller
+   * than the room it has to grow into. Not while the player drags it.
    */
   private place(): void {
     const root = this.root;
     if (!root || this.deps.snapHooks?.()?.isDragging(PINS_WINDOW_ID)) return;
     const w = root.offsetWidth || PINS_WINDOW_WIDTH;
+    capHeight({
+      root, windowId: PINS_WINDOW_ID, w, minH: HEIGHT_MIN, screenH: () => this.viewport().h,
+      placeFor: this.deps.placeFor, snapHooks: this.deps.snapHooks, keepClear: this.deps.keepClear,
+    });
     const h = root.offsetHeight;
-    const p = this.deps.placeFor?.(w, h);
-    if (!p) return;
-    if (`${Math.round(p.x)}px` === root.style.left && `${Math.round(p.y)}px` === root.style.top && h === this.lastHeight) return;
+    const resized = h !== this.lastHeight;
     this.lastHeight = h;
-    placePanel(root, p.x, p.y);
+    const p = this.deps.placeFor?.(w, h);
+    if (p && (resized || `${Math.round(p.x)}px` !== root.style.left || `${Math.round(p.y)}px` !== root.style.top)) placePanel(root, p.x, p.y);
+    if (resized) this.deps.resized?.();
   }
 
   private el(tag: string, cls: string, text?: string): HTMLElement {
@@ -343,6 +365,7 @@ export class PinsWindow {
     title.title = 'Drag to move';
     wireSnapPanelDrag({
       doc: this.doc, handle: title, root: () => this.root, windowId: PINS_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
+      scale: () => hudDesignScale(this.host),
       ignore: (t) => t.classList.contains('dwqp-x'),
       moved: (r) => this.deps.savePosition({ x: r.x, y: r.y }),
     });

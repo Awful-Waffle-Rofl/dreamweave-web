@@ -4,10 +4,11 @@
  * through SnapControllerDeps. Session intents win over a layout that arrives after them.
  */
 import {
-  LATE_DEFAULT_DOCK_IDS, QUESTS_PINS_WINDOW_ID, isOldQuestsPinsDock, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
-  parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
-  type Rect, type Screen, type UiLayout, type WindowSnap,
+  DOCKS_REV, KILL_TASKS_OLD_DEFAULT_DOCKS, LATE_DEFAULT_DOCK_IDS, PINS_OLD_DEFAULT_DOCKS, QUESTS_PINS_OLD_DEFAULT_DOCK, QUESTS_PINS_WINDOW_ID, isExactDock, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
+  heightAnchor, parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
+  type FollowSnap, type HeightAnchor, type Rect, type Screen, type UiLayout, type WindowSnap,
 } from './snapModel.ts';
+import { KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID } from '../../../ui/FloatyWindowModel.ts';
 
 type Pos = { x: number; y: number };
 type Size = { w: number; h: number };
@@ -20,6 +21,15 @@ export interface WindowSnapHooks {
   /** Ends a drag without a drop (pointer cancel, blur, window closed): clears guides, no save, no move. */
   cancelDrag(windowId: number): void;
   adjustResize(windowId: number, rect: Rect): Rect;
+  /**
+   * The window changed size or place by itself (its content did): everything docked to it, directly or through a chain,
+   * goes where the layout puts it now. Saves nothing.
+   */
+  placeFollowers(windowId: number): void;
+  /** The edge of the window that the layout holds, and where it is; null when it has no entry or its leader is away. */
+  heightAnchor(windowId: number): HeightAnchor | null;
+  /** True when `id` follows `leader`, directly or through a chain. */
+  followsChain(id: number, leader: number): boolean;
   screenResized(): void;
   resetLayout(): void;
   isDragging(windowId: number): boolean;
@@ -34,18 +44,20 @@ export interface SnapControllerDeps {
   showGuides(guides: Rect[]): void;
   save(json: string): void;
   /**
-   * The one-shot Quests & Pins dock migration has run for this character (kept client-side, never in the layout JSON: the server
-   * accepts only the root keys v and windows). Absent: an in-memory flag, so the migration runs once per controller.
+   * The revision of the default docks this character has migrated to, 0 for none (kept client-side, never in the layout JSON:
+   * the server accepts only the root keys v and windows). Absent: an in-memory flag, so each step runs once per session.
    */
-  qpDockMigrated?(): boolean;
-  markQpDockMigrated?(): void;
+  docksRev?(): number;
+  markDocksRev?(rev: number): void;
+  /** Gives a radar still at the earlier default size the new one (the rev 2 step), before any rect is read. */
+  adoptRadarDefaultSize?(): void;
 }
 
 export class SnapController implements WindowSnapHooks {
   private layout: UiLayout = { windows: new Map() };
   private isLoaded = false;
-  private memMigrated = false;
-  private qpMigrated(): boolean { return this.memMigrated || !!this.deps.qpDockMigrated?.(); }
+  private memRev = 0;
+  private docksRev(): number { return Math.max(this.memRev, this.deps.docksRev?.() ?? 0); }
   private touched = new Set<number>();
   private droppedBeforeLoad = false;
   private dragging = new Set<number>();
@@ -100,7 +112,15 @@ export class SnapController implements WindowSnapHooks {
     return this.resolve(over).get(windowId) ?? null;
   }
 
+  heightAnchor(windowId: number): HeightAnchor | null {
+    if (!this.isLoaded && !this.touched.has(windowId)) return null;
+    const s = this.layout.windows.get(windowId);
+    return s ? heightAnchor(s, isFollow(s) ? this.deps.rects().get(s.to) : undefined, this.deps.screen()) : null;
+  }
+
   onLayoutLoaded(json: string | null): void {
+    const rev = this.docksRev();
+    if (rev < 2) this.deps.adoptRadarDefaultSize?.();
     const parsed = json === null ? null : parseUiLayout(json);
     let base: UiLayout;
     let mustSave = false;
@@ -112,13 +132,22 @@ export class SnapController implements WindowSnapHooks {
       const defaults = defaultLayout();
       for (const id of LATE_DEFAULT_DOCK_IDS) {
         const d = defaults.windows.get(id);
-        if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id)) { base.windows.set(id, d); mustSave = true; }
+        if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id) && !(isFollow(d) && wouldLoop(base, id, d.to))) { base.windows.set(id, d); mustSave = true; }
       }
-      // Quests & Pins used to default to docking above the chat; an entry still exactly that moves to the new default.
-      // One-shot (flag kept per character by the host): after the first load, an old-dock entry is the player's own choice and stays.
-      const qp = defaults.windows.get(QUESTS_PINS_WINDOW_ID);
-      if (qp && !this.qpMigrated() && !this.touched.has(QUESTS_PINS_WINDOW_ID) && isOldQuestsPinsDock(base.windows.get(QUESTS_PINS_WINDOW_ID))) {
-        base.windows.set(QUESTS_PINS_WINDOW_ID, qp); mustSave = true;
+      // A window whose default has moved: an entry still exactly an earlier default takes the new one. Once per revision (kept
+      // per character by the host): after that, an earlier-default entry is the player's own choice and stays.
+      const steps: Array<[number, number, readonly FollowSnap[]]> = [
+        [1, QUESTS_PINS_WINDOW_ID, [QUESTS_PINS_OLD_DEFAULT_DOCK]],
+        [2, PINS_WINDOW_ID, PINS_OLD_DEFAULT_DOCKS],
+        [2, KILL_TASKS_WINDOW_ID, KILL_TASKS_OLD_DEFAULT_DOCKS],
+      ];
+      for (const [step, id, old] of steps) {
+        if (rev >= step || this.touched.has(id) || !old.some((o) => isExactDock(base.windows.get(id), o))) continue;
+        const d = defaults.windows.get(id)!;
+        if (isFollow(d) && wouldLoop(base, id, d.to)) continue; // the player's own docks hang from this window: theirs stay
+        base.windows.set(id, d); mustSave = true;
+        // Its stored spot is the old default's, under the radar: with the Quests window closed it would open there.
+        if (id === KILL_TASKS_WINDOW_ID) this.deps.clearGeometry([id]);
       }
     } else {
       const rects = this.deps.rects();
@@ -151,8 +180,8 @@ export class SnapController implements WindowSnapHooks {
     if (this.droppedBeforeLoad) mustSave = true;
     this.isLoaded = true;
     this.droppedBeforeLoad = false;
-    this.memMigrated = true; // in memory too: a host whose storage throws still migrates once per session
-    this.deps.markQpDockMigrated?.();
+    this.memRev = DOCKS_REV; // in memory too: a host whose storage throws still migrates once per session
+    this.deps.markDocksRev?.(DOCKS_REV);
     this.deps.applyPositions(this.visibleOnly(this.resolve()));
     if (mustSave) this.save();
   }
@@ -190,7 +219,7 @@ export class SnapController implements WindowSnapHooks {
       new Map([[windowId, { w: out.w, h: out.h }]]),
       new Map([[windowId, { x: out.x, y: out.y }]]),
     );
-    this.deps.applyPositions(this.visibleOnly(pos, (id) => id === windowId || !this.followsChain(id, windowId)));
+    this.applyFollowers(windowId, pos);
 
     const after = this.layout.windows.get(windowId);
     const changed = JSON.stringify(before ?? null) !== JSON.stringify(after ?? null);
@@ -203,8 +232,7 @@ export class SnapController implements WindowSnapHooks {
     this.deps.showGuides([]);
   }
 
-  /** True when `id` follows `leader`, directly or through a chain. */
-  private followsChain(id: number, leader: number): boolean {
+  followsChain(id: number, leader: number): boolean {
     let cur = id;
     for (let i = 0; i <= this.layout.windows.size; i++) {
       const s = this.layout.windows.get(cur);
@@ -232,8 +260,23 @@ export class SnapController implements WindowSnapHooks {
       new Map([[windowId, { w: at.w, h: at.h }]]),
       new Map([[windowId, { x: at.x, y: at.y }]]),
     );
-    this.deps.applyPositions(this.visibleOnly(pos, (id) => id === windowId || !this.followsChain(id, windowId)));
+    this.applyFollowers(windowId, pos);
     return at;
+  }
+
+  placeFollowers(windowId: number): void {
+    if (!this.active) return;
+    const lead = this.deps.rects().get(windowId);
+    if (!lead || lead.w <= 0 || lead.h <= 0) return; // not on screen
+    this.applyFollowers(windowId, this.resolve(
+      new Map([[windowId, { w: lead.w, h: lead.h }]]),
+      new Map([[windowId, { x: lead.x, y: lead.y }]]),
+    ));
+  }
+
+  /** Puts everything stuck to `leader`, directly or through a chain, at `pos`, except a window being dragged. */
+  private applyFollowers(leader: number, pos: Map<number, Pos>): void {
+    this.deps.applyPositions(this.visibleOnly(pos, (id) => id === leader || this.dragging.has(id) || !this.followsChain(id, leader)));
   }
 
   screenResized(): void {
@@ -260,5 +303,6 @@ export class SnapController implements WindowSnapHooks {
     this.touched.clear();
     this.droppedBeforeLoad = false;
     this.dragging.clear();
+    this.memRev = 0; // the next session may be another character's
   }
 }

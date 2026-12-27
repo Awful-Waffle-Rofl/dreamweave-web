@@ -249,6 +249,7 @@ import {
 } from './RadarBlips.js';
 import type { CompassTokenKey } from './RadarCompassTokens.js';
 import { SquareRadar, type SquareRadarFrame } from './radar/SquareRadar.js';
+import { RADAR_SIZE_DEFAULT, RADAR_ZOOM_REF_SIZE } from './radar/RadarView.js';
 import { RING_DEFAULT_METERS } from './radar/weaponRing.js';
 import type { DungeonRadarLayer } from './radar/DungeonRadarLayer.js';
 import { targetHealthMeterVisible, toolbarUseButtonDisabled, type SelectionWeenie } from './ToolbarSelection.js';
@@ -1660,6 +1661,14 @@ function sameParts(a: readonly number[] | null, b: readonly number[] | null): bo
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
+}
+
+/** A standalone page panel's part in window snapping, beyond being found. */
+export interface SnapPagePanelHooks {
+  /** The snap layout placed the panel, moved or not: what it keeps clear of may have moved. */
+  placed?(): void;
+  /** Its stored position was forgotten: it places itself where one with none goes. */
+  forgotten?(): void;
 }
 
 export class GameUI {
@@ -11876,12 +11885,15 @@ export class GameUI {
     return typeof g.x === 'number' && typeof g.y === 'number' ? { x: g.x, y: g.y } : null;
   }
 
-  /** Standalone DOM panels on the page body (DreamWeave's Quests & Pins window and Quest List) that take part in window snapping, by WindowID. */
+  /** Standalone DOM panels on the page body (DreamWeave's Quests, Quest List and Pins windows) that take part in window snapping, by WindowID. */
   private readonly snapPagePanels = new Map<number, () => HTMLElement | null>();
+  /** What page panels do when the snap layout places them and when their stored position is forgotten. */
+  private readonly snapPageHooks = new Map<number, SnapPagePanelHooks>();
 
   /** Lets a standalone page panel snap: `get` returns its root while it is open, else null. Registering again replaces the getter. */
-  registerSnapPagePanel(windowId: number, get: () => HTMLElement | null): void {
+  registerSnapPagePanel(windowId: number, get: () => HTMLElement | null, hooks?: SnapPagePanelHooks): void {
     this.snapPagePanels.set(windowId, get);
+    if (hooks) this.snapPageHooks.set(windowId, hooks);
   }
 
   /** Every snappable window that is on screen right now, keyed by WindowID (the element list reclampFloatyWindowsToScreen walks). */
@@ -11933,6 +11945,7 @@ export class GameUI {
     for (const [id, pos] of positions) {
       const el = elements.get(id);
       if (!el) continue;
+      this.snapPageHooks.get(id)?.placed?.();
       // The main chat keeps its tab strip on screen, as reclampFloatyWindowsToScreen does (a top-snapped chat resolves to y 0).
       const p = id === MAIN_CHAT_WINDOW_ID ? { x: pos.x, y: Math.max(pos.y, this.mainChatMinTop()) } : pos;
       const stored = this.storedFloatyWindowGeometry(id);
@@ -11967,6 +11980,7 @@ export class GameUI {
       const live = this.serverChatOptions?.chatWindows.get(id);
       if (live) { delete live.x; delete live.y; }
       this.markChatOptionsDirty();
+      this.snapPageHooks.get(id)?.forgotten?.();
       const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
       if (chat) {
         const r = chat.def.defaultRect;
@@ -15284,13 +15298,13 @@ export class GameUI {
     };
   }
 
-  /** The shared window-opacity options (the two chat opacity options, present once set), read by the Quests & Pins and Quest List windows. */
+  /** The shared window-opacity options (the two chat opacity options, present once set), read by the Quests and Quest List windows. */
   windowOpacityOptions(): ChatOpacityOptions { return this.chatOpacityOptions(); }
 
   /** Called whenever the two opacity options change (a slider, Reset or Defaults); main.ts repaints the quest windows. */
   onWindowOpacityChanged: (() => void) | null = null;
 
-  /** The Quests & Pins window as the UI Options checkbox sees it; set by main.ts (DreamWeave only). */
+  /** The Quests window as the UI Options checkbox sees it; set by main.ts (DreamWeave only). */
   private questsPinsControl: { wanted: boolean; setWanted(on: boolean): void } | null = null;
   setQuestsPinsWindowControl(c: { wanted: boolean; setWanted(on: boolean): void } | null): void { this.questsPinsControl = c; }
 
@@ -15361,7 +15375,7 @@ export class GameUI {
    * routes through the same UIOption_Slider::Apply @ 00485240.
    */
   private applyChatOpacityFromOptions(): void {
-    this.onWindowOpacityChanged?.(); // Quests & Pins and Quest List share the pair
+    this.onWindowOpacityChanged?.(); // Quests and Quest List share the pair
     this.applyMainChatOpacity(this.isMainChatEntryFocused());
     // CORE.3.e — floaty windows use retail whole-window opacity
     // (ChatInterface::SetOpacity); none is entry-focused while the
@@ -21500,6 +21514,18 @@ export class GameUI {
   applyFirstPlayDefaults(): void {
     if (!this.optionsSettings.sideBySideVitals) this.togglePlayerOption(GameUI.OPTIONS_TO_CHARACTER_OPTION.sideBySideVitals);
     this.persistFloatyWindowGeometry(RADAR_WINDOW_ID, { w: TOOLBAR_WIDTH, h: TOOLBAR_WIDTH });
+  }
+
+  /**
+   * DreamWeave: a radar stored at the earlier default side takes the current one, keeping its top-right corner. Any other
+   * stored size stays. The snap controller calls it once per character, before it reads any window's rect.
+   */
+  adoptRadarDefaultSize(): void {
+    const g = this.storedFloatyWindowGeometry(RADAR_WINDOW_ID);
+    if (g.w !== RADAR_ZOOM_REF_SIZE) return;
+    const x = typeof g.x === 'number' ? Math.max(0, g.x - (RADAR_SIZE_DEFAULT - g.w)) : undefined;
+    this.persistFloatyWindowGeometry(RADAR_WINDOW_ID, { ...g, ...(x === undefined ? {} : { x }), w: RADAR_SIZE_DEFAULT, h: RADAR_SIZE_DEFAULT });
+    this.squareRadar?.applyGeometry();
   }
 
   /** The checkbox gems showing each option (combat bar, social panes): repainted when a key flips it. */
@@ -32235,7 +32261,7 @@ export class GameUI {
       // Active from template 6, then SetSliderLabel(Active, Transparent,
       // Opaque) once (InitOptions @ 0049fc60) — one caption pair under the
       // second slider, as chat-options.jpg shows.
-      // DreamWeave: the pair also drives Quests & Pins and Quest List, so the visible labels say "Window opacity"
+      // DreamWeave: the pair also drives Quests and Quest List, so the visible labels say "Window opacity"
       // (two lines in the 130 px label column) and a muted note names the windows; the DAT tooltip stays on the slider.
       const dwWindows = isDreamWeave();
       const inactiveTrack = this.addSliderRow(content, dwWindows ? WINDOW_OPACITY_LABELS.chatInactiveOpacity : chatOpacityLabel('chatInactiveOpacity'),
@@ -32569,7 +32595,7 @@ export class GameUI {
         // Hover highlight: own store (dreamweave/hover/hoverHighlightSettings.ts), not in the shared save. Shows the value in force (on for Low/Medium/High, off for Classic, until chosen).
         this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown();
         this.addToggleRow(content, HOVER_HIGHLIGHT_OPTION_LABEL, HOVER_HIGHLIGHT_OPTION_KEY, (on) => setHoverHighlightEnabled(on));
-        // Quests & Pins window: the checkbox is the window's own open/closed state (its x button and the HUD icon move it too).
+        // Quests window: the checkbox is the window's own open/closed state (its x button and the HUD icon move it too).
         if (this.questsPinsControl) {
           this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
           this.addToggleRow(content, QP_OPTION_LABEL, QP_OPTION_KEY, (on) => this.questsPinsControl?.setWanted(on), false, undefined, QP_OPTION_HINT);
@@ -32760,7 +32786,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues, ...GameUI.dreamWeaveConfigDefaults(),
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [HOVER_HIGHLIGHT_OPTION_KEY]: (this.gfxController?.get().chosen ?? 'classic') !== 'classic', [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}), ...(this.killTasksControl ? { [KT_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests & Pins window defaults
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [HOVER_HIGHLIGHT_OPTION_KEY]: (this.gfxController?.get().chosen ?? 'classic') !== 'classic', [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}), ...(this.killTasksControl ? { [KT_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests window defaults
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];

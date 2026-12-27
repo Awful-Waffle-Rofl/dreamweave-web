@@ -69,10 +69,10 @@ export const VITALS_SIDE_BY_SIDE_WINDOW_ID = 17;
 export const POWERBAR_WINDOW_ID = 13;
 /** The power bar's authored left/top (design px) with nothing stored. */
 export const POWERBAR_DEFAULT_POS = { x: 95, y: 400 } as const;
-/** DreamWeave Quests & Pins window (dreamweave/quests) and Quest List: our own window ids, geometry persistence and window snapping. Unused by retail's layouts (id 20 was the retired Pins panel). */
+/** DreamWeave Quests window (dreamweave/quests) and Quest List: our own window ids, geometry persistence and window snapping. Unused by retail's layouts (id 20 was the retired Pins panel). */
 export const QUEST_TRACKER_WINDOW_ID = 21;
 export const QUEST_LOG_WINDOW_ID = 22;
-/** DreamWeave Pins window (dreamweave/pins/PinsWindow.ts): the player's pins, split from the Quests & Pins window. Also unused by retail's layouts. */
+/** DreamWeave Pins window (dreamweave/pins/PinsWindow.ts): the player's pins, split from the Quests window. Also unused by retail's layouts. */
 export const PINS_WINDOW_ID = 23;
 /** DreamWeave Kill Tasks window (dreamweave/quests/KillTasksWindow.ts). Also unused by retail's layouts. */
 export const KILL_TASKS_WINDOW_ID = 24;

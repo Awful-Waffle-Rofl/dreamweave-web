@@ -1,5 +1,5 @@
 /**
- * DreamWeave Quests & Pins window: the pure model (questsPinsModel.ts) - compact and expanded steps, segment states, the
+ * DreamWeave Quests window: the pure model (questsPinsModel.ts) - compact and expanded steps, segment states, the
  * collapsed title, the pin rows the Pins window lists, the reward tooltip, the "Quest started" rules, saved choices and size limits.
  */
 import { describe, expect, it } from 'vitest';
@@ -180,12 +180,12 @@ describe('tipPosition: the fixed reward tooltip', () => {
 });
 
 describe('collapsed title', () => {
-  it('"<quest title>  ·  <cur> of <total>", the bare title with no steps, "Quests & Pins" with no quest', () => {
+  it('"<quest title>  ·  <cur> of <total>", the bare title with no steps, "Quests" with no quest', () => {
     expect(collapsedTitle(view({}, FIVE))).toBe('Mite Maze  ·  3 of 5');
     expect(collapsedTitle(view({}, []))).toBe('Mite Maze');
     expect(collapsedTitle(buildTrackerView(null, false, 0))).toBe(QP_TITLE);
     expect(collapsedTitle(buildTrackerView(null, true, 0))).toBe(QP_TITLE);
-    expect(QP_TITLE).toBe('Quests & Pins');
+    expect(QP_TITLE).toBe('Quests');
   });
   it('a complete quest reads total of total', () => {
     expect(collapsedTitle(view({ complete: true }, [step({ state: 'done' }), step({ state: 'done' })]))).toBe('Mite Maze  ·  2 of 2');
