@@ -1,5 +1,6 @@
 /**
- * DreamWeave perf (off camera): limb posing (`?offcamerapose=`).
+ * DreamWeave perf (off camera): limb posing (`?offcamerapose=`). The frustum test, the feed's skip decision, what a skipped body still counts as, and the layer's
+ * own refusal to skip a lit or glowing body (with the real dynamic band).
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { PhysicsState } from '@ac/shared';
@@ -12,6 +13,9 @@ import {
 import { capsuleOutsideFrustum } from '../packages/renderer/src/dreamweave/perf/offCamera.ts';
 import { SHADOW_COVER_MIN_SUN_Y, SHADOW_COVER_SLACK_M } from '../packages/acgl2/src/draw/ShadowCoverage.ts';
 import { ServerObjects } from '../packages/acgl2/src/world/ServerObjects.ts';
+import { TestNode } from './_harness/testNode.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.ts';
+import { hangCopy } from './_harness/heldCopyFixture.ts';
 
 /** A frustum that is the half space nx*x + ny*y + nz*z + d >= 0 (the other five planes pass everything). */
 const half = (nx: number, d = 0): Float64Array => new Float64Array([nx, 0, 0, d, ...Array.from({ length: 5 }, () => [0, 0, 0, 1]).flat()]);
@@ -51,13 +55,13 @@ function body(x: number, cellId = 0): FeedObject {
   return { guid: 0x80000001, setupId: 0x02000001, itemType: 0x10, objectDescFlags: 0, record, physicsState: 0 } as unknown as FeedObject;
 }
 
-function feedRig(obj: FeedObject, map = new Float64Array(16), valid = false) {
+function feedRig(obj: FeedObject, map = new Float64Array(16), valid = false, shadow: { valid: boolean; map: Float64Array } = { valid, map }) {
   setOffCameraPoseOverride(true);
   const view = { frustum: SEES_PLUS_X as ArrayLike<number> };
   const layer = new Layer();
   const feed = new Acgl2ObjectFeed({
     objects: () => new Map([[obj.guid, obj]]), frames: () => null,
-    offCamera: offCameraPoseSource(() => view.frustum, { valid, map }),
+    offCamera: offCameraPoseSource(() => view.frustum, shadow),
   });
   feed.attach(layer as unknown as Acgl2ObjectTarget);
   let frame = 0;
@@ -119,6 +123,31 @@ describe('off-camera limb posing', () => {
     expect(changing.layer.poses.length).toBe(3);
   });
 
+  it('a skipped body still counts as present: the frame stamp advances and the counts name it off camera', () => {
+    const obj = body(-50), r = feedRig(obj);
+    r.run(3);
+    expect(r.layer.poses.length).toBe(1);
+    expect(r.feed.drewRecord(obj.record!)).toBe(true);
+    expect(r.feed.isDrawn(obj.guid)).toBe(true);
+    expect(r.feed.counts.offCamera).toBe(1);
+    r.view.frustum = SEES_MINUS_X; r.run(1);
+    expect(r.feed.counts.offCamera).toBe(0);
+    expect(r.feed.counts.drawn).toBe(1);
+  });
+
+  it('shadows turned on or off take effect on the same frame', () => {
+    const l = Math.hypot(1, 0.3), shadow = { valid: false, map: new Float64Array(16) };
+    shadow.map[2] = 1 / l; shadow.map[6] = -0.3 / l;
+    const r = feedRig(body(-10), shadow.map, false, shadow);
+    r.run(3);
+    expect(r.layer.poses.length).toBe(1);
+    shadow.valid = true; r.run(1);
+    expect(r.layer.poses.length).toBe(2);
+    shadow.valid = false; r.run(1);
+    expect(r.layer.poses.length).toBe(2);
+    expect(r.layer.isFiled(1)).toBe(false);
+  });
+
   it('switched off it poses every frame', () => {
     const r = feedRig(body(-50));
     setOffCameraPoseOverride(false);
@@ -143,5 +172,48 @@ describe('off-camera limb posing', () => {
 
   it('keeps the shadow pass\'s constants', () => {
     expect([OFF_CAMERA_SHADOW_SLACK_M, OFF_CAMERA_MIN_SUN_Y]).toEqual([SHADOW_COVER_SLACK_M, SHADOW_COVER_MIN_SUN_Y]);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------ a lit torch in the hand
+
+describe('off-camera limb posing with a held torch', () => {
+  const TORCH = 0x02000100;
+  /** The layer's own refusal (`ServerObjects.offCameraBounds`) over a small object table; only the torch's Setup has a light. */
+  class Held extends Layer {
+    readonly objs = new Map<number, { h: number; lightDefs: unknown[] | null; glow: null; held: unknown[]; scale: number }>();
+    create(init?: { setupId: number }): number {
+      const h = this.next++;
+      this.objs.set(h, { h, lightDefs: init!.setupId === TORCH ? [1] : null, glow: null, held: [], scale: 1 });
+      return h;
+    }
+    attach(holder?: number, item?: number): boolean { this.objs.get(holder!)!.held.push(this.objs.get(item!)); return true; }
+    offCameraBounds(h: number, out: Float64Array): boolean {
+      const self = { lookup: (k: number) => this.objs.get(k), dyn: { objectBounds: (_h: number, b: Float64Array) => { b[0] = 3; b[1] = 3; return true; } } };
+      return ServerObjects.prototype.offCameraBounds.call(self as never, h, out);
+    }
+  }
+  const run = (itemSetup: number): { posed: number; skipped: number } => {
+    setOffCameraPoseOverride(true);
+    const root = new TestNode();
+    const part = new TestNode(); part.name = 'part_0'; root.add(part);
+    const record = recordFromRoot(root, 0xa9b40001);
+    record.pos[0] = -50;
+    const copy = new TestNode(); copy.name = 'wielded_1'; copy.userData.wieldedGuid = 0x90000001;
+    hangCopy(part, copy);
+    const holder = { guid: 0x80000001, setupId: 0x02000001, itemType: 0x10, objectDescFlags: 0, record, physicsState: 0 } as unknown as FeedObject;
+    const item = { guid: 0x90000001, setupId: itemSetup, itemType: 0x1, objectDescFlags: 0, wielderId: holder.guid, physicsState: 0, physics: { scale: 1 } } as unknown as FeedObject;
+    const world = new Map([[holder.guid, holder], [item.guid, item]]);
+    const layer = new Held();
+    const feed = new Acgl2ObjectFeed({ objects: () => world, frames: () => null, offCamera: offCameraPoseSource(() => SEES_PLUS_X, { valid: false, map: new Float64Array(16) }) });
+    feed.attach(layer as unknown as Acgl2ObjectTarget);
+    for (let f = 1; f <= 4; f++) feed.update(f, objectKnobsFromSearch(''));
+    expect(feed.counts.copies).toBe(1);
+    return { posed: layer.poses.length, skipped: feed.counts.offCamera };
+  };
+
+  it('a body holding a lit torch is posed off camera; holding an unlit item it is skipped', () => {
+    expect(run(TORCH)).toEqual({ posed: 4, skipped: 0 });
+    expect(run(0x02000101)).toEqual({ posed: 1, skipped: 1 });
   });
 });

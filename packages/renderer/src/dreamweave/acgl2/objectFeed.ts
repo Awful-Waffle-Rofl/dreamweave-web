@@ -218,6 +218,8 @@ export interface ObjectFeedCounts {
   declined: number[];
   /** Objects tracked, and how many of them acgl2 holds / drew last frame / refused. */
   tracked: number; held: number; drawn: number; refused: number;
+  /** Bodies held but not posed last frame because nothing of theirs is on screen (dreamweave/perf/offCameraPose.ts); they are not in `drawn` and are not missing. */
+  offCamera: number;
   /** Held copies attached, and held copies acgl2 did not take (their holders stay on three). */
   copies: number; copiesRefused: number;
   /** Cumulative calls and faults. */
@@ -432,6 +434,7 @@ export class Acgl2ObjectFeed {
   private dresser: Acgl2ObjectDresser | null = null;
   /** How many records were drawn this frame (posed and filed). */
   private drawnN = 0;
+  private offCameraN = 0;
   private readonly entry = new Float64Array(16);
   private readonly cellBuf = new Int32Array(1);
   /** This frame's off-camera view (null: pose everything) and the bounds scratch. */
@@ -517,7 +520,7 @@ export class Acgl2ObjectFeed {
     if (self && self.h >= 0) held++;
     return {
       declined: Array.from(this.declinedNow),
-      tracked: this.recs.size + (self ? 1 : 0), held, drawn: this.drawnN, refused: this.refusedNow,
+      tracked: this.recs.size + (self ? 1 : 0), held, drawn: this.drawnN, refused: this.refusedNow, offCamera: this.offCameraN,
       copies: this.copiesNow, copiesRefused: this.copiesRefusedNow,
       creates: this.creates, removes: this.removes, faults: this.faults,
     };
@@ -604,7 +607,7 @@ export class Acgl2ObjectFeed {
    * object takes that object out of acgl2 and leaves it on three (retried later); it never stops the others.
    */
   update(frameNo: number, knobs: Acgl2ObjectKnobs): void {
-    this.drawnN = 0;
+    this.drawnN = 0; this.offCameraN = 0;
     this.dressesNow = 0; this.arrivalRetriesNow = 0; this.refusedNow = 0; this.copiesNow = 0; this.copiesRefusedNow = 0; this.declinedNow.fill(0);
     this.frame = frameNo;
     this.knobs = knobs;
@@ -618,7 +621,7 @@ export class Acgl2ObjectFeed {
   }
 
   /**
-   * Whether the last `update` filed and posed the object whose record is `rec` (or the local player's). Reads the stamp the pose wrote on the record (`drawnFrame`), so it costs no map lookup; the object
+   * Whether the last `update` filed and posed the object whose record is `rec` (or the local player's), or held it unposed because it is off camera. Reads the stamp written on the record (`drawnFrame`), so it costs no map lookup; the object
    * census (tools/acgl2-object-census) reads the same field from the page to judge "drawn by acgl2".
    */
   drewRecord(rec: ObjectRecord): boolean {
@@ -748,6 +751,9 @@ export class Acgl2ObjectFeed {
       if (!rec.culled) { t.hide(rec.h, false); rec.culled = true; }
       this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, rc.viewerFadeQ, this.partScratch, mixed, rc);
       rec.posed = true; rec.lightsKept = false;
+      rc.drawnFrame = this.frame; // accounted for: a census must not read an off-camera body as missing
+      this.offCameraN++;
+      if (this.whyByGuid !== null) this.whyByGuid.set(guid, FeedWhy.Drawn);
       offCameraPoseStats.skipped++;
       return;
     }
