@@ -73,8 +73,11 @@ export interface TrackerView {
   reward: QuestReward;
   /** The pin line ("Pin: <label>" or "Not reachable from here"), or null with no pin. Shown whether or not the player hid the pin. */
   pinLine: { text: string; unreachable: boolean } | null;
-  /** v6: the wrapped step's sub-steps (3a, 3b ...): the step index they sit under, the current sub-step (-1 none), the inner guide's title and the rows. Null with none. */
-  sub: { parent: number; current: number; title: string; rows: TrackerRowView[] } | null;
+  /**
+   * v6: the wrapped step's sub-steps (3a, 3b ...): the step index they sit under, the current sub-step (-1 none), the inner guide's title and the rows. Null with none.
+   * v10: `anyOrder` when they are the parts of one step, and `places`, the bit mask of the open parts that have a place.
+   */
+  sub: { parent: number; current: number; title: string; rows: TrackerRowView[]; anyOrder: boolean; places: number } | null;
 }
 
 const EMPTY_VIEW: TrackerView = {
@@ -175,7 +178,7 @@ function subViewOf(state: TrackerState, complete: boolean): TrackerView['sub'] {
   const b = state.subSteps;
   if (!b || b.steps.length === 0 || b.parentStep >= state.steps.length || complete) return null;
   const rows = b.steps.map((s, i) => rowOf(s, s.state === 'todo' && b.currentSub === i ? 'current' : s.state));
-  return { parent: b.parentStep, current: rows.findIndex((r) => r.mark === 'current'), title: b.innerTitle, rows };
+  return { parent: b.parentStep, current: rows.findIndex((r) => r.mark === 'current'), title: b.innerTitle, rows, anyOrder: b.anyOrder === true, places: b.placeMask ?? 0 };
 }
 
 /** The window's quest view: Disabled hides it, no quest is the empty state, otherwise the quest with its steps in wire order. */

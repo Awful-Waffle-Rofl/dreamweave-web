@@ -192,7 +192,8 @@ export interface VisibleStep { index: number; row: TrackerRowView; number: numbe
 
 /**
  * The rows the steps block lists: just the current step in the compact view, every step when expanded. Each keeps its wire index. A wrapped
- * step's sub-rows follow it, indented by the panel: all of them when expanded, only the current one in the compact view.
+ * step's sub-rows follow it, indented by the panel: all of them when expanded, only the current one in the compact view. The parts of an
+ * any-order step are all current work: the compact view lists every one not yet done.
  */
 export function visibleSteps(view: Pick<TrackerView, 'rows'> & { sub?: TrackerView['sub'] }, steps: StepsView, expanded: boolean): VisibleStep[] {
   const all = view.rows.map((row, index): VisibleStep => ({ index, row, number: index + 1 }));
@@ -204,7 +205,7 @@ export function visibleSteps(view: Pick<TrackerView, 'rows'> & { sub?: TrackerVi
     out.push(v);
     if (v.index !== sub.parent) continue;
     sub.rows.forEach((row, subIndex) => {
-      if (!expanded && subIndex !== sub.current) return;
+      if (!expanded && (sub.anyOrder ? row.mark === 'done' : subIndex !== sub.current)) return;
       out.push({ index: v.index, row, number: v.number, sub: { subIndex, label: `${v.number}${legLetter(subIndex)}`, current: subIndex === sub.current } });
     });
   }

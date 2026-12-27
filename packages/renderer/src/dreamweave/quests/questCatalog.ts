@@ -78,8 +78,8 @@ export interface QuestCatalogDeps {
 }
 
 interface Pending { hash: string | null; at: number; asks: number }
-/** v6 to v8 send the v5 catalog entries byte for byte, and v9 appends recommendedMax, which the entry reader detects by length: all are held and cached as v5. */
-const catalogWire = (v: 3 | 4 | 5 | 6 | 7 | 8 | 9): 3 | 4 | 5 => (v === 6 || v === 7 || v === 8 || v === 9 ? 5 : v);
+/** v6 to v8 (and v10) send the v5 catalog entries byte for byte, and v9 appends recommendedMax, which the entry reader detects by length: all are held and cached as v5. */
+const catalogWire = (v: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10): 3 | 4 | 5 => (v === 6 || v === 7 || v === 8 || v === 9 || v === 10 ? 5 : v);
 interface ChunkSet { chunkCount: number; totalGuides: number; wire: 3 | 4 | 5 | 6; parts: Map<number, QuestTrackerCatalogChunk> }
 interface StatusBuffer { hash: string; total: number; records: (StatusRecord | undefined)[]; filled: number; serverNowUnix: number }
 
