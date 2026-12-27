@@ -28,8 +28,7 @@
       "grass-eastham-shade"
     ],
     "grass-glow": [
-      "grass-eastham-lamp",
-      "grass-holtburg-lamps"
+      "grass-campfire"
     ],
     "shadow-dist": [
       "shadow-dist-holtburg",

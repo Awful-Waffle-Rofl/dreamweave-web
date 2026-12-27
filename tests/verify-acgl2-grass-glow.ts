@@ -83,8 +83,8 @@ describe('the consumers', () => {
 describe('what the renderer hands the GL', () => {
   const TARGET = { framebuffer: null, width: 64, height: 64 } as never;
   type Rg = ReturnType<typeof rig>;
-  const CAM = [30, 5, 20];
-  const LAMP = [CAM[0]! + 3, CAM[1]! - 2, CAM[2]! + 1];
+  const CAM: [number, number, number] = [30, 5, 20];
+  const LAMP = [CAM[0] + 3, CAM[1] - 2, CAM[2] + 1];
   /** One frame; every GL call of it (beginFrame uploads and binds the block when the frame has glow lights, the draws bind it again). */
   const one = (r: Rg, g: GrassInput, glowGain: number): ReturnType<Rg['fake']['since']> => {
     const from = r.fake.log.length;
@@ -101,13 +101,13 @@ describe('what the renderer hands the GL', () => {
       const r = rig();
       r.a.glow.setBlock(1, new Float64Array([...LAMP, 1, 0.6, 0.3, 9]));
       for (let i = 0; i < 4; i++) one(r, g, 0.8);
-      // a foreign bind between frames (a second viewport binds an all-zero block, Viewports.ts) must not reach the grass
-      r.a.lights!.bindEmpty();
+      const start = r.fake.log.length;
       const log = one(r, g, 0.8);
       const at = log.findIndex((c) => c.name === 'drawArraysInstanced');
       expect(at).toBeGreaterThanOrEqual(0);
       expect(r.a.grassStats!.draws).toBeGreaterThan(0);
-      const binds = log.slice(0, at).filter((c) => c.name === 'bindBufferBase' && c.args[1] === UBO_BINDING_LIGHTS);
+      // what is on the binding point at the draw: the last bind of the whole log, because the state cache does not repeat a bind that is already in place
+      const binds = r.fake.log.slice(0, start + at).filter((c) => c.name === 'bindBufferBase' && c.args[1] === UBO_BINDING_LIGHTS);
       expect(binds.length).toBeGreaterThan(0);
       expect(binds[binds.length - 1]!.args[2]).toBe(r.a.lights!.buffer);
       expect(glowCount(r)).toBe(1);
@@ -120,7 +120,7 @@ describe('what the renderer hands the GL', () => {
     });
   }
 
-  it('the grass pass binds the block itself: it does not lean on what drew before it', () => {
+  it('the grass pass binds the world\'s block itself, whatever was bound before it (a second viewport binds an all-zero one, Viewports.ts)', () => {
     const r = rig();
     const g = { ...GRASS_DEFAULTS, timeSec: 1 };
     for (let i = 0; i < 4; i++) one(r, g, 0);

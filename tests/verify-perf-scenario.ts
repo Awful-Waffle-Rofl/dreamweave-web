@@ -63,8 +63,8 @@ const GRASS = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-ro
 const DOOR_CLOSE = ['a9b4-census-doorsview'];
 /** The grass sun-shadow cost scene: Eastham grass in the shade of two buildings at timeOfDay 0.78 (the receiver's A/B, tools/gfx-ab.ts --effects grassShadowRecv). */
 const GRASS_SHADE = ['grass-eastham-shade'];
-/** The grass lamp-light scenes: lamps standing in grass at night (acgl2 shaders/grass.ts GLSL_GRASS_GLOW), one 21 m pool and one with all eight glow slots in use. */
-const GRASS_GLOW = ['grass-eastham-lamp', 'grass-holtburg-lamps'];
+/** The grass lamp-light scene: a campfire in full grass at night (acgl2 shaders/grass.ts GLSL_GRASS_GLOW). */
+const GRASS_GLOW = ['grass-campfire'];
 const SHADOW_DIST = ['shadow-dist-eastham', 'shadow-dist-holtburg'];
 /** The owner's Holtburg pose for the distant-mountain flicker probe (tools/acgl2-mountain-live.ts): High, draw distance 15, Adaptive Degrade off and on, plus the night and rain twins (short fog) of the far-plane cost A/B. */
 const MOUNTAIN_OWNER = ['mountain-owner', 'mountain-owner-adapt', 'mountain-owner-night', 'mountain-owner-rain'];

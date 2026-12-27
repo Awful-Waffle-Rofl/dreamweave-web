@@ -64,7 +64,7 @@ export const GLSL_BLOCKS_VIVID = GLSL_BLOCKS.replace('  vec4 u_fogOrigin;\n};', 
 
 /**
  * The Lights uniform block (layout documented in gl/Lights.ts): point lights and light sets, for the programs that light per vertex from
- * them (`cell`). Declared separately from Frame so a program that never reads it does not pay for the block.
+ * them (`cell`) and for the readers of its glow region (`land`, `mesh`, the grass programs). Declared separately from Frame so a program that never reads it does not pay for the block.
  */
 export const GLSL_LIGHTS_BLOCK = `struct Light {
   vec4 pos;

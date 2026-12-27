@@ -30,7 +30,7 @@
  * Edge: a blade rises over `fadeBandM` metres up to its own end distance, at the latest the radius (GLSL_GRASS_GROW), and V4's `bayer8` dithers the start of the rise (a flat per-blade fade, `v_fade`). Lighting and fog are the `land` program's: `vertexLight` (hdr ceiling, hemisphere
  * tint) with the terrain triangle's normal, `vertexFog`, `retailColorCeil` and the haze fog colour, so a blade matches the ground at noon and at dusk. The colour is a per-terrain-type tint
  * darkened toward the root. Sun shadows (`receive`, GrassInput.receiveShadow): ONE tap of the shadow map at the blade's root in the vertex stage (shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS), applied to the whole blade's
- * light the way the `land` fragment applies it, so a blade in shade matches the shadowed ground. Lamp, torch and weapon light: the `land` program's glow term at the same root (GLSL_GRASS_GLOW). The receiver is compiled out (the source is byte-identical to the one before this) when the frame does not ask. The pipeline is opaque: depth test and write, no cull, no blend.
+ * light the way the `land` fragment applies it, so a blade in shade matches the shadowed ground. Lamp, torch and weapon light: the `land` program's glow term at the same root (GLSL_GRASS_GLOW). The receiver is compiled out when the frame does not ask: the source then carries no shadow text. The pipeline is opaque: depth test and write, no cull, no blend.
  */
 import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_FRAGMENT_FOG, GLSL_VERSION, vertexLight,
@@ -146,8 +146,9 @@ float u01(uint h) { return float(h >> 8) * (1.0 / 16777216.0); }
 
 /**
  * The lamp, torch and weapon light on the grass (gl/Lights.ts "Glow lights"): the `land` fragment's own term (`glowLight`, the same 8 slots, wrap and falloff), taken in the VERTEX stage at the instance's root
- * on the ground with the ground's normal, and added to the light after the shadow, as `land` adds it. So a tuft takes the light of the ground it stands on, the whole tuft one value; the fragment stage is
- * unchanged and clamps the sum to the same ceiling. A frame with no glow light pays one compare.
+ * on the ground with the ground's normal, and added to the light after the shadow, as `land` adds it. So a tuft takes the light of the ground it stands on: every vertex of a blade, clump or card works out
+ * the same value (a shell has no root: it takes the term at each corner of its ground quads and interpolates). The fragment stage is unchanged and clamps the sum to the same ceiling. A vertex that is
+ * drawn runs at most GLOW_MAX lights; a frame with no glow light pays one compare.
  */
 export const GLSL_GRASS_GLOW = `${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}vec3 grassGlow(vec3 rel, vec3 n) {
   if (u_lightCount.z == 0) return vec3(0.0);
@@ -166,7 +167,7 @@ ${lines.join('\n')}
 `;
 }
 
-/** `receive`: the shadow-receiving variant (one root tap, see the header); false is the program as it was before the receiver existed. */
+/** `receive`: the shadow-receiving variant (one root tap, see the header); false is the program without the receiver. */
 export function grassVertex(receive = false): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}layout(std140) uniform Grass {
   vec4 g_vtx[${GRASS_VTX_VEC4}];

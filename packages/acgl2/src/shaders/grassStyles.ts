@@ -232,7 +232,7 @@ export function grassVaryTint(hv: number, patch01: number, clump: number): [numb
   return [k * (1 + V.tintRgb[0]! * t), k * (1 + V.tintRgb[1]! * t), k * (1 + V.tintRgb[2]! * t)];
 }
 
-/** The vertex header; `receive` adds the shadow receiver (one tap at the instance's root, shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS; the card stage adds its own footprint average). Without it the text is what it was before the receiver existed. */
+/** The vertex header; `receive` adds the shadow receiver (one tap at the instance's root, shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS; the card stage adds its own footprint average). Without it the text carries nothing of the receiver. */
 const headerVs = (receive: boolean, ground = true): string => `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}layout(std140) uniform Grass {
   vec4 g_vtx[${GRASS_VTX_VEC4}];
   vec4 g_cell[${GRASS_CELL_VEC4}];

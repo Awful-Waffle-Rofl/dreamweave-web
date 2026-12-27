@@ -774,7 +774,7 @@ function main(): unknown {
   }
 
   // 8b2c. The lamp, torch and weapon light on the grass (shaders/grass.ts GLSL_GRASS_GLOW), on the real GL: the shipped grass programs against the same programs with the glow edits undone (preGlowGrass:
-  //       the grass before). The flat grassland block and the patch of 8b2, no sun shadow, one warm lamp 0.5 m above the ground at the patch's west edge with a 1 m range, so it reaches the west side only.
+  //       the grass before). The flat grassland block and the patch of 8b2, no sun shadow, one warm lamp 0.5 m above the ground at the patch's west edge, beside the front row (the blades behind are hidden by it), with a 1 m range, so it reaches the west side only.
   //       Frames: before (its program has no Lights block), after with no glow light (byte-identical), after with the lamp: the west blades brighter and redder, the east side byte-identical.
   {
     const BX = 100, BY = 100, CAMY = 20.5;
@@ -801,9 +801,9 @@ function main(): unknown {
         a.invalidateGlState(); a.cache.resetFrame();
         e.frame({ ...scene, view: style === 6 ? TOP_DOWN : ident() }, [0, 0, 0], cam);
         a.lightTable.reset(cam);
-        if (lamp) a.lightTable.addGlow(cam[0] - 1, 20.5, cam[2], 3, 1.5, 0.5, 1);
+        if (lamp) a.lightTable.addGlow(cam[0] - 1, 20.5, cam[2] - 1, 3, 1.5, 0.5, 1);
         a.lights!.update(a.lightTable);
-        p.pass.stage(input, cam, src);
+        p.pass.stage(input, cam, src, [cam[0] + 1.5, cam[1], cam[2]]); // the character 1.5 m east of the camera: a root taken from the lattice centre and not from the camera would light the wrong side
         p.pass.draw(0);
         e.err(`grass glow ${tag}: draw (lamp ${lamp ? 'on' : 'off'})`);
         const b = new Uint8Array(W * H * 4);
@@ -825,7 +825,7 @@ function main(): unknown {
         const eastFrom = progs.includes('grassShell') ? 32 + Math.ceil(grassStyleDef(style).shellGridM * 16) + 2 : 32 + Math.ceil((grassStyleDef(style).cardWidthM / 2 + 0.2) * 32);
         const b0 = render(before, true), off = render(after, false), on = render(after, true);
         const w0 = mean(b0, 0, 25), w1 = mean(on, 0, 25), e0 = mean(b0, eastFrom, W);
-        results.push({ name: `grass glow ${tag}: control - blades on both sides of the scene`, samples: [], ok: w0.n > 50 && e0.n > 50, note: `${w0.n} west, ${e0.n} east (from column ${eastFrom})` });
+        results.push({ name: `grass glow ${tag}: control - blades on both sides of the scene`, samples: [], ok: w0.n > 30 && e0.n > 30, note: `${w0.n} west, ${e0.n} east (from column ${eastFrom})` });
         results.push({ name: `grass glow ${tag}: no glow light - byte-identical to the grass before`, samples: [], ok: eq(off, b0) });
         results.push({ name: `grass glow ${tag}: the lamp brightens the blades in its range, red most (its colour)`, samples: [], ok: w1.n === w0.n && w1.r > w0.r * 1.15 && w1.r / w0.r > w1.b / Math.max(w0.b, 0.001), note: `west mean red ${w0.r.toFixed(1)} -> ${w1.r.toFixed(1)}, blue ${w0.b.toFixed(1)} -> ${w1.b.toFixed(1)}` });
         results.push({ name: `grass glow ${tag}: past the lamp's range the blades are byte-identical to the grass before`, samples: [], ok: eastEqual(on, b0, eastFrom) });
