@@ -245,6 +245,7 @@ export class KillTally {
   private diedNow = 0;
   private aside = false;
   private asideDied = 0;
+  private handed = 0;
 
   /** Corpses already on the ground when the fight starts are not this fight's kills. */
   ignore(guids: Iterable<number>): void { for (const g of guids) this.seen.add(g); }
@@ -255,6 +256,9 @@ export class KillTally {
     for (const g of guids) if (!this.seen.has(g)) { this.seen.add(g); out.push(g); this.corpseKills++; }
     return out;
   }
+
+  /** Kills of the creature a walk's fight made for this step: counted on top of both sources (their corpses are the caller's to `ignore`). */
+  hand(n: number): void { this.handed += n; }
 
   /**
    * While Auto Fight is aimed at a creature other than the quest's (a blocker), its own count of target deaths rises for the blocker's death too: every rise of it
@@ -284,10 +288,10 @@ export class KillTally {
     this.took(before);
   }
 
-  get kills(): number { return Math.max(this.corpseKills, this.died); }
+  get kills(): number { return this.handed + Math.max(this.corpseKills, this.died); }
   /** Auto Fight's own count of quest-target deaths, blockers' left out. */
   get died(): number { return Math.max(0, this.diedBase + this.diedNow - this.asideDied); }
-  get corpses(): number { return this.corpseKills; }
+  get corpses(): number { return this.handed + this.corpseKills; }
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------ blockers
@@ -317,6 +321,11 @@ const framePoint = (o: { dist: number; bearing?: number }): { x: number; y: numb
 /** An object is of the fought creature's kind: its class id or its name matches (the test pickBlockers uses to leave the target out). */
 export function isTargetKind(o: Pick<NearObject, 'wcid' | 'name'>, target: { wcid: number; name: string }): boolean {
   return (o.wcid !== undefined && o.wcid === target.wcid) || sameName(o.name, target.name);
+}
+
+/** A walk's kill is of the fought creature's kind: the class ids decide when both are known (many creature names are shared by several), the name only when the kill has none. */
+export function isWalkKillOf(k: { wcid?: number; name: string }, target: { wcid: number; name: string }): boolean {
+  return k.wcid !== undefined ? k.wcid === target.wcid : sameName(k.name, target.name);
 }
 
 /** The guids of the live creatures of the target's kind among `objects` (not dying, not a corpse): what the approach reading must be about for it to say the TARGET is held off. */

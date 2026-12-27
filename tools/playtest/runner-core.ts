@@ -35,12 +35,18 @@ export interface TravelGoal { cell: number; x: number; y: number; z: number }
 
 export interface AgentPort {
   /**
+   * The run's side of the walks' blocker fights: `leftMs` bounds them (no fight or walk again starts once it is spent, and a fight is cut there) and `note`
+   * takes one line per fight for the run record. A `walkTo` / `walkToPoint` that creatures hold clears them and walks again unless `clear` is false; `onFight`
+   * says up to how long a fight about to start may take, for a caller with a time limit of its own. Optional: a port without it never fights on a walk.
+   */
+  walkHooks?(hooks: WalkHooks): void;
+  /**
    * `target` is a name, a place or a guid as `#hex` (lever-doors `guidTarget`); `opts.within` is how near (m) the walk ends, unset: the port's own default (3 m); `opts.timeoutS` is the walk's timeout, unset: 60 s.
    * `reason` is the walk's structured stop (AgentApi.walkTo): a door no Use opens (`lever-only`) or one the key and lockpick ladder could not open (`locked-door`).
    * `opts.line`: the walk keeps going until the line of fire to the target is open (the walker's `line`); the fight walk-in asks for it, every other walk does not.
    * `noLine` on the answer: the walk arrived (`ok`) but the target still cannot be hit from there (a wall between), as the walker says on arrival.
    */
-  walkTo(target: string, opts?: { within?: number; timeoutS?: number; line?: boolean }): Promise<{ ok: boolean; text: string; reason?: WalkStopReason; noLine?: boolean }>;
+  walkTo(target: string, opts?: { within?: number; timeoutS?: number; line?: boolean; clear?: boolean; onFight?: (maxMs: number) => void }): Promise<{ ok: boolean; text: string; reason?: WalkStopReason; noLine?: boolean }>;
   use(target: string): Promise<{ ok: boolean; text: string }>;
   /** Examine an object (the ac_appraise tool); `self` is the character. Optional: the run setup needs it to aim `@setproperty` (run-setup.ts). */
   appraise?(target: string): Promise<{ ok: boolean; text: string }>;
@@ -63,7 +69,7 @@ export interface AgentPort {
    * Strict lever doors (tools/playtest/lever-doors.ts; optional, a port without them cannot work a lever): walk to a playbook position (landblock-local, with its cell), stopping
    * within `within` metres, and read a door's state in the client's own view (true open, false shut, null not in view).
    */
-  walkToPoint?(point: LeverPoint, within: number, timeoutMs?: number): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
+  walkToPoint?(point: LeverPoint, within: number, timeoutMs?: number, opts?: { onFight?: (maxMs: number) => void }): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
   /**
    * Wait until the world is up and stable after a portal (screen `world`, position still, zone known), at most `timeoutMs`. Optional: absent, a baked walk starts at once. The
    * server's navto is used when this says the world is not ready (the body is still in portal space, or the zone feed has not answered).
@@ -183,14 +189,21 @@ export class StepFailure extends Error {
 }
 
 /** A running step's handle: the runner sets `cancelled` when the step times out, and the step records what it last saw in `last`. */
-export interface StepCtx { cancelled: boolean; last: string }
+export interface StepCtx { cancelled: boolean; last: string; extend?(ms: number): void }
 
-/** Run `run(ctx)`; after `ms` mark it cancelled and reject with the step name and the last thing it recorded. */
+/** What a port's walks are told by the run (AgentPort.walkHooks). */
+export interface WalkHooks { leftMs(): number; note(line: string): void; /** A monster a walk's fight killed. */ killed?(kill: { name: string; guid: number; wcid?: number; corpse?: number }): void }
+
+/** Run `run(ctx)`; after `ms` mark it cancelled and reject with the step name and the last thing it recorded. `ctx.extend` moves that moment later (a fight on a walk). */
 export async function within<T>(name: string, ms: number, run: (ctx: StepCtx) => Promise<T>): Promise<T> {
   const ctx: StepCtx = { cancelled: false, last: '' };
   let t: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, rej) => {
-    t = setTimeout(() => { ctx.cancelled = true; rej(new StepFailure(name, `step "${name}" timed out after ${ms} ms${ctx.last ? `; last: ${ctx.last.slice(0, 300)}` : ''}`)); }, ms);
+    let limit = ms;
+    const t0 = Date.now();
+    const fire = (): void => { ctx.cancelled = true; rej(new StepFailure(name, `step "${name}" timed out after ${limit} ms${ctx.last ? `; last: ${ctx.last.slice(0, 300)}` : ''}`)); };
+    t = setTimeout(fire, ms);
+    ctx.extend = (more) => { if (!(more > 0) || ctx.cancelled) return; limit += more; clearTimeout(t); t = setTimeout(fire, t0 + limit - Date.now()); };
   });
   try { return await Promise.race([run(ctx), timeout]); } finally { if (t) clearTimeout(t); }
 }
@@ -229,6 +242,9 @@ export function makeStepRunner(p: Pick<RunnerPorts, 'log'>, steps: StepResult[],
   };
 }
 
+/** The longest one walk of `reachNpc` runs: the port's default `timeoutS` for `walkTo`. */
+export const NPC_WALK_MS = 60_000;
+
 /**
  * `reachNpc(ctx, what, act)`: walk to the NPC (by `npcName`) and use or give, retrying while the teleport settles and the object list fills.
  * Stops calling the agent once the step is cancelled.
@@ -238,7 +254,8 @@ export function makeReachNpc(p: Pick<RunnerPorts, 'agent' | 'sleep'>, npcName: s
   return async (ctx, what, act) => {
     for (let i = 0; i < 6; i++) {
       if (ctx.cancelled) throw new StepFailure(what, `${what} cancelled`);
-      const w = await p.agent.walkTo(npcName);
+      // A fight on the way moves the step's limit by the fight and by the walk that follows it.
+      const w = await p.agent.walkTo(npcName, { onFight: (ms) => ctx.extend?.(ms + NPC_WALK_MS) });
       if (w.ok) {
         if (ctx.cancelled) throw new StepFailure(what, `${what} cancelled`);
         const a = await act();
