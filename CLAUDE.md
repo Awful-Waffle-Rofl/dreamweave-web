@@ -110,10 +110,12 @@ Skills: `dw-live-runs` (live tools against a game server), `privacy-scan` (refus
   segment (`tests/_harness/dat.ts:53`), so a wrong value skips the DAT tests and the run still prints passed.
 - **Perf checks follow the tiered standard in `docs/performance-budgets.md` ("Perf testing standard").** Every
   renderer/world/streaming/gfx PR runs `npx tsx tools/draw-census.ts --acgl2 --check` (against
-  `tests/fixtures/draw-census/baseline-a9b4-acgl2.json`; `bash tools/sim-draw-census.sh --acgl2 --check` runs it on
-  the sim queue). A live run happens only when the cost is of a kind the census cannot see, using that section's
-  one-line table, in its own worktree and account, in the background with a time budget; the full
-  `measure-perf --ratchet` and `perf-soak` run once per batch, not per PR.
+  `tests/fixtures/draw-census/baseline-a9b4-acgl2.json`; on the sim queue:
+  `sim run --class work --caps node --no-offload ... -- bash tools/sim-draw-census.sh --acgl2 --check`; without `--no-offload` the
+  queue may send it to a GitHub machine, which has no game files, and it exits 7 having checked nothing). A live
+  run happens only when the cost is of a kind the census cannot see, using that section's one-line table, in its
+  own worktree and account, in the background with a time budget; the full `measure-perf --ratchet` and
+  `perf-soak` run once per batch, not per PR.
 - **Overnight perf experiments follow `docs/perf-lab.md`** (including the alt PC, `PERF_HOST=alt`, never
   detected). Never wrap a perf-lab or perf-ab run in `flock`: the live children take the lock themselves.
 - `verification/` holds tracked files. Clean up only `verification/gfx-ab/<label>`, never the whole folder.
