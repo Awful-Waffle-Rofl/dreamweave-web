@@ -122,6 +122,19 @@ describe('DreamWeave edition', () => {
     expect(r.sent).toEqual(['/tell Asha the Bold, on my way']);
   });
 
+  it('under an IME the reply text waits for the end of the composition', () => {
+    const r = rig!;
+    partners = { reply: 'Asha' };
+    r.input.value = '/r ';
+    r.input.setSelectionRange(3, 3);
+    const composing = new r.H.win.Event('input', { bubbles: true });
+    Object.defineProperty(composing, 'isComposing', { value: true });
+    r.input.dispatchEvent(composing);
+    expect(r.input.value).toBe('/r ');
+    r.input.dispatchEvent(new r.H.win.Event('compositionend', { bubbles: true }));
+    expect(r.input.value).toBe('/tell Asha, ');
+  });
+
   it('completing /reply from the list, by key or by mouse, puts the last teller in too', () => {
     const r = rig!;
     clientRows = [entry('reply', 'client')];
