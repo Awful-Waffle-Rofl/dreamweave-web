@@ -93,7 +93,7 @@ describe('the level 2 program text', () => {
     expect(m, 'the variant writes o_color from one expression').not.toBeNull();
     let seen: GVal[] = [];
     const probe = glslFunction(`float probe( vec3 texel, vec3 v_light, vec3 glow, vec2 v_fog, vec4 v_fogRel, vec3 v_rel, float wW, int v_side ) { return ${m![1]}; }`, {
-      names: { false: 0, true: 1 },
+      names: { false: 0, true: 1, dpx: [0.1, 0], dpy: [0, 0.2], cs: 24 },
       fns: {
         fragFog: (v) => v, /* the fog stage hands the vertex factor on (the per-pixel factor is pinned by verify-acgl2-fog-anchor.ts) */ shadedLight: (c) => c, retailColorWater2: (...a) => { seen = a; return 7; } },
     });
@@ -131,7 +131,8 @@ describe('level 2 GLSL terms EVALUATED from the shipped text, against the old fo
     expect(w(0)).toBeCloseTo(0.6, 9); expect(w(1)).toBeCloseTo(0.2, 9); expect(w(0.5)).toBeCloseTo(0.4, 9);
   });
   it('the glints: the sun lobe is cos^200 along the reflect vector, each moon cos^60 times its strength (patch.ts:331-333)', () => {
-    const g = glslFunction(GLSL_WA_GLINTS, { fns: { pow, dot: (a, b) => (a as number[]).reduce((s, x, i) => s + x * (b as number[])[i], 0) } });
+    const lobes = glslFunction(GLSL_WA_GLINTS, { fns: { pow, dot: (a, b) => (a as number[]).reduce((s, x, i) => s + x * (b as number[])[i], 0) } });
+    const g = (...a: GVal[]): GVal => lobes(...a, 0); // no spread: every slope fits the pixel (the spread is tests/verify-acgl2-water-ripple-filter.ts)
     const dir = (deg: number): number[] => [Math.sin((deg * Math.PI) / 180), Math.cos((deg * Math.PI) / 180), 0];
     const sun = [0, 1, 0], sunCol = [0.8, 0.7, 0.6], none = [0, 1, 0, 0];
     near(g(sun, sun, sunCol, none, none), sunCol); // along the sun: its colour
@@ -195,8 +196,8 @@ describe('level 2 GLSL terms EVALUATED from the shipped text, against the old fo
     expect(WATER_LOOK2.rippleAmp).toBe(0.15); expect(WATER_LOOK2.rippleFade).toEqual([80, 500]);
     expect(WATER_LOOK2.foamColor).toEqual([0.92, 0.95, 0.96]); expect(WATER_LOOK2.foamLattice).toBe(192); expect(WATER_LOOK2.foamFade).toEqual([300, 450]);
     const f = GLSL_WATER_FRAGMENT_L2;
-    expect(f).toContain('pow( max( dot( r, m0.xyz ), 0.0 ), 60.0 )');
-    expect(f).toContain('pow( max( dot( r, sunDir ), 0.0 ), 200.0 )');
+    expect(f).toContain('pow( max( dot( r, m0.xyz ), 0.0 ), 60.0 / wm )');
+    expect(f).toContain('pow( max( dot( r, sunDir ), 0.0 ), 200.0 / ws )');
     expect(f).toContain('vec3( 0.92, 0.95, 0.96 ) * light');
     expect(f).toContain('smoothstep( 80.0, 500.0, dist )');
   });

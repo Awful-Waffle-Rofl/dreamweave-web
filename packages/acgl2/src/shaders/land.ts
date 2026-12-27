@@ -114,7 +114,7 @@ export function landFragment(p: ShaderParams): string {
   const wBlend = w ? '    wW = mix(wW, dwWaIsWater((bTypes >> uint(5 * i)) & 31u) ? 1.0 : 0.0, a);\n' : '';
   const wRoadFull = w ? '      wW = 0.0;\n' : '';
   const wRoad = w ? '        wW = mix(wW, 0.0, a);\n' : '';
-  const finalColor = w2 ? 'retailColorWater2(texel.rgb, shadedLight(v_light) + glow, fragFog(v_fog, v_fogRel), v_rel, wW, v_side == 8)' : w ? 'retailColorWater(texel.rgb, shadedLight(v_light) + glow, fragFog(v_fog, v_fogRel), v_rel, wW)' : 'retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, fragFog(v_fog, v_fogRel), false, u_look.y)';
+  const finalColor = w2 ? 'retailColorWater2(texel.rgb, shadedLight(v_light) + glow, fragFog(v_fog, v_fogRel), v_rel, wW, v_side == 8, max(length(dpx), length(dpy)) * cs)' : w ? 'retailColorWater(texel.rgb, shadedLight(v_light) + glow, fragFog(v_fog, v_fogRel), v_rel, wW)' : 'retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, fragFog(v_fog, v_fogRel), false, u_look.y)';
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp usampler2D;
 ${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
 uniform sampler2DArray u_terr;

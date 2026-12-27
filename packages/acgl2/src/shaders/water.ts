@@ -12,7 +12,7 @@
 import {
   FIELD_SPACING_M, WATER_L1_SKY_MIX, WATER_LOOK, WATER_NOISE_PERIOD_M, WATER_SKY_BLEND_Y, RUNNING_WATER_TYPE, WATER_TYPE_MAX, WATER_TYPE_MIN,
   WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_LEVEL2, WATER_LOOK2, WATER_MOON_GLINT_POWER, WATER_NIGHT_BODY, WATER_NIGHT_REFL_BOOST, WATER_REFL_TINT, WATER_REFL_TINT_SKY,
-  WATER_SKY_LOD, WATER_TINTS_DISPLAY,
+  WATER_NOISE_SLOPE_VAR, WATER_SKY_LOD, WATER_TINTS_DISPLAY,
 } from '../water/contract.js';
 
 /** A GLSL float literal. */
@@ -170,13 +170,51 @@ export const GLSL_WATER_FRAGMENT = waterFragment(false);
 
 // ------------------------------------------------------------------------------------------------ level 2 (E12)
 
-/** Ripple octaves' normal: two value-noise lattices scrolling against each other, slope scaled and faded to flat with distance. patch.ts:213-218 (`dwWaRipple`). Needs `dwWaNoised`, `u_waRip` (the scrolls, already reduced to each lattice on the host: WATER_PHASE_RATES). */
-export const GLSL_WA_RIPPLE = `vec3 dwWaRipple( vec2 np, float dist ) {
-  vec3 a = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[0])} + u_waRip.xy, ${f(WATER_LOOK2.rippleLattice[0])} );
-  vec3 b = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[1])} + u_waRip.zw, ${f(WATER_LOOK2.rippleLattice[1])} );
-  vec2 g = a.yz * ( ${f(WATER_LOOK2.rippleLattice[0])} / DW_WA_PERIOD ) + b.yz * ( ${f(WATER_LOOK2.rippleLattice[1] * 0.5)} / DW_WA_PERIOD );
+/** The share of an octave a pixel can still show: 1 while its cells (`cell` metres) are larger than the pixel's footprint `fp` (metres of water the pixel covers along its long axis), 0 once they are not. WATER_LOOK2.rippleKeep. */
+export const GLSL_WA_RIPPLE_KEEP = `float dwWaRippleKeep( float fp, float cell ) {
+  return 1.0 - smoothstep( ${f(WATER_LOOK2.rippleKeep[0])}, ${f(WATER_LOOK2.rippleKeep[1])}, fp / cell );
+}`;
+
+/** The largest step k of the far ripples' cell ladder (cells of 2^k metres). */
+const FAR_TOP = Math.log2(WATER_LOOK2.rippleFar.maxCellM);
+/**
+ * The far ripples' derivative (unit slope variance times WATER_NOISE_SLOPE_VAR): a ladder of cells of 1, 2, 4 ... metres, the two steps around `cellPerPixel` footprints cross-faded, so they are always wide enough for the
+ * pixels to show. They ride octave 0's scroll in metres (its period, 384 m, is a whole number of cells at every step, so the wrap has no seam). The constant offset keeps the 1 m step off octave 0's own lattice: the
+ * same noise added to itself would double the slope where the two overlap. `floor( exp2 + 0.5 )`: exp2 need not be exact, and a lattice of 95.99 cells would tear at the wrap.
+ */
+export const GLSL_WA_RIPPLE_FAR = `vec2 dwWaRippleFar( vec2 np, float fp ) {
+  float lv = clamp( log2( ${f(WATER_LOOK2.rippleFar.cellPerPixel)} * fp ), 0.0, ${f(FAR_TOP)} );
+  float k = min( floor( lv ), ${f(FAR_TOP - 1)} );
+  float t = lv - k;
+  float s0 = floor( exp2( k ) + 0.5 );
+  float s1 = s0 * 2.0;
+  vec3 a = dwWaNoised( np * ( DW_WA_PERIOD / s0 ) + u_waRip.xy / s0 + vec2( 17.3, 9.7 ), DW_WA_PERIOD / s0 );
+  vec3 b = dwWaNoised( np * ( DW_WA_PERIOD / s1 ) + u_waRip.xy / s1 + vec2( 17.3, 9.7 ), DW_WA_PERIOD / s1 );
+  return a.yz * sqrt( 1.0 - t ) + b.yz * sqrt( t );
+}`;
+
+/**
+ * The ripples' normal (xyz) and the slope variance per axis the pixel cannot show (w): two value-noise lattices scrolling against each other, slope scaled and faded to flat with distance (patch.ts:213-218), each octave kept
+ * only as far as the pixel's footprint `fp` can resolve it; the far ripples take over part of what was faded and w carries the rest to the shading. Where both octaves fit the pixel w is 0 and the normal is the old one.
+ * Needs `dwWaNoised`, `u_waRip` (the scrolls, already reduced to each lattice on the host: WATER_PHASE_RATES).
+ */
+export const GLSL_WA_RIPPLE = `vec4 dwWaRipple( vec2 np, float dist, float fp ) {
   float amp = ${f(WATER_LOOK2.rippleAmp)} * ( 1.0 - smoothstep( ${f(WATER_LOOK2.rippleFade[0])}, ${f(WATER_LOOK2.rippleFade[1])}, dist ) );
-  return normalize( vec3( - g.x * amp, 1.0, - g.y * amp ) );
+  if ( amp <= 0.0 ) return vec4( 0.0, 1.0, 0.0, 0.0 );
+  float sa = ${f(WATER_LOOK2.rippleLattice[0])} / DW_WA_PERIOD;
+  float sb = ${f(WATER_LOOK2.rippleLattice[1] * 0.5)} / DW_WA_PERIOD;
+  float ka = dwWaRippleKeep( fp, DW_WA_PERIOD / ${f(WATER_LOOK2.rippleLattice[0])} );
+  float kb = dwWaRippleKeep( fp, DW_WA_PERIOD / ${f(WATER_LOOK2.rippleLattice[1])} );
+  vec2 g = vec2( 0.0 );
+  if ( ka > 0.0 ) { vec3 a = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[0])} + u_waRip.xy, ${f(WATER_LOOK2.rippleLattice[0])} ); g = a.yz * ( sa * ka ); }
+  if ( kb > 0.0 ) { vec3 b = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[1])} + u_waRip.zw, ${f(WATER_LOOK2.rippleLattice[1])} ); g = g + b.yz * ( sb * kb ); }
+  float lost = sa * sa * ( 1.0 - ka * ka ) + sb * sb * ( 1.0 - kb * kb );
+  if ( lost > 0.0 ) {
+    float share = ${f(WATER_LOOK2.rippleFar.share)} * ( 1.0 - smoothstep( ${f(WATER_LOOK2.rippleFar.maxCellM / WATER_LOOK2.rippleFar.cellPerPixel)}, ${f((2 * WATER_LOOK2.rippleFar.maxCellM) / WATER_LOOK2.rippleFar.cellPerPixel)}, fp ) );
+    if ( share > 0.0 ) g = g + dwWaRippleFar( np, fp ) * sqrt( share * lost );
+    lost = lost * ( 1.0 - share );
+  }
+  return vec4( normalize( vec3( - g.x * amp, 1.0, - g.y * amp ) ), ${f(WATER_NOISE_SLOPE_VAR)} * lost * amp * amp );
 }`;
 
 const FOAM_MID = (WATER_FOAM_BAND[0] + WATER_FOAM_BAND[1]) / 2;
@@ -215,10 +253,33 @@ export const GLSL_WA_REFL_CAP = `float dwWaReflCap( float s, float night ) {
   return min( s, ${f(WATER_FRESNEL_MAX)} + ${f(WATER_NIGHT_REFL_BOOST)} * night );
 }`;
 
-/** The sun and moon glints: one specular lobe each along the reflect vector `r`. `m0` / `m1` carry the moon's direction in xyz and its strength in w (0 while hidden). patch.ts:331-333. */
-export const GLSL_WA_GLINTS = `vec3 dwWaGlints( vec3 r, vec3 sunDir, vec3 sunCol, vec4 m0, vec4 m1 ) {
-  return pow( max( dot( r, sunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * sunCol
-    + ( pow( max( dot( r, m0.xyz ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} ) * m0.w + pow( max( dot( r, m1.xyz ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} ) * m1.w );
+/**
+ * The sun and moon glints: one specular lobe each along the reflect vector `r`. `m0` / `m1` carry the moon's direction in xyz and its strength in w (0 while hidden). patch.ts:331-333. `v` is the spread of the reflected ray
+ * over the slopes the pixel cannot show (4 times their variance): each lobe is then as wide as itself and the spread together, at the same energy. v = 0 is the old lobe.
+ */
+export const GLSL_WA_GLINTS = `vec3 dwWaGlints( vec3 r, vec3 sunDir, vec3 sunCol, vec4 m0, vec4 m1, float v ) {
+  float ws = 1.0 + ${f(WATER_GLINT_POWER)} * v;
+  float wm = 1.0 + ${f(WATER_MOON_GLINT_POWER)} * v;
+  return pow( max( dot( r, sunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} / ws ) * sunCol / ws
+    + ( pow( max( dot( r, m0.xyz ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} / wm ) * m0.w + pow( max( dot( r, m1.xyz ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} / wm ) * m1.w ) / wm;
+}`;
+
+/** One facet's reflection: the sky along its reflect vector times its Fresnel weight, and the weight (rgb premultiplied, so facets average by adding). The same terms `retailColorWater2` takes for the pixel's own normal. */
+export const GLSL_WA_FACET = `vec4 dwWaFacet( vec3 n, vec3 V, float night, float skyOn ) {
+  float fr = dwWaReflCap( dwWaSchlick( dot( n, V ) ), night ) * max( u_waSkyH.w, skyOn );
+  return vec4( dwWaSkyAt( reflect( - V, n ), u_waSkyH.rgb, u_waSkyZ.rgb, skyOn ) * fr, fr );
+}`;
+
+/**
+ * The reflection (premultiplied, weight in a) averaged over the slopes a pixel cannot show, instead of the one slope it happened to land on: the pixel's own facet `own` (weight 2/3) and two facets tilted toward and away from
+ * the eye by sqrt(3) standard deviations (1/6 each), the 3-point Gauss-Hermite rule. Only the tilt along the view changes the reflection much at the low angles where this matters. `lost` is the variance per axis.
+ */
+export const GLSL_WA_FACET_MEAN = `vec4 dwWaFacetMean( vec4 own, vec3 N, vec3 V, float lost, float night, float skyOn ) {
+  vec2 d = V.xz / max( length( V.xz ), 0.0001 ) * sqrt( 3.0 * lost );
+  vec2 s = N.xz / N.y;
+  vec4 a = dwWaFacet( normalize( vec3( s.x + d.x, 1.0, s.y + d.y ) ), V, night, skyOn );
+  vec4 b = dwWaFacet( normalize( vec3( s.x - d.x, 1.0, s.y - d.y ) ), V, night, skyOn );
+  return ( own * 4.0 + a + b ) / 6.0;
 }`;
 
 /** The depth tint of a water type's preset, display-encoded (water/contract.ts WATER_TINTS_DISPLAY). uniforms.ts:132-140. */
@@ -258,6 +319,8 @@ vec3 waLayer( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop 
   if ( !dwWaIsWater( type ) || u_waMisc.y < ${f(WATER_LEVEL2 - 0.5)} ) return col;
   return col * mix( vec3( 1.0 ), dwWaDepthTint( type ), smoothstep( 0.0, 1.0, g_waShore ) );
 }
+${GLSL_WA_RIPPLE_KEEP}
+${GLSL_WA_RIPPLE_FAR}
 ${GLSL_WA_RIPPLE}
 ${GLSL_WA_FOAM_BAND}
 ${GLSL_WA_FOAM_WEIGHT}
@@ -265,10 +328,12 @@ ${GLSL_WA_SKY_AT}
 ${GLSL_WA_FRESNEL_MIX}
 ${GLSL_WA_REFL_CAP}
 ${GLSL_WA_GLINTS}
+${GLSL_WA_FACET}
+${GLSL_WA_FACET_MEAN}
 ${GLSL_WA_REFL_TINT_WEIGHT}
 ${GLSL_WA_SHADE_COMPOSITE}
-// The level 2 colour of a fragment: the water's shading, the foam, then the fog. weight = the share of the fragment that is water; fine = a full-resolution block (foam). Below level 2 it is level 1's colour.
-vec3 retailColorWater2( vec3 texel, vec3 light, vec2 vfog, vec3 rel, float weight, bool fine ) {
+// The level 2 colour of a fragment: the water's shading, the foam, then the fog. weight = the share of the fragment that is water; fine = a full-resolution block (foam). fp = metres of water the pixel covers along its long axis. Below level 2 it is level 1's colour.
+vec3 retailColorWater2( vec3 texel, vec3 light, vec2 vfog, vec3 rel, float weight, bool fine, float fp ) {
   if ( weight <= 0.0 || u_waMisc.y < ${f(WATER_LEVEL2 - 0.5)} ) return retailColorWater( texel, light, vfog, rel, weight );
   vec3 lit = texel * clamp( light, 0.0, u_look.y ); // the HDR light ceiling (E5), as the plain land path
   float dist = length( rel );
@@ -277,11 +342,18 @@ vec3 retailColorWater2( vec3 texel, vec3 light, vec2 vfog, vec3 rel, float weigh
   vec2 np = ( rel.xz + u_waMisc.zw ) / DW_WA_PERIOD;
   float skyOn = u_waSunCol.w;
   float night = u_waSun.w;
-  vec3 N = dwWaRipple( np, distC );
+  vec4 rp = dwWaRipple( np, distC, fp );
+  vec3 N = rp.xyz;
   vec3 r = reflect( - V, N );
   vec3 refl = dwWaSkyAt( r, u_waSkyH.rgb, u_waSkyZ.rgb, skyOn );
   float fr = dwWaReflCap( dwWaSchlick( dot( N, V ) ), night ) * max( u_waSkyH.w, skyOn ); // no real sky colours yet (no tint, no cube): no reflection
-  vec3 c = dwWaShadeComposite( lit, weight, refl, dwWaGlints( r, u_waSun.xyz, u_waSunCol.rgb, u_waMoon0, u_waMoon1 ), fr, night, skyOn, u_look.y );
+  if ( rp.w > 0.0 ) { // slopes the pixel cannot show: average the reflection over them
+    vec4 m = dwWaFacetMean( vec4( refl * fr, fr ), N, V, rp.w, night, skyOn );
+    fr = m.a;
+    refl = m.rgb / max( fr, 0.0001 );
+  }
+  vec3 glint = dwWaGlints( r, u_waSun.xyz, u_waSunCol.rgb, u_waMoon0, u_waMoon1, 4.0 * rp.w );
+  vec3 c = dwWaShadeComposite( lit, weight, refl, glint, fr, night, skyOn, u_look.y );
   if ( fine && weight > ${f(WATER_FOAM_BAND[0])} && weight < ${f(WATER_FOAM_BAND[1])} ) c = mix( c, clamp( ${v3(WATER_LOOK2.foamColor)} * light, 0.0, u_look.y ), dwWaFoamWeight( weight, np, distC ) );
   float fgf = vfog.x / vfog.y;
   vec3 fogged = fgf > 0.0 ? mix( c, acFogColor(), fgf ) : c; // E14: the haze-tinted fog colour (the plain fog colour with the tint off)
