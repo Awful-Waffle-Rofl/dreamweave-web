@@ -245,6 +245,7 @@ export class KillTally {
   private diedNow = 0;
   private aside = false;
   private asideDied = 0;
+  private handed = 0;
 
   /** Corpses already on the ground when the fight starts are not this fight's kills. */
   ignore(guids: Iterable<number>): void { for (const g of guids) this.seen.add(g); }
@@ -255,6 +256,9 @@ export class KillTally {
     for (const g of guids) if (!this.seen.has(g)) { this.seen.add(g); out.push(g); this.corpseKills++; }
     return out;
   }
+
+  /** Kills of the creature a walk's fight made for this step: counted on top of both sources (their corpses are the caller's to `ignore`). */
+  hand(n: number): void { this.handed += n; }
 
   /**
    * While Auto Fight is aimed at a creature other than the quest's (a blocker), its own count of target deaths rises for the blocker's death too: every rise of it
@@ -284,10 +288,10 @@ export class KillTally {
     this.took(before);
   }
 
-  get kills(): number { return Math.max(this.corpseKills, this.died); }
+  get kills(): number { return this.handed + Math.max(this.corpseKills, this.died); }
   /** Auto Fight's own count of quest-target deaths, blockers' left out. */
   get died(): number { return Math.max(0, this.diedBase + this.diedNow - this.asideDied); }
-  get corpses(): number { return this.corpseKills; }
+  get corpses(): number { return this.handed + this.corpseKills; }
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------ blockers

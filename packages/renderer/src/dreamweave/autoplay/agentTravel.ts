@@ -16,6 +16,7 @@ import type { NavSendEvent } from '../nav/navFeed.js';
 import { NavClearReason, NavStepKind } from '../nav/navWire.js';
 import { stepPoint } from '../nav/navFollow.js';
 import { TravelController, type TravelHost, type TravelOutcome } from './travelController.js';
+import { killOf, type BlockerFight, type BlockerKill } from './blockerFight.js';
 import { createAgentTravelHost } from './travelHost.js';
 
 /** The slice of a NavSession (nav/wireNav.ts) a trip needs. */
@@ -97,7 +98,7 @@ export interface AgentTravelHostHooks {
   /** The current trip's number (a new one for every trip): what a hop learns about a portal is forgotten when it changes. */
   tripEpoch(): number;
   /** A walk of the trip fought what held it: the line goes into the trip's outcome (`cleared`). */
-  onCleared(line: string): void;
+  onCleared(line: string, fight: BlockerFight): void;
 }
 
 export type AgentTravelFn = (indicator?: number, opts?: AgentTravelOptions) => Promise<TravelOutcome>;
@@ -201,12 +202,13 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
 
   /** The current trip's blocker fights, one line each. */
   let cleared: string[] = [];
+  let killed: BlockerKill[] = [];
 
   const controllerFor = (nav: AgentTravelNav): TravelController => {
     if (held !== null && held.store === nav.store) return held.controller;
     const controller = new TravelController({
       store: nav.store,
-      host: (d.makeHost ?? ((api, hooks) => createAgentTravelHost(api, { runPastAttackers: true, ...hooks })))(d.api, { portalLanding: portalLanding(nav), tripEpoch: () => epoch, onCleared: (line) => { cleared.push(line); }, trace: (ev) => { tripPut?.(ev); } }),
+      host: (d.makeHost ?? ((api, hooks) => createAgentTravelHost(api, { runPastAttackers: true, ...hooks })))(d.api, { portalLanding: portalLanding(nav), tripEpoch: () => epoch, onCleared: (line, f) => { cleared.push(line); const k = killOf(f); if (k) killed.push(k); }, trace: (ev) => { tripPut?.(ev); } }),
       now, after,
       startRoute: (i, testTarget) => nav.feed.startNav(i, 'travel', true, testTarget),
       clearRoute: () => { nav.feed.stopNav('travel'); },
@@ -244,7 +246,7 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
     tripPut = endTrace ? endTrace.put : null;
     epoch++;
     // A call refused as busy leaves the running trip's lines alone.
-    if (!controller.running) cleared = [];
+    if (!controller.running) { cleared = []; killed = []; }
     let final: TravelOutcome | null = null;
     try {
       const arriveIn = Array.isArray(opts.arriveIn) ? opts.arriveIn.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];
@@ -253,7 +255,7 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
       const out = await controller.start(indicator, { budgetMs: budget, ...(arriveIn.length > 0 ? { arriveIn } : {}), ...(goal ? { goal } : {}), ...(opts.testTarget === true ? { testTarget: true } : {}) });
       // The budget's own cancel reads `cancelled`; say what it was.
       final = expired && out.result === 'failed' && out.reason === 'cancelled' ? { ...out, reason: 'timeout', detail: `the trip passed its ${Math.round(budget / 1000)} s budget and was ${out.detail}` } : out;
-      if (cleared.length > 0 && out.reason !== 'busy') final = { ...final, cleared: [...cleared] };
+      if (cleared.length > 0 && out.reason !== 'busy') final = { ...final, cleared: [...cleared], ...(killed.length > 0 ? { killed: [...killed] } : {}) };
       return final;
     } finally {
       cancelTimer();

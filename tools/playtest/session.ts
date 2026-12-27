@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { HEMMED_FIGHT_MS, walkClearingBlockers, type Blocker, type BlockerFight } from '../../packages/renderer/src/dreamweave/autoplay/blockerFight.ts';
+import { HEMMED_FIGHT_MS, killOf, walkClearingBlockers, type Blocker, type BlockerFight, type BlockerKill } from '../../packages/renderer/src/dreamweave/autoplay/blockerFight.ts';
 import { globalOf, pointTarget, type LeverPoint } from './lever-doors.ts';
 import { callerFor, isStillInProgress, parseTravelText, TOOL_BY_NAME, TOOL_CALLER } from '../ac-agent/tools.ts';
 import { waitSettled } from './spawn-walk.ts';
@@ -152,7 +152,7 @@ export function makeAgentPort(profile: string): AgentPort {
     return walkClearingBlockers(first, {
       walkAgain, toward,
       alive: () => left() > 0,
-      note: (line) => hooks?.note(line),
+      note: (line, f) => { hooks?.note(line); const k = killOf(f); if (k) hooks?.killed?.(k); },
       fight: async (hemmedBy) => {
         const maxMs = Math.min(HEMMED_FIGHT_MS, left());
         onFight?.(maxMs);
@@ -194,6 +194,7 @@ export function makeAgentPort(profile: string): AgentPort {
       const t = parseTravelText(o.text);
       // The trip's own blocker fights go into the run record as the runner's walks' do.
       if (Array.isArray(o.data?.cleared)) for (const line of o.data.cleared) if (typeof line === 'string') hooks?.note(line);
+      if (Array.isArray(o.data?.killed)) for (const k of o.data.killed as BlockerKill[]) if (typeof k?.name === 'string' && typeof k.guid === 'number') hooks?.killed?.(k);
       return travelAnswer(o, t);
     },
     // Strict lever doors: the page's own walkTo with a playbook position (map coordinates and a height, as ac_walk_to takes them but exact to ~2 cm), and the door states of observe.

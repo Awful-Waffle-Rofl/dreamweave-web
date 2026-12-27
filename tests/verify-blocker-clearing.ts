@@ -114,6 +114,43 @@ describe('the runner\'s travel', () => {
   });
 });
 
+describe('the runner\'s walk kills', () => {
+  const hooked = () => {
+    const port = makeAgentPort('p');
+    const killed: unknown[] = [];
+    const notes: string[] = [];
+    port.walkHooks!({ leftMs: () => 600_000, note: (l) => notes.push(l), killed: (k) => killed.push(k) });
+    return { port, killed, notes };
+  };
+
+  it('a fight that ended with the monster dead is told, with its corpse; one where it only left is not', async () => {
+    daemon([HELD, ARRIVED], () => ({ ...died(), corpse: 0x91 }));
+    const a = hooked();
+    await viaTool(() => a.port.walkTo('Chest'));
+    expect(a.killed).toEqual([{ guid: FOE.guid, name: FOE.name, corpse: 0x91 }]);
+    daemon([HELD, ARRIVED], () => ({ foe: FOE, end: 'gone' }));
+    const b = hooked();
+    await viaTool(() => b.port.walkTo('Chest'));
+    expect(b.killed).toEqual([]);
+  });
+
+  it('a trip\'s kills are told the same way', async () => {
+    const kill = { guid: FOE.guid, name: FOE.name, corpse: 0x91 };
+    answer = () => ({ result: 'arrived', reason: null, stepsDone: 2, elapsedMs: 3000, detail: 'arrived', cleared: ['a line'], killed: [kill] });
+    const a = hooked();
+    await viaTool(() => a.port.travel(60_000));
+    expect(a.killed).toEqual([kill]);
+  });
+
+  it('a daemon that answers before the fight ended: no walk over it, and the record says so', async () => {
+    daemon([HELD, ARRIVED], () => ({ ok: true, message: 'dwClearBlocker is still in progress after 30 s and keeps going: ac_wait types=task-done to hear when it finishes' }));
+    const a = hooked();
+    expect(await viaTool(() => a.port.walkTo('Chest'))).toMatchObject({ ok: false });
+    expect(methods()).toEqual(['walkTo', 'dwClearBlocker']);
+    expect(a.notes).toEqual([expect.stringContaining('the daemon answered before the fight ended')]);
+  });
+});
+
 describe('the runner\'s walkTo with clear: false (the fight step\'s walk-in)', () => {
   it('answers as the walk did and starts no fight', async () => {
     daemon([HELD, ARRIVED]);
@@ -128,11 +165,12 @@ describe('a runner step with its own time limit', () => {
     vi.useFakeTimers();
     try {
       const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-      const walkTo = async (_t: string, opts?: { onFight?: (ms: number) => void }) => { opts?.onFight?.(HEMMED_FIGHT_MS); await wait(50_000); return { ok: true, text: 'arrived' }; };
+      // A walk of 50 s, a fight of 55 s, the walk again of 50 s: 155 s against the step's 60.
+      const walkTo = async (_t: string, opts?: { onFight?: (ms: number) => void }) => { await wait(50_000); opts?.onFight?.(HEMMED_FIGHT_MS); await wait(55_000); await wait(50_000); return { ok: true, text: 'arrived' }; };
       const reach = makeReachNpc({ agent: { walkTo } as never }, 'Trader');
-      const run = within('talk', 10_000, (ctx) => reach(ctx, 'use', async () => ({ ok: true, text: 'used' })));
+      const run = within('talk', 60_000, (ctx) => reach(ctx, 'use', async () => ({ ok: true, text: 'used' })));
       const got = expect(run).resolves.toBe('used');
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(160_000);
       await got;
     } finally { vi.useRealTimers(); }
   });
@@ -221,6 +259,22 @@ describe('the travel host clears on every walk', () => {
     const a: WalkAction = { kind: 'walk', step: 0, label: 'w', point: { ...at, y: 2040 }, within: 3, indoor: true, distanceM: 40 };
     expect(await hostOf(f).walk(a, ctl().ctl)).toMatchObject({ result: 'ok', message: expect.stringContaining('through Courtyard') });
     expect(f.log.slice(f.log.indexOf('use 144') + 1)).toEqual(['walk', `attack ${FOE.guid}`, 'stop-attack', 'walk']);
+  });
+});
+
+describe('fightBlocker: what a kill leaves', () => {
+  const deps = () => { let t = 0; return { now: () => (t += 50), sleep: () => new Promise<void>((r) => setTimeout(r, 0)), alive: () => true }; };
+  it('a body already falling is dead, and the corpse that appears after is named; one lying there before is not', async () => {
+    const f = hemmedApi([ARRIVED]);
+    const api = f.api as unknown as { attack: (g: number) => { ok: boolean; message: string }; nearby: () => Array<Record<string, unknown>> };
+    let swung = false, reads = 0;
+    api.attack = () => { swung = true; return { ok: true, message: '' }; };
+    const old = { guid: 0x10, name: `Corpse of ${FOE.name}`, kind: 'corpse', dist: 2 };
+    api.nearby = () => {
+      if (!swung) return [{ guid: FOE.guid, name: FOE.name, kind: 'monster', dist: 1.2 }, old];
+      return ++reads < 4 ? [{ guid: FOE.guid, name: FOE.name, kind: 'monster', dist: 1.2, dying: true }, old] : [old, { guid: 0x91, name: `Corpse of ${FOE.name}`, kind: 'corpse', dist: 1.2 }];
+    };
+    expect(await fightBlocker(f.api, [FOE], deps())).toEqual({ foe: FOE, end: 'died', corpse: 0x91 });
   });
 });
 

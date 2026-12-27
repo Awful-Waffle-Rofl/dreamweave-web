@@ -21,7 +21,13 @@ export const HEMMED_FIGHT_MS = 60_000;
 export interface Blocker { guid: number; name: string; dist: number }
 /** How one fight ended. Only `died` and `gone` (no longer beside the body) are worth walking again for. */
 export type FightEnd = 'died' | 'gone' | 'still-there' | 'character-died' | 'stopped' | 'refused';
-export interface BlockerFight { foe: Blocker; end: FightEnd }
+export interface BlockerFight { foe: Blocker; end: FightEnd; /** The corpse it left, when one was seen to appear (`died` only). */ corpse?: number }
+/** A monster a walk's fight killed, as the runner's fight step reads it. */
+export interface BlockerKill { name: string; guid: number; corpse?: number }
+export const killOf = (f: BlockerFight): BlockerKill | null => (f.end === 'died' ? { name: f.foe.name, guid: f.foe.guid, ...(f.corpse !== undefined ? { corpse: f.corpse } : {}) } : null);
+/** The longest a killed monster's corpse is waited for (ms), and how far round the body it is looked for (m). */
+export const CORPSE_WAIT_MS = 5_000;
+const CORPSE_NEAR_M = 10;
 
 export interface FightDeps {
   now(): number;
@@ -41,6 +47,8 @@ export async function fightBlocker(api: AgentApi, hemmedBy: readonly Blocker[], 
   });
   if (!foe || !deps.alive()) return null;
   deps.onFoe?.(foe);
+  const corpses = (): number[] => api.nearby(CORPSE_NEAR_M).filter((o) => o.kind === 'corpse' && o.name.toLowerCase() === `corpse of ${foe.name}`.toLowerCase()).map((o) => o.guid);
+  const lying = new Set(corpses());
   const mark = api.currentSeq();
   if (!macroOwnsFight && !api.attack(foe.guid, { far: true }).ok) return { foe, end: 'refused' };
   const characterDied = (): boolean => api.eventsSince(mark).some((e) => e.type === 'death');
@@ -48,9 +56,16 @@ export async function fightBlocker(api: AgentApi, hemmedBy: readonly Blocker[], 
   const over = (): boolean => characterDied() || foeDied() || api.eventsSince(mark).some((e) => e.type === 'target-lost' && e.guid === foe.guid) || !api.nearby(BODY_NEAR_M + 1).some((x) => x.guid === foe.guid && !x.dying);
   const end = deps.now() + Math.min(maxMs, HEMMED_FIGHT_MS);
   while (!over() && deps.alive() && deps.now() < end) await deps.sleep(250);
+  // Read before the attack is called off: a body already falling (`dying`) is dead though its line has not come yet.
+  const dead = foeDied() || api.nearby(BODY_NEAR_M + 1).some((x) => x.guid === foe.guid && x.dying === true);
   if (!macroOwnsFight) api.stopAttacking();
   if (characterDied()) return { foe, end: 'character-died' };
-  if (foeDied()) return { foe, end: 'died' };
+  if (dead) {
+    const until = deps.now() + CORPSE_WAIT_MS;
+    let corpse = corpses().find((g) => !lying.has(g));
+    while (corpse === undefined && deps.alive() && deps.now() < until) { await deps.sleep(250); corpse = corpses().find((g) => !lying.has(g)); }
+    return { foe, end: 'died', ...(corpse !== undefined ? { corpse } : {}) };
+  }
   if (over()) return { foe, end: 'gone' };
   return { foe, end: deps.alive() ? 'still-there' : 'stopped' };
 }
@@ -70,7 +85,7 @@ export interface ClearingHooks<T> {
   walkAgain(): Promise<T>;
   /** False once no further fight or walk may start (the step is over, the run's deadline passed). */
   alive(): boolean;
-  note?(line: string): void;
+  note?(line: string, fight: BlockerFight): void;
   toward: string;
 }
 
@@ -80,7 +95,7 @@ export async function walkClearingBlockers<T extends { ok: boolean; hemmedBy?: B
   for (let fights = 0; fights < HEMMED_FIGHTS_MAX && !r.ok && r.hemmedBy?.length && hooks.alive(); fights++) {
     const f = await hooks.fight(r.hemmedBy);
     if (!f) break;
-    hooks.note?.(fightLine(f, hooks.toward));
+    hooks.note?.(fightLine(f, hooks.toward), f);
     if ((f.end !== 'died' && f.end !== 'gone') || !hooks.alive()) break;
     r = await hooks.walkAgain();
   }

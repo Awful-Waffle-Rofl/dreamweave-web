@@ -129,10 +129,10 @@ export const isStillInProgress = (raw: unknown): boolean => {
 };
 
 export function travelOutput(raw: unknown): ToolOutput {
-  const o = raw as Partial<TravelOutcomeData> & { ok?: boolean; message?: string; cleared?: unknown } | null;
+  const o = raw as Partial<TravelOutcomeData> & { ok?: boolean; message?: string; cleared?: unknown; killed?: unknown } | null;
   if (o && (o.result === 'arrived' || o.result === 'failed')) {
     const blocker = isStopReason(o.blocker) ? o.blocker : undefined;
-    return { text: formatTravelOutcome({ result: o.result, reason: o.reason ?? null, stepsDone: Number(o.stepsDone ?? 0), elapsedMs: Number(o.elapsedMs ?? 0), detail: String(o.detail ?? '') }), isError: o.result === 'failed', ...(blocker || Array.isArray(o.cleared) ? { data: { ...(blocker ? { blocker } : {}), ...(Array.isArray(o.cleared) ? { cleared: o.cleared } : {}) } } : {}) };
+    return { text: formatTravelOutcome({ result: o.result, reason: o.reason ?? null, stepsDone: Number(o.stepsDone ?? 0), elapsedMs: Number(o.elapsedMs ?? 0), detail: String(o.detail ?? '') }), isError: o.result === 'failed', ...(blocker || Array.isArray(o.cleared) ? { data: { ...(blocker ? { blocker } : {}), ...(Array.isArray(o.cleared) ? { cleared: o.cleared } : {}), ...(Array.isArray(o.killed) ? { killed: o.killed } : {}) } } : {}) };
   }
   return { text: typeof o?.message === 'string' ? o.message : `travel answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true };
 }

@@ -190,6 +190,15 @@ describe('B and C: bodies that only stand in a corridor', () => {
     expect(r.hemmedBy).toBeUndefined();
   }, 120_000);
 
+  it('H5: a walk TO a monster, hit and held beside it, never names its own goal', async () => {
+    host.add({ guid: OFFICER, name: 'Tumerok Officer', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 });
+    hitSoon();
+    const r = await drive(api.walkTo(OFFICER, { ...throughHits, within: 0.5 }));
+    expect(r.ok, r.message).toBe(false);
+    expect(r.attacked, r.message).toBe(true);
+    expect(r.hemmedBy, r.message).toBeUndefined();
+  }, 120_000);
+
   it('H4: the runner\'s walkTo, hit and held, on the real page surface: the page fights (dwClearBlocker) and the walk arrives', async () => {
     host.add({ guid: OFFICER, name: 'Tumerok Officer', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 });
     const attacked = killOnSwing();

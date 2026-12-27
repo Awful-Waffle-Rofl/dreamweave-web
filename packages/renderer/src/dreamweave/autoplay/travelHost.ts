@@ -19,7 +19,7 @@ import type { AgentApi, WalkProgress } from '../../agent/AgentApi.js';
 import { runRecall, runUseStep, type NodeCtx } from '../../agent/routeNodes.js';
 import type { AgentItem, AgentObject, WalkStopReason } from '../../agent/types.js';
 import { type FollowMe, type FollowResult, type GlobalPoint } from '../nav/navFollow.js';
-import { BODY_NEAR_M, fightBlocker, HEMMED_FIGHT_MS, walkClearingBlockers, type Blocker } from './blockerFight.js';
+import { BODY_NEAR_M, fightBlocker, HEMMED_FIGHT_MS, walkClearingBlockers, type Blocker, type BlockerFight } from './blockerFight.js';
 import type { ActionControl, GemAction, HostResult, PortalAction, RecallAction, TalkAction, TravelHost, WalkAction } from './travelController.js';
 
 export interface AgentTravelHostOptions {
@@ -30,7 +30,7 @@ export interface AgentTravelHostOptions {
   /** Keep walking when monsters attack (a playtest runner); false (default): the walk stops and the result is `attacked`. */
   runPastAttackers?: boolean;
   /** One line for each fight with a monster that held a walk (blockerFight.ts `fightLine`), for the trip's outcome. */
-  onCleared?(line: string): void;
+  onCleared?(line: string, fight: BlockerFight): void;
   /** How close to a portal it is used from, metres (VirindiTank's UsePortalDistance; default 3). */
   usePortalDistance?: number;
   /**
@@ -309,7 +309,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     const first = await walk();
     if (first.ok || !first.hemmedBy?.length) return first;
     const toward = mapCoordsText(point);
-    return walkClearingBlockers(first, { walkAgain: walk, alive: () => ctl.alive(), toward, fight: (hemmedBy) => fightOnTheWay(hemmedBy, ctl, toward), note: (line) => { ctl.note?.(line); opts.onCleared?.(line); } });
+    return walkClearingBlockers(first, { walkAgain: walk, alive: () => ctl.alive(), toward, fight: (hemmedBy) => fightOnTheWay(hemmedBy, ctl, toward), note: (line, f) => { ctl.note?.(line); opts.onCleared?.(line, f); } });
   }
 
   /**

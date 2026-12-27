@@ -192,7 +192,7 @@ export class StepFailure extends Error {
 export interface StepCtx { cancelled: boolean; last: string; extend?(ms: number): void }
 
 /** What a port's walks are told by the run (AgentPort.walkHooks). */
-export interface WalkHooks { leftMs(): number; note(line: string): void }
+export interface WalkHooks { leftMs(): number; note(line: string): void; /** A monster a walk's fight killed. */ killed?(kill: { name: string; guid: number; corpse?: number }): void }
 
 /** Run `run(ctx)`; after `ms` mark it cancelled and reject with the step name and the last thing it recorded. `ctx.extend` moves that moment later (a fight on a walk). */
 export async function within<T>(name: string, ms: number, run: (ctx: StepCtx) => Promise<T>): Promise<T> {
@@ -242,6 +242,9 @@ export function makeStepRunner(p: Pick<RunnerPorts, 'log'>, steps: StepResult[],
   };
 }
 
+/** The longest one walk of `reachNpc` runs: the port's default `timeoutS` for `walkTo`. */
+export const NPC_WALK_MS = 60_000;
+
 /**
  * `reachNpc(ctx, what, act)`: walk to the NPC (by `npcName`) and use or give, retrying while the teleport settles and the object list fills.
  * Stops calling the agent once the step is cancelled.
@@ -251,7 +254,8 @@ export function makeReachNpc(p: Pick<RunnerPorts, 'agent' | 'sleep'>, npcName: s
   return async (ctx, what, act) => {
     for (let i = 0; i < 6; i++) {
       if (ctx.cancelled) throw new StepFailure(what, `${what} cancelled`);
-      const w = await p.agent.walkTo(npcName, { onFight: (ms) => ctx.extend?.(ms) });
+      // A fight on the way moves the step's limit by the fight and by the walk that follows it.
+      const w = await p.agent.walkTo(npcName, { onFight: (ms) => ctx.extend?.(ms + NPC_WALK_MS) });
       if (w.ok) {
         if (ctx.cancelled) throw new StepFailure(what, `${what} cancelled`);
         const a = await act();
