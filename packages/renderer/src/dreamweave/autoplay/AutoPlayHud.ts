@@ -8,11 +8,16 @@
  * Z order: the HUD toolbar tier, so the chat band sits under it and every panel (1000+) and the tips card over it.
  *
  * The master button is the one switch: a click starts auto-play with the enabled modules, or stops it. The details panel
- * (the arrow's click pins it; an outside pointerdown or Escape closes it) holds two switches, Attack and Nav. They are
- * PREFERENCES (localStorage `dw-autoplay-attack` / `dw-autoplay-nav`; Attack on and Nav off at first, any other stored
- * value ignored): they choose what the master button runs, and a stop the controller makes (takeover, portal, death, a
- * Thread) never changes them. Changing one while auto-play runs restarts the run with the new set (both off stops it).
- * With neither on, the master button starts nothing and the status section says to enable one.
+ * (the arrow's click pins it; an outside pointerdown or Escape closes it) holds four switches, Attack, Nav, Buff and Loot.
+ * They are PREFERENCES (localStorage `dw-autoplay-attack` / `-nav` / `-buff` / `-loot`; Nav off and the others on at first,
+ * any other stored value ignored): they choose what the master button runs, and a stop the controller makes (takeover,
+ * portal, death, a Thread) never changes them. Changing Attack or Nav while auto-play runs restarts the run with the new set
+ * (both off stops it); changing Buff, Loot or the loot filter is applied to the run going (setAssist). With neither Attack
+ * nor Nav on, the master button starts nothing and the status section says to enable one.
+ *
+ * Under Loot, while it is on, is the filter row (lootFilterStore.ts's picker): a dropdown of the presets, the player's
+ * loaded files (each removable) and "Load a file...", with the picker's notes below. It is built of buttons, not a native
+ * <select>: a select keeps the keyboard while open and says nothing when it closes without a change.
  *
  * Keys: a button that keeps focus swallows WASD (the movement keys), and moving is what stops automation, so every
  * button is blurred right after its click.
@@ -23,18 +28,29 @@
  * so it never takes the movement keys either.
  */
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import type { AutoPlayAssist } from './controller.js';
 import { AUTO_STATUS } from './copy.js';
+import { createLootFilterPicker, createLootFilterStore, memoryFilterBackend, type LootFilterPicker } from './lootFilterStore.js';
 
 export const AUTO_HUD_ROOT_ID = 'dw-autoplay-hud';
 const STYLE_ID = 'dw-autoplay-hud-style';
 const ACTIVE_CLASS = 'dw-autoplay-active';
 
-/** What the master button runs: Attack (Fight) and Nav (Patrol). Neither on is the stop. */
-export interface AutoPlayModules { attack: boolean; nav: boolean }
+/** The four switches. The master button runs Attack (Fight) and Nav (Patrol), neither on is the stop; Buff and Loot add to a run. */
+export interface AutoPlayModules { attack: boolean; nav: boolean; buff: boolean; loot: boolean }
+
+/** A file the browser's picker handed over (File, or a test's stand-in). */
+type PickedFile = Parameters<LootFilterPicker['addFile']>[0];
 
 export interface AutoPlayHudDeps {
-  /** Starts (or restarts) auto-play with these modules; `{ attack: false, nav: false }` stops it. */
-  setRun(mods: AutoPlayModules): void;
+  /** Starts (or restarts) auto-play with these modules; attack and nav both false stops it. */
+  setRun(mods: AutoPlayModules, assist: AutoPlayAssist): void;
+  /** Buff, Loot or the filter changed while auto-play runs. */
+  setAssist?(assist: AutoPlayAssist): void;
+  /** The loot filter in force and the dropdown's contents. Unset: the presets only, and nothing is kept. */
+  picker?: LootFilterPicker;
+  /** The browser's file picker; a cancel calls nothing. Unset: a detached .utl file input. */
+  pickFile?(onFile: (file: PickedFile) => void): void;
   /** Icons that sit after Automations in the row (Abilities, Market). */
   extraIcons?: HTMLElement[];
 }
@@ -42,7 +58,7 @@ export interface AutoPlayHudDeps {
 export interface AutoPlayHud {
   /** The controller's state: the master button shows on while either is. Never touches the Attack/Nav preferences. */
   render(s: { fight: boolean; patrol: boolean }): void;
-  /** The stored Attack/Nav preferences. */
+  /** The stored preferences. */
   modules(): AutoPlayModules;
   /** Shown in the world, hidden in portal space and before the world. Cheap to call every frame. */
   setVisible(on: boolean): void;
@@ -59,12 +75,15 @@ const COG_PLAY_SVG =
 const MORE_SVG =
   '<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M2 3.5l3 3 3-3"/></svg>';
 
-/** localStorage keys of the two preferences (`dw-autoplay-` prefix), stored as "1" / "0". */
+/** localStorage keys of the four preferences (`dw-autoplay-` prefix), stored as "1" / "0". */
 export const AUTO_PREF_ATTACK = 'dw-autoplay-attack';
 export const AUTO_PREF_NAV = 'dw-autoplay-nav';
-const PREF_DEFAULT = { [AUTO_PREF_ATTACK]: true, [AUTO_PREF_NAV]: false } as const;
+export const AUTO_PREF_BUFF = 'dw-autoplay-buff';
+export const AUTO_PREF_LOOT = 'dw-autoplay-loot';
+const PREF_DEFAULT = { [AUTO_PREF_ATTACK]: true, [AUTO_PREF_NAV]: false, [AUTO_PREF_BUFF]: true, [AUTO_PREF_LOOT]: true } as const;
+type PrefKey = keyof typeof PREF_DEFAULT;
 
-function readPref(win: Window | null, key: typeof AUTO_PREF_ATTACK | typeof AUTO_PREF_NAV): boolean {
+function readPref(win: Window | null, key: PrefKey): boolean {
   try {
     const v = win?.localStorage?.getItem(key);
     if (v === '1') return true;
@@ -74,6 +93,15 @@ function readPref(win: Window | null, key: typeof AUTO_PREF_ATTACK | typeof AUTO
 }
 function writePref(win: Window | null, key: string, on: boolean): void {
   try { win?.localStorage?.setItem(key, on ? '1' : '0'); } catch { /* storage unavailable: kept for this page only */ }
+}
+
+/** The default file picker (the pattern of ui/automation/vtankFileIn.ts): a detached input, clicked inside the player's click. */
+function pickLootFile(doc: Document, onFile: (file: PickedFile) => void): void {
+  const input = doc.createElement('input');
+  input.type = 'file';
+  input.accept = '.utl';
+  input.addEventListener('change', () => { const f = input.files?.[0]; if (f) onFile(f); });
+  input.click();
 }
 
 function css(): string {
@@ -111,6 +139,20 @@ ${r} .dwap-toggle .dwap-state{font-size:11px;letter-spacing:.04em;text-transform
 ${r} .dwap-toggle[aria-checked="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi);box-shadow:0 0 9px rgba(228,204,131,.5),inset 0 0 6px rgba(228,204,131,.2)}
 ${r} .dwap-toggle:hover{color:var(--dw-text);border-color:var(--dw-edge)}
 ${r} .dwap-toggles{display:flex;flex-direction:column;gap:6px}
+${r} .dwap-filter{display:flex;flex-direction:column;gap:4px;max-width:240px}
+${r} .dwap-filter[hidden]{display:none}
+${r} .dwap-filter-head{display:flex;align-items:center;gap:6px;padding-left:10px}
+${r} .dwap-filter-btn,${r} .dwap-filter-opt,${r} .dwap-filter-load,${r} .dwap-filter-remove{box-sizing:border-box;margin:0;padding:2px 8px;min-height:24px;
+  background:var(--dw-panel);border:1px solid rgba(201,160,74,.35);border-radius:6px;color:var(--dw-text);font:inherit;text-align:left}
+${r} .dwap-filter-btn:hover,${r} .dwap-filter-opt:hover,${r} .dwap-filter-load:hover,${r} .dwap-filter-remove:hover{color:#fff3c4;border-color:var(--dw-edge)}
+${r} .dwap-filter-btn{display:flex;align-items:center;justify-content:space-between;gap:6px;flex:1;min-width:0}
+${r} .dwap-filter-name,${r} .dwap-filter-opt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${r} .dwap-filter-list{display:flex;flex-direction:column;gap:2px;max-height:180px;overflow-y:auto}
+${r} .dwap-filter-list[hidden]{display:none}
+${r} .dwap-filter-item{display:flex;gap:2px}
+${r} .dwap-filter-opt{flex:1;min-width:0}
+${r} .dwap-filter-opt[aria-selected="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi)}
+${r} .dwap-filter-note{font-size:11px;opacity:.85;overflow-wrap:anywhere}
 ${r} .dwap-status{border-top:1px solid rgba(201,160,74,.35);padding-top:4px;min-width:120px;max-width:340px}
 ${r} .dwap-status-head{display:flex;align-items:center;gap:4px;width:100%;padding:2px 0;margin:0;background:none;border:0;color:var(--dw-text);font:inherit;text-align:left}
 ${r} .dwap-status-head:hover{color:#fff3c4}
@@ -175,12 +217,16 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   trayIn.appendChild(toggleRow);
 
   let running = false;
-  const prefs: AutoPlayModules = { attack: readPref(win, AUTO_PREF_ATTACK), nav: readPref(win, AUTO_PREF_NAV) };
+  const prefs: AutoPlayModules = {
+    attack: readPref(win, AUTO_PREF_ATTACK), nav: readPref(win, AUTO_PREF_NAV), buff: readPref(win, AUTO_PREF_BUFF), loot: readPref(win, AUTO_PREF_LOOT),
+  };
+  const picker = deps.picker ?? createLootFilterPicker({ store: createLootFilterStore({ files: memoryFilterBackend(), prefs: null }), who: () => '' });
+  const assist = (): AutoPlayAssist => ({ buff: prefs.buff, loot: prefs.loot ? picker.rules() : null });
   const toggles: Array<{ el: HTMLButtonElement; state: HTMLElement; get(): boolean }> = [];
   function paintToggles(): void {
     for (const t of toggles) { const on = t.get(); t.el.setAttribute('aria-checked', on ? 'true' : 'false'); t.state.textContent = on ? 'On' : 'Off'; }
   }
-  function addToggle(label: string, cls: string, key: typeof AUTO_PREF_ATTACK | typeof AUTO_PREF_NAV, field: keyof AutoPlayModules): void {
+  function addToggle(label: string, cls: string, key: PrefKey, field: keyof AutoPlayModules): void {
     const b = doc.createElement('button');
     b.type = 'button';
     b.className = `dwap-toggle ${cls}`;
@@ -198,8 +244,12 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
       paintToggles();
       // The 'enable Attack or Nav' line was about the old choice: back to the off line.
       if (!running) setStatus([]);
-      // A run going restarts with the new set (both off stops it); nothing runs while the master is off.
-      if (running) deps.setRun({ ...prefs });
+      // A run going restarts with the new Attack and Nav (both off stops it) and takes Buff and Loot as it is; nothing runs while the master is off.
+      if (field === 'loot') paintFilter();
+      if (running) {
+        if (field === 'attack' || field === 'nav') deps.setRun({ ...prefs }, assist());
+        else deps.setAssist?.(assist());
+      }
       b.blur();
     });
     toggleRow.appendChild(b);
@@ -207,7 +257,93 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   }
   addToggle('Attack', 'dwap-fight', AUTO_PREF_ATTACK, 'attack');
   addToggle('Nav', 'dwap-patrol', AUTO_PREF_NAV, 'nav');
+  addToggle('Buff', 'dwap-buff', AUTO_PREF_BUFF, 'buff');
+  addToggle('Loot', 'dwap-loot', AUTO_PREF_LOOT, 'loot');
   paintToggles();
+
+  // The loot filter row, under Loot. Its controls never keep the keyboard: no focus on a press, blurred after a click.
+  const button = (cls: string, onClick: () => void): HTMLButtonElement => {
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.addEventListener('mousedown', (e) => { e.preventDefault(); });
+    b.addEventListener('click', () => { onClick(); b.blur(); });
+    return b;
+  };
+  const filterRow = doc.createElement('div');
+  filterRow.className = 'dwap-filter';
+  const filterHead = doc.createElement('div');
+  filterHead.className = 'dwap-filter-head';
+  const filterLabel = doc.createElement('span');
+  filterLabel.textContent = 'Filter:';
+  const filterName = doc.createElement('span');
+  filterName.className = 'dwap-filter-name';
+  const filterList = doc.createElement('div');
+  filterList.className = 'dwap-filter-list';
+  filterList.setAttribute('role', 'listbox');
+  filterList.hidden = true;
+  const showList = (open: boolean): void => {
+    filterList.hidden = !open;
+    filterBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
+  const filterBtn = button('dwap-filter-btn', () => {
+    const open = filterList.hidden;
+    showList(open);
+    if (open) void picker.open();
+  });
+  filterBtn.setAttribute('aria-label', 'Loot filter');
+  filterBtn.setAttribute('aria-haspopup', 'listbox');
+  filterBtn.setAttribute('aria-expanded', 'false');
+  const caret = doc.createElement('span');
+  caret.setAttribute('aria-hidden', 'true');
+  caret.innerHTML = MORE_SVG;
+  filterBtn.append(filterName, caret);
+  filterHead.append(filterLabel, filterBtn);
+  const loadBtn = button('dwap-filter-load', () => {
+    showList(false);
+    const pick = deps.pickFile ?? ((onFile: (file: PickedFile) => void) => pickLootFile(doc, onFile));
+    pick((file) => { void picker.addFile(file); });
+  });
+  loadBtn.textContent = 'Load a file...';
+  const filterNotes = doc.createElement('div');
+  filterRow.append(filterHead, filterList, filterNotes);
+  toggleRow.appendChild(filterRow);
+
+  function paintFilter(): void {
+    filterRow.hidden = !prefs.loot;
+    if (!prefs.loot) showList(false);
+    filterName.textContent = picker.label();
+    const items = picker.options().map((o) => {
+      const item = doc.createElement('div');
+      item.className = 'dwap-filter-item';
+      const opt = button('dwap-filter-opt', () => { showList(false); void picker.choose(o.choice); });
+      opt.setAttribute('role', 'option');
+      opt.setAttribute('aria-selected', o.selected ? 'true' : 'false');
+      opt.textContent = o.label;
+      opt.title = o.label;
+      item.appendChild(opt);
+      if (o.removable) {
+        const remove = button('dwap-filter-remove', () => { void picker.remove(o.label); });
+        remove.setAttribute('aria-label', `Remove ${o.label}`);
+        remove.title = `Remove ${o.label}`;
+        remove.textContent = 'x';
+        item.appendChild(remove);
+      }
+      return item;
+    });
+    filterList.replaceChildren(...items, loadBtn);
+    filterNotes.replaceChildren(...picker.notes().map((line) => { const d = doc.createElement('div'); d.className = 'dwap-filter-note'; d.textContent = line; return d; }));
+  }
+  // The filter's rules change when the player picks one and when a stored file has been read.
+  let rulesSeen = picker.rules();
+  picker.onChange = () => {
+    paintFilter();
+    const rules = picker.rules();
+    if (rules === rulesSeen) return;
+    rulesSeen = rules;
+    if (running) deps.setAssist?.(assist());
+  };
+  paintFilter();
 
   // The status section: a header that expands it (collapsed at first), and its lines.
   const status = doc.createElement('div');
@@ -252,28 +388,39 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     // The Quests & Pins window docks just under this row (PANEL_BASE and up); an open tray lifts the row above every panel.
     root.style.zIndex = zLayer(pinned ? ZLayer.PANEL_MAX : ZLayer.HUD_TOOLBAR);
     more.setAttribute('aria-expanded', pinned ? 'true' : 'false');
+    if (!pinned) showList(false);
   };
   more.addEventListener('click', () => { pinned = !pinned; sync(); more.blur(); });
   // The master button: stops a run; starts one with the enabled modules; with neither enabled starts nothing and says so.
   icon.addEventListener('click', () => {
-    if (running) deps.setRun({ attack: false, nav: false });
+    if (running) deps.setRun({ ...prefs, attack: false, nav: false }, assist());
     else if (!prefs.attack && !prefs.nav) {
       setStatus([AUTO_STATUS.pickModule]);
       statusBody.hidden = false;
       statusHead.setAttribute('aria-expanded', 'true');
       pinned = true; sync();
-    } else deps.setRun({ ...prefs });
+    } else deps.setRun({ ...prefs }, assist());
     icon.blur();
   });
   const onOutside = (e: Event): void => {
+    const node = e.target instanceof (win?.Node ?? Node) ? (e.target as Node) : null;
+    // With the filter's dropdown open, a press elsewhere closes only that.
+    if (!filterList.hidden) {
+      if (node && !filterRow.contains(node)) showList(false);
+      return;
+    }
     if (!pinned) return;
-    if (e.target instanceof (win?.Node ?? Node) && slot.contains(e.target as Node)) return;
+    if (node && slot.contains(node)) return;
     pinned = false; sync();
   };
   doc.addEventListener('pointerdown', onOutside, true);
   // Escape closes the panel. Every control blurs itself after a click, so focus is on the body and a listener on the slot
   // would never hear it: this one is on the document and does not stop the event (the use-on-target cancel also takes Escape).
-  const onKey = (e: Event): void => { if (pinned && (e as KeyboardEvent).key === 'Escape') { pinned = false; sync(); } };
+  const onKey = (e: Event): void => {
+    if ((e as KeyboardEvent).key !== 'Escape') return;
+    if (!filterList.hidden) showList(false);
+    else if (pinned) { pinned = false; sync(); }
+  };
   doc.addEventListener('keydown', onKey);
 
   slot.append(icon, more, tray);
@@ -297,8 +444,14 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   return {
     render,
     modules: () => ({ ...prefs }),
-    setVisible(on: boolean): void { if (root.hidden === on) { root.hidden = !on; if (!on) { pinned = false; sync(); } } },
+    setVisible(on: boolean): void {
+      if (root.hidden !== on) return;
+      root.hidden = !on;
+      // Shown in the world again: the character may be another one, with its own filter.
+      if (on) void picker.sync();
+      else { pinned = false; sync(); }
+    },
     setStatus,
-    dispose(): void { doc.removeEventListener('pointerdown', onOutside, true); doc.removeEventListener('keydown', onKey); root.remove(); },
+    dispose(): void { picker.onChange = null; doc.removeEventListener('pointerdown', onOutside, true); doc.removeEventListener('keydown', onKey); root.remove(); },
   };
 }

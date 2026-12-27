@@ -30,9 +30,17 @@ export const COMPONENTS_MISSING = /don't have all the components|do not have all
  * The server refused the cast because the spell is not in your book: WeenieError 0x03FE "You don't know that spell!"
  * (GDLE / Seedsow and the AC1999 server: SpellcastingManager TryBeginCast, WERROR_MAGIC_UNLEARNED_SPELL when
  * !IsSpellKnown). Never worth retrying: AgentApi drops the spell from the client's spellbook (AgentHost.spellNotKnown).
- * ACE answers the same case with UseDone MagicInvalidSpellType (Player_Magic VerifySpell), a refusal already.
  */
 export const SPELL_NOT_KNOWN = /you don't know that spell/i;
+
+/**
+ * ACE's answer to the same: UseDone MagicInvalidSpellType with no word in chat (Player_Magic HandleActionCastTargetedSpell).
+ * `refusals` are the cast's use-failed lines, `said` its chat. Two other uses of the code say why in chat just before it, and
+ * there the spell is in the book: ACE's "... spell not implemented, yet!" (ValidateSpell) and the AC1999 server's untrained school.
+ */
+export function refusedAsUnknown(refusals: readonly string[], said: readonly string[]): boolean {
+  return refusals.some((l) => /\bMagicInvalidSpellType\b/.test(l)) && !said.some((l) => /not trained in that skill|spell not implemented/i.test(l));
+}
 
 /** Reply lines that mean the spell did not take on its target. */
 export const CAST_NOT_LANDED = /resists your spell|you fail to affect|is an invalid target|fizzle|don't have|do not have|don't know that spell|can't|cannot|not enough|unable|refuse|too busy|out of range/i;
@@ -44,6 +52,23 @@ const YOU_CAST = 'You (?:quick)?cast (?:(?:delayed|extended|enchained|maximized|
 /** The chat lines of a cast result (its head line dropped), trimmed. */
 export function castReplyLines(res: AgentResult): string[] {
   return res.message.split('\n').slice(1).map((l) => l.trim()).filter(Boolean);
+}
+
+/**
+ * A refusal that passes by itself: busy with another action (YoureTooBusy 0x1D: ACE Player_Magic VerifyBusy, a stance change
+ * still going), in the air (YouCantDoThatWhileInTheAir 0x4EB, or AgentApi's own wait for the ground), or a cast broken by
+ * movement (ACE Player_Magic DoCastSpell_Inner: this line, with no code or with the fizzle's).
+ */
+const REFUSAL_PASSES = /you're too busy|in the air|movement disrupted spell casting/i;
+/** A recharge spell's success line: "You cast Heal Self I and restore 20 points of your health.", "With Heal Other I you restore ...". */
+const RECHARGE_LANDED = /^you (?:quick)?cast\b|\byou restore [\d,]+ points? of\b/i;
+
+/** How a recharge cast ended; 'unknown': a fizzle, or no answer. */
+export function rechargeCastEnd(res: AgentResult): 'landed' | 'passing' | 'lasting' | 'unknown' {
+  if (castReplyLines(res).some((l) => RECHARGE_LANDED.test(l))) return 'landed';
+  // Before `ok`: broken by movement, the line alone comes back as a cast that went out.
+  if (REFUSAL_PASSES.test(res.message)) return 'passing';
+  return res.ok || /fizzle/i.test(res.message) ? 'unknown' : 'lasting';
 }
 
 /** Whether the server confirmed `spellName` went on: its "You cast …" line, and no resist / failure line. */

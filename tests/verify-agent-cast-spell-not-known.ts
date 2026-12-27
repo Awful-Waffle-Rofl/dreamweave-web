@@ -114,6 +114,30 @@ describe('AgentApi: a cast the server refuses as unknown drops that spell, once'
     expect(dropped).toEqual([1]);
   });
 
+  it('ACE\'s answer, UseDone MagicInvalidSpellType and no line: dropped the same way, sent once', async () => {
+    reply = () => { api.pushUseDone(WeenieError.MagicInvalidSpellType, 'MagicInvalidSpellType', 'Invalid spell type for this action.'); };
+    const { r, tookMs } = await settle(api.cast('Strength Self I', 'self'));
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/^Strength Self I not cast: the server says you don't know Strength Self I/);
+    expect(dropped).toEqual([1]);
+    expect(tookMs).toBeLessThan(2000);
+    await settle(api.cast('Strength Self I', 'self'));
+    expect(castsSent).toBe(1);
+  });
+
+  it.each([
+    ['the AC1999 server, an untrained school', 'You are not trained in that skill!'],
+    ['ACE, a spell it has not implemented', 'Strength Self I spell not implemented, yet!'],
+  ])('the same code with its reason in chat (%s): refused, the spell stays in the book', async (_server, line) => {
+    reply = () => {
+      api.pushChat(line, 0);
+      api.pushUseDone(WeenieError.MagicInvalidSpellType, 'MagicInvalidSpellType', 'Invalid spell type for this action.');
+    };
+    const { r } = await settle(api.cast('Strength Self I', 'self'));
+    expect(r.ok).toBe(false);
+    expect(dropped).toEqual([]);
+  });
+
   it('the opposite failure: a landed cast, a fizzle, or a 0x03FE from before the cast drops nothing', async () => {
     // An earlier, unrelated refusal is not this cast's answer.
     api.pushWeenieError(WeenieError.YouDontKnowThatSpell);

@@ -278,13 +278,13 @@ describe('.utl', () => {
   });
 
   it('what VTClassic had that we can\'t run goes back as written (Read / User actions, unknown requirements)', () => {
-    const utl = ['UTL', '1', '3', 'Read me', '', '0;4;7', '4', '33', 'Foci', '', '0;1;7;2001', '4', '38', '6', '12.5', 'Plugin', '', '0;6;7', '4', '33', ''].join('\r\n');
+    const utl = ['UTL', '1', '3', 'Read me', '', '0;4;7', '4', '33', 'Foci', '', '0;1;7;6', '4', '38', '5', '1.3', 'Plugin', '', '0;6;7', '4', '33', ''].join('\r\n');
     const l = utlToLoot(parseUtl(utl)).value;
     // Read (4) is our 'read' (built 2026-10-11); User2 (6) loots like Keep and keeps its id for the export.
     expect(l[0]).toMatchObject({ action: 'read' });
     expect(l[0].vtc).toBeUndefined();
     expect(l[0].disabled).toBeUndefined();
-    expect(l[1].vtc).toEqual({ reqs: [{ type: 7, lines: ['38'] }, { type: 2001, lines: ['12.5'] }] });
+    expect(l[1].vtc).toEqual({ reqs: [{ type: 7, lines: ['38'] }, { type: 6, lines: ['1.3'] }] });
     expect(l[2]).toMatchObject({ action: 'keep', vtc: { action: 6 }, note: 'VTClassic action User2: looted and kept' });
     expect(l[2].disabled).toBeUndefined();
     const out = exportUtl('x', l).text;

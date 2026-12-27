@@ -28,16 +28,25 @@
  * restarted quietly with the wand, when there is one, instead of saying that report. Every run it starts (a turn-on,
  * Patrol off, the switch to the wand) hands its status lines to deps.status (weaponPick.ts buildStatusLines: the auto-play
  * menu's status section); turning off hands it `[]`.
+ *
+ * Buff and Loot (design 2026-12-26-autoplay-loot-buff): only the panel asks for them (setRun's `assist`, setAssist); every
+ * other caller of setRun gets both off. A run carries the choice through each restart, and a change mid-run goes into the
+ * run going (RoutineEngine.update for the rules, setModule and setSetting for the rest), never through a new start. How far
+ * the loot assist goes is the run's LootReach. A buff round that took the weapon off and was cut short by the player (a
+ * stop, a takeover, a switch whose new run is refused, Buff off) has it put back here: at once while the round's caster is
+ * in hand, else when it arrives within PUT_BACK_WAIT_MS (its wield was still on the way). A death, a portal, a logout, a
+ * Thread or a character something else drives (`blocked`) sends nothing.
  */
 import { generateLoadout, type Loadout, type LoadoutInput } from '../../agent/macro/defaultLoadout.js';
+import { buffAssistSettings, lootAssistSettings, type DisplacedGear, type LootReach } from '../../agent/macro/assist.js';
 import type { RoutineEngine } from '../../agent/RoutineEngine.js';
-import type { Route } from '@ac/shared';
+import type { LootRule, Route, RoutineProfile } from '@ac/shared';
 import { parseMapCoords } from '../../agent/AgentApi.js';
 import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
-import { AUTO_COPY, AUTO_STATUS, engineReportCopy, type AutoCopyKey } from './copy.js';
+import { AUTO_COPY, AUTO_STATUS, assistStatusLines, engineReportCopy, type AutoCopyKey } from './copy.js';
 import { buildAutoProfile } from './profile.js';
-import { buildStatusLines, chooseWeapons, firesAmmo, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
+import { buildStatusLines, chooseWeapons, firesAmmo, inHands, isInShieldSlot, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
 import { isPlayerTakeover } from './takeover.js';
 import type { ThreadZoneState } from './threadZone.js';
 
@@ -48,6 +57,22 @@ export type AutoStopReason = 'player' | 'takeover' | 'thread' | 'teleport' | 'di
  * the engage rule for the run (and with the engine's own picks: the one targetFilter) and drops it when the run stops.
  */
 export type QuestTargetMatch = (guid: number) => boolean;
+
+/** What the Buff and Loot switches ask of a run: `loot` the filter's rules, null: Loot off. */
+export interface AutoPlayAssist { buff: boolean; loot: LootRule[] | null }
+const NO_ASSIST: AutoPlayAssist = { buff: false, loot: null };
+
+/** The loot assist's reach without a patrol radius: straight from where the character stands, and by walk in a dungeon. */
+const LOOT_RANGE_M = 9.144;
+const LOOT_WALK_M = 25;
+/** How long after a stop or Buff-off a caster still on its way is waited for. */
+const PUT_BACK_WAIT_MS = 10_000;
+
+/** A patrol with a radius loots inside it, a patrol without one (the dungeon tour) by walk, no patrol close by. */
+function lootReach(plan: PatrolPlan | null): LootReach {
+  if (!plan) return { kind: 'range', meters: LOOT_RANGE_M };
+  return plan.hold ? { kind: 'area', ...plan.hold } : { kind: 'walk', meters: LOOT_WALK_M };
+}
 
 export interface AutoPlayDeps {
   /** Task 2's startAutoPlayRuntime: builds the headless agent runtime once. */
@@ -94,6 +119,13 @@ export interface AutoPlayDeps {
   gearNow?(): AutoGear;
   /** The status lines of the run going (AutoPlayHud setStatus); `[]` when auto-play is off. */
   status?(lines: string[]): void;
+  /**
+   * Wields an item (main.ts: the agent API), to put back what a buff round cut short took off; `slot` 'shield' for the
+   * offhand, which a plain wield would put in the main hand. Unset: nothing is put back.
+   */
+  equip?(guid: number, slot?: 'shield'): Promise<unknown>;
+  /** Takes a worn item off: the caster, before an offhand alone is put back. */
+  unequip?(guid: number): Promise<unknown>;
   /** One trace line per turn-on phase (runtime, loadout and gear gather, weapon pick, engine start) and for a hold: how long each took. Agent test build only (main.ts); unset: none. */
   trace?(text: string): void;
 }
@@ -165,10 +197,27 @@ export class AutoPlayController {
   /** The engine said it has nothing to attack with during a launcher run that has a wand: switch at the next tick. */
   private switchWanted = false;
   private ammoWatchedAt = -Infinity;
-  /** The status section's lines as the run's start said them, and the skip line (a monster in range left alone, and why) added to them. */
+  /**
+   * The status section's lines as the run's start said them, and all the lines last sent: those, then the Buff and Loot
+   * lines and the skip line (a monster in range left alone, and why), read at most once a SKIP_POLL_MS.
+   */
   private statusBase: string[] = [];
-  private skipLine: string | null = null;
-  private skipPolledAt = -Infinity;
+  private statusSent = '';
+  private statusPolledAt = -Infinity;
+  /** What the Buff and Loot switches ask for: carried by every start and restart until a setRun or setAssist says otherwise. */
+  private assist: AutoPlayAssist = NO_ASSIST;
+  /** The Nav-only run going (`run` is the fighting one): enough to rebuild its profile. */
+  private navRun: { plan: PatrolPlan; consumables: string[] } | null = null;
+  /** A put-back still out, and the session it belongs to (a logout drops the rest of it). */
+  private putBack: Promise<void> | null = null;
+  private session = 0;
+  /** A put-back waiting for the round's caster to arrive. */
+  private owed: { gear: DisplacedGear; until: number } | null = null;
+  /**
+   * The last run auto-play itself ended had gear displaced, and no run has started since: the engine is asked again if it
+   * turns out nothing will. A flag, not a copy, which would still name gear that has been put back since.
+   */
+  private cutShort = false;
   /** The run going is held (pause): the engine is paused, and the run, its weapon pick and its quest rule are kept for `resume`. */
   private held = false;
   /** When the hold began (the controller's clock), for HOLD_MAX_MS. */
@@ -241,13 +290,13 @@ export class AutoPlayController {
 
   async setFight(on: boolean): Promise<void> {
     this.inFlight++;
-    try { await this.fightTo(on); } finally { this.inFlight--; }
+    try { await this.fightTo(on); } finally { this.inFlight--; this.switchRefused(); }
   }
 
   /** Patrol on: Fight on too, the run (re)started with the plan's route and hold. Off: Fight stays on, without the route. */
   async setPatrol(on: boolean): Promise<void> {
     this.inFlight++;
-    try { await this.patrolTo(on); } finally { this.inFlight--; }
+    try { await this.patrolTo(on); } finally { this.inFlight--; this.switchRefused(); }
   }
 
   /**
@@ -255,7 +304,7 @@ export class AutoPlayController {
    * Nav: Patrol (with Fight); Nav only: the patrol route walked with combat off; neither: stop. A run going is restarted
    * quietly with the new set. Nothing here touches the HUD's stored Attack/Nav preferences.
    */
-  async setRun(attack: boolean, nav: boolean, questTarget?: QuestTargetMatch | null): Promise<void> {
+  async setRun(attack: boolean, nav: boolean, questTarget?: QuestTargetMatch | null, assist?: AutoPlayAssist): Promise<void> {
     this.inFlight++;
     // The agent test build's rule (undefined: the HUD's call, which leaves it alone). Set before the run starts, and again after
     // a stop of this method's own (switching between Nav only and Fight stops the old run, which clears the rule).
@@ -266,22 +315,159 @@ export class AutoPlayController {
       if (this.held) this.resume();
       this.lastStop = null;
       quest();
+      // A run going takes the choice at once; one started or restarted below is built with it.
+      this.setAssist(assist ?? NO_ASSIST);
       const navOnlyNow = this.patrol && !this.fight;
       if (attack && nav) {
-        if (navOnlyNow) { this.stop('player'); this.lastStop = null; quest(); }
+        if (navOnlyNow) { this.end('player'); this.lastStop = null; quest(); }
         await this.patrolTo(true);
       } else if (attack) {
-        if (navOnlyNow) { this.stop('player'); this.lastStop = null; quest(); }
+        if (navOnlyNow) { this.end('player'); this.lastStop = null; quest(); }
         if (this.patrol) await this.patrolTo(false); else await this.fightTo(true);
       } else {
-        if (this.fight) { this.stop('player'); this.lastStop = null; quest(); }
+        if (this.fight) { this.end('player'); this.lastStop = null; quest(); }
         await this.navOnlyTo();
       }
     } finally {
       this.inFlight--;
       // A start that was refused (a Thread zone, no patrol plan) never reached stop(): the rule belongs to a run, so nothing running means none.
       if (!this.fight && !this.patrol && !this.running) this.questMatch = null;
+      this.switchRefused();
     }
+  }
+
+  /**
+   * Buff, Loot or the filter changed. A run going takes it without a new start: the engine's update takes the new rules and
+   * keeps the route point, the kills owed and the run's loadout; the modules and settings are set one by one.
+   */
+  setAssist(assist: AutoPlayAssist): void {
+    const was = this.assist;
+    if (was.buff === assist.buff && was.loot === assist.loot) return;
+    this.assist = { buff: assist.buff, loot: assist.loot };
+    // The round is the engine's again, its put-back with it.
+    if (assist.buff) this.owed = null;
+    const routine = this.deps.routine();
+    if (!this.running || !routine) return;
+    const { run, navRun } = this;
+    const profile = run ? this.profileFor(run) : navRun ? this.navProfile(navRun) : null;
+    if (!profile) return;
+    const { buffs, looting } = profile.modules;
+    try {
+      routine.update(profile);
+      routine.setModule('buffs', buffs);
+      routine.setModule('looting', looting);
+      const settings = { ...buffAssistSettings(buffs, run?.choice?.wand?.guid), ...lootAssistSettings(looting) };
+      for (const [name, value] of Object.entries(settings)) routine.setSetting(name, value);
+      routine.lootReach = looting ? lootReach(run ? run.plan : null) : null;
+    } catch { /* never throws into the panel */ }
+    if (navRun) {
+      this.emitStatus(this.navLines());
+      // The Buff lines follow at the next tick, not a second later.
+      this.statusPolledAt = -Infinity;
+    }
+    // Buff off mid-round: the engine's own put-back goes with the assist, so the weapon is put back here.
+    if (was.buff && !assist.buff) { const gear = this.displaced(); if (gear) this.settle(gear); }
+  }
+
+  private navLines(): string[] { return this.assist.loot ? [AUTO_STATUS.navOnly, AUTO_STATUS.navOnlyLoot] : [AUTO_STATUS.navOnly]; }
+
+  private displaced(): DisplacedGear | null {
+    try { return this.deps.routine()?.displacedGear() ?? null; } catch { return null; }
+  }
+
+  /**
+   * What the hands hold, against a record: the round's caster; only what it took off, or nothing (the caster may still be
+   * on its way); or something else, which is the player's choice.
+   */
+  private handsHold(gear: DisplacedGear): 'caster' | 'offhand' | 'own' | 'other' {
+    let items: GearItem[] = [];
+    try { items = inHands(this.deps.gearNow?.().items ?? []); } catch { items = []; }
+    const held = items.map((i) => i.guid >>> 0);
+    if (held.includes(gear.caster >>> 0)) return 'caster';
+    // Only the offhand is owed and the shield slot is empty: the engine's put-back cut between its two steps.
+    if (gear.weapon === null && gear.offhand !== null && !items.some(isInShieldSlot)) return 'offhand';
+    return held.every((g) => g === (gear.weapon ?? 0) >>> 0 || g === (gear.offhand ?? 0) >>> 0) ? 'own' : 'other';
+  }
+
+  /** The hands show gear to put back now: the round's caster is in them, or only the offhand is still owed. */
+  private putBackNow(gear: DisplacedGear): boolean {
+    const hands = this.handsHold(gear);
+    return hands === 'caster' || hands === 'offhand';
+  }
+
+  /** The displaced gear to put back now. */
+  private displacedInHand(): DisplacedGear | null {
+    const gear = this.displaced();
+    return gear && this.putBackNow(gear) ? gear : null;
+  }
+
+  /** Nothing is sent inside a Thread, or while something else drives the character. */
+  private maySend(): boolean {
+    try { return !this.deps.blocked?.() && this.deps.threadState() !== 'inside'; } catch { return false; }
+  }
+
+  /** A record owed after a stop: put back now with its caster in hand, or waited for while the caster may still arrive. */
+  private settle(gear: DisplacedGear): void {
+    if (!this.maySend()) return;
+    if (this.putBackNow(gear)) { this.owed = null; this.startPutBack(gear); }
+    else if (this.handsHold(gear) === 'own') this.owed = { gear, until: this.clock() + PUT_BACK_WAIT_MS };
+  }
+
+  /** Once a frame while a put-back waits. */
+  private pollOwed(portal: boolean): void {
+    const owed = this.owed;
+    if (!owed) return;
+    if (portal || this.clock() >= owed.until || !this.maySend()) { this.owed = null; return; }
+    if (this.handsHold(owed.gear) === 'own') return;
+    this.owed = null;
+    if (this.putBackNow(owed.gear)) this.startPutBack(owed.gear);
+  }
+
+  /** A switch press that left nothing running (no patrol plan, zone unknown, nothing to fight with) owes what a stop would. */
+  private switchRefused(): void {
+    if (this.fight || this.patrol || this.running) return;
+    const gear = this.cutShort ? this.displaced() : null;
+    this.cutShort = false;
+    if (gear) this.settle(gear);
+  }
+
+  /**
+   * The weapon, then the offhand into the shield slot. A shield is refused beside a caster: the weapon takes the caster's
+   * place first, and with no weapon owed the caster is taken off.
+   */
+  private async equipBack(gear: DisplacedGear): Promise<void> {
+    const equip = this.deps.equip;
+    if (!equip) return;
+    const session = this.session;
+    const may = (): boolean => session === this.session && this.maySend();
+    try {
+      if (!may()) return;
+      if (gear.weapon !== null) await equip.call(this.deps, gear.weapon);
+      else if (gear.offhand !== null && this.handsHold(gear) === 'caster') {
+        const off = await this.deps.unequip?.(gear.caster) as { ok?: boolean } | undefined;
+        if (off?.ok === false) return;
+      }
+      if (gear.offhand !== null && may()) await equip.call(this.deps, gear.offhand, 'shield');
+    } catch { /* refused or failed: what is in hand stays */ }
+  }
+
+  private startPutBack(gear: DisplacedGear): void {
+    const out: Promise<void> = this.equipBack(gear).then(() => { if (this.putBack === out) this.putBack = null; });
+    this.putBack = out;
+  }
+
+  /**
+   * Before a weapon pick: a run stopped mid-round left the wand out, and the pick reads what is wielded. Null when there
+   * is nothing to wait for (the usual turn-on, which then gathers at once).
+   */
+  private restoreBeforePick(): Promise<void> | null {
+    const out = this.putBack;
+    if (!out && !this.displacedInHand()) return null;
+    return (async () => {
+      await out;
+      const gear = this.displacedInHand();
+      if (gear) await this.equipBack(gear);
+    })();
   }
 
   /** Nav only: Patrol on with Fight off; the run walks the route and attacks nothing. */
@@ -302,7 +488,7 @@ export class AutoPlayController {
       return;
     }
     if (gen !== this.gen || !this.patrol || this.fight) return;
-    if ('refused' in plan) { this.stop('player'); this.deps.say(plan.refused); return; }
+    if ('refused' in plan) { this.end('player'); this.deps.say(plan.refused); return; }
     // Vitals keep working: the same consumables the Attack gather produces (no weapon needed); a failed gather leaves none.
     let consumables: string[] = [];
     try { consumables = generateLoadout(await this.deps.loadout()).consumables; } catch { consumables = []; }
@@ -310,7 +496,7 @@ export class AutoPlayController {
     const zoneNow = this.deps.threadState();
     if (zoneNow !== 'outside') {
       if (zoneNow === 'inside') this.stop('thread');
-      else { this.stop('player'); this.deps.say(AUTO_COPY.zoneUnknown); }
+      else { this.end('player'); this.deps.say(AUTO_COPY.zoneUnknown); }
       return;
     }
     const routine = this.deps.routine();
@@ -320,6 +506,7 @@ export class AutoPlayController {
 
   /** Starts the Nav-only run: the plan's route, no weapon (only the consumables, for vitals), combat module off, no hold (nothing is fought). */
   private beginNav(routine: RoutineEngine, plan: PatrolPlan, consumables: string[]): void {
+    const turnOn = !this.running;
     this.halt(routine);
     this.held = false;
     this.wire(routine);
@@ -330,19 +517,27 @@ export class AutoPlayController {
     routine.routeNoDrops = !!plan.noDrops;
     this.switchWanted = false;
     this.ammoWatchedAt = this.clock();
-    const r = routine.start(buildAutoProfile({ items: [], consumables, unexamined: [] }, plan.route, { combat: false }), 'player');
+    const nav = { plan, consumables };
+    const r = routine.start(this.navProfile(nav), 'player');
     if (!r.ok) { this.clearTargeting(routine); routine.routeNoDrops = false; this.stop('fault'); return; }
     routine.setHold(null);
+    routine.lootReach = null;
     this.running = true;
     this.run = null;
+    this.navRun = nav;
+    this.runStarted(turnOn);
     this.startRouteProgress(plan.route, routine);
-    this.emitStatus([AUTO_STATUS.navOnly]);
+    this.emitStatus(this.navLines());
+  }
+
+  private navProfile(nav: { plan: PatrolPlan; consumables: string[] }): RoutineProfile {
+    return buildAutoProfile({ items: [], consumables: nav.consumables, unexamined: [] }, nav.plan.route, { combat: false, assist: this.assist });
   }
 
   private async fightTo(on: boolean): Promise<void> {
     if (!on) { this.stop('player'); return; }
     if (this.fight) return;
-    if (this.patrol) this.stop('player'); // a Nav-only run: Attack on is a new run, not a Patrol with Fight
+    if (this.patrol) this.end('player'); // a Nav-only run: Attack on is a new run, not a Patrol with Fight
     this.flushPortalLine();
     if (!this.zoneAllows()) return;
     const gen = ++this.gen;
@@ -382,7 +577,7 @@ export class AutoPlayController {
         this.deps.say(plan.refused);
         if (!this.running) await this.launch(gen, null);
       } else {
-        this.stop('player');
+        this.end('player');
         this.deps.say(plan.refused);
       }
       return;
@@ -412,7 +607,7 @@ export class AutoPlayController {
     const keep = this.running && this.run?.choice ? this.run : null;
     if (keep) {
       if (gen !== this.gen || !this.fight) return;
-      if (this.deps.threadState() !== 'outside') { if (this.deps.threadState() === 'inside') this.stop('thread'); else { this.stop('player'); this.deps.say(AUTO_COPY.zoneUnknown); } return; }
+      if (this.deps.threadState() !== 'outside') { if (this.deps.threadState() === 'inside') this.stop('thread'); else { this.end('player'); this.deps.say(AUTO_COPY.zoneUnknown); } return; }
       const routine = this.deps.routine();
       if (!routine) { this.stop('fault'); return; }
       let gear = keep.gear;
@@ -428,6 +623,11 @@ export class AutoPlayController {
       this.deps.startRuntime();
       tRuntime = this.clock();
       this.trace(`turn-on phase runtime: ${Math.round(tRuntime - t0)} ms`);
+      const back = this.restoreBeforePick();
+      if (back) {
+        await back;
+        if (gen !== this.gen || !this.fight) return;
+      }
       const gearFor = this.deps.gear;
       [input, gear] = await Promise.all([this.deps.loadout(), gearFor ? gearFor.call(this.deps) : Promise.resolve(null)]);
       this.trace(`turn-on phase gather (loadout${gearFor ? ' and gear' : ''}): ${Math.round(this.clock() - tRuntime)} ms`);
@@ -440,14 +640,14 @@ export class AutoPlayController {
     const zoneNow = this.deps.threadState();
     if (zoneNow !== 'outside') {
       if (zoneNow === 'inside') this.stop('thread');
-      else { this.stop('player'); this.deps.say(AUTO_COPY.zoneUnknown); }
+      else { this.end('player'); this.deps.say(AUTO_COPY.zoneUnknown); }
       return;
     }
     const tPick = this.clock();
     const generated = generateLoadout(input);
     const choice = gear ? chooseWeapons(gear, input.skills) : null;
     this.trace(`turn-on phase weapon pick: ${Math.round(this.clock() - tPick)} ms`);
-    if (choice ? !choice.fightWith : !generated.items.length) { this.stop('no-weapon'); return; }
+    if (choice ? !choice.fightWith : !generated.items.length) { this.end('no-weapon'); return; }
     const loadout = choice?.fightWith ? pinnedLoadout(generated, choice.fightWith) : generated;
     const routine = this.deps.routine();
     if (!routine) { this.stop('fault'); return; }
@@ -458,7 +658,11 @@ export class AutoPlayController {
 
   private emitStatus(lines: string[]): void {
     this.statusBase = lines;
-    this.skipLine = null;
+    this.sendStatus(lines);
+  }
+
+  private sendStatus(lines: string[]): void {
+    this.statusSent = lines.join('\n');
     try { this.deps.status?.(lines); } catch { /* a listener never breaks the switch */ }
   }
 
@@ -478,33 +682,36 @@ export class AutoPlayController {
     routine.targetWhy = null;
     routine.engageWhy = null;
     routine.monsterRange = null;
+    routine.lootReach = null;
   }
 
   /**
-   * At most once a second while Fight runs: the monster in range the engine left alone, with its reason, as one more line
-   * of the status section (owner 2026-12-07: "I can't tell why each scenario happens"). Never in chat. Gone when nothing is left alone.
+   * At most once a second while a run goes: what Buff and Loot are doing, and, while Fight runs, the monster in range the
+   * engine left alone, with its reason (owner 2026-12-07: "I can't tell why each scenario happens"), as more lines of the
+   * status section. Never in chat. Sent only when a line changed.
    */
-  private pollSkip(): void {
-    if (!this.running || !this.run) return;
+  private pollStatus(): void {
+    if (!this.running) return;
     const now = this.clock();
-    if (now - this.skipPolledAt < SKIP_POLL_MS) return;
-    this.skipPolledAt = now;
+    if (now - this.statusPolledAt < SKIP_POLL_MS) return;
+    this.statusPolledAt = now;
     const routine = this.deps.routine();
     if (!routine) return;
     let sk: ReturnType<RoutineEngine['skipped']> = null;
-    try { sk = routine.skipped(); } catch { sk = null; }
-    const line = sk ? AUTO_STATUS.skipping(sk.name, sk.dist, sk.why) : null;
-    if (line === this.skipLine) return;
-    this.skipLine = line;
-    try { this.deps.status?.(line ? [...this.statusBase, line] : this.statusBase); } catch { /* a listener never breaks the switch */ }
+    if (this.run) { try { sk = routine.skipped(); } catch { sk = null; } }
+    let assist: string[] = [];
+    try { assist = assistStatusLines(routine.buffAssist(), routine.lootAssist()); } catch { assist = []; }
+    const lines = [...this.statusBase, ...assist, ...(sk ? [AUTO_STATUS.skipping(sk.name, sk.dist, sk.why)] : [])];
+    if (lines.join('\n') === this.statusSent) return;
+    this.sendStatus(lines);
   }
 
   /** Starts `run` (replacing a run of ours, quietly), or stops with 'fault'; true when it started. */
   private begin(routine: RoutineEngine, run: RunState): boolean {
-    const { plan, input, loadout, choice, gear } = run;
-    let maxEngageM: number | undefined;
-    try { maxEngageM = this.deps.maxEngageM?.(input, loadout); } catch { maxEngageM = undefined; }
+    const { plan, input, choice, gear } = run;
+    const profile = this.profileFor(run);
     // A run of ours already going (Fight, or Patrol before this change) is replaced, quietly: the switch stays on.
+    const turnOn = !this.running;
     this.halt(routine);
     this.wire(routine);
     this.reported.clear();
@@ -515,25 +722,45 @@ export class AutoPlayController {
     routine.routeNoDrops = !!plan?.noDrops;
     this.switchWanted = false;
     this.ammoWatchedAt = this.clock();
+    const r = routine.start(profile, 'player');
+    if (!r.ok) { this.clearTargeting(routine); routine.resumeNearestAfterFight = false; routine.routeNoDrops = false; this.stop('fault'); return false; }
+    // After start (which releases any hold): the patrol radius round the anchor.
+    routine.setHold(plan?.hold ?? null);
+    routine.lootReach = profile.modules.looting ? lootReach(plan) : null;
+    this.running = true;
+    this.run = run;
+    this.navRun = null;
+    this.runStarted(turnOn);
+    this.startRouteProgress(plan?.route ?? null, routine);
+    // Patrolling when this run walks a route (not the toggle, which a pending Patrol change may already have moved).
+    if (choice && gear) this.emitStatus(buildStatusLines({ patrol: plan !== null, choice, gear, skills: input.skills }));
+    return true;
+  }
+
+  /**
+   * A run is going. After a turn-on, what an earlier stop still waited for is this run's to handle; a refused start never
+   * gets here, so a wand still on its way is not left in hand.
+   */
+  private runStarted(turnOn: boolean): void {
+    this.cutShort = false;
+    if (turnOn) this.owed = null;
+  }
+
+  /** The auto profile of a fighting run, with the Buff and Loot choice as it is now. */
+  private profileFor(run: RunState): RoutineProfile {
+    const { plan, input, loadout, choice } = run;
+    let maxEngageM: number | undefined;
+    try { maxEngageM = this.deps.maxEngageM?.(input, loadout); } catch { maxEngageM = undefined; }
     const w = choice?.fightWith;
     // The primary set's offhand (a shield, or a dual-wield weapon) is pinned with it; a wand run pins none: wielding a caster
     // takes off whatever is in the shield slot first (resolveAutoWield in shared/src/inventory/AutoWield.ts, blocksUseOfShield;
     // main.ts carries out that dequip), so a pinned offhand would only be put back and taken off again.
     const off = w && choice && w === choice.primary ? choice.offhand : null;
-    const opts = {
+    return buildAutoProfile(loadout, plan?.route, {
       ...(maxEngageM === undefined ? {} : { maxEngageM }), ...(w ? { weapon: { name: w.name, id: w.guid } } : {}),
       ...(off ? { offhand: { name: off.name, id: off.guid } } : {}),
-    };
-    const r = routine.start(buildAutoProfile(loadout, plan?.route, opts), 'player');
-    if (!r.ok) { this.clearTargeting(routine); routine.resumeNearestAfterFight = false; routine.routeNoDrops = false; this.stop('fault'); return false; }
-    // After start (which releases any hold): the patrol radius round the anchor.
-    routine.setHold(plan?.hold ?? null);
-    this.running = true;
-    this.run = run;
-    this.startRouteProgress(plan?.route ?? null, routine);
-    // Patrolling when this run walks a route (not the toggle, which a pending Patrol change may already have moved).
-    if (choice && gear) this.emitStatus(buildStatusLines({ patrol: plan !== null, choice, gear, skills: input.skills }));
-    return true;
+      assist: this.assist, ...(choice?.wand ? { buffWandId: choice.wand.guid } : {}),
+    });
   }
 
   /** The run going fights with its primary launcher and has a wand to switch to. */
@@ -628,6 +855,7 @@ export class AutoPlayController {
     this.running = false;
     this.held = false;
     this.run = null;
+    this.navRun = null;
     this.clearRoute();
     this.stopping = true;
     try { routine.stop('auto-play: restarting', 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
@@ -635,14 +863,30 @@ export class AutoPlayController {
     try { routine.forgetMacroAttack(); } catch { /* never throws into the caller */ }
   }
 
-  /** Both toggles off and the routine stopped; one chat line for every reason but 'player' and 'logout'. */
+  /**
+   * Both toggles off and the routine stopped; one chat line for every reason but 'player' and 'logout'. The player's own
+   * stop or takeover mid-round also gets the weapon the buff round took off put back.
+   */
   stop(reason: AutoStopReason): void {
+    const theirs = reason === 'player' || reason === 'takeover';
+    // Nothing running: a switch may have ended a run whose successor is still being gathered.
+    const gear = theirs && (this.running || this.cutShort) ? this.displaced() : null;
+    this.end(reason);
+    this.cutShort = false;
+    if (!theirs) this.owed = null;
+    // After the routine stopped, so the macro cannot take the wand up again.
+    if (gear) this.settle(gear);
+  }
+
+  /** The stop itself; auto-play's own restarts and refusals use it, and send nothing. */
+  private end(reason: AutoStopReason): void {
     // Every stop, even one with nothing running, drops the agent test build's quest-target rule: it belongs to one run.
     this.questMatch = null;
     if (!this.fight && !this.patrol && !this.running) return;
     this.lastStop = reason;
     this.gen++;
     const routine = this.deps.routine();
+    if (this.running) this.cutShort = this.displaced() !== null;
     if (this.running && routine) {
       this.stopping = true;
       try { routine.stop(`auto-play off (${reason})`, 'player'); } catch { /* stopping never throws into the caller */ } finally { this.stopping = false; }
@@ -651,6 +895,7 @@ export class AutoPlayController {
     this.running = false;
     this.held = false;
     this.run = null;
+    this.navRun = null;
     this.switchWanted = false;
     this.clearRoute();
     if (routine) {
@@ -673,6 +918,9 @@ export class AutoPlayController {
    * still being planned (a dungeon tour built in slices, a loadout gather) is stopped quietly, so nothing starts on the dead session.
    */
   sessionEnded(): void {
+    this.session++;
+    this.putBack = null;
+    this.owed = null;
     this.portalLineSince = null;
     this.stop('logout');
   }
@@ -688,6 +936,7 @@ export class AutoPlayController {
 
   /** The server's Thread zone; inside while on turns everything off. */
   onThreadState(s: ThreadZoneState): void {
+    if (s === 'inside') this.owed = null;
     if (this.portalLineSince !== null && s !== 'unknown') {
       // The arrival's zone: the one line for a portal stop says where it led.
       this.portalLineSince = null;
@@ -706,7 +955,8 @@ export class AutoPlayController {
     const rising = frame.teleporting && !this.wasTeleporting;
     this.wasTeleporting = frame.teleporting;
     this.pollRoute();
-    this.pollSkip();
+    this.pollStatus();
+    this.pollOwed(rising);
     if (this.held && this.clock() - this.heldAt > HOLD_MAX_MS) {
       this.trace(`hold: held for ${Math.round((this.clock() - this.heldAt) / 1000)} s with no resume (limit ${HOLD_MAX_MS / 1000} s); stopping the run`);
       this.stop('fault');

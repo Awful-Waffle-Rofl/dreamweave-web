@@ -4,8 +4,10 @@
  * so whoever wrote the document — the editor, an importer, or Claude —
  * can fix it before the engine ever sees it.
  */
+import { jsPatternSource } from './vtank.js';
 import { VT_MONSTER_COLUMNS } from './vtankProfile.js';
 import { isMapCoordsText } from '../mapCoordsText.js';
+import { VTC_BUFFED_ARGS } from './vtank.js';
 import {
   ROUTINE_SCHEMA_VERSION, type RoutineAction, type RoutineCondition, type RoutineDoc, type RoutineProfile,
 } from './RoutineDoc.js';
@@ -25,6 +27,8 @@ const MODULES = ['buffs', 'vitals', 'combat', 'looting', 'navigation', 'inventor
 function regexOk(p: string): boolean {
   try { new RegExp(p, 'i'); return true; } catch { return false; }
 }
+/** A loot rule's pattern may carry VTank's `(?i)` (jsPatternSource). */
+const lootRegexOk = (p: string): boolean => regexOk(jsPatternSource(p));
 
 /** A .utl SalvageCombine block (RoutineDoc SalvageCombine): band strings, material keys as ACE MaterialType ids. */
 function checkSalvageCombine(v: unknown, path: string, out: RoutineIssue[]): void {
@@ -280,15 +284,24 @@ function checkProfile(p: unknown, path: string, out: RoutineIssue[]): void {
     if (!isObj(l.match)) { out.push({ path: `${lp}.match`, message: 'match is required' }); return; }
     for (const re of ['name', 'appraisal'] as const) {
       const v = l.match[re];
-      if (v !== undefined && (!isStr(v) || !regexOk(v))) out.push({ path: `${lp}.match.${re}`, message: 'must be a valid regex' });
+      if (v !== undefined && (!isStr(v) || !lootRegexOk(v))) out.push({ path: `${lp}.match.${re}`, message: 'must be a valid regex' });
     }
     if (l.match.props !== undefined) {
       if (!Array.isArray(l.match.props)) out.push({ path: `${lp}.match.props`, message: 'must be a list' });
       else l.match.props.forEach((t: unknown, ti: number) => {
-        if (!isObj(t) || !['int', 'float', 'string', 'bool', 'did'].includes(String(t.kind)) || !isNum(t.key, 0) || !['le', 'ge', 'eq', 'ne', 'flag', 'match'].includes(String(t.op)) || (typeof t.value !== 'number' && typeof t.value !== 'string')) {
-          out.push({ path: `${lp}.match.props[${ti}]`, message: 'needs kind (int/float/string/bool/did), key, op (le/ge/eq/ne/flag/match) and value' });
-        } else if (t.op === 'match' && (!isStr(t.value) || !regexOk(t.value))) out.push({ path: `${lp}.match.props[${ti}].value`, message: 'must be a valid regex' });
+        if (!isObj(t) || !['int', 'float', 'string', 'bool', 'did', 'wcid'].includes(String(t.kind)) || !isNum(t.key, 0) || !['le', 'ge', 'eq', 'ne', 'flag', 'match'].includes(String(t.op)) || (typeof t.value !== 'number' && typeof t.value !== 'string')) {
+          out.push({ path: `${lp}.match.props[${ti}]`, message: 'needs kind (int/float/string/bool/did/wcid), key, op (le/ge/eq/ne/flag/match) and value' });
+        } else if (t.kind === 'wcid' && (!['le', 'ge', 'eq', 'ne'].includes(String(t.op)) || !isNum(t.value, 0))) {
+          out.push({ path: `${lp}.match.props[${ti}]`, message: 'a class id test is le/ge/eq/ne with a number' });
+        } else if (t.op === 'match' && (!isStr(t.value) || !lootRegexOk(t.value))) out.push({ path: `${lp}.match.props[${ti}].value`, message: 'must be a valid regex' });
       });
+    }
+    if (l.match.buffed !== undefined && !(Array.isArray(l.match.buffed) && l.match.buffed.every((b) => {
+      if (!isObj(b)) return false;
+      const n = VTC_BUFFED_ARGS[Number(b.type)];
+      return n !== undefined && Array.isArray(b.args) && b.args.length === n && b.args.every((a: unknown) => isNum(a));
+    }))) {
+      out.push({ path: `${lp}.match.buffed`, message: 'each needs a type (2000/2001/2003/2005/2006/2008) and that type\'s numbers' });
     }
     for (const k of ['descFlags', 'totalRatingsAtLeast', 'minDamageAtLeast', 'freeSlotsAtLeast', 'characterLevelAtLeast', 'characterLevelAtMost'] as const) {
       if (l.match[k] !== undefined && !isNum(l.match[k], 0)) out.push({ path: `${lp}.match.${k}`, message: 'must be a number ≥ 0' });
@@ -302,7 +315,7 @@ function checkProfile(p: unknown, path: string, out: RoutineIssue[]): void {
     if (l.match.characterSkills !== undefined && !(Array.isArray(l.match.characterSkills) && l.match.characterSkills.every((s) => isObj(s) && isNum((s as { skill?: unknown }).skill, 1)))) {
       out.push({ path: `${lp}.match.characterSkills`, message: 'each needs a skill id' });
     }
-    const spellOk = (sp: unknown): boolean => isObj(sp) && isStr(sp.match) && regexOk(sp.match) && (sp.notMatch === undefined || (isStr(sp.notMatch) && regexOk(sp.notMatch))) && isNum(sp.count, 1);
+    const spellOk = (sp: unknown): boolean => isObj(sp) && isStr(sp.match) && lootRegexOk(sp.match) && (sp.notMatch === undefined || (isStr(sp.notMatch) && lootRegexOk(sp.notMatch))) && isNum(sp.count, 1);
     if (l.match.spells !== undefined && !spellOk(l.match.spells)) {
       out.push({ path: `${lp}.match.spells`, message: 'needs match (regex), optional notMatch (regex) and count ≥ 1' });
     }
@@ -471,7 +484,7 @@ export function explainProfile(p: RoutineProfile): string {
     out.push('loot (first match wins):');
     p.loot.forEach((l, i) => {
       const m = l.match;
-      const what = [m.name && `name /${m.name}/`, m.types?.length && m.types.join('/'), m.valueAtLeast !== undefined && `value ≥ ${m.valueAtLeast}`, m.valueAtMost !== undefined && `value ≤ ${m.valueAtMost}`, m.burdenAtMost !== undefined && `burden ≤ ${m.burdenAtMost}`, m.appraisal && `appraisal /${m.appraisal}/`, m.props?.length && `${m.props.length} property test${m.props.length > 1 ? 's' : ''}`, m.spells && `${m.spells.count}+ spells /${m.spells.match}/`, m.moreSpells?.length && m.moreSpells.map((x) => `${x.count}+ spells /${x.match}/`).join(', '), m.spellCountAtLeast !== undefined && `${m.spellCountAtLeast}+ spells`, m.colours?.length && m.colours.map((x) => `colour near rgb(${x.rgb.join(',')})${x.group ? ` on ${x.group}` : x.slots ? ` in slot ${x.slots.join('/')}` : ''}`).join(', '), m.palettes?.length && m.palettes.map((x) => `slot ${x.slot} palette 0x${(x.palette & 0xffffff).toString(16).toUpperCase()}`).join(', '), m.descFlags !== undefined && `object flags 0x${m.descFlags.toString(16)}`, m.totalRatingsAtLeast !== undefined && `total ratings ≥ ${m.totalRatingsAtLeast}`, m.minDamageAtLeast !== undefined && `min damage ≥ ${m.minDamageAtLeast}`, m.freeSlotsAtLeast !== undefined && `you have ${m.freeSlotsAtLeast}+ free slots`, m.characterLevelAtLeast !== undefined && `your level ≥ ${m.characterLevelAtLeast}`, m.characterLevelAtMost !== undefined && `your level ≤ ${m.characterLevelAtMost}`, m.characterSkills?.length && `${m.characterSkills.length} skill test${m.characterSkills.length > 1 ? 's' : ''}`, m.unsupported && `[can't test: ${m.unsupported}]`].filter(Boolean).join(', ') || 'anything';
+      const what = [m.name && `name /${m.name}/`, m.types?.length && m.types.join('/'), m.valueAtLeast !== undefined && `value ≥ ${m.valueAtLeast}`, m.valueAtMost !== undefined && `value ≤ ${m.valueAtMost}`, m.burdenAtMost !== undefined && `burden ≤ ${m.burdenAtMost}`, m.appraisal && `appraisal /${m.appraisal}/`, m.props?.length && `${m.props.length} property test${m.props.length > 1 ? 's' : ''}`, m.buffed?.length && `${m.buffed.length} buffed-value test${m.buffed.length > 1 ? 's' : ''}`, m.spells && `${m.spells.count}+ spells /${m.spells.match}/`, m.moreSpells?.length && m.moreSpells.map((x) => `${x.count}+ spells /${x.match}/`).join(', '), m.spellCountAtLeast !== undefined && `${m.spellCountAtLeast}+ spells`, m.colours?.length && m.colours.map((x) => `colour near rgb(${x.rgb.join(',')})${x.group ? ` on ${x.group}` : x.slots ? ` in slot ${x.slots.join('/')}` : ''}`).join(', '), m.palettes?.length && m.palettes.map((x) => `slot ${x.slot} palette 0x${(x.palette & 0xffffff).toString(16).toUpperCase()}`).join(', '), m.descFlags !== undefined && `object flags 0x${m.descFlags.toString(16)}`, m.totalRatingsAtLeast !== undefined && `total ratings ≥ ${m.totalRatingsAtLeast}`, m.minDamageAtLeast !== undefined && `min damage ≥ ${m.minDamageAtLeast}`, m.freeSlotsAtLeast !== undefined && `you have ${m.freeSlotsAtLeast}+ free slots`, m.characterLevelAtLeast !== undefined && `your level ≥ ${m.characterLevelAtLeast}`, m.characterLevelAtMost !== undefined && `your level ≤ ${m.characterLevelAtMost}`, m.characterSkills?.length && `${m.characterSkills.length} skill test${m.characterSkills.length > 1 ? 's' : ''}`, m.unsupported && `[can't test: ${m.unsupported}]`].filter(Boolean).join(', ') || 'anything';
       out.push(`  ${i + 1}. ${l.disabled ? '[off] ' : ''}${l.label ? `${l.label}: ` : ''}${l.action}${l.action === 'keep-up-to' ? ` ${l.count}` : ''}: ${what}${l.note ? ` (${l.note})` : ''}`);
     });
   }

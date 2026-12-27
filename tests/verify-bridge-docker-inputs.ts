@@ -50,6 +50,10 @@ describe('bridge Docker build inputs', () => {
     expect(inputs.some((f) => f.endsWith('era1999/Packet1999.ts'))).toBe(true);
   });
 
+  it('reaches none of the loot evaluator (routines/vtcBuffed.ts) or the item tables it imports', () => {
+    expect(inputs.filter((f) => /routines\/vtcBuffed\.ts$|shared\/src\/(magtools|loot)\//.test(f))).toEqual([]);
+  });
+
   it('allows and copies every one of them', () => {
     // A file, or a folder holding it (`!dir/**` and `COPY dir ./dir`), as for packages/shared/src/routines.
     const dirs = (f: string) => f.split('/').slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join('/'));

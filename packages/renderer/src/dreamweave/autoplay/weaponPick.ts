@@ -97,6 +97,18 @@ function inMainHand(i: GearItem): boolean {
   return MAIN_HAND_SLOT.test(i.slot ?? '');
 }
 
+/** Worn in the shield slot: a shield, or a dual-wield weapon (by its mask, else its slot names). */
+export function isInShieldSlot(i: GearItem): boolean {
+  if (i.where !== 'equipped') return false;
+  if (i.mask !== undefined && i.mask !== 0) return (i.mask & EM_SHIELD) !== 0;
+  return /(^|\+)Shield(\+|$)/.test(i.slot ?? '');
+}
+
+/** What is in the hands: the main hand and the shield slot. */
+export function inHands(items: GearItem[]): GearItem[] {
+  return items.filter((i) => inMainHand(i) || isInShieldSlot(i));
+}
+
 /** You can fight with it: a caster with a magic school trained, a weapon whose examined skill you are trained in. */
 function trainedFor(i: GearItem, skills: PlanSkill[]): boolean {
   if (isCaster(i)) return anyMagic(skills);

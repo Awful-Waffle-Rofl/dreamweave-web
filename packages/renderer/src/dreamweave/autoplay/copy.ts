@@ -1,3 +1,5 @@
+import type { BuffAssistStatus, LootAssistStatus } from '../../agent/macro/assist.js';
+
 /**
  * DreamWeave fork, auto-play: every chat line Auto Fight and Patrol say, in one place (initial wording; the owner may
  * reword any of them). Each is a whole System chat line, `[Auto]` prefix included.
@@ -36,12 +38,44 @@ export const AUTO_STATUS = {
   ammo: (ammo: string | null, heads: number, shafts: number): string => `Arrows and fletching: ${ammo ?? 'none'}, ${heads} heads, ${shafts} shafts`,
   /** Nav only: the route is walked and nothing is attacked. */
   navOnly: 'Walking the patrol route (not fighting); healing still works',
+  /** Nav only with the Loot switch on: there are no kills to loot. */
+  navOnlyLoot: 'Not looting: Attack is off',
+  /** `nextInS` null: no buff is timed. */
+  buffsUp: (up: number, nextInS: number | null): string => `Buffs: ${up} up${nextInS === null ? '' : `, next in ${Math.max(1, Math.ceil(nextInS / 60))} min`}`,
+  buffsToCast: (up: number, toCast: number): string => `Buffs: ${up} up, ${toCast} to cast`,
+  buffing: 'Buffing',
+  buffsHeld: 'Buffs: waiting for the fight to end',
+  buffsHeldMana: 'Buffs: waiting for mana',
+  buffsHeldRetry: 'Buffs: not landing, trying again later',
+  noWand: 'No buffs: no wand you can use',
+  noBuffMagic: 'No buffs: no buff magic trained',
+  buffsSkipped: (n: number): string => `${n} ${n === 1 ? 'buff' : 'buffs'} skipped: not enough components`,
+  looted: (taken: number, freeSlots: number | null): string =>
+    `Loot: ${taken} taken${freeSlots === null ? '' : `, ${freeSlots} ${freeSlots === 1 ? 'slot' : 'slots'} free`}`,
+  lootPackFull: 'Not looting: pack is full',
+  lootBurdened: 'Not looting: carrying too much',
   /** The master button clicked with neither Attack nor Nav enabled. */
   pickModule: 'Enable Attack or Nav to start auto-play.',
   /** A monster within reach that the run is leaving alone, and why (one line; never chat). */
   skipping: (name: string, meters: number, why: string): string => `Not attacking ${name}, ${Math.round(meters)} m away: ${why}`,
   tapers: (n: number): string => `Tapers: ${n}`,
 } as const;
+
+/** The status section's lines for Buff and Loot, from what each assist reports (null: off). */
+export function assistStatusLines(buff: BuffAssistStatus | null, loot: LootAssistStatus | null): string[] {
+  const lines: string[] = [];
+  if (buff?.problem === 'no-wand') lines.push(AUTO_STATUS.noWand);
+  else if (buff?.problem === 'no-skill') lines.push(AUTO_STATUS.noBuffMagic);
+  else if (buff) {
+    const held = buff.heldFor === 'mana' ? AUTO_STATUS.buffsHeldMana : buff.heldFor === 'retry' ? AUTO_STATUS.buffsHeldRetry : AUTO_STATUS.buffsHeld;
+    lines.push(buff.phase === 'casting' ? AUTO_STATUS.buffing : buff.phase === 'held' ? held : buff.toCast > 0 ? AUTO_STATUS.buffsToCast(buff.up, buff.toCast) : AUTO_STATUS.buffsUp(buff.up, buff.nextInS));
+    if (buff.skippedForComponents > 0) lines.push(AUTO_STATUS.buffsSkipped(buff.skippedForComponents));
+  }
+  if (loot?.stopped === 'pack') lines.push(AUTO_STATUS.lootPackFull);
+  else if (loot?.stopped === 'burden') lines.push(AUTO_STATUS.lootBurdened);
+  else if (loot) lines.push(AUTO_STATUS.looted(loot.taken, loot.freeSlots));
+  return lines;
+}
 
 /**
  * The routine engine's own reports auto-play says, each as one of its own lines: an allowlist, matched on the engine's

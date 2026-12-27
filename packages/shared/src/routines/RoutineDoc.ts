@@ -247,13 +247,23 @@ export interface LootMatch {
   characterLevelAtMost?: number;
   /** By AC skill id: buffed value at least `atLeast`, and/or base value in baseMin..baseMax. */
   characterSkills?: Array<{ skill: number; atLeast?: number; baseMin?: number; baseMax?: number }>;
+  /**
+   * VTClassic's buffed-value requirements, each of which must hold (vtcBuffed.ts): the requirement's type and its
+   * data lines as numbers, in the file's order: [value] (2000 median, 2001 missile, 2006 tinked), [value, Decal value
+   * key] (2003 int, 2005 float), [tinked damage, melee defense, attack] (2008).
+   */
+  buffed?: Array<{ type: 2000 | 2001 | 2003 | 2005 | 2006 | 2008; args: number[] }>;
   /** A requirement an imported profile had that this engine cannot test: the rule never matches. */
   unsupported?: string;
 }
 
-/** One property test. `did` compares the low 24 bits (a DAT id's index, as Decal reports icons). */
+/**
+ * One property test. `did` compares the low 24 bits (a DAT id's index, as Decal reports icons). `wcid` is the item's
+ * weenie class id (Decal's key 218103808; `key` 0, ops eq / ne / le / ge): no examination tells it, and an item whose
+ * class id is unknown matches none of them.
+ */
 export interface PropTest {
-  kind: 'int' | 'float' | 'string' | 'bool' | 'did';
+  kind: 'int' | 'float' | 'string' | 'bool' | 'did' | 'wcid';
   key: number;
   op: 'le' | 'ge' | 'eq' | 'ne' | 'flag' | 'match';
   value: number | string;

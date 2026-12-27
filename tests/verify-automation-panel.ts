@@ -285,6 +285,20 @@ describe('the routine editor (mock board 2)', () => {
     expect((t.body.querySelector('[data-automation="try-result"]') as HTMLElement).dataset.text).toBe('Leather Cap → Leave, matched rule 5');
   });
 
+  it('Loot: a buffed rule is listed, removable, and Try it does not take it for "anything"; (?i) works in Try it', async () => {
+    const t = await editor(docWith({ ...structuredClone(EXAMPLE_HUNT_PROFILE), loot: [
+      { action: 'sell', match: { buffed: [{ type: 2000, args: [40] }] } },
+      { action: 'keep', match: { name: '(?i)leather' } },
+    ] }), 'loot');
+    pickFrom(t.body.querySelector('[data-automation="try-it"]'), 'Leather Cap');
+    expect((t.body.querySelector('[data-automation="try-result"]') as HTMLElement).dataset.text).toBe('Leather Cap → Keep, matched rule 2');
+    click(t.body, '[data-automation-loot="0"]');
+    const row = t.body.querySelector('[data-requirement="buffed"]') as HTMLElement;
+    expect(texts(row)[0]).toMatch(/^Buffed /);
+    click(row, '[data-button="x"]');
+    expect(t.ed.doc.profiles[0].loot[0].match).toEqual({});
+  });
+
   it('Buffs from your spellbook with time left; Routes with "Add where I stand"; new profiles', async () => {
     const t = await editor(docWith());
     pickFrom(t.body.querySelector('[data-automation="editor-profile"]'), 'new');

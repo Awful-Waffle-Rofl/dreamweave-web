@@ -142,6 +142,8 @@ interface Entry {
   rightsUntil?: number;
   /** Refused for good (a rare's corpse, a player killer's kill): never while it is remembered. */
   never?: boolean;
+  /** DreamWeave fork (the loot assist): never opened; not tried again before this (ms). */
+  asideUntil?: number;
 }
 
 export interface CorpseOwnerContext {
@@ -245,11 +247,29 @@ export class CorpseBook {
   }
   openTries(g: number): number { return this.entries.get(g)?.openTries ?? 0; }
 
+  /**
+   * DreamWeave fork (the loot assist): an open begun at `from` never answered. The corpse is left until `asideMs` after
+   * it; on the `tries`th time it is done with (true).
+   */
+  openSetAside(g: number, from: number, asideMs: number, tries: number): boolean {
+    const e = this.entry(g, from);
+    e.openTries++;
+    if (e.openTries < tries) { e.asideUntil = from + asideMs; return false; }
+    e.openTries = 0;
+    e.done = true;
+    return true;
+  }
+  /** DreamWeave fork: looted, or refused for good: nothing of it will ever be tried. */
+  finished(g: number): boolean { const e = this.entries.get(g); return !!e && !!(e.done || e.never); }
+  /** DreamWeave fork: when it was first seen (ms); undefined when unknown. */
+  firstSeen(g: number): number | undefined { return this.entries.get(g)?.firstSeen; }
+
   /** Not to be tried now: looted, refused within 10 s, set aside for its loot rights, or skipped for the blacklist time. */
   skipped(g: number, now: number, s: CorpseBookSettings): boolean {
     const e = this.entries.get(g);
     if (!e) return false;
     if (e.done || e.never) return true;
+    if (e.asideUntil !== undefined && now < e.asideUntil) return true;
     if (e.rightsUntil !== undefined) {
       if (now < e.rightsUntil) return true;
       e.rightsUntil = undefined;

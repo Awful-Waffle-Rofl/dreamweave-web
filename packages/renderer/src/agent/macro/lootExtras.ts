@@ -6,12 +6,15 @@
  */
 import type { AgentApi } from '../AgentApi.ts';
 import type { AgentResult } from '../types.ts';
+import { assistOn, LOOT_ASSIST, type AssistSettings } from './assist.ts';
 import { CorpseBook, corpseBookSettings, type CorpseBookSettings } from './corpseBook.ts';
 import { DRAIN_CONFIRM, donorNeedsLook, isDonor, manaLootAction, planDrain, type DonorProps, type StoneItem } from './manaDonorPlan.ts';
 import { canReadScroll, isScrollRefusal, ITEM_TYPE_WRITABLE, notAScroll, scrollSpell, type ScrollContext } from './scrollPlan.ts';
 
 type Settings = Record<string, string | number | boolean | undefined>;
 const on = (v: unknown): boolean => v === true || v === 1 || (typeof v === 'string' && /^(true|1|yes|on)$/i.test(v));
+/** DreamWeave fork: the loot assist takes no mana stone or donor and drains nothing (draining destroys the item). */
+const manaOff = (st: Settings): boolean => assistOn(st as AssistSettings, LOOT_ASSIST);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** How long a corpse's description is waited for: VTank's max(1, CorpseOpenTimeoutSeconds × 2) (MOSS). */
 const describeWaitMs = (st: Settings): number => Math.max(1000, (Number(st.CorpseOpenTimeoutSeconds) || 1.5) * 2000);
@@ -88,7 +91,7 @@ export class LootExtras {
   /** Whether an item no rule settles needs examining for these checks: a scroll (ReadUnknownScrolls), or a magic item while a spare stone waits. */
   needsLook(item: LootItemView, consumables: readonly string[], st: Settings): boolean {
     if (on(st.ReadUnknownScrolls) && item.itemType & ITEM_TYPE_WRITABLE) return true;
-    return donorNeedsLook(item, this.manaCtx(consumables, st));
+    return !manaOff(st) && donorNeedsLook(item, this.manaCtx(consumables, st));
   }
 
   private scrollCtx(): ScrollContext {
@@ -114,7 +117,7 @@ export class LootExtras {
         return 'read';
       }
     }
-    const mana = manaLootAction(item, props, this.manaCtx(consumables, st));
+    const mana = manaOff(st) ? null : manaLootAction(item, props, this.manaCtx(consumables, st));
     if (mana === 'stone') this.passStones++;
     if (mana === 'donor') { this.passDonors++; this.donors.add(item.guid); }
     return mana;
@@ -134,7 +137,7 @@ export class LootExtras {
 
   /** The next scroll to read or donor to drain, or null. */
   step(consumables: readonly string[], st: Settings): { label: string; run: () => Promise<AgentResult> } | null {
-    return this.readStep(st) ?? this.drainStep(consumables, st);
+    return this.readStep(st) ?? (manaOff(st) ? null : this.drainStep(consumables, st));
   }
 
   private readStep(st: Settings): { label: string; run: () => Promise<AgentResult> } | null {

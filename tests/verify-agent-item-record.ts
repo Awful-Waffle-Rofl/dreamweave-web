@@ -85,17 +85,19 @@ describe('the readers, on what an ACE server sends', () => {
       header: { itemType: 0x1, validLocations: 0x100000, stackSize: 1, iconDid: 0x06001234 },
     });
     const props = { int: axe.int, float: axe.float, did: axe.did, string: axe.string, bool: axe.bool };
-    // Decal keys: Type 218103808 → ItemType 1, EquipableSlots 218103822 → ValidLocations 9, MaxDamage → 44, Icon → did 8.
+    // Decal keys: Type 218103808 → the weenie class id (from the CreateObject, no property), EquipableSlots 218103822 → ValidLocations 9, MaxDamage → 44, Icon → did 8.
     const req = (type: number, a: string, b: string) => ({ type, lines: [a, b] });
     const { value: rules } = utlToLoot([{ name: 'axe', action: 1, reqs: [
-      req(12, '1', '218103808'), req(11, String(0x100000), '218103822'), req(3, '30', '218103842'), req(12, String(0x1234), '218103809'),
+      req(12, '350', '218103808'), req(11, String(0x100000), '218103822'), req(3, '30', '218103842'), req(12, String(0x1234), '218103809'),
     ] }] as never);
     expect(rules[0].match.props?.length).toBe(4);
-    expect(lootRuleFor(rules, { name: 'Axe', props })).not.toBeNull();
-    expect(lootRuleFor(rules, { name: 'Axe', props: { ...props, int: { ...props.int, 9: 0x200000 } } })).toBeNull();
+    expect(lootRuleFor(rules, { name: 'Axe', wcid: 350, props })).not.toBeNull();
+    expect(lootRuleFor(rules, { name: 'Axe', wcid: 351, props })).toBeNull();
+    expect(lootRuleFor(rules, { name: 'Axe', props })).toBeNull(); // class id not known
+    expect(lootRuleFor(rules, { name: 'Axe', wcid: 350, props: { ...props, int: { ...props.int, 9: 0x200000 } } })).toBeNull();
     // Minimum damage reads the folded WeaponProfile (30 × (1 − 0.4) = 18).
     expect(lootRuleFor([{ action: 'keep', match: { minDamageAtLeast: 18 } }] as never, { name: 'Axe', props })).not.toBeNull();
     expect(lootRuleFor([{ action: 'keep', match: { minDamageAtLeast: 19 } }] as never, { name: 'Axe', props })).toBeNull();
-    expect(DECAL_INT_KEYS[218103808]).toEqual({ kind: 'int', key: 1 });
+    expect(DECAL_INT_KEYS[218103808]).toEqual({ kind: 'wcid', key: 0 });
   });
 });

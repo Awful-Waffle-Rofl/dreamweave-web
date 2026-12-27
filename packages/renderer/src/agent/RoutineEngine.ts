@@ -12,7 +12,7 @@
  * live game before turning it on.
  */
 import {
-  itemTypeLabel, normalizeRoutineProfile, parseMetaView, SALVAGE_COMBINE_DEFAULTS, VT_DAMAGE, vtCanonicalName, vtDefaults, type MetaView, type MetaViewButton, type SalvageCombine,
+  itemTypeLabel, normalizeRoutineProfile, parseMetaView, SALVAGE_COMBINE_DEFAULTS, VT_DAMAGE, vtCanonicalName, jsPatternSource, vtcBuffedHolds, vtDefaults, type MetaView, type MetaViewButton, type SalvageCombine,
   type LootRule, type PropTest, type Route, type RoutineAction, type RoutineCondition, type RoutineProfile, type RoutineRule, type VtVcsCategory,
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
@@ -23,6 +23,8 @@ import { MONSTER_LOOK_MAX, VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
 import { matchMonsterRow, type CombatMonster } from './macro/combatPlan.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
 import { InventoryTidy } from './macro/inventoryPlan.ts';
+import { assistOn, BUFF_ASSIST, LOOT_ASSIST, LOOT_RESERVE_SLOTS, type BuffAssistStatus, type DisplacedGear, type LootAssistStatus, type LootReach } from './macro/assist.ts';
+import { inLootReach, lootLookM, LOOT_ASIDE_MS, LOOT_BLOCKED_STAND_MS, LOOT_CORPSE_APPEAR_MS, LOOT_KILL_OWED_MS, LOOT_OPEN_TRIES, LOOT_SIGHT_M, LOOT_STARVE_CLEAR_M, LOOT_STARVE_MS, LOOT_WALK_KEEP_MS, LOOT_WALK_MOVED_M, type CorpseWalk } from './macro/lootReach.ts';
 import { findUst, planSalvageCombine, salvageRefusal } from './macro/salvagePlan.ts';
 import { isRecall, nearestStart, objectAt, openDoorOnTheWay, runCheckpoint, runRecall, runUseStep, stopsAt, walksTo, type NodeCtx } from './routeNodes.ts';
 import { BEING_CAST_AT_S, PULL_LAND_MS, RECALL_MOVE_M, RECALL_WAIT_MS, awayWord, beyondSetting, holdAllows, pullLanded } from './beyondVtank.ts';
@@ -72,11 +74,25 @@ export function ruleModules(rule: RoutineRule): Array<keyof RoutineProfile['modu
 export interface ItemProps {
   int?: Record<number, number>; float?: Record<number, number>; string?: Record<number, string>; bool?: Record<number, boolean>; did?: Record<number, number>;
   spells?: string[];
+  /** The item's own spell book by id: its cantrips, for VTClassic's buffed values. */
+  spellIds?: number[];
 }
 
-function propHolds(t: PropTest, props: ItemProps): boolean {
-  const raw = t.kind === 'did' ? props.did?.[t.key] : props[t.kind]?.[t.key];
-  if (t.op === 'match') return typeof raw === 'string' && new RegExp(String(t.value), 'i').test(raw);
+/** A rule's pattern, or null when JavaScript cannot compile it: a test on it then holds for nothing, and nothing throws. */
+function lootPattern(pattern: string): RegExp | null {
+  try { return new RegExp(jsPatternSource(pattern), 'i'); } catch { return null; }
+}
+
+/** PropertyDataId IconUnderlay: the public description's alone, so an open container's listing already has it. */
+const ICON_UNDERLAY_DID = 52;
+
+function propHolds(t: PropTest, item: { wcid?: number; iconUnderlayDid?: number; props?: ItemProps }): boolean {
+  // What the listing says needs no examination: the class id (unknown, it matches no test, != included) and the icon
+  // underlay (0: the item has none).
+  const listed = t.kind === 'wcid' ? item.wcid || undefined : t.kind === 'did' && t.key === ICON_UNDERLAY_DID ? item.iconUnderlayDid : undefined;
+  if (listed === undefined && (t.kind === 'wcid' || !item.props)) return false;
+  const raw = t.kind === 'wcid' ? listed : listed ?? (t.kind === 'did' ? item.props!.did?.[t.key] : item.props![t.kind]?.[t.key]);
+  if (t.op === 'match') return typeof raw === 'string' && !!lootPattern(String(t.value))?.test(raw);
   if (t.kind === 'string') return t.op === 'eq' ? raw === t.value : t.op === 'ne' ? raw !== t.value : false;
   // A missing number reads 0 (as VTClassic does); a DAT id compares its low 24 bits.
   let v = typeof raw === 'boolean' ? (raw ? 1 : 0) : typeof raw === 'number' ? raw : 0;
@@ -128,7 +144,7 @@ export function colourNear(c: { rgb: [number, number, number]; maxHue: number; m
 /** You, for loot rules with character requirements. */
 export interface LootCharacter { freeSlots: number; level: number; skill(id: number): { base: number; buffed: number } | null }
 
-export function lootRuleFor(rules: LootRule[], item: { name: string; value?: number; burden?: number; type?: string; appraisal?: string; props?: ItemProps; descFlags?: number; palettes?: ItemPalette[] }, me?: LootCharacter): LootRule | null {
+export function lootRuleFor(rules: LootRule[], item: { name: string; value?: number; burden?: number; type?: string; appraisal?: string; props?: ItemProps; descFlags?: number; palettes?: ItemPalette[]; wcid?: number; iconUnderlayDid?: number }, me?: LootCharacter): LootRule | null {
   for (const r of rules) {
     const m = r.match;
     if (r.disabled || m.unsupported) continue;
@@ -152,27 +168,30 @@ export function lootRuleFor(rules: LootRule[], item: { name: string; value?: num
       const variance = item.props?.float?.[22] ?? 0;
       if (dmg === undefined || dmg - dmg * variance < m.minDamageAtLeast) continue;
     }
-    if (m.props?.length && !(item.props && m.props.every((t) => propHolds(t, item.props!)))) continue;
+    if (m.props?.length && !m.props.every((t) => propHolds(t, item))) continue;
+    if (m.buffed?.length && !m.buffed.every((b) => vtcBuffedHolds(b, item))) continue;
     // Every spell test must hold (VTClassic: all of a rule's requirements match).
     const spellTests = m.spells ? [m.spells, ...(m.moreSpells ?? [])] : m.moreSpells ?? [];
     if (spellTests.length) {
       const names = item.props?.spells;
       if (!names) continue;
       if (!spellTests.every((t) => {
-        const yes = new RegExp(t.match, 'i');
-        const no = t.notMatch ? new RegExp(t.notMatch, 'i') : null;
+        const yes = lootPattern(t.match);
+        const no = t.notMatch ? lootPattern(t.notMatch) : null;
+        // An exclusion that can't be read is not dropped: without it the test would take more than the rule says.
+        if (!yes || (t.notMatch && !no)) return false;
         return names.filter((n) => yes.test(n) && !(no && no.test(n))).length >= t.count;
       })) continue;
     }
     if (m.spellCountAtLeast !== undefined && !((item.props?.spells?.length ?? -1) >= m.spellCountAtLeast)) continue;
-    if (m.name && !new RegExp(m.name, 'i').test(item.name)) continue;
+    if (m.name && !lootPattern(m.name)?.test(item.name)) continue;
     // "MeleeWeapon" (ACE's enum name) and "Melee Weapon" (the appraisal's label) are the same type.
     const norm = (t: string): string => t.replace(/\s+/g, '').toLowerCase();
     if (m.types?.length && !(item.type && m.types.some((t) => norm(t) === norm(item.type!)))) continue;
     if (m.valueAtLeast !== undefined && !(item.value !== undefined && item.value >= m.valueAtLeast)) continue;
     if (m.valueAtMost !== undefined && !(item.value !== undefined && item.value <= m.valueAtMost)) continue;
     if (m.burdenAtMost !== undefined && !(item.burden !== undefined && item.burden <= m.burdenAtMost)) continue;
-    if (m.appraisal && !(item.appraisal && new RegExp(m.appraisal, 'i').test(item.appraisal))) continue;
+    if (m.appraisal && !(item.appraisal && lootPattern(m.appraisal)?.test(item.appraisal))) continue;
     return r;
   }
   return null;
@@ -188,15 +207,30 @@ export function appraisalFacts(text: string): { value?: number; burden?: number;
   };
 }
 
-/** Whether deciding this item needs its examination: some rule on value/burden/appraisal comes before the first rule its name and type settle. */
-export function needsExamination(rules: LootRule[], item: { name: string; type: string }): boolean {
+/**
+ * Whether deciding this item needs its examination: some rule tests what the item as listed does not say (a value or
+ * burden the listing lacks, its properties, its spells), and could still match it, before a rule the listing settles.
+ */
+export function needsExamination(rules: LootRule[], item: { name: string; type: string; wcid?: number; value?: number; burden?: number; descFlags?: number; palettes?: ItemPalette[]; iconUnderlayDid?: number }): boolean {
   for (const r of rules) {
-    const m = r.match;
-    if (m.valueAtLeast !== undefined || m.valueAtMost !== undefined || m.burdenAtMost !== undefined || m.appraisal || m.props?.length || m.spells || m.moreSpells?.length || m.spellCountAtLeast !== undefined || m.minDamageAtLeast !== undefined || m.totalRatingsAtLeast !== undefined) {
-      if (lootRuleFor([{ ...r, match: { name: m.name, types: m.types } }], item)) return true;
+    // The rule cut down to what the listing answers. Character requirements go too: they are not the item's.
+    const { appraisal, spells, moreSpells, spellCountAtLeast, minDamageAtLeast, totalRatingsAtLeast, buffed, props, valueAtLeast, valueAtMost, burdenAtMost,
+      freeSlotsAtLeast: _f, characterLevelAtLeast: _l, characterLevelAtMost: _m, characterSkills: _s, ...listed } = r.match;
+    const known = props?.filter((t) => t.kind === 'wcid' || (t.kind === 'did' && t.key === ICON_UNDERLAY_DID && item.iconUnderlayDid !== undefined)) ?? [];
+    const asks = !!appraisal || !!spells || !!moreSpells?.length || spellCountAtLeast !== undefined || minDamageAtLeast !== undefined || totalRatingsAtLeast !== undefined
+      || !!buffed?.length || (props?.length ?? 0) > known.length
+      || ((valueAtLeast !== undefined || valueAtMost !== undefined) && item.value === undefined)
+      || (burdenAtMost !== undefined && item.burden === undefined);
+    if (!asks) {
+      if (lootRuleFor([r], item)) return false;
       continue;
     }
-    if (lootRuleFor([r], item)) return false;
+    const match: LootRule['match'] = {
+      ...listed, props: known,
+      ...(item.value !== undefined ? { ...(valueAtLeast !== undefined ? { valueAtLeast } : {}), ...(valueAtMost !== undefined ? { valueAtMost } : {}) } : {}),
+      ...(item.burden !== undefined && burdenAtMost !== undefined ? { burdenAtMost } : {}),
+    };
+    if (lootRuleFor([{ ...r, match }], item)) return true;
   }
   return false;
 }
@@ -459,14 +493,42 @@ export class RoutineEngine {
    * The profile's AttackDistance is only where it starts. Owner-set like targetFilter; not reset by start().
    */
   monsterRange: (() => number) | null = null;
+  /** DreamWeave fork: which corpses the loot assist goes for (macro/assist.ts LOOT_ASSIST). Owner-set like targetFilter; not reset by start(). */
+  lootReach: LootReach | null = null;
+  /** DreamWeave fork: what the buff assist is doing; null with it off. */
+  buffAssist(): BuffAssistStatus | null { return this.profile && assistOn(this.settings, BUFF_ASSIST) ? this.vt?.buffAssist() ?? null : null; }
+  /** DreamWeave fork: what the loot assist is doing; null with it off. */
+  lootAssist(): LootAssistStatus | null {
+    if (!this.profile || !this.lootAssisted()) return null;
+    const free = this.lootFreeSlots();
+    return { taken: this.lootRun.taken, freeSlots: Number.isFinite(free) ? free : null, stopped: this.lootStopped() };
+  }
+  /**
+   * DreamWeave fork: what the loot assist keeps for one run. `readySince`: when each corpse began waiting (the 8 s rule).
+   * `full`: corpses that refused an item for want of room, with the room there was then. `ours`: a corpse the looting
+   * itself left open. `looting`: AgentApi.loot is under way. `walks`: the walk planned to each corpse, when and from where.
+   */
+  private lootRun = RoutineEngine.newLootRun();
+  /** DreamWeave fork: the corpse the looting used and may still have open (kept across runs, so it is not taken for the player's). */
+  private lootOurs: number | null = null;
+  /** DreamWeave fork: every player the loot assist has seen (plain names), kept across runs: their corpses are never looted. */
+  private readonly playersSeen = new Set<string>();
+  private static newLootRun() {
+    return { taken: 0, readySince: new Map<number, number>(), full: new Map<number, { until: number; free: number; burden: number }>(), looting: false, walks: new Map<number, { at: number; x: number; y: number; walk: CorpseWalk }>(),
+      // Corpses that have ended a kill's wait (guid → the kill), descriptions asked for, the stand behind the player's container, the last look for blows.
+      counted: new Map<number, object>(), asking: new Set<number>(), blockedAt: null as number | null, attacked: null as { at: number; yes: boolean } | null,
+      brokeLeg: new Map<number, number>() };
+  }
+  /** DreamWeave fork: what a buff round took out of the hands and has not put back (kept past a stop); null: nothing. */
+  displacedGear(): DisplacedGear | null { return this.vt?.displacedGear() ?? null; }
   /** DreamWeave fork: the nearest monster within Monster Range the last macro step refused, and why (skipped()). */
   private skipNow: { name: string; dist: number; why: string; at: number } | null = null;
   private skipNotedKey = '';
   private skipNotedAt = -Infinity;
-  /** A route walk is under way (visitPoint's walkTo): a monster coming into range breaks it off (yieldNavToCombat). */
+  /** A route walk is under way (visitPoint's walkTo): a monster coming into range breaks it off (yieldNavToCombat); with the loot assist, so does a corpse becoming ready. */
   private navWalking = false;
-  /** yieldNavToCombat broke the walk off: visitPoint does not count the leg as walked. */
-  private navYielded = false;
+  /** yieldNavToCombat broke the walk off, and why: visitPoint does not count the leg as walked. */
+  private navYielded: false | 'a monster is in range' | 'a corpse to loot' = false;
   /** The monsters a yield broke the walk off for, until the macro's next step has decided about them (macroStep). */
   private yieldGuids: Set<number> | null = null;
   private yieldCheckAt = -Infinity;
@@ -564,6 +626,7 @@ export class RoutineEngine {
     this.paused = false;
     this.stats = { ...emptyStats(), startedAt: this.now() };
     this.resting.clear();
+    this.vt?.newBuffRun();
     if (this.switchHold) this.api.serverSwitchYield(false);
     this.switchHold = null;
     this.switchTargets = null;
@@ -580,6 +643,7 @@ export class RoutineEngine {
     this.rareAt = -Infinity;
     this.rarePending = false;
     this.rareMark = this.api.currentSeq();
+    this.lootRun = RoutineEngine.newLootRun();
     this.watchdog = null;
     this.hold = null;
     this.hand = null;
@@ -635,7 +699,8 @@ export class RoutineEngine {
     this.views?.closeAll();
     this.profile = null;
     this.api.steerTurns = false;
-    this.api.stopMoving();
+    // DreamWeave fork: a loot assist's corpse is not cut off: the loot takes nothing more and closes it (lootOne's calledOff).
+    if (!(this.lootRun.looting && this.api.looting)) this.api.stopMoving();
     return { ok: true, message: `stopped "${name}"` };
   }
 
@@ -706,6 +771,8 @@ export class RoutineEngine {
     this.routeIndex.clear();
     this.tidyRun = null;
     this.rarePending = false;
+    this.lootRun = RoutineEngine.newLootRun();
+    this.lootOurs = null;
     // A run started at character select for this login keeps the route it loaded.
     if (!this.profile) { this.nav = null; this.follow = null; this.runCharacter = null; }
   }
@@ -1614,6 +1681,9 @@ export class RoutineEngine {
     const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => o.dist > range && o.dist <= approach).sort((a, b) => a.dist - b.dist)[0] : undefined;
     if (navOn && truthySetting(st.NavPriorityBoost)) { this.part(ROUTINE_PHASE.nav, () => void this.walkNav()); return; }
     const steps: RoutineAction[] = [];
+    // DreamWeave fork: the loot assist never waits inside a step; each look says which corpses are due (assessLoot).
+    const assisted = looting && this.lootAssisted();
+    let corpses: { ready: AgentObject[]; awaited: boolean } = { ready: [], awaited: false };
     const lootDue = this.part(ROUTINE_PHASE.loot, () => {
       // Loot Only Rare Corpses: only after the server's "<you> has discovered the <rare>!" (ACE Corpse.EnterWorld).
       const myName = obs.me?.name;
@@ -1624,8 +1694,28 @@ export class RoutineEngine {
       // A kill is loot to fetch until its own corpse is looted (one try per corpse), so every kill of a ring or arc gets looted;
       // with LootFellowCorpses / LootAllCorpses, so is another's corpse once VTank may take it (corpseBook.ts).
       if (looting) { this.loot.book.observe(obs.nearby.filter((o) => o.kind === 'corpse').map((o) => o.guid), this.now(), this.loot.settings(st)); this.loot.watchFellowship(); }
+      if (assisted) {
+        if (p.vtank) this.vtReady(); // the kills the planners saw since the last step, counted before the corpses are looked at
+        corpses = this.assessLoot();
+        return corpses.ready.length > 0 || corpses.awaited;
+      }
       return looting && (truthySetting(st.LootOnlyRareCorpses) ? this.rarePending : this.killsToLoot().length > 0 || this.othersDue(obs.nearby, reach));
     });
+    // A corpse to start a loot on, and (the loot assist) nothing to start but one to stand for.
+    const lootNow = lootDue && (!assisted || corpses.ready.length > 0);
+    // The monsters that keep a loot from starting. The loot assist: only those the macro would fight, as the leg's look judges.
+    const lootHeld = inRange && !(assisted && p.vtank && !this.macroFoes(monsters, this.api.self(), range).found.length);
+    const awaited = assisted && corpses.awaited;
+    // The loot assist's 8 second rule: the one case a corpse comes before the fight.
+    if (this.corpseStarved(corpses.ready, obs.nearby) && inRange) {
+      // Recharging still comes first: the planners' say with no fighting and no buffs.
+      const vt = p.vtank ? (this.vt = this.vtReady()) : null;
+      const heal = vt && this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat: false, buffing: false, idle: false }));
+      this.acting = heal ? heal.label : 'macro';
+      this.busy = true;
+      void (heal ? this.runMacroStep(heal) : this.run([{ kind: 'loot-nearby', meters: reach }], p)).finally(() => { this.busy = false; this.acting = null; });
+      return;
+    }
     // A profile with VirindiTank's tabs: its planners decide recharge, combat and buffs (vtMacro.ts).
     if (p.vtank) {
       this.vt = this.vtReady();
@@ -1633,7 +1723,7 @@ export class RoutineEngine {
       // with Boost Loot Priority it comes first outright.
       if (lootDue && truthySetting(st.LootPriorityBoost) && !inRange) { /* loot first, below */ } else {
         const vt = this.vt;
-        const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: truthySetting(st.EnableBuffing) && p.modules.buffs && !(lootDue && !inRange), idle: !inRange && !lootDue }));
+        const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: truthySetting(st.EnableBuffing) && p.modules.buffs && (vt.buffRoundUnderWay() || !(lootDue && !inRange)), idle: !inRange && !lootDue }));
         this.watchCombatIdle(combat && inRange && !step, monsters.find((o) => o.dist <= range)?.name ?? null);
         // A route walk broken off for monsters the macro then has nothing to do about (no weapon, ...): not broken off for those again at once.
         if (yieldedFor && !step) this.ignoreYielded(yieldedFor, monsters);
@@ -1647,7 +1737,7 @@ export class RoutineEngine {
       }
       // Salvage (the Salvage loot action, then CombineSalvage) before the next corpse, as VTank's loot pass does.
       if (!inRange && this.part(ROUTINE_PHASE.loot, () => this.lootUpkeep(p))) return;
-      if (lootDue && !inRange) steps.push({ kind: 'loot-nearby', meters: reach });
+      if (lootNow && !lootHeld) steps.push({ kind: 'loot-nearby', meters: reach });
       else if (!inRange && !near && (truthySetting(st.AutoStack) || truthySetting(st.AutoCram))) {
         // Enable Autostack / Autocram: one pack tidy-up at a time when nothing else is to do; the next waits for the server's answer.
         const t = this.part(ROUTINE_PHASE.loot, () => this.tidy.step({ autostack: truthySetting(st.AutoStack), autocram: truthySetting(st.AutoCram) }));
@@ -1660,6 +1750,8 @@ export class RoutineEngine {
         void this.api.walkTo(near.guid, { within: Math.max(1, range - 0.5), timeoutMs: 30_000 }).finally(() => { this.busy = false; this.acting = null; });
         return;
       }
+      // DreamWeave fork: standing for a corpse (not in sight yet, or the player has another container open): no patrol leg.
+      if (!steps.length && awaited && !lootHeld) return;
       // A lull the macro has anyway (nothing in range, no loot, no buff due): where a server switch's yield begins.
       if (!steps.length && !inRange && this.switchLull(p)) return;
       if (!steps.length && navOn) { this.part(ROUTINE_PHASE.nav, () => void this.walkNav()); return; }
@@ -1683,7 +1775,7 @@ export class RoutineEngine {
     }
     if (inRange) {
       this.foughtSinceLeg = true;
-      if (lootDue && truthySetting(st.LootPriorityBoost)) steps.push({ kind: 'loot-nearby', meters: reach });
+      if (lootNow && truthySetting(st.LootPriorityBoost)) steps.push({ kind: 'loot-nearby', meters: reach });
       steps.push({ kind: 'attack-nearest', meters: range });
     } else if (near) {
       // Approach: run at it until it is within Monster Range.
@@ -1693,8 +1785,10 @@ export class RoutineEngine {
       return;
     } else if (this.part(ROUTINE_PHASE.loot, () => this.lootUpkeep(p))) {
       return;
-    } else if (lootDue) {
+    } else if (lootNow) {
       steps.push({ kind: 'loot-nearby', meters: reach });
+    } else if (awaited) {
+      return;
     } else if (truthySetting(st.EnableBuffing) && p.modules.buffs && this.part(ROUTINE_PHASE.plan, () => this.buffsDue().length)) {
       steps.push({ kind: 'cast-buffs', set: this.macroBuffSet()!.name });
     }
@@ -1752,6 +1846,35 @@ export class RoutineEngine {
     return { name: k.name, dist: k.dist, why: k.why };
   }
 
+  /**
+   * The monsters in range the macro's pool takes (`ready`: VtMacro.wouldEngage), and of those the ones it has not lately
+   * done nothing about (`found`: ignoreYielded). The leg's look and, with the loot assist, the loot decision ask this.
+   */
+  private macroFoes(monsters: readonly AgentObject[], me: ReturnType<AgentApi['self']>, range: number): { ready: AgentObject[]; found: AgentObject[] } {
+    if (!me) return { ready: [], found: [] };
+    const t = this.now();
+    const pool = this.vtReady().wouldEngage(this.settings, me, range);
+    const ready = monsters.filter((o) => o.dist <= range && pool(o));
+    return { ready, found: ready.filter((o) => (this.yieldIgnore.get(o.guid)?.until ?? 0) <= t) };
+  }
+
+  /**
+   * DreamWeave fork: the loot assist: a corpse ready in the middle of a leg breaks the leg off too. The point stays, so the
+   * leg is walked again after the loot. Each corpse breaks off at most as many legs as it has tries.
+   */
+  private yieldNavToLoot(p: RoutineProfile): void {
+    if (!this.lootAssisted() || !p.modules.looting || !truthySetting(this.settings.EnableLooting)) return;
+    // On the walks already planned; only a corpse that seems ready is judged again from here.
+    if (!this.assessLoot(true).ready.length) return;
+    const legs = this.lootRun.brokeLeg;
+    const due = this.assessLoot().ready.filter((c) => (legs.get(c.guid) ?? 0) < LOOT_OPEN_TRIES);
+    if (!due.length) return;
+    for (const c of due) legs.set(c.guid, (legs.get(c.guid) ?? 0) + 1);
+    this.navYielded = 'a corpse to loot';
+    this.note(`route walk broken off: a corpse to loot (${due[0].name})`);
+    this.api.stopMoving();
+  }
+
   /** The monsters of `yieldedFor` still in the target list were left alone by the macro: each is not yielded for until a time that grows with each repeat. */
   private ignoreYielded(yieldedFor: Set<number>, monsters: AgentObject[]): void {
     const t = this.now();
@@ -1788,12 +1911,10 @@ export class RoutineEngine {
     const me = this.api.self();
     if (!me || me.dead) return;
     const nearby = this.api.nearby(Math.max(range, 20), undefined, undefined, 'monster');
-    const pool = this.vtReady().wouldEngage(st, me, range);
-    const ready = this.targetMonsters(nearby, me, range).filter((o) => o.dist <= range && pool(o));
-    const found = ready.filter((o) => (this.yieldIgnore.get(o.guid)?.until ?? 0) <= t);
+    const { ready, found } = this.macroFoes(this.targetMonsters(nearby, me, range), me, range);
     const m = found[0];
-    if (!m) return;
-    this.navYielded = true;
+    if (!m) { this.yieldNavToLoot(p); return; }
+    this.navYielded = 'a monster is in range';
     this.yieldGuids = new Set(ready.map((o) => o.guid));
     this.note(`route walk broken off: ${m.name} ${m.dist.toFixed(0)} m away is within Monster Range (${range.toFixed(0)} m)`);
     this.api.stopMoving();
@@ -1930,7 +2051,8 @@ export class RoutineEngine {
     // The run's own kills (a fight off during the yield leaves corpses): looted and salvaged as ever.
     const looting = truthySetting(st.EnableLooting) && p.modules.looting;
     if (looting) { this.loot.book.observe(obs.nearby.filter((o) => o.kind === 'corpse').map((o) => o.guid), this.now(), this.loot.settings(st)); this.loot.watchFellowship(); }
-    const lootDue = looting && (truthySetting(st.LootOnlyRareCorpses) ? this.rarePending : this.killsToLoot().length > 0 || this.othersDue(obs.nearby, reach));
+    const lootDue = looting && (this.lootAssisted() ? this.assessLoot().ready.length > 0
+      : truthySetting(st.LootOnlyRareCorpses) ? this.rarePending : this.killsToLoot().length > 0 || this.othersDue(obs.nearby, reach));
     if (this.lootUpkeep(p)) { hold.phase = 'looting'; return true; }
     if (lootDue) {
       hold.phase = 'looting';
@@ -2035,7 +2157,8 @@ export class RoutineEngine {
     const r = await this.api.appraise(g, { quiet: true });
     const facts = r.ok ? { ...appraisalFacts(r.message), ...(r.data ? { props: r.data as ItemProps } : {}) } : {};
     const type = carried?.type ?? (carried?.itemType !== undefined ? itemTypeLabel(carried.itemType) : lying?.itemType ? itemTypeLabel(lying.itemType) : undefined);
-    const rule = lootRuleFor(rules ?? this.profile?.loot ?? [], { name, ...(type ? { type } : {}), ...(carried?.value !== undefined ? { value: carried.value } : {}), ...(carried?.burden !== undefined ? { burden: carried.burden } : {}), palettes: this.api.itemPalettes(g), ...facts }, this.lootCharacter());
+    const wcid = carried?.wcid ?? o?.wcid ?? lying?.wcid;
+    const rule = lootRuleFor(rules ?? this.profile?.loot ?? [], { name, ...(type ? { type } : {}), ...(wcid ? { wcid } : {}), ...(carried?.value !== undefined ? { value: carried.value } : {}), ...(carried?.burden !== undefined ? { burden: carried.burden } : {}), palettes: this.api.itemPalettes(g), ...facts }, this.lootCharacter());
     return [testItemLine(name, rule && rule.action !== 'ignore' ? { action: rule.action, rule: rule.label ?? rule.action } : null)];
   }
 
@@ -2112,14 +2235,138 @@ export class RoutineEngine {
     return true;
   }
 
+  /** DreamWeave fork: the loot assist is on (macro/assist.ts LOOT_ASSIST). */
+  private lootAssisted(): boolean { return assistOn(this.settings, LOOT_ASSIST); }
+
   /**
-   * Kills whose corpse is still to loot: the last two minutes', not looted yet. With Loot Only Rare
+   * DreamWeave fork: the loot assist's room: the free item slots of all your packs (the client puts a take into a side
+   * pack once the main pack is full). Ordinary routines and expressions keep reading the main pack's (freePackSlots).
+   */
+  private lootFreeSlots(): number { return this.api.packSlots()?.free ?? this.facts.freePackSlots(); }
+
+  /** DreamWeave fork: why the loot assist starts no new corpse; null: it may. */
+  private lootStopped(): LootAssistStatus['stopped'] {
+    if (this.lootFreeSlots() <= LOOT_RESERVE_SLOTS) return 'pack';
+    return this.facts.burdenPercent() >= 100 ? 'burden' : null;
+  }
+
+  /** DreamWeave fork: a monster's blows are landing on you (observe's attackingYou; not its casting or coming marks, which linger). Kept 250 ms: a loot asks every frame. */
+  private underAttack(): boolean {
+    const now = this.now();
+    const held = this.lootRun.attacked;
+    if (held && now - held.at < 250) return held.yes;
+    const yes = this.api.attackersOfMe().size > 0;
+    this.lootRun.attacked = { at: now, yes };
+    return yes;
+  }
+
+  /** DreamWeave fork: the walk to a corpse, planned again only after LOOT_WALK_MOVED_M of movement or LOOT_WALK_KEEP_MS. */
+  private lootWalk(guid: number, from: { x: number; y: number }, walking = false): CorpseWalk {
+    const now = this.now();
+    const held = this.lootRun.walks.get(guid);
+    if (held && now - held.at < LOOT_WALK_KEEP_MS && (walking || Math.hypot(from.x - held.x, from.y - held.y) <= LOOT_WALK_MOVED_M)) return held.walk;
+    const walk = this.api.corpseWalk(guid);
+    this.lootRun.walks.set(guid, { at: now, x: from.x, y: from.y, walk });
+    return walk;
+  }
+
+  /**
+   * DreamWeave fork: the loot assist's look at the corpses, with no wait. A corpse is yours because its own description
+   * says so: each one that may be is examined (a kill's name, or within reach). `ready`: the corpses to start now.
+   * `awaited`: none to start, but the macro stands for one (a fresh kill's, or the player has another container open).
+   * The kill list only says that a corpse is about to appear: no kill decides what is looted.
+   */
+  private assessLoot(walking = false): { ready: AgentObject[]; awaited: boolean } {
+    const me = this.api.self();
+    if (!me) return { ready: [], awaited: false };
+    const reach: LootReach = this.lootReach ?? { kind: 'range', meters: this.corpseReach() };
+    const bs = this.loot.settings(this.settings);
+    const book = this.loot.book;
+    const run = this.lootRun;
+    const now = this.now();
+    // A player's corpse is never looted, even one whose text says you killed it. Nothing the client is told marks it, so by name.
+    const plain = (name: string): string => name.replace(/^\+/, '').toLowerCase();
+    for (const o of this.api.nearby(200, undefined, undefined, 'player')) this.playersSeen.add(plain(o.name));
+    const corpses = this.api.nearby(Math.max(lootLookM(reach), LOOT_SIGHT_M), undefined, undefined, 'corpse')
+      .filter((c) => !this.playersSeen.has(plain(c.name.replace(/^Corpse of /, ''))));
+    book.observe(corpses.map((c) => c.guid), now, bs);
+    const near = (c: AgentObject): boolean => inLootReach(reach, me.pos, c, () => this.lootWalk(c.guid, me.pos, walking));
+    const kills = this.killsToLoot();
+    const named = new Set(kills.map((k) => `Corpse of ${k.name}`));
+    for (const c of corpses) {
+      if (run.asking.has(c.guid) || book.finished(c.guid) || !book.needsDescription(c.guid) || !(named.has(c.name) || near(c))) continue;
+      run.asking.add(c.guid);
+      void this.loot.describe(c.guid, this.settings).finally(() => run.asking.delete(c.guid));
+    }
+    // A kill is fresh until a corpse of its name appears, first seen since the death and no other kill's, or 5 s pass.
+    // (A corpse seen over 5 s ago can end no live wait, so it is dropped.)
+    for (const g of [...run.counted.keys()]) if (now - (book.firstSeen(g) ?? 0) > LOOT_CORPSE_APPEAR_MS) run.counted.delete(g);
+    const shown = new Set(run.counted.values());
+    let fresh = false;
+    for (const k of kills) {
+      if (now - k.at >= LOOT_CORPSE_APPEAR_MS || shown.has(k)) continue;
+      const its = corpses.find((c) => c.name === `Corpse of ${k.name}` && !run.counted.has(c.guid) && (book.firstSeen(c.guid) ?? 0) >= k.at);
+      if (its) run.counted.set(its.guid, k);
+      else fresh = true;
+    }
+    // No room: nothing is started and nothing is stood for.
+    if (this.lootStopped()) return { ready: [], awaited: false };
+    // Under attack none is started (it would only be broken off again), and nothing is stood for.
+    if (this.underAttack()) return { ready: [], awaited: false };
+    const ready = corpses.filter((c) => book.isOwn(c.guid, me.name) && !book.skipped(c.guid, now, bs) && !this.lootHeldBack(c.guid) && near(c));
+    // A container the player has open: none but that one (if it is one of these) until it is shut, and stood for only LOOT_BLOCKED_STAND_MS.
+    const open = this.api.openContainerGuid();
+    if (open === null || open === this.lootOurs || this.api.inventory().some((i) => i.guid === open)) run.blockedAt = null;
+    else if (ready.length) {
+      run.blockedAt ??= now;
+      const theirs = ready.filter((c) => c.guid === open);
+      return { ready: theirs, awaited: !theirs.length && now - run.blockedAt < LOOT_BLOCKED_STAND_MS };
+    }
+    // A corpse in reach whose description has only just been asked for is stood for too, or the patrol walks off from it.
+    const pending = corpses.some((c) => run.asking.has(c.guid) && near(c) && now - (book.firstSeen(c.guid) ?? now) < LOOT_CORPSE_APPEAR_MS);
+    return { ready, awaited: !ready.length && (fresh || pending) };
+  }
+
+  /** A corpse that refused an item for want of room: left a while, or until there is more room than there was then. */
+  private lootHeldBack(guid: number): boolean {
+    const h = this.lootRun.full.get(guid);
+    if (!h) return false;
+    if (this.now() < h.until && !(this.lootFreeSlots() > h.free || this.facts.burdenPercent() < h.burden)) return true;
+    this.lootRun.full.delete(guid);
+    return false;
+  }
+
+  /**
+   * The loot assist's starvation rule: a corpse has waited LOOT_STARVE_MS, no monster is within LOOT_STARVE_CLEAR_M
+   * and nothing is attacking you or coming at you. Called each step, so each corpse's wait is timed.
+   */
+  private corpseStarved(ready: readonly AgentObject[], nearby: readonly AgentObject[]): boolean {
+    const now = this.now();
+    const since = this.lootRun.readySince;
+    // Nothing due (also under attack, assessLoot): the waits already begun stand.
+    if (!ready.length) return false;
+    for (const g of [...since.keys()]) if (!ready.some((c) => c.guid === g)) since.delete(g);
+    for (const c of ready) if (!since.has(c.guid)) since.set(c.guid, now);
+    if (!ready.some((c) => now - since.get(c.guid)! >= LOOT_STARVE_MS)) return false;
+    return !nearby.some((o) => o.kind === 'monster' && !o.dying
+      && (o.dist <= LOOT_STARVE_CLEAR_M || !!o.attackingYou || !!o.castingAtYou || (!!o.comingAtYou && !o.comingAtYouStuck)));
+  }
+
+  /** The loot assist's loot-nearby: one of the corpses due now; a corpse not in sight is never waited for. */
+  private async lootAssistPass(p: RoutineProfile): Promise<AgentResult> {
+    const corpse = pickCorpse(this.assessLoot().ready);
+    return corpse ? this.lootOne(corpse, undefined, p) : { ok: true, message: 'no corpse to loot now', idle: true };
+  }
+
+  /**
+   * Kills whose corpse is still to loot: the last two minutes' (the loot assist: LOOT_KILL_OWED_MS), not looted yet. With Loot Only Rare
    * Corpses, only those around your latest rare announcement (VTank describes corpses that appeared
    * from RARE_LEAD_MS before it; MOSS Looting.CorpseScan).
    */
   private killsToLoot(): Array<{ name: string; at: number; looted?: boolean }> {
     const rareOnly = truthySetting(this.settings.LootOnlyRareCorpses);
-    return this.kills.filter((k) => !k.looted && this.now() - k.at < 120_000 && (!rareOnly || k.at >= this.rareAt - RARE_LEAD_MS));
+    const owed = this.lootAssisted() ? LOOT_KILL_OWED_MS : 120_000;
+    return this.kills.filter((k) => !k.looted && this.now() - k.at < owed && (!rareOnly || k.at >= this.rareAt - RARE_LEAD_MS));
   }
 
   /**
@@ -2205,7 +2452,7 @@ export class RoutineEngine {
         r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}), ...(this.routeNoDrops ? { noDrops: true } : {}), ...(rolling ? { rolling: true } : {}) });
       } finally { this.navWalking = false; }
       // DreamWeave fork: broken off for a monster (yieldNavToCombat): the leg is not walked, so the point stays and is walked again after the fight.
-      if (this.navYielded) { this.navYielded = false; return { advance: false, ok: false, message: 'broken off: a monster is in range' }; }
+      if (this.navYielded) { const why = this.navYielded; this.navYielded = false; return { advance: false, ok: false, message: `broken off: ${why}` }; }
       const said = r.message.split('\n')[0];
       this.note(`route "${route.name}" point ${i + 1}: ${said}`);
       const to = this.api.self()?.pos ?? null;
@@ -2659,10 +2906,15 @@ export class RoutineEngine {
     const bs = this.loot.settings(st);
     const book = this.loot.book;
     const now = () => this.now();
+    // DreamWeave fork: the loot assist. `calledOff`: Loot or the run was switched off, so no more is taken (AgentApi.loot `stop`).
+    const assisted = this.lootAssisted();
+    const run = this.lootRun;
+    // The run, not the profile object: an edit mid-loot (update) replaces that and calls nothing off.
+    const calledOff = (): boolean => this.lootRun !== run || !this.profile?.modules.looting || !truthySetting(this.settings.EnableLooting);
     // The macro walks to within CorpseApproachRange-Min first, then opens it (MOSS CorpseApproach).
     if (p.macro) {
       const min = Math.max(0.5, Number(st['CorpseApproachRange-Min']) || 0);
-      if (corpse.dist > min) await this.api.walkTo(corpse.guid, { within: min, timeoutMs: 30_000 });
+      if (corpse.dist > min) await this.api.walkTo(corpse.guid, { within: min, timeoutMs: 30_000, ...(assisted ? { noDrops: true } : {}) });
     }
     // Each item goes through the loot rules, first match wins. A rule on value, burden or appraisal
     // text examines the item first (an Appraise, as a player would); name- and type-only rules don't.
@@ -2679,8 +2931,38 @@ export class RoutineEngine {
     this.loot.beginPass();
     // A rule that leaves the item (none, or Leave) still lets the scroll and mana checks have it (MOSS Looting: NoLoot falls through).
     const takes = (r: LootRule | null): boolean => !!r && r.action !== 'ignore';
-    const decide = (it: { guid: number; name: string; itemType: number; objectDescFlags: number; palettes: ItemPalette[]; uiEffects?: number }): LootDecision => {
-      const item = { name: it.name, type: itemTypeLabel(it.itemType), descFlags: it.objectDescFlags, palettes: it.palettes };
+    // An item's examination, for the corpse's items and for the carried ones a Keep-up-to rule counts.
+    const examine = (guid: number): void => {
+      examined.set(guid, 'pending');
+      if (!askedAt.has(guid)) askedAt.set(guid, this.now());
+      void this.api.appraise(guid, { quiet: true }).then((r) => {
+        if (r.ok) examined.set(guid, { ...appraisalFacts(r.message), ...(r.data ? { props: r.data as ItemProps } : {}) });
+        // No answer: asked again until the ID timeout runs out, then decided without it.
+        else if (this.now() - (askedAt.get(guid) ?? 0) < idTimeout) examined.delete(guid);
+        else examined.set(guid, { appraisal: '' });
+      });
+    };
+    // How many of what a Keep-up-to rule means are carried, each read as a corpse's item is; null while one that the
+    // rule needs examined has not answered (asked one at a time).
+    const heldOf = (rule: LootRule): number | null => {
+      let total = 0;
+      for (const i of this.api.inventory()) {
+        const known = examined.get(i.guid);
+        if (known === 'pending') return null;
+        const listed = { ...(i.value !== undefined ? { value: i.value } : {}), ...(i.burden !== undefined ? { burden: i.burden } : {}) };
+        const item = { name: i.name, type: i.type ?? '', descFlags: i.objectDescFlags, palettes: this.api.itemPalettes(i.guid), ...listed, ...(i.wcid ? { wcid: i.wcid } : {}) };
+        const data = this.api.itemData(i.guid) as ItemProps | null;
+        const facts = known ?? (data ? { props: data } : undefined);
+        // Appraisal text is in no property record: a rule on it asks even where the properties are known.
+        if ((!facts || (rule.match.appraisal && !('appraisal' in facts))) && needsExamination([rule], item)) { examine(i.guid); return null; }
+        if (lootRuleFor([rule], { ...item, ...(facts ?? {}), ...listed }, me)) total += i.stack ?? 1;
+      }
+      return total;
+    };
+    const decide = (it: { guid: number; name: string; itemType: number; objectDescFlags: number; palettes: ItemPalette[]; uiEffects?: number; wcid?: number; value?: number; burden?: number; iconUnderlayDid?: number }): LootDecision => {
+      // Value and burden are the whole stack's, as an examination and VTClassic's rules have them.
+      const listed = { ...(it.value !== undefined ? { value: it.value } : {}), ...(it.burden !== undefined ? { burden: it.burden } : {}) };
+      const item = { name: it.name, type: itemTypeLabel(it.itemType), descFlags: it.objectDescFlags, palettes: it.palettes, ...listed, ...(it.wcid ? { wcid: it.wcid } : {}), ...(it.iconUnderlayDid !== undefined ? { iconUnderlayDid: it.iconUnderlayDid } : {}) };
       const view = { guid: it.guid, name: it.name, itemType: it.itemType, descFlags: it.objectDescFlags, ...(it.uiEffects !== undefined ? { uiEffects: it.uiEffects } : {}) };
       // Colour rules need the item's palettes loaded (streamed builds fetch them on demand); wait up to ~5 s.
       if (needsColours && it.palettes.some((x) => x.example === null) && (paletteWaits.get(it.guid) ?? 0) < 10) {
@@ -2689,18 +2971,11 @@ export class RoutineEngine {
       }
       let facts = examined.get(it.guid);
       if (facts === undefined && (needsExamination(p.loot, item) || (!takes(lootRuleFor(p.loot, item, me)) && this.loot.needsLook(view, consumables, st)))) {
-        examined.set(it.guid, 'pending');
-        if (!askedAt.has(it.guid)) askedAt.set(it.guid, this.now());
-        void this.api.appraise(it.guid, { quiet: true }).then((r) => {
-          if (r.ok) examined.set(it.guid, { ...appraisalFacts(r.message), ...(r.data ? { props: r.data as ItemProps } : {}) });
-          // No answer: asked again until the ID timeout runs out, then decided without it.
-          else if (this.now() - (askedAt.get(it.guid) ?? 0) < idTimeout) examined.delete(it.guid);
-          else examined.set(it.guid, { appraisal: '' });
-        });
+        examine(it.guid);
         return 'wait';
       }
       if (facts === 'pending') return 'wait';
-      const rule = lootRuleFor(p.loot, { ...item, ...(facts ?? {}) }, me);
+      const rule = lootRuleFor(p.loot, { ...item, ...(facts ?? {}), ...listed }, me);
       if (!rule || rule.action === 'ignore') {
         const extra = this.loot.itemAction(view, (facts as { props?: ItemProps } | undefined)?.props, consumables, st);
         if (!extra) { this.stats.left++; return 'skip'; }
@@ -2709,10 +2984,12 @@ export class RoutineEngine {
         return 'take';
       }
       if (rule.action === 'keep-up-to') {
-        const held = this.api.inventory().filter((i) => lootRuleFor([rule], { name: i.name, type: i.type, value: i.value, burden: i.burden }))
-          .reduce((t, i) => t + (i.stack ?? 1), 0);
+        const held = heldOf(rule);
+        if (held === null) return 'wait';
         if (held >= (rule.count ?? 1)) { this.stats.left++; return 'skip'; }
       }
+      // The loot assist leaves a Salvage rule's item when no Ust is carried to salvage it with; no later rule gets it.
+      if (rule.action === 'salvage' && assistOn(st, LOOT_ASSIST) && !findUst(this.api.inventory().map((i) => ({ ...i, equipped: i.where === 'equipped' })))) { this.stats.left++; return 'skip'; }
       this.stats.kept++;
       this.report(`${rule.action === 'sell' ? 'Took to sell' : rule.action === 'salvage' ? 'Took to salvage' : rule.action === 'read' ? 'Took to read' : 'Kept'} ${it.name} (rule: ${rule.label ?? rule.action})`);
       // VTank salvages what a Salvage rule took once no corpse is open (salvageUpkeep); a Read rule's scroll is read later.
@@ -2731,7 +3008,31 @@ export class RoutineEngine {
       noDrops: true,
     } : { close: true, noDrops: true };
     const since = this.api.currentSeq();
-    const r = await this.api.loot(corpse.guid, null, decide, opts);
+    const began = now();
+    const wasOpen = this.api.openContainerGuid() === corpse.guid;
+    // Already open and left so by the looting: closed like any other. Open by the player's hand: left open.
+    const leftByUs = wasOpen && this.lootOurs === corpse.guid;
+    // Ours from the Use on, so an answer that comes late is not taken for the player's.
+    if (assisted && !wasOpen) this.lootOurs = corpse.guid;
+    run.looting = assisted;
+    // Blows landing end it too (you stand in peace while looting): broken off, and resumed once they stop.
+    let brokenOff = false;
+    const stop = (): boolean => calledOff() || (brokenOff ||= this.underAttack());
+    // A corpse the player had open is left open; one this looting left open (broken off) is not the player's.
+    const r = await this.api.loot(corpse.guid, null, decide, assisted ? { ...opts, leaveIfOpen: wasOpen && !leftByUs, stop } : opts);
+    run.looting = false;
+    if (assisted) {
+      // Shut again: ours no longer. A Use not answered yet, or a loot replaced mid-way, can still open it.
+      if (this.lootOurs === corpse.guid && this.api.openContainerGuid() !== corpse.guid && !r.interrupted && !/never opened/.test(r.message)) this.lootOurs = null;
+      run.taken += Array.isArray(r.taken) ? r.taken.length : 0;
+      // Not finished: called off, the player's own container, or broken off (resumed after the fight).
+      if (calledOff() || brokenOff || r.foreignContainer || r.interrupted) return r;
+      // Items left for want of room (or because it closed first): kept, and tried again while it lasts.
+      if (r.full || (Array.isArray(r.notTried) && r.notTried.length)) {
+        run.full.set(corpse.guid, { until: now() + LOOT_ASIDE_MS, free: this.lootFreeSlots(), burden: this.facts.burdenPercent() });
+        return r;
+      }
+    }
     // Not reached (no Use was sent): the corpse is still to be looted. A walk cut short by a fight or another order is no
     // attempt. No way there counts as one, on the small count an unnamed loot has (CORPSE_UNNAMED_ATTEMPTS: each try is a
     // whole walk), after which it is set aside for the blacklist time.
@@ -2760,9 +3061,10 @@ export class RoutineEngine {
     }
     // Never opened: an attempt; after BlacklistCorpseOpenAttemptCount it is skipped for BlacklistCorpseOpenTimeoutSeconds.
     if (!r.ok && /never opened/.test(r.message)) {
-      if (book.openFailed(corpse.guid, now(), bs)) {
+      // The loot assist: left LOOT_ASIDE_MS, and given up after LOOT_OPEN_TRIES.
+      if (assisted ? book.openSetAside(corpse.guid, began, LOOT_ASIDE_MS, LOOT_OPEN_TRIES) : book.openFailed(corpse.guid, now(), bs)) {
         if (kill) kill.looted = true;
-        return { ...r, message: `${r.message}; skipping it for ${bs.blacklistSeconds} s` };
+        return { ...r, message: `${r.message}; ${assisted ? 'giving it up' : `skipping it for ${bs.blacklistSeconds} s`}` };
       }
       return r;
     }
@@ -2943,6 +3245,8 @@ export class RoutineEngine {
         // does). VTank's pick (MOSS Looting.CorpseScan): within arm's reach (CORPSE_OPEN_RANGE_M) the least turn to
         // face it, else the nearest. The corpse appears a second or two after the death starts, so a fresh kill
         // waits up to 5 s for it.
+        // DreamWeave fork: the loot assist decides by the clock and never waits for a corpse (assessLoot).
+        if (this.lootAssisted()) return this.lootAssistPass(p);
         const st = this.settings;
         const bs = this.loot.settings(st);
         const book = this.loot.book;
@@ -3059,7 +3363,7 @@ export class RoutineEngine {
         if (a.vendor) { const opened = await this.api.use(a.vendor); if (!opened.ok) return opened; }
         else if (!this.api.vendorOpen()) return { ok: false, message: 'no vendor window is open', idle: true };
         const me = this.lootCharacter();
-        const sells = this.api.inventory().filter((it) => lootRuleFor(p.loot, { name: it.name, value: it.value, burden: it.burden, palettes: this.api.itemPalettes(it.guid) }, me)?.action === 'sell');
+        const sells = this.api.inventory().filter((it) => lootRuleFor(p.loot, { name: it.name, value: it.value, burden: it.burden, ...(it.wcid ? { wcid: it.wcid } : {}), palettes: this.api.itemPalettes(it.guid) }, me)?.action === 'sell');
         const sold: string[] = [];
         for (const it of sells) { const r = await this.api.sell(it.guid, null); if (r.ok) sold.push(it.name); }
         this.stats.sold += sold.length;

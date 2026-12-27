@@ -201,11 +201,11 @@ describe('a rule in the editor and back (lootRuleToUtl / utlToLoot)', () => {
   });
 
   it('requirements the engine can\'t test stay editable and go back out as written; a disabled rule carries Enable/Disable', () => {
-    const u: UtlRule = { name: 'Buffed', action: 2, reqs: [{ type: 2000, lines: ['40'] }, { type: 6, lines: ['1.3'] }, { type: 9999, lines: ['true'] }] };
+    const u: UtlRule = { name: 'Buffed', action: 2, reqs: [{ type: 7, lines: ['38'] }, { type: 6, lines: ['1.3'] }, { type: 9999, lines: ['true'] }] };
     const rule = utlToLoot([u]).value[0];
     expect(rule.disabled).toBe(true);
-    expect(rule.vtc?.reqs).toEqual([{ type: 2000, lines: ['40'] }, { type: 6, lines: ['1.3'] }]);
-    expect(lootRuleToUtl(rule).rule).toEqual({ name: 'Buffed', action: 2, reqs: [{ type: 2000, lines: ['40'] }, { type: 6, lines: ['1.3'] }, { type: 9999, lines: ['true'] }] });
+    expect(rule.vtc?.reqs).toEqual([{ type: 7, lines: ['38'] }, { type: 6, lines: ['1.3'] }]);
+    expect(lootRuleToUtl(rule).rule).toEqual({ name: 'Buffed', action: 2, reqs: [{ type: 7, lines: ['38'] }, { type: 6, lines: ['1.3'] }, { type: 9999, lines: ['true'] }] });
   });
 
   it('a docked-panel rule VTClassic can\'t hold says what', () => {
@@ -268,7 +268,7 @@ describe('the loot editor in the VirindiTank window (Profiles → Looting)', () 
     pick(t.q('[data-vtank="loot-req-type"]'), 'One Similar Color');
     type(t.q('[data-vtank="loot-value-1"]'), 'FF0000');
     expect((t.q('[data-vtank="loot-colour"]') as HTMLElement).dataset.rgb).toBe('255,0,0');
-    // A buffed requirement this engine can't test: kept, editable.
+    // A buffed requirement: kept as a test on the item, editable.
     click(t.q('[data-vtank="loot-req-new"]'));
     pick(t.q('[data-vtank="loot-req-type"]'), 'Calced Buffed Median Damage >=');
     type(t.q('[data-vtank="loot-value-1"]'), '35');
@@ -277,8 +277,7 @@ describe('the loot editor in the VirindiTank window (Profiles → Looting)', () 
     let rule = t.saved.at(-1)!.profiles[0].lootSets!.Main[1];
     expect(rule).toEqual({
       label: 'Big gems', action: 'keep-up-to', count: 25,
-      match: { types: ['Gem'], valueAtLeast: 10000, colours: [{ rgb: [255, 0, 0], maxHue: 10, maxSV: 0.1 }], unsupported: 'buffed median damage (35)' },
-      vtc: { reqs: [{ type: 2000, lines: ['35'] }] },
+      match: { types: ['Gem'], valueAtLeast: 10000, colours: [{ rgb: [255, 0, 0], maxHue: 10, maxSV: 0.1 }], buffed: [{ type: 2000, args: [35] }] },
     });
     expect(t.calls.some((c) => c.startsWith('update Hunt') && c.includes('Big gems'))).toBe(true);
     // Delete the buffed one (select it, Delete), Clone the colour, then Toggle this rule.
@@ -385,7 +384,7 @@ describe('the loot editor in the VirindiTank window (Profiles → Looting)', () 
     imports.length = 0;
     const t = await open(docWith(base()));
     click(t.body.querySelector('[data-vtank="loot-show-editor"] [data-check]'));
-    const src = exportUtl('Trade', [{ label: 'Pyreals', action: 'keep', match: { name: '^Pyreal' } }, { label: 'Buffed', action: 'keep', match: { unsupported: 'x' }, vtc: { reqs: [{ type: 2000, lines: ['40'] }] } }],
+    const src = exportUtl('Trade', [{ label: 'Pyreals', action: 'keep', match: { name: '^Pyreal' } }, { label: 'Buffed', action: 'keep', match: { unsupported: 'x' }, vtc: { reqs: [{ type: 6, lines: ['1.3'] }] } }],
       { blocks: [{ type: 'SalvageCombine', body: '1\r\n1-5, 6-10\r\n1\r\n60\r\n1-10\r\n' }] }).text;
     nextFile = { name: 'C:\\VirindiTank\\Trade.utl', text: src };
     pick(t.q('[data-vtank-loot-menu="file"]'), 'Open');

@@ -33,7 +33,7 @@ import { AgentApi } from '../AgentApi.ts';
 import { beyondSetting } from '../beyondVtank.ts';
 import type { AgentItem, AgentObject, AgentResult, AgentSelf } from '../types.ts';
 import { buffTimeText } from '../format.ts';
-import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type WeaponAura } from './buffPlan.ts';
+import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type BuffPlanInput, type WeaponAura } from './buffPlan.ts';
 import { blowPoints, buildCombatFamilies, casterAttackSpell, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
 import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
@@ -46,7 +46,7 @@ import { APPROACH_ASIDE_MS, APPROACH_SIDESTEP_MS, APPROACH_STALL_MS, ApproachWat
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
-import { castConfirmed, castReplyLines, castTargetsNamed, COMPONENTS_MISSING } from './castReply.ts';
+import { castConfirmed, castReplyLines, castTargetsNamed, COMPONENTS_MISSING, rechargeCastEnd } from './castReply.ts';
 
 /** The server's refusal for lack of mana (ACE Player_Magic, the same words on GDLE and the 1999 server). */
 const NOT_ENOUGH_MANA = /don't have enough mana/i;
@@ -62,6 +62,29 @@ import { itemCastLine } from './itemDebuffs.ts';
 import { useWouldPutOn } from './itemUse.ts';
 import { isSummoningEssence, petRefusal, planPetRefill, SUMMONING_SKILL } from './petRefill.ts';
 import { carriedWeaponKind, wieldedWeapon, wornShield, type WieldedKind } from './wieldedWeapon.ts';
+import { BuffRound, BUFF_BARREN_MS, isCaster, PUT_BACK_RETRY_MS } from './buffRound.ts';
+import { assistOn, assistWand, BUFF_ASSIST, IDLE_REBUFF_S, LOOT_ASSIST, REBUFF_S, type BuffAssistStatus, type DisplacedGear } from './assist.ts';
+
+/** The buff assist: how long a buff that keeps not landing rests, the first time, the second, and from then on (s). */
+const BUFF_ASSIST_RESTS_S = [60, 300, 900];
+/**
+ * Either assist: a recharge spell refused `n` times in a row, with none landing, rests `ms`, so what comes after it gets a turn.
+ * A refusal that passes by itself (busy, in the air, broken by movement) must not withhold a heal in a fight: more tries, a short rest.
+ */
+const RECHARGE_LIMITS = { lasting: { n: 3, ms: 10_000 }, passing: { n: 10, ms: 3_000 } } as const;
+/**
+ * The buff assist: the longest a step waits on the game (ms), and how often it looks for a fight meanwhile. While a step is
+ * under way the engine decides nothing else, not even the fight, so no one wait may hold the run.
+ */
+export const BUFF_STEP_LIMIT_MS = 10_000;
+const BUFF_STEP_POLL_MS = 250;
+const BUFF_STEP_TIMED_OUT = `no answer in ${BUFF_STEP_LIMIT_MS / 1000} s`;
+const BUFF_STEP_CUT = 'set aside: a fight comes first';
+/** The buff assist: a cast at you holds the buffs this long (ms); its mark on a monster stays a minute. */
+const BUFF_CAST_HOLD_MS = 10_000;
+/** The schools buffs come from: the buff assist uses none that is untrained (the server makes its casts fizzle). */
+const BUFF_SCHOOLS = ['Creature Enchantment', 'Life Magic', 'Item Enchantment'];
+const barredSchools = (skills: PlanSkill[]): string[] => BUFF_SCHOOLS.filter((n) => skills.some((s) => s.name === n && s.training === 'untrained'));
 
 /** A spell that dispels negative Life Magic (by its description in the era's own SpellTable). */
 export const isLifeDispel = (desc: string): boolean => /dispels?\b[^.]*\bnegative\b[^.]*\blife magic\b/i.test(desc);
@@ -422,27 +445,197 @@ export class VtMacro {
    * skilled enough to use that.") was asked for at every buff step, taking the main weapon off each time
    * (BUG.vtank-loot-wears-items). If the server still turns magic mode back three times in 15 s, spells are
    * left out for a minute (and said so) instead of asking forever.
+   *
+   * DreamWeave fork, the buff assist (assist.ts): a buff (`forBuff`) takes any caster you can use (buffRound.ts), listed
+   * or not, and magic mode is never asked for with none in hand.
    */
-  private toMagic(p: RoutineProfile & { vtank: VtankProfileData }, label: string, before?: () => void): VtStep {
+  private toMagic(p: RoutineProfile & { vtank: VtankProfileData }, label: string, before?: () => void, forBuff = false): VtStep {
     // A wand whose wield was just refused for the packs or gear as they are is not asked for again (AgentApi.equipHeld).
     const inv = this.api.inventory().filter((i) => i.where === 'equipped' || !this.api.equipHeld(i.guid));
-    const isCaster = (i: { itemType?: number }) => ((i.itemType ?? 0) & 0x8000) !== 0;
+    const assist = assistOn(this.lastSettings, BUFF_ASSIST);
     if (!inv.some((i) => i.where === 'equipped' && isCaster(i))) {
-      const wand = inv.find((i) => isCaster(i) && p.vtank.items.some((x) => vtItemIs(x, i)));
-      if (wand) return { label: `${label}: wielding ${wand.name} to cast`, run: async () => this.api.equip(wand.guid) };
+      const pick = assist && forBuff ? this.buffWand(this.lastSettings) : null;
+      const wand = assist && forBuff ? inv.find((i) => i.guid === pick) : inv.find((i) => isCaster(i) && p.vtank.items.some((x) => vtItemIs(x, i)));
+      if (wand) return { label: `${label}: wielding ${wand.name} to cast`, run: async () => {
+        if (!(assist && forBuff)) return this.api.equip(wand.guid);
+        const r = await this.bounded(this.wieldForBuff(wand.guid), true);
+        if (this.casterInHand()) this.round.broughtOut();
+        return r;
+      } };
     }
     return { label, run: async () => {
+      if (assist && !this.casterInHand()) return { ok: false, message: 'no caster in hand: magic mode is not asked for' };
       before?.();
       const t = this.now();
-      this.magicTries = [...this.magicTries.filter((x) => t - x < 15_000), t];
-      if (this.magicTries.length > 3) {
+      this.magicTries = this.magicTries.filter((x) => t - x < 15_000);
+      // DreamWeave fork, the buff assist: only changes the server turned down count (below), not rounds a monster broke off.
+      if (!assist) this.magicTries.push(t);
+      if (this.magicTries.length > (assist ? 2 : 3)) {
         this.noMagicUntil = t + 60_000;
         this.magicTries = [];
         const unlisted = !inv.some((i) => isCaster(i) && p.vtank.items.some((x) => vtItemIs(x, i)));
         return { ok: false, message: `the server keeps refusing magic mode (no wand to cast with?): leaving spells out for a minute${unlisted ? '. Add at least one wand to your profile first: VTank wields only the casters on the Items tab' : ''}` };
       }
-      return this.switchMode(p, 'magic');
+      const change = this.switchMode(p, 'magic');
+      const res = await (assist && forBuff ? this.bounded(change, true) : change);
+      if (res.message === BUFF_STEP_CUT) return res;
+      if (assist) this.magicTries = res.ok ? [] : [...this.magicTries, this.now()];
+      return res;
     } };
+  }
+
+  /** DreamWeave fork: the buff assist's round (buffRound.ts). Kept with the planners, so a stopped run still owes its gear. */
+  private readonly round: BuffRound;
+  /** What the last decision found, for buffAssist: why no buff is cast at all, whether a due one waits, what is up. */
+  private buffProblem: BuffAssistStatus['problem'] = null;
+  private buffHeld: BuffAssistStatus['heldFor'] = null;
+  private buffSeen: Pick<BuffAssistStatus, 'up' | 'nextInS' | 'skippedForComponents'> = { up: 0, nextInS: null, skippedForComponents: 0 };
+  /** The families of the buffs the last planning look found due, less those that have landed since. */
+  private buffsDue: number[] = [];
+  /** A monster was in Monster Range at the last decision (a wait for mana gives way to it). */
+  private monsterNear = false;
+  /**
+   * The buff casts the server refused for want of mana: what counts as enough (what there was then plus the baseMana: the
+   * server asks more than baseMana for a bane, ManaMod per worn piece), what there was, your maximum then, the maximum
+   * to pass before the hold ends, and when.
+   */
+  private readonly manaRefused = new Map<number, { need: number; had: number; max: number; past: number; at: number }>();
+  /** Your maximum mana before the buff caster was taken in hand: a weapon's set may give more than the caster's. */
+  private maxBeforeWand: number | null = null;
+
+  /** What counts as enough mana for `spellId` (`unknown`: with no baseMana to go by): never more than you can hold. */
+  private manaNeed(spellId: number, unknown: number): number {
+    const r = this.manaRefused.get(spellId);
+    if (r) return Math.min(this.api.self()?.mana.max ?? Infinity, r.need);
+    return this.api.spellTableData()?.spells.get(spellId)?.baseMana ?? unknown;
+  }
+
+  /**
+   * A buff refused with a full bar is not tried again until your maximum mana is higher than it was, or BUFF_BARREN_MS
+   * has passed: the server may yet take it (Mana Conversion is rolled for each cast), but not for a wand brought out
+   * every minute.
+   */
+  private manaHeld(spellId: number): boolean {
+    const r = this.manaRefused.get(spellId);
+    return !!r && r.had >= r.max && (this.api.self()?.mana.max ?? 0) <= r.past && this.now() - r.at < BUFF_BARREN_MS;
+  }
+
+
+  /** DreamWeave fork: what the buff assist is doing, as the last decision left it. */
+  buffAssist(): BuffAssistStatus {
+    return { phase: this.buffHeld ? 'held' : this.round.underWay ? 'casting' : 'idle', heldFor: this.buffHeld, ...this.buffSeen, toCast: this.now() < this.noMagicUntil ? 0 : this.buffsDue.length, problem: this.buffProblem };
+  }
+  /** DreamWeave fork: a buff round is under way, so a waiting corpse does not cut it short. */
+  buffRoundUnderWay(): boolean { return this.round.underWay; }
+  /** DreamWeave fork: what a buff round took out of the hands and has not put back; null: nothing. */
+  displacedGear(): DisplacedGear | null { return this.round.displaced(this.api.inventory()); }
+  /** DreamWeave fork: a run starts: refused casters are tried afresh. */
+  newBuffRun(): void {
+    this.round.newRun();
+    this.buffProblem = null;
+    this.buffHeld = null;
+    this.manaRefused.clear();
+    this.rechargeRefused.clear();
+    // The lengthened rests (the buff assist's alone) are the last run's.
+    for (const [category, m] of this.buffMisses) if (m.rests) this.buffMisses.delete(category);
+    this.buffSeen = { up: 0, nextInS: null, skippedForComponents: 0 };
+    this.buffsDue = [];
+  }
+
+  /** A buff of this family landed: one fewer of the last look's due buffs is left to cast. */
+  private landedBuff(category: number): void {
+    this.round.landed();
+    const i = this.buffsDue.indexOf(category);
+    if (i >= 0) this.buffsDue.splice(i, 1);
+  }
+
+  private casterInHand(): boolean { return this.api.inventory().some((i) => i.where === 'equipped' && isCaster(i)); }
+
+  /** A caster in hand, or a listed one carried: what the fight and recharge may cast with under the buff assist. */
+  private casterAtHand(p: RoutineProfile & { vtank: VtankProfileData }): boolean {
+    return this.api.inventory().some((i) => isCaster(i) && (i.where === 'equipped' || (!this.api.equipHeld(i.guid) && p.vtank.items.some((x) => vtItemIs(x, i)))));
+  }
+
+  /** The buff assist's caster (buffRound.ts): its id, 'wait' while one is examined, null with none you can use. */
+  private buffWand(settings: Record<string, string | number | boolean>): number | 'wait' | null {
+    const items = this.api.inventory().filter((i) => i.where === 'equipped' || !this.api.equipHeld(i.guid));
+    return this.round.pick(items, assistWand(settings), (guid) => void this.api.appraise(guid, { quiet: true }));
+  }
+
+  private async wieldForBuff(guid: number): Promise<AgentResult> {
+    // With nothing owed yet the hands are still your own.
+    if (!this.round.displaced(this.api.inventory())) this.maxBeforeWand = this.api.self()?.mana.max ?? null;
+    this.round.taking(this.api.inventory(), guid);
+    this.round.wielding = true;
+    // A wield ends the server's attack: the next attack order is sent afresh.
+    this.lastAttack = null;
+    try {
+      const r = await this.api.equip(guid);
+      this.round.noteWield(guid, r, this.api.inventory().some((i) => i.guid === guid && i.where === 'equipped'));
+      return r;
+    } finally { this.round.wielding = false; }
+  }
+
+  /**
+   * A buff assist step's wait on the game, ended after BUFF_STEP_LIMIT_MS or, with `yields`, when a fight starts. The work
+   * left behind is not cancelled: what it answers later is not read. Counted in polls, not by the clock.
+   */
+  private bounded(work: Promise<AgentResult>, yields: boolean, abandon?: () => void): Promise<AgentResult> {
+    const settings = this.lastSettings;
+    const threatened = (): boolean => yields && this.holdsForFight(settings, this.api.look({ radius: 80, max: MONSTER_LOOK_MAX }).nearby.filter((o) => o.kind === 'monster' && !o.dying));
+    // One begun with the fight already on (a Force Buff round) is not ended by it.
+    const already = threatened();
+    return new Promise((resolve, reject) => {
+      let polls = BUFF_STEP_LIMIT_MS / BUFF_STEP_POLL_MS;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (r: AgentResult): void => { clearTimeout(timer); resolve(r); };
+      const giveUp = (message: string): void => { abandon?.(); done({ ok: false, message }); };
+      const poll = (): void => {
+        if (--polls <= 0) return giveUp(BUFF_STEP_TIMED_OUT);
+        if (!already && threatened()) return giveUp(BUFF_STEP_CUT);
+        timer = setTimeout(poll, BUFF_STEP_POLL_MS);
+      };
+      timer = setTimeout(poll, BUFF_STEP_POLL_MS);
+      work.then(done, (e: unknown) => { clearTimeout(timer); reject(e); });
+    });
+  }
+
+  /** The round is over, held or impossible: the weapon, then the offhand, back in hand. Null with nothing owed. */
+  private putBackStep(): VtStep | null {
+    // A wield left behind by its step is still going: the weapon it takes off is in hand until it lands.
+    if (this.round.wielding) return null;
+    const inv = this.api.inventory();
+    const gear = this.round.displaced(inv);
+    if (!gear || this.now() < this.round.putBackAfter) return null;
+    const weapon = gear.weapon !== null;
+    const guid = gear.weapon ?? gear.offhand;
+    if (guid === null || this.api.equipHeld(guid)) return null;
+    const name = inv.find((i) => i.guid === guid)?.name ?? `#${guid.toString(16)}`;
+    const swap = async (): Promise<AgentResult> => {
+      // A shield alone to put back: the caster comes off first (the server takes no shield beside one).
+      let r: AgentResult | null = !weapon && this.api.inventory().some((i) => i.guid === gear.caster && i.where === 'equipped') ? await this.api.unequip(gear.caster) : null;
+      if (!r || r.ok) r = await this.api.equip(guid, weapon ? null : 'shield');
+      return r;
+    };
+    return { label: `buff: round over: wielding ${name} again`, run: async () => {
+      this.lastAttack = null;
+      const r = await this.bounded(swap(), false);
+      if (!r.ok) this.round.putBackAfter = this.now() + PUT_BACK_RETRY_MS;
+      return r;
+    } };
+  }
+
+  /**
+   * The weapon the buffs go by: with the assist's caster brought out (or the hand empty between), the one it took off, so
+   * the caster never adds its auras and the weapon keeps its own.
+   */
+  private weaponBeforeRound(inv: AgentItem[], hand: { item: AgentItem; kind: WieldedKind } | null): { item: AgentItem; kind: WieldedKind } | null {
+    const brought = !!hand && hand.item.guid === this.round.brought;
+    if (hand && !brought) return hand;
+    const owed = this.round.displaced(inv)?.weapon;
+    const item = owed === undefined || owed === null ? undefined : inv.find((i) => i.guid === owed);
+    const kind = item ? carriedWeaponKind(item) : null;
+    return item && kind ? { item, kind } : null;
   }
 
   /** VTank's combat-mode gate (modeGate.ts): mode changes, the server's confirmation, and the bugged-state fix. */
@@ -457,9 +650,13 @@ export class VtMacro {
     const current = this.api.self()?.combatMode ?? 'unknown';
     const retries = Number(opt(this.lastSettings, 'DropToPeaceModeRetryCount')) || 0;
     if (this.gate.request(to, current, retries)) {
-      const wand = this.api.inventory().find((i) => ((i.itemType ?? 0) & 0x8000) !== 0 && p.vtank.items.some((x) => vtItemIs(x, i)));
+      const assist = assistOn(this.lastSettings, BUFF_ASSIST);
+      const listed = this.api.inventory().find((i) => ((i.itemType ?? 0) & 0x8000) !== 0 && p.vtank.items.some((x) => vtItemIs(x, i)));
+      // DreamWeave fork, the buff assist: with none listed, the buff caster, and what it takes off is put back (buffRound.ts).
+      const pick = assist && !listed ? this.buffWand(this.lastSettings) : null;
+      const wand = listed ?? (typeof pick === 'number' ? this.api.inventory().find((i) => i.guid === pick) : undefined);
       if (!wand) return { ok: false, message: `${BUGGED_COMBAT_STATE} Add at least one wand to your profile first.` };
-      const r = await this.api.equip(wand.guid);
+      const r = assist && !listed ? await this.wieldForBuff(wand.guid) : await this.api.equip(wand.guid);
       return { ok: r.ok, message: `${BUGGED_COMBAT_STATE} (${wand.name}): ${r.message.split('\n')[0]}` };
     }
     const res = this.api.combatMode(to);
@@ -502,6 +699,7 @@ export class VtMacro {
     this.itemTimers = ledger ?? new ItemBuffLedger();
     this.targets = new TargetTracker(now);
     this.gate = new ModeGate(now);
+    this.round = new BuffRound(now);
   }
 
   /** VTank's monster blacklist and ghosts (targetTracker.ts). */
@@ -592,12 +790,19 @@ export class VtMacro {
    * server may switch components off (require_spell_comps). Until then no tier is held back.
    */
   componentsRequired = false;
+  /**
+   * The same, or the buff assist on a client that has been told components are required: it then brings no caster out for
+   * buffs you cannot pay for, rather than learning it from a refused cast.
+   */
+  private chargesComponents(): boolean {
+    return this.componentsRequired || (assistOn(this.lastSettings, BUFF_ASSIST) && this.api.componentsRequired());
+  }
 
   /**
    * Every cast the macro makes goes through here: a components refusal teaches the macro that this
    * server charges them, so from then on tiers you can't pay for are left out (VTank BuffCastability).
    */
-  private async cast(spellId: number, target: number | 'self'): Promise<AgentResult> {
+  private async cast(spellId: number, target: number | 'self', abort?: () => boolean): Promise<AgentResult> {
     // After "You don't have enough Mana to cast this spell." nothing is cast until your mana reaches the spell's
     // base cost (the spell table's; Mana Conversion only lowers it), or 30 s pass: the server refuses each try,
     // and the macro had sent two a second, then one per mana tick, while an out-of-mana caster stood at a golem
@@ -605,17 +810,62 @@ export class VtMacro {
     const short = this.manaShort;
     if (short) {
       const mana = () => this.api.self()?.mana.cur ?? 0;
-      const need = this.api.spellTableData()?.spells.get(spellId)?.baseMana ?? short.mana + 1;
+      const need = this.manaNeed(spellId, short.mana + 1);
       const waiting = () => mana() < need && this.now() - short.at < 30_000;
       for (let w = 0; w < 15 && waiting(); w++) await new Promise((ok) => setTimeout(ok, 200));
       if (waiting()) return { ok: false, message: `${MANA_WAIT} (${mana()} of ${need}): waiting for it to come back` };
       this.manaShort = null;
     }
-    const res = await this.api.cast(spellId, target);
+    const res = await (abort ? this.api.cast(spellId, target, { abort }) : this.api.cast(spellId, target));
     if (!res.ok && COMPONENTS_MISSING.test(res.message)) this.componentsRequired = true;
     if (!res.ok && NOT_ENOUGH_MANA.test(res.message)) this.manaShort = { mana: this.api.self()?.mana.cur ?? 0, at: this.now() };
     return res;
   }
+  /**
+   * Recharge spells by id: refusals of each kind since one landed, and until when (ms) the spell rests (castRecharge). `mana`: a
+   * lack of mana is among the lasting ones, and this much covers the spell. `lift`: the mana that ends the rest before its time.
+   */
+  private rechargeRefused = new Map<number, { lasting: number; passing: number; until: number; mana: number | null; lift: number | null }>();
+
+  /**
+   * DreamWeave fork: a recharge cast. The recharge comes before the buffs and the fight, so with either assist on a spell the
+   * server keeps refusing rests (RECHARGE_LIMITS). A fizzle or no answer leaves the counts; a cast that lands clears both.
+   */
+  private async castRecharge(spellId: number, target: number | 'self', settings: Record<string, string | number | boolean>): Promise<AgentResult> {
+    const res = await this.cast(spellId, target);
+    if (!assistOn(settings, BUFF_ASSIST) && !assistOn(settings, LOOT_ASSIST)) return res;
+    const end = rechargeCastEnd(res);
+    if (end === 'landed') this.rechargeRefused.delete(spellId);
+    else if (end !== 'unknown') {
+      const r = this.rechargeRefused.get(spellId) ?? { lasting: 0, passing: 0, until: 0, mana: null, lift: null };
+      if (NOT_ENOUGH_MANA.test(res.message) || res.message.startsWith(MANA_WAIT)) {
+        const had = this.manaShort?.mana ?? 0;
+        const cost = this.manaNeed(spellId, had + 1);
+        // Refused with the listed cost in the bar: the server asks more than the table says, so more than that must come.
+        r.mana = cost > had ? cost : had + cost;
+      }
+      if (++r[end] >= RECHARGE_LIMITS[end].n) {
+        r[end] = 0;
+        r.until = this.now() + RECHARGE_LIMITS[end].ms;
+        r.lift = end === 'lasting' ? r.mana : null;
+        if (end === 'lasting') r.mana = null;
+      }
+      this.rechargeRefused.set(spellId, r);
+    }
+    return res;
+  }
+
+  /** `spells` without those resting (castRecharge). */
+  private rechargeable<T extends { id: number }>(spells: T[]): T[] {
+    const t = this.now();
+    const mana = this.api.self()?.mana.cur ?? 0;
+    const rests = (id: number): boolean => {
+      const r = this.rechargeRefused.get(id);
+      return !!r && r.until > t && (r.lift === null || mana < r.lift);
+    };
+    return [...this.rechargeRefused.keys()].some(rests) ? spells.filter((s) => !rests(s.id)) : spells;
+  }
+
   /** The last potion, elixir or food the recharge used: which, its vital then, when (and whether its hold was said). */
   private lastDrink: { guid: number; cur: number; at: number; said: boolean } | null = null;
   /** How long a drink whose vital didn't rise is held before the same one is tried again (ms). */
@@ -660,7 +910,11 @@ export class VtMacro {
 
   /** Worn armor and clothing an armor buff cast on yourself goes on (ACE: ItemType Vestements, Armor | Clothing). */
   private wornVestments(): ItemRef[] {
-    return this.api.inventory().filter((i) => i.where === 'equipped' && ((i.itemType ?? 0) & 0x6) !== 0 && !this.armorSkip.has(i.guid)).map((i) => ({ guid: i.guid, name: i.name }));
+    const worn = this.api.inventory().filter((i) => i.where === 'equipped' && ((i.itemType ?? 0) & 0x6) !== 0 && !this.armorSkip.has(i.guid));
+    // DreamWeave fork, the buff assist: the caster takes the shield off, so no cast reaches it. Counted, it would make the
+    // armor buffs due again each time it is put back, and the caster and the weapon would swap for ever.
+    const shield = assistOn(this.lastSettings, BUFF_ASSIST) ? wornShield(this.api.inventory())?.guid : undefined;
+    return worn.filter((i) => i.guid !== shield).map((i) => ({ guid: i.guid, name: i.name }));
   }
 
   /**
@@ -747,9 +1001,9 @@ export class VtMacro {
    * every planner (buffs, debuffs, attacks, recharges) then takes the best tier you can pay for, as
    * VTank's BuffCastability drops to a lower tier.
    */
-  private spells(excluded: string[] = []): PlanSpell[] {
+  private spells(excluded: string[] = [], unpayable = false): PlanSpell[] {
     const no = new Set(excluded.map((x) => x.trim().toLowerCase()).filter(Boolean));
-    const pay = this.componentsRequired ? componentPurse(this.api.inventory()) : null;
+    const pay = this.chargesComponents() && !unpayable ? componentPurse(this.api.inventory()) : null;
     return this.api.spells('', 1000).flatMap((s) => (s.category === undefined || s.power === undefined || (no.size && this.api.spellComponents(s.id).some((c) => no.has(c.toLowerCase()))) || (pay && !pay(this.api.spellComponents(s.id))) ? [] : [{
       id: s.id, name: s.name, school: fullSchoolName(s.school), category: s.category, power: s.power, self: !!s.self, buff: !!s.buff, duration: s.duration ?? 0,
       ...(s.range !== undefined ? { range: s.range } : {}), ...(s.targetType !== undefined ? { targetType: s.targetType } : {}),
@@ -1173,6 +1427,15 @@ export class VtMacro {
   keepTarget?: ((o: { guid: number; dist: number; bearing: number }) => boolean) | null;
 
   /**
+   * The buff assist: no buff while any monster attacks you, comes at you (not one stuck) or has cast at you in the last
+   * BUFF_CAST_HOLD_MS, nor for the lull after one broke a round off. FightBeforeBuffs 0 turns this off.
+   */
+  private holdsForFight(settings: Record<string, string | number | boolean>, seen: AgentObject[]): boolean {
+    return this.round.lull(Number(beyondSetting(settings, 'FightBeforeBuffs')) !== 0 && seen.some((o) => !!o.attackingYou
+      || (!!o.comingAtYou && !o.comingAtYouStuck) || (this.api.castAtYouAgoMs(o.guid) ?? Infinity) < BUFF_CAST_HOLD_MS));
+  }
+
+  /**
    * BuffSelfNormal alone: a buff under RebuffTimeRemainingSeconds (or a Force Buff round), and nothing else of the rule
    * list: no fight, no recharge, no crafting, no idle top-off. For while your own walk or follow holds the routine
    * (RoutineEngine.buffWhileYouWalk).
@@ -1188,8 +1451,15 @@ export class VtMacro {
     this.itemTimers.expire();
     this.noteGearLines();
     const stance: Stance = me.combatMode === 'unknown' ? 'peace' : me.combatMode;
-    const spells = this.now() < this.noMagicUntil ? [] : this.spells(p.vtank.excludedScarabs);
-    return this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, this.skills(), me.level, stance, false);
+    const none = assistOn(settings, BUFF_ASSIST) && typeof this.buffWand(settings) !== 'number';
+    const assist = assistOn(settings, BUFF_ASSIST);
+    // What the last look left waiting is looked at afresh: buffStep sets it again while it holds.
+    if (assist) this.buffHeld = null;
+    if (assist && this.holdsForFight(settings, this.api.look({ radius: 80, max: MONSTER_LOOK_MAX }).nearby.filter((o) => o.kind === 'monster' && !o.dying))) return null;
+    const skills = this.skills();
+    const barred = assist ? barredSchools(skills) : [];
+    const spells = none || this.now() < this.noMagicUntil ? [] : this.spells(p.vtank.excludedScarabs).filter((s) => !barred.includes(s.school));
+    return this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, skills, me.level, stance, false);
   }
 
   /**
@@ -1286,13 +1556,23 @@ export class VtMacro {
     if (net) this.takeSharedCasts(net);
     const stance: Stance = me.combatMode === 'unknown' ? 'peace' : me.combatMode;
     // Magic mode refused (no wand): spells are left out for a while (toMagic).
-    const spells = this.now() < this.noMagicUntil ? [] : this.spells(p.vtank.excludedScarabs);
+    const known = this.now() < this.noMagicUntil ? [] : this.spells(p.vtank.excludedScarabs);
+    // DreamWeave fork, the buff assist: no spell is planned without a caster to cast it with, so magic mode is never asked
+    // for empty-handed. The buffs take any caster you can use; the fight and recharge the one in hand or a listed one.
+    const assist = assistOn(settings, BUFF_ASSIST);
+    const buffWand = assist ? this.buffWand(settings) : null;
+    const spells = assist && !this.casterAtHand(p) ? [] : known;
     const skills = this.skills();
+    const barred = assist ? barredSchools(skills) : [];
+    this.buffProblem = !assist ? null : barred.length === BUFF_SCHOOLS.length ? 'no-skill' : buffWand === null ? 'no-wand' : null;
     for (const [g, until] of this.blocked) if (until <= this.now()) this.blocked.delete(g);
     this.noteFights(settings);
     // Blacklisted monsters and ghosts are no targets (targetTracker.ts).
     const ts = trackerSettings(settings);
     const seen = snap.nearby.filter((o) => o.kind === 'monster' && !o.dying);
+    // DreamWeave fork, the buff assist: no buff with any monster attacking you or coming at you, a target or not, in range
+    // or not, combat on or off, and no limit to the wait (FightBeforeBuffs 0 turns this off).
+    const waitsForFight = assist && this.holdsForFight(settings, seen);
     this.targets.observe(seen, ts);
     const ghost = this.targets.checkHp((name) => (this.monsterFacts?.(name)?.maxHealth ?? 0) > 0, ts, (g) => this.unhitWhy(g, seen, me.indoors, range));
     if (ghost) this.notices.push(ghost);
@@ -1368,7 +1648,7 @@ export class VtMacro {
     // 2. Recharge.
     let r = planRecharge({
       vitals: { health: { cur: me.health.cur, max: me.health.max }, stamina: { cur: me.stamina.cur, max: me.stamina.max }, mana: { cur: me.mana.cur, max: me.mana.max } },
-      stance, hasTarget, settings, spells, skills, consumables: this.items(p.vtank.consumables),
+      stance, hasTarget, settings, spells: this.rechargeable(spells), skills, consumables: this.items(p.vtank.consumables),
       // A getter: the table is one pass over the whole spell table (about 9-12 ms at 4x CPU throttle in the first decide) and planRecharge
       // reads it only to rank a spell or a caster item, so a decide with every vital above its level builds nothing. Never spread this object.
       get rechargeFamilies() { return fam.recharge; },
@@ -1401,7 +1681,7 @@ export class VtMacro {
           if (!res.ok) this.itemHeld.set(`i${r.item.guid}`, this.now() + VtMacro.REFUSED_RETRY_MS);
           return res;
         } };
-      if (r.kind === 'cast') return { label: `recharge: ${r.why}`, run: () => { this.castSpent(settings); return this.cast(r.spell.id, r.target ?? 'self'); } };
+      if (r.kind === 'cast') return { label: `recharge: ${r.why}`, run: () => { this.castSpent(settings); return this.castRecharge(r.spell.id, r.target ?? 'self', settings); } };
       // A kit on you, food or a potion by a plain use; a swing under way is broken off first and the drink waited out
       // (AgentApi.useCarried: the client takes no use while a swing is in progress), and the attack is sent afresh next.
       if (r.kind === 'use') {
@@ -1431,7 +1711,30 @@ export class VtMacro {
     // in range or not: VTank's BuffSelfNormal sits above Attack. Then SpellCompMin-Normal pea splitting.
     // Beyond VTank (FightBeforeBuffs): with a monster in range on you or coming at you, the rebuff waits for the fight,
     // up to that many seconds of it (fightHold).
-    const buff = this.fightHold(this.buffStep(p, settings, ctx, fam, spells, skills, me.level, stance, false), settings, ctx.combat, seen.filter((o) => monsters.some((m) => m.guid === o.guid)));
+    let buff: VtStep | null;
+    if (assist) {
+      // One look for both of VTank's places: everything under the idle mark once a round is under way, or with nothing in
+      // Monster Range and no corpse waiting; else what is due before a fight. So the caster comes out once, and what it
+      // took off is put back only when nothing is left to cast.
+      this.monsterNear = monsters.length > 0;
+      const wide = !this.forced && (this.round.underWay || (ctx.idle && !this.monsterNear));
+      const look = waitsForFight ? 'fight' : (!ctx.buffing && !this.forced) || typeof buffWand !== 'number' ? 'other' : null;
+      this.buffHeld = null;
+      const due = this.buffStep(p, settings, { buffing: true, idle: true }, fam, known.filter((s) => !barred.includes(s.school)), skills, me.level, stance, wide, look);
+      if (!due) {
+        // Cut by the engine (buffing off in this call), not by the buffs: the wield is not counted against them.
+        if (!ctx.buffing && this.round.underWay) this.round.cut();
+        this.round.underWay = false;
+        this.round.over(this.api.inventory());
+      }
+      buff = due ?? this.putBackStep();
+    } else {
+      // (Switched off mid-round: nothing is under way any more, and the round was cut, not wasted.)
+      if (this.round.underWay) this.round.cut();
+      this.round.underWay = false;
+      this.buffHeld = null;
+      buff = this.fightHold(this.buffStep(p, settings, ctx, fam, spells, skills, me.level, stance, false), settings, ctx.combat, seen.filter((o) => monsters.some((m) => m.guid === o.guid)));
+    }
     if (buff) return buff;
     const normalSplit = this.splitStep(p, settings, 'normal');
     if (normalSplit) return normalSplit;
@@ -1645,7 +1948,7 @@ export class VtMacro {
     if (craft) return craft;
     if (!ctx.idle) return null;
     // VTank's idle band: SplitPeasIdle, CraftFoodIdle, RefillPetChargesIdle, then BuffSelfIdle.
-    return this.splitStep(p, settings, 'idle') ?? this.refillStep(p, settings, stance, 'PetRefillCount-Idle') ?? this.buffStep(p, settings, ctx, fam, spells, skills, me.level, stance, true);
+    return this.splitStep(p, settings, 'idle') ?? this.refillStep(p, settings, stance, 'PetRefillCount-Idle') ?? (assist ? null : this.buffStep(p, settings, ctx, fam, spells, skills, me.level, stance, true));
   }
 
   /** When the fight began holding the rebuff (FightBeforeBuffs), and whether the routine's log was told; null: no hold. */
@@ -1707,7 +2010,7 @@ export class VtMacro {
    * step first. Buffs on items (banes, impenetrability, weapon spells) are timed by the macro's own
    * item timers (itemBuffLedger.ts), as the effects list shows only your own enchantments.
    */
-  private buffStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { buffing: boolean; idle: boolean }, fam: NonNullable<typeof this.fam>, spells: PlanSpell[], skills: PlanSkill[], level: number, stance: Stance, idleSlot: boolean): VtStep | null {
+  private buffStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { buffing: boolean; idle: boolean }, fam: NonNullable<typeof this.fam>, spells: PlanSpell[], skills: PlanSkill[], level: number, stance: Stance, idleSlot: boolean, look: 'fight' | 'other' | null = null): VtStep | null {
     if (!ctx.buffing && !(this.forced && !idleSlot)) return null;
     // The weapons this profile buffs (VTank: each Items-tab weapon not added "no buffs", docs/vtank-macro-behavior.md §5),
     // by their EquipMask / ItemType numbers (wieldedWeapon.ts): the auras wanted are those any of them takes, whatever is
@@ -1715,7 +2018,8 @@ export class VtMacro {
     // sword in hand, the wand wielded to cast it, then (a wand takes caster auras) nothing due, the sword wielded back for
     // the fight, round again, Blood Drinker never cast (BUG.vtank-melee-aura-wand-loop, a player's report 2026-11-19).
     const inv = this.api.inventory();
-    const inHand = wieldedWeapon(inv);
+    const assist = assistOn(settings, BUFF_ASSIST);
+    const inHand = assist ? this.weaponBeforeRound(inv, wieldedWeapon(inv)) : wieldedWeapon(inv);
     const buffWeapons = this.buffWeapons(p, inv, inHand);
     const ref = (i: { guid: number; name: string }): ItemRef => ({ guid: i.guid, name: i.name });
     // The macro's own timers, or a cast you saw land on them (by hand too: AgentApi.gearSpellLeftOn), whichever is longer.
@@ -1736,9 +2040,9 @@ export class VtMacro {
       }
       return best?.w ?? null;
     };
-    const b = planBuffs({
+    const input: BuffPlanInput = {
       spells, skills, settings, idle: idleSlot && ctx.idle, families: fam.buff, level, wielded: [...new Set(buffWeapons.map((w) => w.kind))],
-      active: this.api.activeSpellsNow(), extraBuffs: p.vtank.extraBuffs, blacklistedBuffs: p.vtank.blacklistedBuffs,
+      active: this.activeOnYou(), extraBuffs: p.vtank.extraBuffs, blacklistedBuffs: p.vtank.blacklistedBuffs,
       recastExtra: this.now() < this.recastUntil ? Math.max(0, Number(opt(settings, 'BuffCastRecast_Seconds')) || 0) : 0,
       itemRemaining: (target, spell, aura) => {
         if (target === 'armor') { const on = this.wornVestments(); return leftOn(on, spell, this.itemTimers.remainingOnAll(on, spell.category, spell.power)); }
@@ -1753,7 +2057,51 @@ export class VtMacro {
       },
       castsOnYou: (s) => this.api.castsOnYou(s),
       minChance: Math.max(0, Number(beyondSetting(settings, 'BuffMinLandChance')) || 0) / 100,
-    });
+    };
+    const b = planBuffs(input);
+    // A weapon spell cast on an item with no listed (or wielded) weapon of a kind that takes it has nothing to go on, and
+    // an armor buff with nothing worn would enchant nothing: neither is ever due.
+    const vested = this.wornVestments().length > 0;
+    const castable = (x: { target: string; aura?: WeaponAura; spell: PlanSpell }): boolean =>
+      !(x.target === 'weapon' && !x.spell.self && !takers(x.aura).length) && !(x.target === 'armor' && !vested);
+    b.due = b.due.filter(castable); b.wanted = b.wanted.filter(castable);
+    // The buff assist: a buff due with the weapon in hand and not with the caster it brought out does not bring it again.
+    if (assist && !this.forced) {
+      const casterOut = this.casterInHand();
+      // The weapon and armor the item buffs go on.
+      const gear = `${this.wornVestments().map((v) => v.guid).join()}|${inHand?.item.guid ?? ''}`;
+      for (const x of b.wanted) {
+        const category = x.spell.category;
+        const live = this.familyRemaining(category, 0);
+        if (casterOut) { this.round.seenWithCaster(category, x.remaining, live !== null, IDLE_REBUFF_S, gear); continue; }
+        const left = this.round.covered(category, idleSlot ? IDLE_REBUFF_S : REBUFF_S, live, gear);
+        if (left === null) continue;
+        x.remaining = left;
+        b.due = b.due.filter((d) => d.spell.category !== category);
+      }
+    }
+    // A family whose casts keep not taking (no answer, a refusal, fizzles) rests a minute after three in a
+    // row (the buff assist: longer each time), so a buff that can't go on never holds the fight up for good.
+    const t = this.now();
+    const open = b.due.filter((x) => !((this.buffMisses.get(x.spell.category)?.until ?? 0) > t));
+    // (While magic is left out nothing is planned, and the last count stands.)
+    if (assist && t >= this.noMagicUntil) {
+      const up = b.wanted.filter((x) => (x.remaining ?? 0) > 0);
+      const timed = up.map((x) => x.remaining as number).filter(Number.isFinite);
+      // Families you know of which no level can be paid for with what is carried.
+      const short = this.chargesComponents()
+        ? planBuffs({ ...input, spells: this.spells(p.vtank.excludedScarabs, true).filter((s) => !barredSchools(skills).includes(s.school)) })
+          .wanted.filter((x) => castable(x) && !b.wanted.some((y) => y.spell.category === x.spell.category)).length
+        : 0;
+      this.buffSeen = { up: up.length, nextInS: timed.length ? Math.max(0, Math.round(Math.min(...timed) - IDLE_REBUFF_S)) : null, skippedForComponents: short };
+      this.buffsDue = open.map((x) => x.spell.category);
+    }
+    // Due and every one resting, or magic left out with buffs due: not still to cast, tried again later.
+    const resting = assist && (t < this.noMagicUntil ? this.buffsDue.length > 0 : b.due.length > 0 && !open.length);
+    // Only looking (the buff assist: a fight or a corpse comes first, or there is no caster): nothing is said or cast.
+    if (look) { this.buffHeld = this.buffProblem !== null ? null : resting ? 'retry' : look === 'fight' && open.length > 0 ? 'fight' : null; return null; }
+    // A wield left behind by its step: nothing more of the round until it has ended.
+    if (assist && this.round.wielding) return null;
     // A family you know only Other spells of: said once (not every buff cycle), never cast on you.
     const unsaid = b.noSelf.filter((x) => !this.noSelfNoted.has(x.category));
     if (unsaid.length) {
@@ -1769,19 +2117,15 @@ export class VtMacro {
       const message = untrainedUnsaid.map((x) => `${this.selfVersionName(x.spell)} (${x.skill} untrained)`).join(', ');
       return { label: 'buff: not kept up, the skill untrained (VTank buffs trained skills only; Extra Buff Spells adds one)', run: async () => ({ ok: true, message }) };
     }
-    // A weapon spell cast on an item with no listed (or wielded) weapon of a kind that takes it: nothing to cast it at.
-    const noWeapon = (x: { target: string; aura?: WeaponAura; spell: PlanSpell }): boolean => x.target === 'weapon' && !x.spell.self && !takers(x.aura).length;
-    b.due = b.due.filter((x) => !noWeapon(x)); b.wanted = b.wanted.filter((x) => !noWeapon(x));
-    // Nothing worn for an armor buff to go on: the server would enchant nothing, so it is never due.
-    if (!this.wornVestments().length) { b.due = b.due.filter((x) => x.target !== 'armor'); b.wanted = b.wanted.filter((x) => x.target !== 'armor'); }
     /** An item buff: a bane on the armor, or a weapon spell cast at a weapon (not an Aura on yourself). */
     const onItem = (x: { target: string; spell: PlanSpell }, w: ItemRef | null): 'weapon' | 'armor' | null => (x.target === 'armor' ? 'armor' : x.target === 'weapon' && w && !x.spell.self ? 'weapon' : null);
-    const toMagicFirst = (label: string): VtStep | null => (stance !== 'magic' ? this.toMagic(p, `${label}: switching to magic mode to cast`) : null);
+    const toMagicFirst = (label: string): VtStep | null => (stance !== 'magic' || (assist && !this.casterInHand()) ? this.toMagic(p, `${label}: switching to magic mode to cast`, undefined, true) : null);
     if (this.forced && !idleSlot) {
       const f = this.forced;
       const nx = b.wanted.find((w) => !f.done.has(w.spell.category));
       if (!nx) this.forced = null;
       else {
+        if (assist) this.round.underWay = true;
         const mode = toMagicFirst(`force buff: ${nx.why}${this.levelNote(nx)}${this.leftNote(nx)}`);
         if (mode) return mode;
         const category = nx.spell.category;
@@ -1793,9 +2137,10 @@ export class VtMacro {
           this.castSpent(settings);
           const res = await this.castBuff(nx.spell, target, settings);
           if (this.forced !== f) return res; // cancelled (or restarted) meanwhile
+          if (res.message === BUFF_STEP_CUT) return res; // no try of it: the fight came first
           // A buff on an item is done on the server's success line naming it (and goes in the item timers).
           if (item) {
-            if (this.noteItemBuff(res, nx.spell, item, w)) { f.done.add(category); this.rebuffed?.(); return res; }
+            if (this.noteItemBuff(res, nx.spell, item, w)) { f.done.add(category); this.landedBuff(category); this.rebuffed?.(); return res; }
           } else {
             // Done only once the enchantment is on: refreshed past what was left before the cast.
             // What was left then has run down since; a recast puts the clock back up past that.
@@ -1804,7 +2149,7 @@ export class VtMacro {
             for (let w = 0; w < 10 && res.ok && !landed(left(), after); w++) { await new Promise((ok) => setTimeout(ok, 200)); after = this.familyRemaining(category, nx.spell.power); }
             const unseen = nx.remaining === null && after === null && castConfirmed(res, nx.spell.name);
             const permanent = res.ok && nx.remaining === Infinity && after === Infinity;
-            if (landed(left(), after) || unseen || permanent) { f.done.add(category); this.rebuffed?.(); return res; }
+            if (landed(left(), after) || unseen || permanent) { f.done.add(category); this.landedBuff(category); this.rebuffed?.(); return res; }
           }
           const tries = (f.tries.get(category) ?? 0) + 1;
           f.tries.set(category, tries);
@@ -1813,12 +2158,20 @@ export class VtMacro {
         } };
       }
     }
-    // A family whose casts keep not taking (no answer, a refusal, fizzles) rests a minute after three in a
-    // row, so a buff that can't go on never holds the fight up for good (buffs now come before Attack).
-    const t = this.now();
-    const next = ctx.buffing ? b.due.find((x) => !((this.buffMisses.get(x.spell.category)?.until ?? 0) > t)) : undefined;
-    // No spell due: a buff gem, food or potion (VTank tries its consumables after its spells).
-    if (!next) return ctx.buffing ? this.buffItemStep(p, settings, idleSlot && ctx.idle, skills, level) : null;
+    // The buff assist, out of mana for some: one the mana does cover goes first (cast() then has nothing to wait for).
+    const mana = this.api.self()?.mana.cur ?? 0;
+    const need = (x: { spell: PlanSpell }): number => this.manaNeed(x.spell.id, (this.manaShort?.mana ?? 0) + 1);
+    const tryable = assist ? open.filter((x) => !this.manaHeld(x.spell.id)) : open;
+    const short = assist && this.manaShort ? tryable : [];
+    const next = ctx.buffing ? short.find((x) => need(x) <= mana) ?? tryable[0] : undefined;
+    if (assist) {
+      const dry = !!next && !!this.manaShort && need(next) > mana;
+      this.buffHeld = dry || (!next && tryable.length < open.length) ? 'mana' : resting ? 'retry' : null;
+      if (this.round.leaveForMana(dry, this.monsterNear, !!next && need(next) <= mana)) { this.round.ended(); return null; }
+    }
+    // No spell due: a buff gem, food or potion (VTank tries its consumables after its spells; the buff assist never does).
+    if (!next && assist) this.round.ended();
+    if (!next) return ctx.buffing && !assist ? this.buffItemStep(p, settings, idleSlot && ctx.idle, skills, level) : null;
     // A buff the server has said twice landed, the second time within RECAST_HOLD_WINDOW_MS of the first, and
     // that the plan wants yet again at once is not cast again: the family rests (as after three misses) and
     // the log says so. Whatever makes the plan misread it (a level shorter than the rebuff threshold, an
@@ -1833,6 +2186,15 @@ export class VtMacro {
       const message = `${next.spell.name} landed ${Math.round((t - lastLanding.at) / 1000)} s ago and is due again (${left}); held ${RECAST_HOLD_MS / 1000} s, not recast`;
       return { label: `buff: held: ${next.why}, due again right after it landed`, run: async () => ({ ok: true, message }) };
     }
+    if (assist) {
+      // The round is under way from its first step, the wield included.
+      if (!this.casterInHand()) {
+        const categories = tryable.map((x) => x.spell.category);
+        if (!this.round.mayWield(categories)) { this.buffHeld = 'retry'; return null; }
+        this.round.wieldingFor(categories);
+      }
+      this.round.underWay = true;
+    }
     const mode = toMagicFirst(`buff: ${next.why}${this.levelNote(next)}${this.leftNote(next)}`);
     if (mode) return { ...mode, spell: next.spell.name };
     const w = next.target === 'weapon' && !next.spell.self ? weaponFor(next) : null;
@@ -1842,9 +2204,12 @@ export class VtMacro {
     return { label: `buff: ${next.why}${this.levelNote(next)}${this.leftNote(next)}${onWhat}`, spell: next.spell.name, run: async () => {
       this.castSpent(settings);
       const res = await this.castBuff(next.spell, target, settings);
+      if (res.message === BUFF_STEP_CUT) return res; // no try of it: the fight came first
       const ok = item ? this.noteItemBuff(res, next.spell, item, w) : castConfirmed(res, next.spell.name);
       const cat = next.spell.category;
       if (ok) {
+        this.landedBuff(cat);
+        this.manaRefused.delete(next.spell.id);
         this.buffMisses.delete(cat);
         const at = this.now();
         const prev = this.buffLanded.get(cat);
@@ -1856,7 +2221,23 @@ export class VtMacro {
         // the fight) for good.
         const m = this.buffMisses.get(cat) ?? { n: 0, until: 0 };
         m.n++;
-        if (m.n >= (res.message.startsWith(MANA_WAIT) ? BUFF_MANA_TRIES : BUFF_TRIES)) { m.n = 0; m.until = this.now() + 60_000; }
+        if (assist && NOT_ENOUGH_MANA.test(res.message)) {
+          const base = this.api.spellTableData()?.spells.get(next.spell.id)?.baseMana ?? 0;
+          const had = this.manaShort?.mana ?? 0;
+          const max = this.api.self()?.mana.max ?? Infinity;
+          // The weapon going back must not read as a higher maximum.
+          const past = this.round.displaced(this.api.inventory()) ? Math.max(max, this.maxBeforeWand ?? max) : max;
+          this.manaRefused.set(next.spell.id, { need: had + base, had, max, past, at: this.now() });
+          this.round.starve();
+        }
+        const waited = res.message.startsWith(MANA_WAIT);
+        if (m.n >= (waited ? BUFF_MANA_TRIES : BUFF_TRIES)) {
+          m.n = 0;
+          // The buff assist: a buff that keeps not landing is not worth bringing the caster out every minute for.
+          const grows = assist && !waited && !NOT_ENOUGH_MANA.test(res.message);
+          m.until = this.now() + (grows ? BUFF_ASSIST_RESTS_S[Math.min(m.rests ?? 0, BUFF_ASSIST_RESTS_S.length - 1)] : 60) * 1000;
+          if (grows) m.rests = (m.rests ?? 0) + 1;
+        }
         this.buffMisses.set(cat, m);
       }
       return res;
@@ -1969,7 +2350,7 @@ export class VtMacro {
   }
 
   /** Buff families whose casts didn't take, by category: misses in a row, and when it may be tried again. */
-  private buffMisses = new Map<number, { n: number; until: number }>();
+  private buffMisses = new Map<number, { n: number; until: number; rests?: number }>();
   /** When (ms) the server last confirmed a buff of each family landed, and how many landings in a row came within RECAST_HOLD_WINDOW_MS of the one before (the recast hold). */
   private buffLanded = new Map<number, { at: number; quick: number }>();
 
@@ -1998,7 +2379,12 @@ export class VtMacro {
     const row = this.api.spellTableData()?.spells.get(spell.id);
     const fast = opt(settings, 'FastCastBuffs') === true && !!row && isQuickBuff(row);
     if (fast) this.api.holdMove('backward', true);
-    try { return await this.cast(spell.id, target); } finally { if (fast) this.api.holdMove('backward', false); }
+    try {
+      if (!assistOn(settings, BUFF_ASSIST)) return await this.cast(spell.id, target);
+      // A cast whose step has ended is not to go out afterwards (checked by AgentApi just before it sends).
+      let abandoned = false;
+      return await this.bounded(this.cast(spell.id, target, () => abandoned), true, () => { abandoned = true; });
+    } finally { if (fast) this.api.holdMove('backward', false); }
   }
 
   /** A caster item's own spell on you or a fellow; with JumpOutWandCasting a jump follows 0.2 s later to cut the cast short. */
@@ -2037,10 +2423,20 @@ export class VtMacro {
     } };
   }
 
+  /**
+   * Your enchantments as the buffs go by them. With the assist's caster brought out, not what that caster carries itself:
+   * yours is cast beside it (the server keeps one of each caster) and stays when the caster leaves your hand.
+   */
+  private activeOnYou(): ReturnType<AgentApi['activeSpellsNow']> {
+    const brought = assistOn(this.lastSettings, BUFF_ASSIST) ? this.round.brought : null;
+    const all = this.api.activeSpellsNow();
+    return brought === null ? all : all.filter((e) => e.caster !== brought);
+  }
+
   /** Seconds left on a family's enchantment on you at least as strong as `power` (the longest one), or null when none is seen. */
   private familyRemaining(category: number, power: number): number | null {
     let best: number | null = null;
-    for (const e of this.api.activeSpellsNow()) {
+    for (const e of this.activeOnYou()) {
       if (e.category !== category || (e.power !== undefined && e.power < power)) continue;
       if (best === null || e.remaining > best) best = e.remaining;
     }

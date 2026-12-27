@@ -52,7 +52,7 @@ import { FACE_SNAP_DEG, FACE_TIMEOUT_MS, FACE_WITHIN_DEG, ROLL_HOLD_MS, needsSta
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
 import { vtankExprHost, vtankExpressions } from './VtankExprHost.ts';
-import { CAST_NOT_LANDED, SPELL_NOT_KNOWN } from './macro/castReply.ts';
+import { CAST_NOT_LANDED, refusedAsUnknown, SPELL_NOT_KNOWN } from './macro/castReply.ts';
 import { fellowVitaeText, vitaeBuffName, vitaeHeadline, VITAE_SPELL, type FellowshipXpState, type VitaeState } from './vitaeFacts.ts';
 import { buildCombatFamilies, casterAttackSpell, indexMonsterTable, type CombatFamilies, type CombatMonster, type MonsterFacts } from './macro/combatPlan.ts';
 import { fullSchoolName } from './macro/vtMacro.ts';
@@ -349,7 +349,7 @@ export interface AgentHost {
   /** The main pack (slot 0) and side packs (1+): capacity and how many items each holds (Autocram). */
   packs?(): Array<{ slot: number; guid: number; capacity: number; count: number }>;
   /** What you carry with its pack slot, stack and weenie class (Autostack / Autocram). */
-  itemSlots?(): Array<{ guid: number; name: string; packSlot: number; stack: number; maxStack: number; wcid: number; isPack: boolean; equipped: boolean }>;
+  itemSlots?(): Array<{ guid: number; name: string; packSlot: number; stack: number; maxStack: number; wcid: number; isPack: boolean; equipped: boolean; /** packCounts.ts itemSlotRow. */ carriedMaxStack?: number; carriedWcid?: number }>;
   /** Move an item into a side pack, or merge it onto a stack, as a drag onto the inventory does. */
   placeItem?(guid: number, to: { packSlot: number } | { onto: number }): boolean;
   /** Split `amount` off a stack into the main pack (a shift-drag's StackableSplitToContainer). */
@@ -393,7 +393,7 @@ export interface AgentHost {
    * no world object (the client keeps its CreateObject with the open container, not in the 3D world: object() has
    * nothing for it), so its ItemType and ObjectDescriptionFlags come with the listing.
    */
-  openContainer(): { guid: number; items: Array<{ guid: number; name: string; uiEffects?: number; stack?: number; itemType?: number; objectDescFlags?: number }> } | null;
+  openContainer(): { guid: number; items: Array<{ guid: number; name: string; uiEffects?: number; stack?: number; itemType?: number; objectDescFlags?: number; wcid?: number; value?: number; burden?: number; iconUnderlayDid?: number }> } | null;
   /** Open dialogs, oldest first. */
   dialogs(): AgentDialog[];
   /** The open book or note (gmBookUI): its object, title and pages; a page's text is null until the server has sent it. */
@@ -401,7 +401,7 @@ export interface AgentHost {
   /** Ask for one page of the open book, as turning to it does (BookGetPageData); false when it is not open or already here. */
   bookPage?(index: number): boolean;
   /** Active enchantments by spell name with seconds left (what the effects UI shows). */
-  activeSpells(): Array<{ spellId?: number; name: string; remaining: number; beneficial?: boolean; /** Its stat mod as the server sent it (EnchantmentTypeFlags; the attribute / skill / property id; the value). */ statModType?: number; statModKey?: number; statModValue?: number }>;
+  activeSpells(): Array<{ spellId?: number; name: string; remaining: number; beneficial?: boolean; /** Its stat mod as the server sent it (EnchantmentTypeFlags; the attribute / skill / property id; the value). */ statModType?: number; statModKey?: number; statModValue?: number; /** Who cast it: you, or the item that carries it. */ caster?: number }>;
   /**
    * The Vitae enchantment (spell 666) as the server sent it: its StatModValue (ACE Player.Vitae), PropertyInt
    * VitaeCpPool (129) and DeathLevel (139), and your max vitals without it. Null / absent: no vitae.
@@ -469,8 +469,10 @@ export interface AgentHost {
    */
   attacking?(): boolean;
   cast(spellId: number, target: number | null): boolean;
+  /** The server has told this client that casting takes components (PropertyBool SpellComponentsRequired). Absent or false: not known to. */
+  componentsRequired?(): boolean;
   /**
-   * The server refused a cast of `spellId` as not in your book ("You don't know that spell!", WeenieError 0x03FE): the
+   * The server refused a cast of `spellId` as not in your book ("You don't know that spell!", 0x03FE; ACE 0x03FC): the
    * client's spellbook held a spell the server's doesn't. The host drops it from the spellbook, so neither the routine's
    * planners nor ac_cast pick it again (a later MagicUpdateSpell teaches it back). Absent: nothing is dropped.
    */
@@ -1401,6 +1403,15 @@ export interface LootOptions {
   expectItem?: boolean;
   /** Internal: the walk round a wall to it is done (loot walks there first when the server's straight walk would stop short). */
   walked?: boolean;
+  /**
+   * DreamWeave fork (the loot assist): mind the player's own use of containers. True: a corpse already open when the call
+   * began is left open. Given at all (true or false): another container opened mid-loot ends it at once
+   * (`foreignContainer`), with nothing used again; a full pack is marked (`full: 'pack'`); and an interrupted answer says
+   * so (`interrupted`, `taken`).
+   */
+  leaveIfOpen?: boolean;
+  /** DreamWeave fork: true once the loot is called off: the item in flight finishes, no other is taken, and the corpse is closed. */
+  stop?: () => boolean;
   /** A locked chest is worked on: the keys in the pack in order, then a lockpick (the doors' ladder), then it is used again to open it. The lock is learned from the container's appraisal (ACE says nothing on a Use of a locked chest by default) or from the server's "is locked" line. Where the quiet appraisal is refused (the AC1999 server, or the Examine window open), a silent locked chest still ends as "never opened". Off by default: a loot spends a key or a pick only when the caller asks, so a routine's loot of a locked chest answers `locked: true` and uses nothing. */
   unlock?: boolean;
 }
@@ -1424,6 +1435,15 @@ export function lootCallOptions(o: LootCallArg): Pick<LootOptions, 'max' | 'expe
 
 /** The `left` entry loot writes for the items it could not name before its cap (AgentApi.loot). */
 const UNNAMED_LEFT = /^\d+ item\(s\) with no name yet$/;
+/** DreamWeave fork: the server's burden refusal (ACE Player_Inventory, a TransientString): no more is taken. */
+const BURDEN_REFUSED = /too encumbered to carry/i;
+/**
+ * DreamWeave fork: an item refused for want of room: the client's own notice ("<name> is completely full!", which sends
+ * nothing), or ACE's only line for it ("Unable to put <item> into container", Player_Inventory
+ * DoHandleActionPutItemInContainer, sent with no error code; also said for other failures to add, so it counts only with
+ * no slot free).
+ */
+const ROOM_REFUSED = /completely full|can carry no more|no room|unable to put .* into container/i;
 
 export interface ObserveOptions {
   radius?: number; max?: number; filter?: string;
@@ -2093,7 +2113,7 @@ export class AgentApi {
   /** The container whose contents are open (a corpse or chest you opened), or null. */
   openContainerGuid(): number | null { return this.host.openContainer()?.guid ?? null; }
   /** An item in the open corpse or chest (no world object: its name and type come with the listing), or null. */
-  openContainerItem(guid: number): { guid: number; name: string; itemType?: number } | null {
+  openContainerItem(guid: number): { guid: number; name: string; itemType?: number; wcid?: number } | null {
     return this.host.openContainer()?.items.find((i) => (i.guid >>> 0) === (guid >>> 0)) ?? null;
   }
   /** Every skill with its training (the macro's planners). */
@@ -2153,11 +2173,11 @@ export class AgentApi {
   roomAhead(metres: number): boolean | null { const me = this.self(); return me ? this.host.roomAhead?.(me.heading, metres) ?? null : null; }
   async specialAmmoTable(): Promise<Array<[string, number]> | null> { return (await this.host.specialAmmoTable?.()) ?? null; }
   /** Your enchantments now, with each spell's family and level from the spell table (the buff planner). */
-  activeSpellsNow(): Array<{ spellId?: number; name: string; category?: number; power?: number; remaining: number }> {
+  activeSpellsNow(): Array<{ spellId?: number; name: string; category?: number; power?: number; remaining: number; caster?: number }> {
     const t = this.host.spellTableData?.();
     return this.host.activeSpells().map((e) => {
       const s = e.spellId !== undefined ? t?.spells.get(e.spellId) : undefined;
-      return { ...(e.spellId !== undefined ? { spellId: e.spellId } : {}), name: e.name, remaining: e.remaining < 0 ? Infinity : e.remaining, ...(s ? { category: s.category, power: s.power } : {}) };
+      return { ...(e.spellId !== undefined ? { spellId: e.spellId } : {}), name: e.name, remaining: e.remaining < 0 ? Infinity : e.remaining, ...(e.caster !== undefined ? { caster: e.caster } : {}), ...(s ? { category: s.category, power: s.power } : {}) };
     });
   }
   /** Seconds left on a shared item cooldown (SharedCooldown id), 0 when none or unknown. */
@@ -3296,6 +3316,12 @@ export class AgentApi {
       this.spellFlagsByName = { table: table.spells, by };
     }
     return ((this.spellFlagsByName.by.get(name.toLowerCase()) ?? 0) & AgentApi.SPELL_BENEFICIAL) !== 0;
+  }
+
+  /** How long ago (ms) a monster last cast at you, or null. */
+  castAtYouAgoMs(guid: number): number | null {
+    const c = this.castOnMe.get(guid >>> 0);
+    return c ? this.host.now() - c.at : null;
   }
 
   /** "Feeblemind Other II 26 s ago" for a monster that cast at you within CAST_MARK_MS, else null. */
@@ -8138,10 +8164,14 @@ export class AgentApi {
    * With `opts.repeat`, {@link castRepeat}: the same spell at the same target
    * again and again, as a running task. A single cast replaces a repeat.
    */
-  cast(spell: number | string, target: TargetArg, opts?: CastRepeatOptions): Promise<AgentResult> {
+  /** AgentHost.componentsRequired: false when the host cannot say. */
+  componentsRequired(): boolean { return this.host.componentsRequired?.() === true; }
+
+  cast(spell: number | string, target: TargetArg, opts?: CastRepeatOptions & { abort?: () => boolean }): Promise<AgentResult> {
     if (opts?.repeat) return this.castRepeat(spell, target, opts);
     if (this.task?.kind === 'cast-repeat') this.cancelTask('replaced by a single cast');
-    return this.castOnce(spell, target);
+    // `abort`: asked just before the send, for a caller that has given up on the cast by then (the buff assist).
+    return this.castOnce(spell, target, opts?.abort ? { abort: opts.abort, sent: false, lines: [], refused: [] } : undefined);
   }
 
   /** Your casts that landed lately, by the spell and whom ("invulnerability self iv|yourself"): when, and by hand or routine. */
@@ -8551,6 +8581,7 @@ export class AgentApi {
     if (this.host.bodyInAir?.()) return { ok: false, message: `${s.name} not cast: you are still in the air after ${(airWaited / 1000).toFixed(1)} s (a jump or a fall): the server refuses a cast in the air ("You can't do that while in the air!"). Cast once you land` };
     // The cast's own step into magic mode: the client's spell keys no longer enter it for you (retail casts only in
     // magic mode, ClientCombatSystem::OnAction @ 0056d890), and the host's cast refuses outside it.
+    if (info?.abort()) return { ok: false, message: `${s.name} not cast: stopped` };
     const modeStep = this.enterMagicForCast();
     const modeWait = modeStep instanceof Promise ? await modeStep : modeStep;
     if (modeWait.refused) return { ok: false, message: `${s.name} not cast: ${modeWait.refused}` };
@@ -8599,9 +8630,11 @@ export class AgentApi {
     // ACE Player_Magic.cs when it can't find the target, e.g. one that died out of your sight) is the outcome too,
     // and must be reported: "Casting X" alone read as a landed cast on a phantom (Arcanist, 2026-10-11).
     const refusals = (): string[] => this.eventsSince(since).filter((e) => e.type === 'use-failed').map((e) => e.text);
-    // "You don't know that spell!" (WeenieError 0x03FE: GDLE / AC1999 WERROR_MAGIC_UNLEARNED_SPELL), by its code or its line.
+    // "You don't know that spell!" (WeenieError 0x03FE: GDLE / AC1999 WERROR_MAGIC_UNLEARNED_SPELL), by its code or its line;
+    // ACE says it with a code alone (refusedAsUnknown). Read as any other refusal, auto-play sent a heal the server had
+    // forgotten twice a second for 298 s, before every buff and fight (2026-12-26).
     const notKnown = (): boolean => this.weenieErrors.some((w) => w.n > weSince && w.code === WeenieError.YouDontKnowThatSpell)
-      || said().some((l) => SPELL_NOT_KNOWN.test(l)) || refusals().some((l) => SPELL_NOT_KNOWN.test(l));
+      || said().some((l) => SPELL_NOT_KNOWN.test(l)) || refusals().some((l) => SPELL_NOT_KNOWN.test(l)) || refusedAsUnknown(refusals(), said());
     // A bolt at a target: once it is out (its words said) and the client is free again (the server's UseDone ends the
     // cast's motion), only a short flight is waited for its damage line. A bolt that missed (or flew into something the
     // server didn't say) has no line at all, and was waited on for the whole 8 s: the client sat free 4 s before each
@@ -10213,6 +10246,14 @@ export class AgentApi {
     const room = this.host.packs?.().find((p) => p.slot === pack.slot);
     const head = `moved ${moved} of ${picked.length} into your ${pack.name}${room ? ` (now ${room.count}/${room.capacity})` : ''}${left > 0 ? `; ${left} not tried` : ''}`;
     return { ok: moved > 0 || picked.length === 0, message: [head, ...out.map((l) => `  ${l}`)].join('\n') };
+  }
+
+  /** DreamWeave fork: whether an item would go onto a carried stack that is not full (by class id, by name when one is unknown). */
+  private stacksOnto(it: { name: string; wcid?: number }): boolean {
+    return (this.host.itemSlots?.() ?? []).some((r) => {
+      const wcid = r.carriedWcid || r.wcid;
+      return r.stack < (r.carriedMaxStack ?? r.maxStack) && (it.wcid && wcid ? wcid === it.wcid : r.name === it.name);
+    });
   }
 
   async appraise(t: TargetArg, opts: { quiet?: boolean } = {}): Promise<AgentResult> {
@@ -16407,6 +16448,18 @@ export class AgentApi {
   static readonly LOOT_PEACE_WAIT_MS = 8000;
   /** loot: a container still not open this long after the Use gets one more. */
   static readonly LOOT_REUSE_MS = 6000;
+  /**
+   * DreamWeave fork (LootOptions.leaveIfOpen). ACE refuses a Use of a container you do not have open while you are busy
+   * ("You're too busy!", Player_Use.HandleActionUseItem), and a pick-up keeps you busy until its return animation ends,
+   * which is after the item is in your pack; nothing tells the client when. So an opening waits this long after the last
+   * item arrived (seen live: refused within 800 ms of it, never later). One still refused is asked again after
+   * LOOT_BUSY_WAIT_MS, at most LOOT_BUSY_RETRIES times, and counts as no try of the container's.
+   */
+  static readonly LOOT_PICKUP_RETURN_MS = 1000;
+  static readonly LOOT_BUSY_WAIT_MS = 1000;
+  static readonly LOOT_BUSY_RETRIES = 3;
+  /** When a loot last saw an item of its own arrive in the pack (the host's clock). */
+  private lootTookAt = -Infinity;
   /** loot expectItem: how long after the Use that closes an empty-looking container it is Used again (ms). */
   static readonly LOOT_EXPECT_REOPEN_MS = 1000;
   /** The longest a loot waits for the corpse to shut after its closing Use (ms). */
@@ -17738,7 +17791,8 @@ export class AgentApi {
    * (Player.HandleActionPutItemInContainer_Verify finds items only in the container you are viewing). That is
    * how ac_use then ac_loot took one item per pass and claimed them all (Arcanist, Nanto, 2026-10-11).
    */
-  loot(container: TargetArg, match: string | null, decide?: (item: { guid: number; name: string; itemType: number; objectDescFlags: number; palettes: ItemPalette[]; uiEffects?: number }) => LootDecision, opts: LootOptions = {}): Promise<AgentResult> {
+  loot(container: TargetArg, match: string | null, decide?: (item: { guid: number; name: string; itemType: number; objectDescFlags: number; palettes: ItemPalette[]; uiEffects?: number; wcid?: number; value?: number; burden?: number; iconUnderlayDid?: number }) => LootDecision, opts: LootOptions = {}): Promise<AgentResult> {
+    if (opts.stop?.()) return Promise.resolve({ ok: false, message: 'looting called off' });
     let g: number | null;
     if (container === null || container === undefined) {
       const open = this.host.openContainer();
@@ -17782,6 +17836,17 @@ export class AgentApi {
     }
     let re: RegExp | null = null;
     if (match) { try { re = new RegExp(match, 'i'); } catch { re = new RegExp(match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } }
+    // DreamWeave fork (LootOptions.leaveIfOpen): what was open before, and the burden refusal.
+    const mind = opts.leaveIfOpen !== undefined;
+    const openAtStart = this.host.openContainer()?.guid ?? null;
+    let wasOpen = opts.leaveIfOpen === true && openAtStart === guid;
+    let seenOpen = false;
+    let burdenHit = false;
+    // DreamWeave fork (mind): refused with no slot free: what needs a slot of its own is left on the corpse, listed as not tried.
+    let noSlot = false;
+    const noRoomFor: Array<{ guid: number; name: string; stack?: number }> = [];
+    const outOfSlots = (why: string): boolean => mind && ROOM_REFUSED.test(why) && this.packSlots()?.free === 0;
+    const opening = (): void => { wasOpen = false; };
     const self0 = this.host.self();
     const leftCombat = self0?.combatMode !== 'peace';
     // Already peaceful at the call (the client's mode and the server's): no mode change is in flight, so the minimum settle below buys nothing.
@@ -17811,6 +17876,8 @@ export class AgentApi {
     // The event seq when the opening Use went out: a refusal after it is the answer (no second Use, no 20 s wait).
     let useSeq = this.seqN;
     let reopens = 0;
+    let busyRetries = 0;
+    let busySince: number | null = null;
     // When the open container's listing was first seen (names are waited for from here), and the expectItem reopen's stage.
     let listedAt: number | null = null;
     let expectStage: 'off' | 'closing' | 'reopened' = 'off';
@@ -17820,7 +17887,7 @@ export class AgentApi {
     let listedCount = 0;
     let unnamedCount = 0;
     // Items still to try, and the one whose answer we're waiting for.
-    let queue: Array<{ guid: number; name: string; uiEffects?: number; itemType?: number; objectDescFlags?: number }> = [];
+    let queue: Array<{ guid: number; name: string; uiEffects?: number; itemType?: number; objectDescFlags?: number; wcid?: number; value?: number; burden?: number; iconUnderlayDid?: number }> = [];
     let pending: { item: { guid: number; name: string }; at: number; seq: number; units: number; tries: number } | null = null;
     let lastAnswer = 0;
     // Names are resolved when reported, not when listed: on some servers (1999) a container lists its
@@ -17849,19 +17916,22 @@ export class AgentApi {
     const report = (timedOut: boolean): AgentResult => {
       const took = takenItems.map(named);
       const notTaken = [...failed.values()].map((f) => `${named(f.item)} (${f.why})`);
-      const full = [...failed.values()].some((f) => /completely full|can carry no more|no room/i.test(f.why));
-      const untried = queue.filter((i) => !done.has(i.guid) && !failed.has(i.guid)).map(named);
+      const packFull = [...failed.values()].some((f) => /completely full|can carry no more|no room/i.test(f.why));
+      const full = packFull || burdenHit || noSlot;
+      const untried = [...noRoomFor, ...queue.filter((i) => !done.has(i.guid) && !failed.has(i.guid))].map(named);
       const parts = [
         timedOut ? `looting timed out; took ${took.length ? took.join(', ') : 'nothing'}` : `took ${took.length}${took.length ? `: ${took.join(', ')}` : ''}`,
         notTaken.length ? `could not take ${notTaken.length}: ${notTaken.join(', ')}` : '',
         untried.length ? `not tried: ${untried.join(', ')}` : '',
         left.length ? `left ${left.length}: ${left.join(', ')}` : '',
       ].filter(Boolean);
-      const slotNote = full || (slotsAtStart && slotsAtStart.free <= AgentApi.PACK_SLOTS_LOW) ? `\n${this.packSlotsAdvice(slotsAtStart, full)}` : '';
+      const slotNote = burdenHit ? '\n  burden: too encumbered to carry more; nothing else was tried'
+        : full || (slotsAtStart && slotsAtStart.free <= AgentApi.PACK_SLOTS_LOW) ? `\n${this.packSlotsAdvice(slotsAtStart, full)}` : '';
+      const fullMark = burdenHit ? { full: 'burden' } : mind && (packFull || noSlot) ? { full: 'pack' } : {};
       const mine = this.ownCorpseNote(guid, took, timedOut ? undefined : notTaken.length + untried.length + left.length);
       // `taken`: the guids moved to the pack (the strict playtest's loot step reads them; every other caller reads the message).
       // listed / unnamed / notTried: the same facts as the text, for a caller that should not parse it.
-      return { ok: took.length > 0 || (!notTaken.length && !timedOut), taken: takenItems.map((i) => i.guid >>> 0), ...structure(untried), message: `${parts.join('; ')}${leftCombat ? ' (switched to peace mode to loot)' : ''}${mine ? `\n  ${mine}` : ''}${slotNote}` };
+      return { ok: took.length > 0 || (!notTaken.length && !timedOut), ...fullMark, taken: takenItems.map((i) => i.guid >>> 0), ...structure(untried), message: `${parts.join('; ')}${leftCombat ? ' (switched to peace mode to loot)' : ''}${mine ? `\n  ${mine}` : ''}${slotNote}` };
     };
     /** The structured side of a loot answer: what the container listed, how many names were still missing, what was not tried. */
     const structure = (notTried: string[]): { listed: number; unnamed: number; notTried: string[] } => ({ listed: listedCount, unnamed: unnamedCount, notTried });
@@ -17887,13 +17957,15 @@ export class AgentApi {
     let closing: { at: number; r: AgentResult; sentAt: number | null } | null = null;
     const finish = (r: AgentResult): AgentResult | null => {
       clock.fin ??= this.host.now();
-      if (opts.close && isOpen() && !closing) {
+      if (opts.close && !wasOpen && isOpen() && !closing) {
         closing = { at: this.host.now(), r, sentAt: null };
         if (!this.host.busy()) { this.host.use(guid); closing.sentAt = closing.at; clock.closeSent = closing.at; }
         return null;
       }
       return r;
     };
+    /** DreamWeave fork: the items taken so far, one in flight that has already arrived included (an answer that ends mid-take). */
+    const takenNow = (): number[] => [...takenItems, ...(pending && arrived(pending) ? [pending.item] : [])].map((i) => i.guid >>> 0);
     return this.startTask(`looting ${name}`, (now) => {
       if (closing) {
         if (closing.sentAt === null) {
@@ -17909,6 +17981,20 @@ export class AgentApi {
         return (!isOpen() && !this.host.busy()) || now - closing.sentAt > AgentApi.LOOT_CLOSE_WAIT_MS ? closing.r : null;
       }
       if (now - start > limitMs) return finish(report(true));
+      if (mind) {
+        // Another container opened: the player's. Given up at once; a Use now would close theirs.
+        const other = this.host.openContainer()?.guid;
+        if (other === guid) seenOpen = true;
+        else if (other !== undefined && (seenOpen || other !== openAtStart) && !this.host.carriedGuids().has(other)) {
+          const taken = takenNow();
+          return { ok: false, foreignContainer: true, taken, ...structure([]), message: `${name}: another container was opened; took ${taken.length}, the rest is left for later` };
+        }
+      }
+      // Called off: the item in flight finishes first (below). An open already sent is waited for, so it can be closed.
+      if (!pending && opts.stop?.()) {
+        if (isOpen()) return finish(report(false));
+        if (phase !== 'open' || uses === 0) return report(false);
+      }
       if (phase === 'settle') {
         // Already open to you (ac_use opened it): a Use now would close it.
         if (isOpen()) { clock.peace ??= now; clock.use ??= now; phase = 'open'; openedAt = now; return null; }
@@ -17927,6 +18013,8 @@ export class AgentApi {
         // Only when the server was in a combat mode at the call: a server already saying peace while the client was in melee is a request still on its way, and its report proves nothing.
         if (serverInCombat0 && s?.combatMode === 'peace' && s.serverMode === 'peace') clock.serverConfirmed = true;
         if ((!startedPeaceful && !clock.serverConfirmed && now - start < 1500) || this.host.busy() || (!peaceful && now - start < AgentApi.LOOT_PEACE_WAIT_MS)) return null;
+        // The last pick-up's return animation may still run (LOOT_PICKUP_RETURN_MS).
+        if (mind && now - this.lootTookAt < AgentApi.LOOT_PICKUP_RETURN_MS) return null;
         // `unlock`: a locked chest tells nothing on a Use (ACE's default), so its lock is read before the Use: from the appraisal, waited for LOOT_LOCK_LOOK_MS at most when none is held yet.
         // Locked: straight to the ladder, no Use first. Unlocked, or no appraisal in time: the Use goes out as it always did.
         if (opts.unlock === true && !lockLook.done) {
@@ -17937,6 +18025,7 @@ export class AgentApi {
         }
         useSeq = this.seqN;
         clock.use = now;
+        opening();
         this.host.use(guid);
         uses = 1;
         phase = 'open';
@@ -18000,6 +18089,19 @@ export class AgentApi {
           openedAt = now;
           return null;
         }
+        // Too busy (LOOT_PICKUP_RETURN_MS): no answer about the container. Asked again a moment later, so often and no more.
+        // Held only within this opening's timeout: a client that stays busy ends in the ordinary "never opened" below.
+        if (mind && busyRetries < AgentApi.LOOT_BUSY_RETRIES && !takenItems.length && !opts.stop?.() && now - openedAt <= openTimeout
+          && this.eventsSince(useSeq).some((e) => e.type === 'use-failed' && e.text.endsWith('(YoureTooBusy)'))) {
+          busySince ??= now;
+          if (now - busySince < AgentApi.LOOT_BUSY_WAIT_MS || this.host.busy()) return null;
+          busySince = null;
+          busyRetries++;
+          useSeq = this.seqN;
+          openedAt = now;
+          this.host.use(guid);
+          return null;
+        }
         // Refused outright (ACE Chest "The Chest is locked", Corpse "You do not yet have the right to loot …", Container
         // "… is already in use by someone else!"): say so now. A second Use gets the same answer.
         const refusal = this.eventsSince(useSeq).find((e) => e.type === 'chat' && !AgentApi.spokenEvent(e) && AgentApi.OPEN_REFUSED.test(e.text));
@@ -18017,7 +18119,7 @@ export class AgentApi {
         // `locked: true` only where the ladder was asked for (`unlock`): a plain loot's answer keeps the shape it always had.
         if (refusal && !takenItems.length) return { ok: false, ...(opts.unlock === true && AgentApi.CHEST_LOCKED.test(refusal.text) ? { locked: true } : {}), message: `${name} won't open: ${refusal.text.replace(/^\(\w+\) /, '')}` };
         // A Use the server answered without opening it (its walk there cut short): once more, as a player clicks again.
-        if (uses < 2 && !takenItems.length && now - openedAt > AgentApi.LOOT_REUSE_MS && !this.host.busy()) { this.host.use(guid); uses++; return null; }
+        if (uses < 2 && !takenItems.length && now - openedAt > AgentApi.LOOT_REUSE_MS && !this.host.busy() && !opts.stop?.()) { this.host.use(guid); uses++; return null; }
         if (now - openedAt > openTimeout) {
           if (takenItems.length || failed.size) return finish(report(false));
           return { ok: false, message: `${name} never opened (too far, someone else's corpse, or locked)${this.saidNote(start)}` };
@@ -18044,14 +18146,24 @@ export class AgentApi {
           done.add(p.item.guid);
           pending = null;
           lastAnswer = now;
+          this.lootTookAt = now;
           return null;
+        }
+        // DreamWeave fork: too encumbered: the server has answered, and every further take would be refused too.
+        const refused = saidSince(p.seq);
+        if (mind && refused && BURDEN_REFUSED.test(refused)) {
+          failed.set(p.item.guid, { item: p.item, why: refused, tries: itemTries });
+          pending = null;
+          burdenHit = true;
+          return finish(report(false));
         }
         // Still in flight: the client holds one inventory request at a time until the server answers it.
         if (this.host.busy() && now - p.at < 10_000) return null;
         // Answered, or not, with nothing arrived yet: the item can land a moment after the answer.
         if (now - p.at < 2500) return null;
         const why = saidSince(p.seq) ?? (isOpen() ? 'the server did not move it' : `${name} closed`);
-        failed.set(p.item.guid, { item: p.item, why, tries: p.tries });
+        if (outOfSlots(why)) noSlot = true;
+        failed.set(p.item.guid, { item: p.item, why, tries: noSlot ? itemTries : p.tries });
         pending = null;
         lastAnswer = now;
         return null;
@@ -18065,6 +18177,7 @@ export class AgentApi {
           reopens++;
           this.trace(`loot: ${name} closed with ${remaining} item(s) left; opening it again`);
           useSeq = this.seqN;
+          opening();
           this.host.use(guid);
           phase = 'open';
           openedAt = now;
@@ -18082,12 +18195,14 @@ export class AgentApi {
       const next = queue.shift();
       if (next === undefined) return finish(report(false));
       if (done.has(next.guid)) return null;
+      // No slot free: only what goes onto a carried stack that has room is still worth a try.
+      if (noSlot && !this.stacksOnto({ name: next.name, wcid: this.host.object(next.guid)?.wcid || next.wcid })) { noRoomFor.push(next); return null; }
       if (decide) {
         // A corpse's item is no world object: its type and flags come with the open container's listing. Before
         // 2026-11-17 they were read from object() alone, so on every live server each corpse item had ItemType 0: the
         // loot rules' types never matched, and an examined magic ring or sword passed for an unknown scroll (BUG.vtank-loot-wears-items).
         const o = this.host.object(next.guid);
-        const d = decide({ ...next, itemType: o?.itemType || next.itemType || 0, objectDescFlags: o?.objectDescFlags || next.objectDescFlags || 0, palettes: this.itemPalettes(next.guid), ...((o?.uiEffects ?? next.uiEffects) !== undefined ? { uiEffects: o?.uiEffects ?? next.uiEffects } : {}) });
+        const d = decide({ ...next, itemType: o?.itemType || next.itemType || 0, objectDescFlags: o?.objectDescFlags || next.objectDescFlags || 0, palettes: this.itemPalettes(next.guid), ...((o?.uiEffects ?? next.uiEffects) !== undefined ? { uiEffects: o?.uiEffects ?? next.uiEffects } : {}), ...((o?.wcid || next.wcid) ? { wcid: o?.wcid || next.wcid } : {}) });
         if (d === 'wait') { queue.unshift(next); return null; }
         if (d === 'skip') { left.push(named(next)); done.add(next.guid); return null; }
       }
@@ -18099,11 +18214,17 @@ export class AgentApi {
         // refuses it again while this loot runs (it only fills the packs), so it is not picked again: with
         // CorpseLootItemMaxAttempts 20 each item printed the notice up to 20 times (BUG.autowield-full-pack-spam sweep).
         const why = saidSince(pending.seq) ?? 'the client would not send the move';
-        failed.set(next.guid, { item: next, why, tries: /completely full|can carry no more/i.test(why) ? itemTries : tries });
+        const encumbered = mind && BURDEN_REFUSED.test(why);
+        if (outOfSlots(why)) noSlot = true;
+        failed.set(next.guid, { item: next, why, tries: noSlot || encumbered || /completely full|can carry no more/i.test(why) ? itemTries : tries });
         pending = null;
+        if (encumbered) { burdenHit = true; return finish(report(false)); }
       }
       return null;
-    }, () => {}).then((r) => {
+    }, () => {}, mind ? {
+      // Replaced by another task (an attack, a walk): said, so the looting does not count the corpse as done.
+      interrupted: (why: string) => ({ ok: false, message: `looting ${name}: interrupted (${why})`, interrupted: true, taken: takenNow() }),
+    } : {}).then((r) => {
       // Where the time went (page ms): the peace wait, the Use to the listing, the picks, the close. A caller that can't read it is unaffected (the message is untouched).
       const end = this.host.now();
       const at = (v: number | null, d: number): number => v ?? d;
@@ -18114,6 +18235,17 @@ export class AgentApi {
       this.trace(`loot ${name} #${guid.toString(16)}: ${r.ok ? 'ok' : 'failed'} in ${phases.totalMs} ms (peace wait ${phases.peaceMs}, before the Use ${phases.settleMs}, open ${phases.openMs}, take ${phases.takeMs}, close ${phases.closeMs}${phases.closeSentMs === null ? '' : ` (Use sent +${phases.closeSentMs}`}${phases.closeSentMs === null ? '' : ')'}; ${startedPeaceful ? 'started in peace' : 'left combat'}${clock.serverConfirmed ? ', server confirmed peace' : ''})`);
       return { ...r, phases };
     });
+  }
+
+  /** DreamWeave fork: a loot is the task under way. */
+  get looting(): boolean { return !!this.task?.label.startsWith('looting '); }
+
+  /** DreamWeave fork: the walk to a corpse as the loot assist judges its reach (macro/lootReach.ts), a way with no drop preferred. */
+  corpseWalk(guid: number): { len: number; drops: number; leaps: number } | 'none' | null {
+    const o = this.host.object(guid);
+    if (!o) return null;
+    const r = this.floorRoute(o, true);
+    return r === null ? null : r === 'none' || 'locked' in r ? 'none' : r;
   }
 
   /** "; the server said: …" for the chat lines since `sinceT` (page ms), or ''. */

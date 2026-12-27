@@ -35,3 +35,22 @@ export function packSlotCounts<T extends PackCountItem>(
     return [{ slot, guid, capacity: ctx.capacityOf(slot, guid), count }];
   });
 }
+
+/**
+ * One carried item as AgentHost.itemSlots reports it. A carried item has no world object (it is deleted on pickup), so
+ * `maxStack` and `wcid`, read from one, are 1 and 0 for it: AutoStack, the pack tidy and Mag-Tools have always had those
+ * and are left so. `carriedMaxStack` and `carriedWcid` are the inventory entry's own, for the loot's full-pack rule.
+ */
+export function itemSlotRow(
+  i: { id: number; name: string; containerId: number; stackSize?: number; maxStackSize?: number; weenieClassId?: number; burden?: number },
+  o: { maxStackSize?: number; weenieClassId?: number; burden?: number } | undefined,
+  ctx: { playerGuid: number; sidePackGuids: ReadonlyArray<number>; worn: ReadonlySet<number>; isPack: boolean },
+) {
+  const container = i.containerId === ctx.playerGuid || i.containerId === 0 ? 0 : ctx.sidePackGuids.indexOf(i.containerId);
+  return {
+    guid: i.id >>> 0, name: i.name, packSlot: container < 0 ? -1 : container, stack: i.stackSize || 1,
+    maxStack: o?.maxStackSize ?? 1, wcid: o?.weenieClassId ?? 0,
+    carriedMaxStack: i.maxStackSize || o?.maxStackSize || 1, carriedWcid: i.weenieClassId || o?.weenieClassId || 0,
+    isPack: ctx.isPack, equipped: ctx.worn.has(i.id >>> 0), burden: i.burden ?? o?.burden,
+  };
+}
