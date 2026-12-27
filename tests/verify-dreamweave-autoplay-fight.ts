@@ -1148,7 +1148,7 @@ describe('auto-play Loot and Buff: the controller', () => {
       expect(events.filter((e) => e !== 'gear')).toEqual([`equip ${SWORD}`]);
     });
 
-    it('Nav only to Attack and Nav with no patrol plan', async () => {
+    it('Nav only to Attack and Nav with no patrol plan: the weapon back first, then it fights with it, without a route', async () => {
       const r = refusing();
       const c = withGear({ patrolPlan: r.patrolPlan });
       await c.setRun(false, true, undefined, BOTH);
@@ -1157,8 +1157,11 @@ describe('auto-play Loot and Buff: the controller', () => {
       r.turn();
       await c.setRun(true, true, undefined, BOTH);
       await flush();
-      expect(c.state).toEqual({ fight: false, patrol: false });
-      expect(events).toEqual([`equip ${SWORD}`]);
+      expect(c.state).toEqual({ fight: true, patrol: false });
+      expect(events).toEqual([`equip ${SWORD}`, 'gear']);
+      const p = api.routine.loadedProfile!;
+      expect(p.navRoute).toBeUndefined();
+      expect(p.vtank!.monsters.find((m) => m.name === '<DEFAULT>')!.weaponId).toBe(SWORD);
     });
 
     it('Attack to Nav only with the zone unknown', async () => {
@@ -1376,8 +1379,9 @@ describe('auto-play Loot and Buff: the controller', () => {
 
   it('a refused new start keeps waiting for a wand still on its way', async () => {
     const noPlan = await stoppedWhileQueued({ patrolPlan: async () => ({ refused: 'No room to patrol.' }) });
-    await noPlan.setRun(true, true, undefined, BOTH);
-    expect(noPlan.state.fight).toBe(false);
+    // Nav only: with Attack on, a refused plan starts a fight instead.
+    await noPlan.setRun(false, true, undefined, BOTH);
+    expect(noPlan.state).toEqual({ fight: false, patrol: false });
     inHand = [WAND];
     await tick(noPlan, 1000);
     expect(events.filter((e) => e !== 'gear')).toEqual([`equip ${SWORD}`]);
