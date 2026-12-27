@@ -202,15 +202,14 @@ interface Run {
   date: Date;
   /** Frames seen: the first only sets the clock (a command sent from inside a frame leaves that frame's marks half timed). */
   armed: boolean;
-  startClock: number;
-  lastFrameTime: number;
+  /** The per-frame doubles, in one typed array (NUM): passed as arguments or kept in object fields they would be boxed, one allocation each a frame. */
+  num: Float64Array;
   rows: number;
   tail: number;
   hidden: boolean;
   shadowFrames: number;
   nextSample: number;
   samples: Sample[];
-  streamMs: number;
   chatAt: number;
   gpuSeen: number;
   t: Float64Array;
@@ -224,6 +223,8 @@ interface Run {
   canvas: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | null;
 }
 
+const NUM = { frameTime: 0, workMs: 1, lastFrameTime: 2, start: 3, stream: 4 } as const;
+
 const round = (v: number, f = 1000): number => Math.round(v * f) / f;
 
 export class FrameRecorder {
@@ -232,7 +233,7 @@ export class FrameRecorder {
   private readonly clock: () => number;
   private readonly now: () => Date;
   private readonly onLost = (): void => { this.stop('lost WebGL context'); };
-  private readonly streamTap = (ms: number): void => { if (this.run) this.run.streamMs += ms; };
+  private readonly streamTap = (ms: number): void => { if (this.run) this.run.num[NUM.stream] += ms; };
 
   constructor(private readonly deps: RecorderDeps) {
     this.clock = deps.clock ?? (() => performance.now());
@@ -249,12 +250,13 @@ export class FrameRecorder {
     try {
       const cols = COLUMNS.map(() => new Float32Array(RECORD_CAPACITY));
       const r: Run = {
-        label: name, date: this.now(), armed: false, startClock: this.clock(), lastFrameTime: 0, rows: 0, tail: -1,
-        hidden: this.deps.hidden(), shadowFrames: 0, nextSample: 0, samples: [], streamMs: 0,
+        label: name, date: this.now(), armed: false, num: new Float64Array(5), rows: 0, tail: -1,
+        hidden: this.deps.hidden(), shadowFrames: 0, nextSample: 0, samples: [],
         chatAt: this.deps.chatLines(), gpuSeen: -1, t: new Float64Array(RECORD_CAPACITY), cols,
         phases: new Float32Array(RECORD_CAPACITY * FRAME_PHASES.length), phasesWere: this.deps.phases.enabled,
         gpu: null, gpuWas: null, gpuOn: false, particles: null, canvas: null,
       };
+      r.num[NUM.start] = this.clock();
       this.run = r; // from here `restore` undoes whatever was switched on
       (this.deps.phases as { enabled: boolean }).enabled = true;
       this.clearMarks();
@@ -284,33 +286,37 @@ export class FrameRecorder {
     const r = this.run;
     if (r === null) return;
     try {
-      this.step(r, frameTime, workMs, draw);
+      const drawn = draw && frameTime !== undefined;
+      if (drawn) r.num[NUM.frameTime] = frameTime;
+      r.num[NUM.workMs] = workMs;
+      this.step(r, drawn);
     } catch (err) {
       this.fail(err);
     }
   }
 
-  private step(r: Run, frameTime: number | undefined, workMs: number, draw: boolean): void {
+  private step(r: Run, drawn: boolean): void {
     if (this.deps.leaving()) { this.stop('teleport'); return; }
     if (this.deps.hidden()) r.hidden = true;
-    const now = this.clock();
     if (r.tail >= 0) {
       this.readGpu(r, r.rows - 1);
       if (r.tail-- === 0) this.stop('time');
       return;
     }
-    if (draw && frameTime !== undefined) {
+    const num = r.num;
+    const now = this.clock();
+    if (drawn) {
       if (!r.armed) {
         r.armed = true;
-        r.startClock = now;
-        r.streamMs = 0;
+        num[NUM.start] = now;
+        num[NUM.stream] = 0;
         this.clearMarks();
       } else {
-        this.record(r, frameTime, workMs);
+        this.record(r);
       }
-      r.lastFrameTime = frameTime;
+      num[NUM.lastFrameTime] = num[NUM.frameTime];
     }
-    const elapsed = now - r.startClock;
+    const elapsed = now - num[NUM.start];
     if (r.armed && elapsed >= r.nextSample) {
       r.nextSample += SAMPLE_EVERY_MS;
       this.sample(r, elapsed);
@@ -318,16 +324,16 @@ export class FrameRecorder {
     if (elapsed >= RECORD_SECONDS * 1000 || r.rows >= RECORD_CAPACITY) r.tail = r.gpuOn ? GPU_TAIL_FRAMES : 0;
   }
 
-  private record(r: Run, frameTime: number, workMs: number): void {
+  private record(r: Run): void {
     const i = r.rows++;
-    const cols = r.cols;
-    r.t[i] = frameTime;
-    cols[C.interval][i] = frameTime - r.lastFrameTime;
-    cols[C.work][i] = workMs;
+    const cols = r.cols, num = r.num;
+    r.t[i] = num[NUM.frameTime];
+    cols[C.interval][i] = num[NUM.frameTime] - num[NUM.lastFrameTime];
+    cols[C.work][i] = num[NUM.workMs];
     cols[C.net][i] = recorderMarks.netMs;
-    cols[C.stream][i] = r.streamMs;
+    cols[C.stream][i] = num[NUM.stream];
     recorderMarks.netMs = 0;
-    r.streamMs = 0;
+    num[NUM.stream] = 0;
     const src = this.deps.phases.frameMs, base = i * FRAME_PHASES.length;
     for (let p = 0; p < FRAME_PHASES.length; p++) r.phases[base + p] = src[p];
     const marks = recorderMarks.ms;

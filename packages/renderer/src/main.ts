@@ -22741,7 +22741,7 @@ async function main() {
         presetChosen: g?.chosen ?? 'unknown', presetActive: g?.active ?? 'unknown',
         canvas: { width: el?.width ?? 0, height: el?.height ?? 0, cssWidth: el?.clientWidth ?? 0, cssHeight: el?.clientHeight ?? 0 },
         dpr: window.devicePixelRatio, gpu: gpuName(sceneManager.renderer?.getContext()), browser: navigator.userAgent,
-        shadowsEffect: !!g?.effects.shadows, switches: pageSwitches(),
+        shadowsEffect: !!(g as { effects?: { shadows?: boolean } } | undefined)?.effects?.shadows, switches: pageSwitches(),
       };
     },
     print: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),

@@ -410,7 +410,8 @@ describe('/perfview record: what a player page sends is unchanged', () => {
   it('the light first_minute event is byte for byte the same', () => {
     const without = firstMinute(false), during = firstMinute(true);
     expect(without.body).toContain('first_minute');
-    expect(during.body).toBe(without.body);
+    const noId = (b: string): string => b.replace(/"eid":"[0-9a-f]+"/, '"eid":""'); // drawn per event
+    expect(noId(during.body)).toBe(noId(without.body));
   });
 
   it('the stream meter totals stay empty while its time is heard', () => {
