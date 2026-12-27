@@ -3931,6 +3931,8 @@ export class GameUI {
   private statRaiseAwaiting = false;
   /** DreamWeave: the XP raise statRaiseAwaiting waits on, until the server's answer shows it (dreamweave/ui/raiseInFlight.ts). */
   private readonly raiseInFlight = new RaiseInFlight(() => { this.statRaiseAwaiting = false; this.refreshCharPanel(); });
+  /** The session ended: a raise it never answered must not hold the next character's buttons. */
+  endRaise(): void { this.raiseInFlight.reset(); this.statRaiseAwaiting = false; }
   /** m_bAwaitingRaise: a raise is in flight and the raise buttons ignore clicks. */
   get raiseAwaiting(): boolean { return this.statRaiseAwaiting; }
   /**
@@ -24307,8 +24309,8 @@ export class GameUI {
 
     // CORE.7 — footer page-state swap (gmStatManagementUI::GetFooter* @
     // 004f0170+: page state 0x10000011 → prompt footer 0x10000240,
-    // 0x10000012 → button footer 0x10000241 with the raise buttons;
-    // 0x10000013, a trained skill → meter footer 0x10000247, the same plus
+    // 0x10000012 -> button footer 0x10000241 with the raise buttons;
+    // 0x10000013, a trained skill -> meter footer 0x10000247, the same plus
     // the meter of XP already banked toward the next rank).
     this.renderStatPaneFooter(body, kind);
   }
@@ -40068,7 +40070,6 @@ export class GameUI {
       this.statRaiseAwaiting = false;
     }
 
-    const poolDrop = this.charInfo.unassignedXp - Number(state.xp.availableXp);
     const vitalRaise = (id: number): { raises: number; xp?: number } => {
       const xp = state.vitals?.getExperienceSpent?.(id);
       const baseMax = state.getVitalBaseMax?.(id);
@@ -40108,7 +40109,7 @@ export class GameUI {
       },
       skills: skillList,
     };
-    if (this.raiseInFlight.landed(poolDrop, (kind, id) => this.raiseSpent(kind, id))) this.statRaiseAwaiting = false;
+    if (this.raiseInFlight.landed(state.xp.availableXp, (kind, id) => this.raiseSpent(kind, id))) this.statRaiseAwaiting = false;
 
     // STATS.burden-capacity-augs-buffs — burdenMax is owned by setBurden /
     // setInventoryData (fed PlayerState.encumbranceCapacity: buffed Strength

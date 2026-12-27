@@ -7067,6 +7067,7 @@ async function main() {
     killTaskDirections.reset(); // the last character's kill task route is not the next one's
     if (isDreamWeave()) windowSnapWiring?.teardown(); // window snap: a held layout save and the dropped intents must not reach the next character
     itemPopover?.reset(); // item hover popover: the cached appraisals are the last character's
+    if (isDreamWeave()) gameUI.endRaise();
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (isDreamWeave()) combatOverlay?.teardown(); // combat overlays: the numbers and rows end with the session, and the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's

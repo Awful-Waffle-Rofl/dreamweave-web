@@ -84,14 +84,14 @@ describe('pressing Raise faster than the server answers', () => {
   let ui: any;
   let body: HTMLElement;
   /** What the server holds, what the client was told, and the answers on their way in ACE's order (pool, then record). */
-  let server: { avail: number; spent: number };
-  let client: { avail: number; spent: number };
+  let server: { avail: bigint; spent: number };
+  let client: { avail: bigint; spent: number };
   let wire: Array<() => void>;
   let sent: number[];
   let kind: Kind;
 
   const serverPool = (by: number): void => {
-    const avail = (server.avail += by);
+    const avail = (server.avail += BigInt(by));
     wire.push(() => { client.avail = avail; });
   };
   /** ACE HandleActionRaise*: takes the amount as told, whatever rank that lands on. */
@@ -102,13 +102,13 @@ describe('pressing Raise faster than the server answers', () => {
     wire.push(() => { client.spent = spent; });
   };
   const serverRaise = (amount: number): void => { sent.push(amount); serverSpend(amount); };
-  /** ACE Proficiency.OnSuccessUse: 110% to the pool, then the skill's part spent from it. */
-  const serverUse = (pp: number): void => { serverPool(Math.round(pp * 1.1)); serverSpend(pp); };
+  /** ACE Proficiency.OnSuccessUse: the skill's part is spent at once, the 110% it is paid from arrives after (GrantXP queues it). */
+  const serverUse = (pp: number): void => { serverSpend(pp); serverPool(Math.round(pp * 1.1)); };
   const sync = (): void => {
     const rec = (k: Kind) => ({ getRaises: () => (kind === k ? rankOf(client.spent) : 0), getExperienceSpent: () => (kind === k ? client.spent : 0) });
     ui.syncFromPlayerState({
       name: 'T', heritage: 1, gender: 1, level: 5, totalBurden: 0,
-      xp: { totalXp: 9000n, availableXp: BigInt(client.avail), availableSkillCredits: 4 },
+      xp: { totalXp: 9000n, availableXp: client.avail, availableSkillCredits: 4 },
       health: { current: 10, max: 10 }, stamina: { current: 10, max: 10 }, mana: { current: 10, max: 10 },
       attributes: { getCurrent: () => 10, ...rec('attribute') },
       vitals: rec('vital'),
@@ -124,7 +124,7 @@ describe('pressing Raise faster than the server answers', () => {
   };
   const start = (k: Kind, spent = 0): void => {
     kind = k;
-    server = { avail: 7000, spent };
+    server = { avail: 7000n, spent };
     client = { ...server };
     ui.selectedSkillId = SWORD;
     ui.selectedStatRow = { kind: k === 'vital' ? 'vital' : 'attribute', id: 1 };
@@ -170,6 +170,24 @@ describe('pressing Raise faster than the server answers', () => {
       expect(server.spent).toBe(T[sent.length]);
     });
   }
+
+  it('a pool too large for a Number still shows the payment', () => {
+    start('skill');
+    server.avail = client.avail = 20_000_000_000_000_000n;
+    client.spent = server.spent = 1; // Numbers this large step by 4, so a price of 99 cannot show in them
+    sync(); draw();
+    press(); deliver(); deliver(); press();
+    expect(sent).toEqual([99, 200]);
+  });
+
+  it('a session that ends with a raise unanswered leaves the next one free', () => {
+    start('skill');
+    press();
+    wire = [];
+    ui.endRaise();
+    draw(); press();
+    expect(sent).toEqual([100, 100]);
+  });
 
   it('+10 holds until all ten ranks show', () => {
     start('skill');
@@ -217,7 +235,7 @@ describe('pressing Raise faster than the server answers', () => {
 
   it('a raise the server refuses frees the button after a while, at the current price', () => {
     start('skill');
-    server.avail = 0;
+    server.avail = 0n;
     press();
     vi.advanceTimersByTime(RAISE_GIVE_UP_MS - 1);
     draw(); press();
