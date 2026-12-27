@@ -1,5 +1,5 @@
 /**
- * DreamWeave UI window snapping: the title-bar drag of a standalone DOM panel (the Quests & Pins window, the Quest List).
+ * DreamWeave UI window snapping: the title-bar drag of a standalone DOM panel (the Quests window, the Quest List).
  * GameUI's own floaty windows have their drag inside GameUI; these panels live on the page body, so they bring the same
  * contract here: a drag that reaches the snap hooks ends with exactly one of drop or cancelDrag (snapDrag.ts).
  * Positions are page px, which equal the HUD's design px whenever the viewport meets the 800x600 minimum. A panel that sits

@@ -1,5 +1,5 @@
 /**
- * DreamWeave quest tracker: a finished main quest leaves the Quests & Pins window by itself. Five minutes after the client
+ * DreamWeave quest tracker: a finished main quest leaves the Quests window by itself. Five minutes after the client
  * first sees the tracked quest complete, it tells the server once that this finished quest may go (op 2 with the quest's id;
  * the button's Untrack sends no id). The server keeps a quest that is no longer the tracked one, or has something to hand on
  * to, so it is not asked again. Sessions of wire version 8 and up only; below that nothing is sent or stored. Only the
@@ -94,7 +94,7 @@ export interface FinishedQuestLeaveWiring {
   store: { readonly tracker: TrackerState | null; readonly wireVersion: number | null };
   untrackFinished(questId: string): boolean;
   storage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-  /** The per-character scope the Quests & Pins window's saved choices live under. */
+  /** The per-character scope the Quests window's saved choices live under. */
   scope(): string;
 }
 

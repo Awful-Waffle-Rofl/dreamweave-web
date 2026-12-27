@@ -69,8 +69,8 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     desc: 'Opens or closes the pop-out World Map window.',
   },
   {
-    id: QUEST_TRACKER_ACTION, cls: ActionClass.UI, name: 'Show/Hide Quests & Pins',
-    desc: 'Opens or closes the Quests & Pins window (DreamWeave).',
+    id: QUEST_TRACKER_ACTION, cls: ActionClass.UI, name: 'Show/Hide Quests',
+    desc: 'Opens or closes the Quests window (DreamWeave).',
   },
   {
     id: QUEST_LOG_ACTION, cls: ActionClass.UI, name: 'Show/Hide quest list',

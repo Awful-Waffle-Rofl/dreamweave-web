@@ -385,7 +385,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   let pinned = false;
   const sync = (): void => {
     tray.hidden = !pinned;
-    // The Quests & Pins window docks just under this row (PANEL_BASE and up); an open tray lifts the row above every panel.
+    // The Quests window docks just under this row (PANEL_BASE and up); an open tray lifts the row above every panel.
     root.style.zIndex = zLayer(pinned ? ZLayer.PANEL_MAX : ZLayer.HUD_TOOLBAR);
     more.setAttribute('aria-expanded', pinned ? 'true' : 'false');
     if (!pinned) showList(false);

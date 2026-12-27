@@ -1,5 +1,5 @@
 /**
- * DreamWeave world pins: the Quests & Pins window's pure pin model (rows, row actions) and the Pin selected target action. No DOM.
+ * DreamWeave world pins: the Quests window's pure pin model (rows, row actions) and the Pin selected target action. No DOM.
  * Distances are the TRUE 3D distance, so the beam label, the radar, this panel and the server's /pin list agree.
  */
 import { PinFlag, PinOp, type PinEntry, type PinRequestArgs } from './pinWire.js';
