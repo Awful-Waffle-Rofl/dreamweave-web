@@ -83,15 +83,15 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # The Dockerfiles name their base images on ECR Public, which also rate-limits anonymous pulls
-      # from shared runner IPs (429 "Data limit exceeded"): 22 main builds failed on it 2026-12-14 to
+      # from shared runner IPs (429 "Data limit exceeded"): 22 main builds failed on it 2026-12-19 to
       # 12-27, and "deploy web" (ACE repo) then waits its full budget for an image that never comes.
       # So take the same images from Google's mirror, and only if it does not answer leave the
-      # Dockerfile's ECR names in force. A new base image in a Dockerfile needs a name here too.
+      # Dockerfile's ECR names in force.
       - name: Base image source
         id: bases
         run: |
           contexts=""
-          for image in node:20-slim caddy:2-alpine; do
+          for image in $(sed -nE 's#^FROM (--platform=[^ ]+ )?public\.ecr\.aws/docker/library/([^ ]+).*#\2#p' "${{ matrix.dockerfile }}" | sort -u); do
             mirror="mirror.gcr.io/library/${image}"
             if timeout 20 docker buildx imagetools inspect "$mirror" > /dev/null; then
               echo "${image}: ${mirror}"
