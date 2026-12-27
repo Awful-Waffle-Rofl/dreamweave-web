@@ -1,6 +1,6 @@
 /**
  * DreamWeave quest tracker C3: the Quest Pin's render decisions (questPin.ts), its pooled beam entry (PinBeamOverlay.updateQuest),
- * the gold radar dot, the map markers, the Pin show/hide toggle (the Quests & Pins window's quest indicator row) and the NPC hint (QuestMarkerOverlay).
+ * the gold radar dot, the map markers, the Pin show/hide toggle (the Quests window's quest indicator row) and the NPC hint (QuestMarkerOverlay).
  */
 import { describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
@@ -329,7 +329,7 @@ describe('quest pin on the map', () => {
   });
 });
 
-describe('Pin show/hide toggle (the quest row of the Pins window; the choice lives with the Quests & Pins window)', () => {
+describe('Pin show/hide toggle (the quest row of the Pins window; the choice lives with the Quests window)', () => {
   async function make(initialHidden = false) {
     const win = await loadDomWindow();
     const doc: Document = win.document;
@@ -383,7 +383,7 @@ describe('Pin show/hide toggle (the quest row of the Pins window; the choice liv
     panel.update(0, 1, 0, () => input(tstate(qpin(), { wikiUrl: 'https://w.example/x' })));
     const rows = doc.getElementById(QUESTS_PINS_ROOT_ID)!.querySelectorAll('.dwqp-buttons');
     expect(rows).toHaveLength(1);
-    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent || b.title)).toEqual(['Source wiki', 'Untrack', 'List', 'Pins', RANDOM_QUEST_TEXT]);
+    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent || b.title)).toEqual(['Source wiki', 'Untrack', 'List', RANDOM_QUEST_TEXT]);
     expect(rows[0]!.querySelector('.dwqp-eye')).toBeNull();
   });
 });

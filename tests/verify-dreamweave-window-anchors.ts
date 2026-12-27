@@ -1,0 +1,424 @@
+/**
+ * DreamWeave window anchoring: windows docked to one whose content changes height move with it (the real Quests and Kill Tasks
+ * windows over a real SnapController), the default docks and their one-time move for saved layouts, the radar's default size,
+ * and the radar's pin button.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { installDomGlobals, loadDomWindow, restoreDomGlobals } from './_harness/dom.js';
+import { KT_NOW, ktRow } from './_harness/killTasks.js';
+import { qpDeps } from './_harness/questsPins.js';
+import { SnapController, type SnapControllerDeps } from '../packages/renderer/src/dreamweave/ui/snap/snapController.js';
+import { docksRevStore, wireWindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/wireWindowSnap.js';
+import { parseUiLayout, type Rect } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
+import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
+import { createKillTasks } from '../packages/renderer/src/dreamweave/quests/killTasksWiring.js';
+import { KILL_TASKS_ROOT_ID } from '../packages/renderer/src/dreamweave/quests/KillTasksWindow.js';
+import { KillTaskStore } from '../packages/renderer/src/dreamweave/quests/killTaskStore.js';
+import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
+import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
+import { PINS_WINDOW_ROOT_ID, PINS_WINDOW_WIDTH, PinsWindow } from '../packages/renderer/src/dreamweave/pins/PinsWindow.js';
+import { createRadarPinsButton, hookRadarPinsButton } from '../packages/renderer/src/dreamweave/pins/radarPinsButton.js';
+import { mountDungeon3dButton } from '../packages/renderer/src/dreamweave/dungeon3d/radarButton.js';
+import { RADAR_SIZE_DEFAULT } from '../packages/renderer/src/ui/radar/RadarView.js';
+import { RADAR_WINDOW_ID, TOOLBAR_WIDTH } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const S = { w: 1024, h: 768 };
+const win: any = await loadDomWindow({ innerWidth: S.w, innerHeight: S.h });
+const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event', 'MouseEvent'] as const;
+const CHAIN_ID = 5;
+
+const box = (el: HTMLElement): Rect => ({ x: parseInt(el.style.left, 10), y: parseInt(el.style.top, 10), w: parseInt(el.style.width, 10), h: el.offsetHeight });
+
+/** happy-dom lays nothing out: a window's height is its content's (steps or rows), or what it is sized to, never above its maximum. */
+function layOut(): () => void {
+  const had = Object.getOwnPropertyDescriptor(win.HTMLElement.prototype, 'offsetHeight');
+  Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      const natural = parseInt(this.style.height, 10) || 60 + 40 * this.querySelectorAll('[data-task], .dwqp-step').length;
+      return Math.min(natural, parseInt(this.style.maxHeight, 10) || Infinity);
+    },
+  });
+  const rect = win.HTMLElement.prototype.getBoundingClientRect;
+  win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    const [left, top, width, height] = [parseInt(this.style.left, 10) || 0, parseInt(this.style.top, 10) || 0, parseInt(this.style.width, 10) || 0, this.offsetHeight];
+    return { left, top, width, height, right: left + width, bottom: top + height };
+  };
+  return () => {
+    win.HTMLElement.prototype.getBoundingClientRect = rect;
+    if (had) Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', had); else delete win.HTMLElement.prototype.offsetHeight;
+  };
+}
+
+function questView(steps: number): QuestsPinsInput {
+  const state: TrackerState = {
+    quest: {
+      hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, manualFinish: false, tier: 1,
+      currentStep: 0, availableAtUnix: 0, questId: 'q', title: 'Q', wikiUrl: '', attribution: '', levelMin: 0, levelMax: 0, kind: 'unknown',
+      reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] },
+    },
+    steps: Array.from({ length: steps }, (_, i) => ({ state: i === 0 ? 'current' as const : 'todo' as const, optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: `step ${i}` })),
+    pin: null, serverNowUnix: 1000, skewSec: 0,
+  };
+  return { tracker: buildTrackerView(state, false, 1_000_000), pins: { rows: [], enabled: false } };
+}
+
+describe('windows docked to a window whose content changes height', () => {
+  let undo = (): void => {};
+  beforeAll(() => { undo = layOut(); });
+  afterAll(() => undo());
+
+  /** Quests (21), Kill Tasks under it (24) and window 5 under Kill Tasks, all real DOM, the controller reading and writing it. */
+  async function rig(layout: string) {
+    const doc: Document = win.document;
+    doc.body.replaceChildren();
+    const saves: string[] = [];
+    const chain = doc.createElement('div');
+    Object.assign(chain.style, { left: '0px', top: '0px', width: '100px', height: '50px' });
+    doc.body.appendChild(chain);
+    const elements = (): Array<[number, HTMLElement]> => ([[21, doc.getElementById(QUESTS_PINS_ROOT_ID)], [24, doc.getElementById(KILL_TASKS_ROOT_ID)], [CHAIN_ID, chain]] as Array<[number, HTMLElement | null]>)
+      .filter((e): e is [number, HTMLElement] => e[1] !== null);
+    const deps: SnapControllerDeps = {
+      screen: () => S,
+      rects: () => new Map(elements().map(([id, el]) => [id, box(el)])),
+      fallback: () => null,
+      applyPositions: (p) => { for (const [id, el] of elements()) { const at = p.get(id); if (at) { el.style.left = `${at.x}px`; el.style.top = `${at.y}px`; } } },
+      clearGeometry: () => {}, showGuides: () => {},
+      save: (j) => { saves.push(j); },
+      docksRev: () => 2,
+    };
+    const ctl = new SnapController(deps);
+    const quests = new QuestsPinsPanel(doc, doc.body, qpDeps({
+      loadUi: () => ({ collapsed: false, closed: false, stepsFor: 'q', heightRev: 1 }),
+      placeFor: (w, h) => ctl.placeFor(21, w, h), snapHooks: () => ctl, resized: () => ctl.placeFollowers(21),
+    }));
+    const store = new KillTaskStore(() => 0);
+    const killTasks = createKillTasks(doc, doc.body, {
+      store, tracker: { tracker: null }, track: () => true, revealQuests: () => {}, storage: () => ({ getItem: () => null, setItem: () => {} }),
+      scope: () => 'a:b', now: () => 0,
+      placeFor: (w, h) => ctl.placeFor(24, w, h), snapHooks: () => ctl, resized: () => ctl.placeFollowers(24),
+    });
+    let rev = 0;
+    const quest = (steps: number): void => { rev++; quests.update(rev * 2000, rev, 0, () => questView(steps)); };
+    const tasks = (n: number): void => {
+      store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts: 1, rows: Array.from({ length: n }, (_, i) => ktRow(`T${i}`, { touchedAtUnix: KT_NOW - i })) });
+      killTasks.update(0);
+    };
+    quest(1);
+    tasks(1);
+    ctl.onLayoutLoaded(layout); // with every window on screen, so no dock is taken for an orphan
+    quest(1);
+    ctl.placeFollowers(21);
+    killTasks.update(0);
+    saves.length = 0;
+    const at = (id: number): Rect => box(elements().find((e) => e[0] === id)![1]);
+    return { doc, ctl, quests, killTasks, quest, tasks, at, saves, chain };
+  }
+  const DOCKED = '{"v":1,"windows":{"21":{"h":"left","v":"top","dx":8,"dy":84},"24":{"to":"21","edge":"bottom","align":"left"},"5":{"to":"24","edge":"bottom","align":"left"}}}';
+  const stacked = (r: Awaited<ReturnType<typeof rig>>) => {
+    const q = r.at(21), k = r.at(24);
+    return [k.y - (q.y + q.h), r.at(CHAIN_ID).y - (k.y + k.h), k.x - q.x];
+  };
+
+  it('a taller quest moves Kill Tasks and the window under Kill Tasks, and saves no layout', async () => {
+    const r = await rig(DOCKED);
+    expect(stacked(r)).toEqual([0, 0, 0]);
+    const before = r.at(21).h;
+    r.quest(4);
+    expect(r.at(21).h).toBeGreaterThan(before);
+    expect(stacked(r)).toEqual([0, 0, 0]);
+    r.quest(1);
+    expect(stacked(r)).toEqual([0, 0, 0]);
+    expect(r.saves).toEqual([]);
+  });
+
+  it('fold and unfold move them too', async () => {
+    const r = await rig(DOCKED);
+    r.quest(3);
+    for (let i = 0; i < 2; i++) {
+      (r.doc.querySelector('.dwqp-fold') as HTMLElement).click();
+      expect(stacked(r)).toEqual([0, 0, 0]);
+    }
+  });
+
+  it('a new Kill Tasks row moves the window under it', async () => {
+    const r = await rig(DOCKED);
+    r.tasks(3);
+    expect(stacked(r)).toEqual([0, 0, 0]);
+  });
+
+  it('a leader with no snap of its own still takes its followers along', async () => {
+    const r = await rig('{"v":1,"windows":{"24":{"to":"21","edge":"bottom","align":"left"},"5":{"to":"24","edge":"bottom","align":"left"}}}');
+    r.quest(5);
+    expect(stacked(r)).toEqual([0, 0, 0]);
+  });
+
+  it('a follower being dragged is left where the player holds it', async () => {
+    const r = await rig(DOCKED);
+    r.chain.style.left = '600px';
+    r.chain.style.top = '600px';
+    r.ctl.dragMove(CHAIN_ID, box(r.chain), true);
+    r.quest(4);
+    expect([r.chain.style.left, r.chain.style.top]).toEqual(['600px', '600px']);
+    expect(r.at(24).y).toBe(r.at(21).y + r.at(21).h);
+  });
+
+  it('Kill Tasks moved by its leader caps its height afresh for the new top', async () => {
+    const r = await rig(DOCKED);
+    r.tasks(5);
+    r.quest(10);
+    r.killTasks.update(0);
+    const k = r.doc.getElementById(KILL_TASKS_ROOT_ID)!;
+    expect(k.style.maxHeight).toBe(`${S.h - (r.at(21).y + r.at(21).h)}px`);
+  });
+});
+
+describe('default docks of a saved layout', () => {
+  const layout = (windows: Record<number, unknown>) => JSON.stringify({ v: 1, windows });
+  const PINS_UNDER_QUESTS = { to: '21', edge: 'bottom', align: 'left' };
+  const PINS_UNDER_KT = { to: '24', edge: 'bottom', align: 'left' };
+  const KT_UNDER_RADAR = { to: '14', edge: 'bottom', align: 'right' };
+  const NEW_PINS = { to: 14, edge: 'bottom', align: 'right' };
+  const NEW_KT = { to: 21, edge: 'bottom', align: 'left' };
+  const memory = () => {
+    const data = new Map<string, string>();
+    return { data, getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } };
+  };
+
+  function load(json: string, storage: Pick<Storage, 'getItem' | 'setItem'>, scope = 'a:b') {
+    const saves: string[] = [];
+    let adopted = 0;
+    const rects = new Map<number, Rect>([[14, { x: 714, y: 0, w: 310, h: 310 }], [21, { x: 8, y: 84, w: 340, h: 180 }], [23, { x: 0, y: 0, w: 310, h: 120 }], [24, { x: 0, y: 0, w: 340, h: 200 }], [8, { x: 0, y: 568, w: 410, h: 200 }]]);
+    const ctl = new SnapController({
+      screen: () => S, rects: () => rects, fallback: () => null, applyPositions: () => {}, clearGeometry: () => {}, showGuides: () => {},
+      save: (j) => { saves.push(j); }, adoptRadarDefaultSize: () => { adopted++; },
+      ...docksRevStore(() => storage, () => scope),
+    });
+    ctl.onLayoutLoaded(json);
+    const entry = (id: number) => parseUiLayout(saves.at(-1) ?? json)!.windows.get(id);
+    return { ctl, saves, entry, adopted: () => adopted };
+  }
+
+  it('Pins under Quests and Kill Tasks under the radar both take the new places, once across a reload', () => {
+    const st = memory();
+    const t = load(layout({ 23: PINS_UNDER_QUESTS, 24: KT_UNDER_RADAR }), st);
+    expect([t.entry(23), t.entry(24), t.adopted()]).toEqual([NEW_PINS, NEW_KT, 1]);
+    expect(st.data.get('dw-qp-dock-migrated:a:b')).toBe('2');
+    const old = layout({ 23: PINS_UNDER_QUESTS, 24: KT_UNDER_RADAR }); // now the player's own choice
+    const again = load(old, st);
+    expect([again.entry(23), again.entry(24), again.adopted()]).toEqual([{ to: 21, edge: 'bottom', align: 'left' }, { to: 14, edge: 'bottom', align: 'right' }, 0]);
+  });
+
+  it('Pins under Kill Tasks moves too', () => {
+    expect(load(layout({ 23: PINS_UNDER_KT }), memory()).entry(23)).toEqual(NEW_PINS);
+  });
+
+  it.each([
+    [23, { to: '21', edge: 'bottom', align: 'left', o: 4 }],
+    [23, { to: '21', edge: 'bottom', align: 'right' }],
+    [23, { to: '8', edge: 'top', align: 'left' }],
+    [24, { to: '14', edge: 'bottom', align: 'right', o: 4 }],
+    [24, { to: '14', edge: 'bottom', align: 'left' }],
+    [24, { h: 'right', v: 'top', dx: 0, dy: 0 }],
+  ])('any other entry for %s is kept: %j', (id, entry) => {
+    const t = load(layout({ [id]: entry }), memory());
+    expect(t.entry(id)).toEqual(parseUiLayout(layout({ [id]: entry }))!.windows.get(id));
+  });
+
+  it('the earlier flag value 1 runs only the new step', () => {
+    const st = memory();
+    st.setItem('dw-qp-dock-migrated:a:b', '1');
+    const t = load(layout({ 21: { to: '8', edge: 'top', align: 'left' }, 24: KT_UNDER_RADAR }), st);
+    expect(t.entry(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
+    expect(t.entry(24)).toEqual(NEW_KT);
+  });
+
+  it('an unreadable flag reads as none', () => {
+    const st = memory();
+    st.setItem('dw-qp-dock-migrated:a:b', 'yes');
+    expect(load(layout({ 21: { to: '8', edge: 'top', align: 'left' } }), st).entry(21)).toEqual({ h: 'left', v: 'top', dx: 8, dy: 84 });
+  });
+
+  it('a window dropped this session is not moved', () => {
+    const t = load(layout({ 23: PINS_UNDER_QUESTS }), memory(), 'other');
+    t.ctl.teardown();
+    t.ctl.begin();
+    const st = memory();
+    const saves: string[] = [];
+    const rects = new Map<number, Rect>([[21, { x: 8, y: 84, w: 340, h: 180 }], [23, { x: 8, y: 264, w: 310, h: 120 }]]);
+    const ctl = new SnapController({
+      screen: () => S, rects: () => rects, fallback: () => null, applyPositions: () => {}, clearGeometry: () => {}, showGuides: () => {},
+      save: (j) => { saves.push(j); }, ...docksRevStore(() => st, () => 'a:b'),
+    });
+    ctl.drop(23, { x: 8, y: 264, w: 310, h: 120 }, false); // before the layout arrives
+    ctl.onLayoutLoaded(layout({ 23: PINS_UNDER_QUESTS }));
+    expect(parseUiLayout(saves.at(-1)!)!.windows.get(23)).toEqual({ to: 21, edge: 'bottom', align: 'left' });
+  });
+
+  it('storage that throws migrates once per session, and again for the next one', () => {
+    const t = load(layout({}), { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
+    const old = layout({ 24: KT_UNDER_RADAR });
+    t.ctl.onLayoutLoaded(old);
+    expect(t.ctl.placeFor(24, 340, 200)).toEqual({ x: 684, y: 310 }); // the in-memory revision held: the entry is used as saved
+    t.ctl.teardown();
+    t.ctl.begin();
+    t.ctl.onLayoutLoaded(old); // another character may log in next
+    expect(t.ctl.placeFor(24, 340, 200)).toEqual({ x: 8, y: 264 });
+  });
+});
+
+describe('the radar default size and the pin button', () => {
+  const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
+  const realGetContext = win.HTMLCanvasElement.prototype.getContext;
+  let GameUICtor: any;
+  beforeAll(async () => {
+    installDomGlobals(win, DOM_GLOBALS, saved);
+    const ctx = () => new Proxy({} as Record<string, unknown>, { get: (t, k) => (k in t ? t[k as string] : () => undefined), set: (t, k, v) => { t[k as string] = v; return true; } });
+    win.HTMLCanvasElement.prototype.getContext = function () { this.__ctx ??= ctx(); return this.__ctx; };
+    GameUICtor = (await import('../packages/renderer/src/ui/GameUI.js')).GameUI;
+  });
+  afterAll(() => {
+    win.HTMLCanvasElement.prototype.getContext = realGetContext;
+    restoreDomGlobals(DOM_GLOBALS, saved);
+  });
+
+  function makeUI(geo?: { x: number; y: number; w: number; h: number }) {
+    win.localStorage.clear();
+    win.document.body.replaceChildren();
+    const container = win.document.createElement('div');
+    win.document.body.appendChild(container);
+    const ui = new GameUICtor(container);
+    ui.setChatHistoryScope('acct', 'A');
+    ui.setServerChatWindowOptions(null);
+    if (geo) ui.persistFloatyWindowGeometry(RADAR_WINDOW_ID, geo);
+    ui.showGame();
+    return ui;
+  }
+  /** The wiring main.ts makes, with a None layout reply. */
+  const loadLayout = (ui: any) => wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: () => {}, log: () => {}, ...docksRevStore(() => win.localStorage, () => 'acct:A') })
+    .controller.onLayoutLoaded(null);
+  const pxPerMetre = (ui: any) => ui.squareRadar.side / 2 / ui.squareRadar.viewRadius;
+
+  it('the radar default, the Pins window and the toolbar are one width', () => {
+    expect([RADAR_SIZE_DEFAULT, PINS_WINDOW_WIDTH, TOOLBAR_WIDTH]).toEqual([310, 310, 310]);
+    expect(makeUI().squareRadar.side).toBe(310);
+  });
+
+  it('a radar stored at 180 takes 310 once, keeping its top-right corner and the map scale', () => {
+    const ui = makeUI({ x: 600, y: 20, w: 180, h: 180 });
+    const scale = pxPerMetre(ui);
+    loadLayout(ui);
+    expect(ui.storedFloatyWindowGeometry(RADAR_WINDOW_ID)).toEqual({ x: 470, y: 20, w: 310, h: 310 });
+    expect(ui.squareRadar.side).toBe(310);
+    expect(ui.squareRadar.element.style.width).toBe('310px');
+    expect(pxPerMetre(ui)).toBeCloseTo(scale, 9);
+    ui.persistFloatyWindowGeometry(RADAR_WINDOW_ID, { x: 600, y: 20, w: 180, h: 180 }); // the player's own size now
+    loadLayout(ui);
+    expect(ui.storedFloatyWindowGeometry(RADAR_WINDOW_ID).w).toBe(180);
+  });
+
+  it('a radar near the left edge stops at 0, and any other size stays', () => {
+    const left = makeUI({ x: 50, y: 0, w: 180, h: 180 });
+    loadLayout(left);
+    expect(left.storedFloatyWindowGeometry(RADAR_WINDOW_ID).x).toBe(0);
+    const other = makeUI({ x: 600, y: 20, w: 200, h: 200 });
+    loadLayout(other);
+    expect(other.storedFloatyWindowGeometry(RADAR_WINDOW_ID)).toEqual({ x: 600, y: 20, w: 200, h: 200 });
+  });
+
+  it('the pin button opens and closes the Pins window, shows its state, and survives a radar rebuild', () => {
+    const ui = makeUI();
+    let want = false;
+    const button = createRadarPinsButton(() => pins.toggle());
+    const pins: PinsWindow = new PinsWindow(win.document, ui.hudContainer, {
+      pinRequest: () => {}, selectedGuid: () => 0, say: () => {}, questPinHidden: () => false, setQuestPinHidden: () => {},
+      loadOpen: () => want, saveOpen: (o) => { want = o; }, loadPosition: () => null, savePosition: () => {},
+      onOpenChanged: (o) => button.setOpen(o),
+    });
+    let three = 0;
+    const mount3d = (root: HTMLElement): void => { mountDungeon3dButton(root, () => { three++; }).setVisible(true); };
+    ui.onSquareRadarBuilt = mount3d; // the 3D button's handler, already there
+    mount3d(ui.squareRadar.element);
+    hookRadarPinsButton(ui, button, ui.squareRadar.element);
+    const b = () => ui.hudContainer.querySelector('#hud-radar [data-pins-button]') as HTMLButtonElement;
+    const root = () => win.document.getElementById(PINS_WINDOW_ROOT_ID) as HTMLElement | null;
+    const state = () => [b().getAttribute('aria-pressed'), b().title, b().getAttribute('aria-label'), root() !== null];
+    const shown = ['true', 'Hide pins', 'Hide pins', true];
+    const hidden = ['false', 'Show pins', 'Show pins', false];
+    pins.render({ tracker: { mode: 'empty', title: '', pinLine: null }, pins: { rows: [], enabled: true } }); // what it draws when it opens
+    expect(state()).toEqual(hidden);
+    expect([b().style.right, b().style.bottom, b().querySelector('svg')!.getAttribute('aria-hidden')]).toEqual(['6px', '6px', 'true']);
+    const other = ui.hudContainer.querySelector('[data-dungeon3d-button]') as HTMLButtonElement;
+    expect(other.style.right).toBe('37px');
+
+    b().focus();
+    b().click();
+    expect(state()).toEqual(shown);
+    expect(win.document.activeElement).not.toBe(b());
+    expect(root()!.parentElement).toBe(ui.hudContainer);
+    b().click();
+    expect([...state(), three]).toEqual([...hidden, 0]);
+    pins.toggle(); // the keybind
+    expect(state()).toEqual(shown);
+    (root()!.querySelector('.dwqp-x') as HTMLElement).click();
+    expect(state()).toEqual(hidden);
+    want = true; // the saved choice at login
+    pins.endSession();
+    pins.update(0, 1, 0, () => ({ tracker: { mode: 'empty', title: '', pinLine: null }, pins: { rows: [], enabled: true } }));
+    expect(state()).toEqual(shown);
+    ui.renderHUD(); // the radar and the HUD layer are built again
+    expect(b()).toBeNull();
+    ui.onSquareRadarBuilt(ui.squareRadar.element); // what GameUI calls for a DreamWeave radar
+    expect(ui.hudContainer.querySelectorAll('#hud-radar button').length).toBe(2);
+    expect(b()).not.toBeNull();
+    pins.update(10, 1, 0, () => ({ tracker: { mode: 'empty', title: '', pinLine: null }, pins: { rows: [], enabled: true } }));
+    expect(state()).toEqual(shown);
+    pins.endSession();
+    expect(state()).toEqual(hidden);
+  });
+
+  it('a press on the pin button reaches neither the radar nor the page, and starts no radar drag', () => {
+    const ui = makeUI();
+    const button = createRadarPinsButton(() => {});
+    button.attachRadar(ui.squareRadar.element);
+    const b = ui.squareRadar.element.querySelector('[data-pins-button]') as HTMLButtonElement;
+    const before = ui.squareRadar.element.style.cssText;
+    let heard = 0;
+    ui.squareRadar.element.addEventListener('mousedown', () => { heard++; });
+    ui.squareRadar.element.addEventListener('click', () => { heard++; });
+    b.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 5, clientY: 5, bubbles: true }));
+    win.document.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 105, clientY: 105, bubbles: true }));
+    win.document.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 105, clientY: 105, bubbles: true }));
+    b.click();
+    expect([heard, ui.squareRadar.element.style.cssText]).toEqual([0, before]);
+  });
+});
+
+describe('the Pins window in the right column', () => {
+  let undo = (): void => {};
+  beforeAll(() => { undo = layOut(); });
+  afterAll(() => undo());
+
+  it('growing downward it stops above the toolbar, and its followers hear of a new height only', () => {
+    const doc: Document = win.document;
+    doc.body.replaceChildren();
+    let heard = 0;
+    let top = 310;
+    const pins = new PinsWindow(doc, doc.body, {
+      pinRequest: () => {}, selectedGuid: () => 0, say: () => {}, questPinHidden: () => false, setQuestPinHidden: () => {},
+      loadOpen: () => true, saveOpen: () => {}, loadPosition: () => null, savePosition: () => {},
+      placeFor: () => ({ x: 714, y: top }), keepClear: () => [{ x: 714, y: 636, w: 310, h: 132 }], resized: () => { heard++; },
+    });
+    const input = () => ({ tracker: { mode: 'empty' as const, title: '', pinLine: null }, pins: { rows: [], enabled: true } });
+    pins.update(0, 1, 0, input);
+    const root = doc.getElementById(PINS_WINDOW_ROOT_ID)!;
+    expect([root.style.pointerEvents, root.style.maxHeight, heard]).toEqual(['auto', `${636 - 310}px`, 1]);
+    pins.update(2000, 1, 0, input);
+    expect(heard).toBe(1);
+    top = 600; // its leader grew
+    root.style.top = '600px';
+    pins.update(2001, 1, 0, input);
+    expect(root.style.maxHeight).toBe('120px');
+  });
+});

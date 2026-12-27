@@ -14,16 +14,30 @@ import { createSnapGuides } from './snapGuides.ts';
 import { wireUiLayout, type UiLayoutSession } from './uiLayoutSession.ts';
 
 export interface WireWindowSnapDeps {
-  gameUI: Pick<GameUI, 'snapWindowRects' | 'applySnapPositions' | 'resetSnapWindowGeometry' | 'hudScreen' | 'storedWindowPosition'>
+  gameUI: Pick<GameUI, 'snapWindowRects' | 'applySnapPositions' | 'resetSnapWindowGeometry' | 'hudScreen' | 'storedWindowPosition' | 'adoptRadarDefaultSize'>
     & { windowSnap: WindowSnapHooks | null };
   /** The HUD layer the guide bars are drawn in (GameUI keeps it private; main.ts passes `gameUI['hudContainer']`). */
   hudContainer: HTMLElement;
   /** Sends one whole game message (opcode included). */
   send(bytes: Uint8Array): void;
   log(text: string): void;
-  /** The per-character one-shot flag of the Quests & Pins dock migration (see SnapControllerDeps). Optional: in-memory when absent. */
-  qpDockMigrated?(): boolean;
-  markQpDockMigrated?(): void;
+  /** The per-character revision of the default docks (see SnapControllerDeps and docksRevStore). Optional: in-memory when absent. */
+  docksRev?(): number;
+  markDocksRev?(rev: number): void;
+}
+
+/** The dock revision in browser storage, per character. The stored '1' is the first step alone; anything unreadable is 0. */
+export function docksRevStore(storage: () => Pick<Storage, 'getItem' | 'setItem'>, scope: () => string): Required<Pick<WireWindowSnapDeps, 'docksRev' | 'markDocksRev'>> {
+  const key = (): string => `dw-qp-dock-migrated:${scope()}`;
+  return {
+    docksRev: () => {
+      try {
+        const n = Number(storage().getItem(key()));
+        return Number.isInteger(n) && n > 0 ? n : 0;
+      } catch { return 0; }
+    },
+    markDocksRev: (rev) => { try { storage().setItem(key(), String(rev)); } catch { /* storage disabled: once per session */ } },
+  };
 }
 
 export interface WindowSnapWiring {
@@ -60,8 +74,9 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
     clearGeometry: (ids) => gameUI.resetSnapWindowGeometry(ids),
     showGuides: (g) => guides.show(g),
     save: (json) => session.save(json),
-    qpDockMigrated: deps.qpDockMigrated,
-    markQpDockMigrated: deps.markQpDockMigrated,
+    docksRev: deps.docksRev,
+    markDocksRev: deps.markDocksRev,
+    adoptRadarDefaultSize: () => gameUI.adoptRadarDefaultSize(),
   });
   controller = ctl;
   gameUI.windowSnap = ctl;

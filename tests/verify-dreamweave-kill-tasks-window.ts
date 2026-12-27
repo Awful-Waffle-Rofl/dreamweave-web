@@ -316,11 +316,11 @@ describe('kill tasks window: hiding, focus and redraws', () => {
 });
 
 describe('kill tasks window: size and place', () => {
-  it('opens at the right edge, 340 wide, and holds five rows', () => {
+  it('opens at the Quests default spot, 340 wide, and holds five rows', () => {
     const r = rig();
     r.list(...[1, 2, 3, 4, 5, 6, 7].map((n) => at(`T${n}`, n)));
     const root = r.root()!;
-    expect([root.style.width, root.style.left, root.style.top, root.style.height]).toEqual(['340px', '684px', '320px', '']);
+    expect([root.style.width, root.style.left, root.style.top, root.style.height]).toEqual(['340px', '8px', '84px', '']);
     expect(r.all('.dwkt-row')).toHaveLength(5);
   });
 
@@ -424,7 +424,7 @@ describe('kill tasks: Track in the Quest List', () => {
     expect(r.calls).toEqual(['track SampleQuest', 'reveal']);
   });
 
-  it('a kill task turns the window on and shows its row, and leaves Quests & Pins alone', () => {
+  it('a kill task turns the window on and shows its row, and leaves Quests alone', () => {
     const r = rig();
     r.list(at('A', 10), ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }));
     r.kt.setWanted(false);
@@ -450,7 +450,7 @@ describe('kill tasks: Track in the Quest List', () => {
     expect(r.calls).toEqual(['track N']);
   });
 
-  it('a quest reveals Quests & Pins when the tracker says so', () => {
+  it('a quest reveals Quests when the tracker says so', () => {
     const r = rig();
     r.list(at('A', 10));
     r.tracker.tracker = tracked('Old');
@@ -573,7 +573,7 @@ describe('kill tasks window: a press and a redraw', () => {
 });
 
 describe('kill tasks: a Track with no answer', () => {
-  it('opens Quests & Pins when the wait ends, as before kill tasks', () => {
+  it('opens Quests when the wait ends, as before kill tasks', () => {
     const r = rig();
     r.list(at('A', 10));
     r.kt.track('SampleQuest');
@@ -605,7 +605,7 @@ describe('kill tasks: a row the server marks as asked for', () => {
     return r;
   };
 
-  it('a Random pick of a kill task goes to the top of Kill Tasks and leaves Quests & Pins as it was', () => {
+  it('a Random pick of a kill task goes to the top of Kill Tasks and leaves Quests as it was', () => {
     const r = hunting();
     r.kt.randomSent(true);
     r.change(pick());
@@ -653,7 +653,7 @@ describe('kill tasks: a row the server marks as asked for', () => {
     expect(r.store.rows.get('P')).not.toHaveProperty('asked');
   });
 
-  it('a Random pick of a main quest opens Quests & Pins, once', () => {
+  it('a Random pick of a main quest opens Quests, once', () => {
     const r = hunting();
     r.kt.randomSent(true);
     r.pass(16);
@@ -676,7 +676,7 @@ describe('kill tasks: a row the server marks as asked for', () => {
     }
   });
 
-  it('a kill for another task in between is not the answer, and silence opens Quests & Pins after 5 s', () => {
+  it('a kill for another task in between is not the answer, and silence opens Quests after 5 s', () => {
     const r = hunting();
     r.kt.randomSent(true);
     r.change(at('B', 0));
@@ -711,7 +711,7 @@ describe('kill tasks: a row the server marks as asked for', () => {
     expect(r.calls).toEqual(['reveal']);
   });
 
-  it('two Randoms inside the 5 s: a kill task then a quest still opens Quests & Pins, two kill tasks do not', () => {
+  it('two Randoms inside the 5 s: a kill task then a quest still opens Quests, two kill tasks do not', () => {
     const r = hunting();
     r.kt.randomSent(true);
     r.pass(100);
@@ -732,7 +732,7 @@ describe('kill tasks: a row the server marks as asked for', () => {
     expect(s.shown()[0]).toBe('Q');
   });
 
-  it('a second Random that did not go out leaves the first one waiting; a lone one opens Quests & Pins', () => {
+  it('a second Random that did not go out leaves the first one waiting; a lone one opens Quests', () => {
     const r = hunting();
     r.kt.randomSent(true);
     r.kt.randomSent(false);
@@ -744,7 +744,7 @@ describe('kill tasks: a row the server marks as asked for', () => {
     expect(r.calls).toEqual(['reveal']);
   });
 
-  it('on a server without kill tasks a Random opens Quests & Pins at once, as before', () => {
+  it('on a server without kill tasks a Random opens Quests at once, as before', () => {
     const r = rig();
     r.kt.randomSent(true);
     r.kt.randomSent(false);
@@ -989,10 +989,16 @@ describe('kill tasks window: a HUD scaled down below 800x600', () => {
   };
   const saved = (r: ReturnType<typeof rig>) => loadFloatyWindowStates(r.storage, 'acct:One')[KILL_TASKS_WINDOW_ID];
   const five = () => [1, 2, 3, 4, 5].map((n) => at(`T${n}`, n));
+  /** A character whose window is saved clear of the screen's edges, so a drag has room either way. */
+  const placed = () => {
+    const data = new Map<string, string>();
+    saveFloatyWindowState({ getItem: (k) => data.get(k) ?? null, setItem: (k, v) => { data.set(k, v); } }, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 460, y: 320 });
+    return data;
+  };
 
   it.each([1, 0.8])('at scale %s a title drag follows the pointer, by a little and to the right and bottom edges', async (s) => {
     const { host } = await hud(s);
-    const r = rig({ host });
+    const r = rig({ host, storage: placed() });
     r.list(...five());
     expect(style(r)).toEqual({ x: 460, y: 320, w: 340 });
     drag(r, s, '.dwkt-title', -2, -2);
@@ -1005,7 +1011,7 @@ describe('kill tasks window: a HUD scaled down below 800x600', () => {
 
   it.each([1, 0.8])('at scale %s the corner grip sizes by what the pointer moved, down to the bottom edge', async (s) => {
     const { host } = await hud(s);
-    const r = rig({ host });
+    const r = rig({ host, storage: placed() });
     r.list(...five());
     drag(r, s, '.dwkt-title', -100, -200);
     drag(r, s, '.dwkt-grip', -30, 0);
@@ -1018,7 +1024,7 @@ describe('kill tasks window: a HUD scaled down below 800x600', () => {
 
   it.each([1, 0.8])('at scale %s a window with no saved height grows as far as the design screen goes', async (s) => {
     const { host } = await hud(s);
-    const r = rig({ host });
+    const r = rig({ host, storage: placed() });
     r.list(...five());
     expect(r.root()!.style.maxHeight).toBe(`${H - 320}px`);
   });

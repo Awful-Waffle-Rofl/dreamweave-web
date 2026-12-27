@@ -65,6 +65,8 @@ export interface QuestLogPanelDeps {
   snapHooks?(): WindowSnapHooks | null;
   /** Where the snap layout puts this window at this size, or null when it has no layout entry. Read once, when the window opens. */
   placeFor?(w: number, h: number): { x: number; y: number } | null;
+  /** The window opened: whatever is docked to it has to follow. */
+  resized?(): void;
   /** The shared window-opacity options (the two chat opacity options, present once set). Absent: fully opaque. */
   windowOpacity?(): ChatOpacityOptions;
   /** The window closed (the x, the toggle, Disabled or the end of the session): the feed stops refreshing the v3 status. */
@@ -214,6 +216,7 @@ export class QuestLogPanel {
     this.render(this.lastView ?? { loaded: false, page: 0, pages: 0, pageText: '', hasPrev: false, hasNext: false, rows: [] });
     const at = this.deps.placeFor?.(root.offsetWidth || width, root.offsetHeight);
     if (at) placePanel(root, at.x, at.y);
+    this.deps.resized?.();
   }
 
   close(): void {

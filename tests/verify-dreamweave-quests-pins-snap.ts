@@ -1,5 +1,5 @@
 /**
- * DreamWeave Quests & Pins and Quest List snapping: window 21's default dock at the top-left under the HUD row (and for characters whose saved
+ * DreamWeave Quests and Quest List snapping: window 21's default dock at the top-left under the HUD row (and for characters whose saved
  * layout predates it), both standalone panels registered with GameUI so they appear in the snap rects and take applied positions.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -16,8 +16,8 @@ const QP: Rect = { x: 500, y: 100, w: 340, h: 180 };
 /** A layout saved before window 21 existed: it names other windows and never 21. */
 const OLD_LAYOUT = '{"v":1,"windows":{"14":{"h":"right","v":"top","dx":0,"dy":0}}}';
 
-/** The per-character migration flag as the host keeps it (localStorage in main.ts); shared between make() calls to model a reload. */
-const newFlag = () => ({ set: false });
+/** The per-character migration revision as the host keeps it (localStorage in main.ts); shared between make() calls to model a reload. */
+const newFlag = () => ({ rev: 0 });
 
 function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number; y: number }> = {}, flag = newFlag()) {
   const saves: string[] = [];
@@ -30,41 +30,38 @@ function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number
     clearGeometry: () => {},
     showGuides: () => {},
     save: (j) => { saves.push(j); },
-    qpDockMigrated: () => flag.set,
-    markQpDockMigrated: () => { flag.set = true; },
+    docksRev: () => flag.rev,
+    markDocksRev: (rev) => { flag.rev = rev; },
   };
   return { c: new SnapController(deps), saves, applied, flag };
 }
 
 describe('window 23 (Pins) default dock', () => {
   const PINS: Rect = { x: 500, y: 400, w: 320, h: 120 };
-  it('docks the Kill Tasks window under the radar, right edges aligned', () => {
+  const RADAR: Rect = { x: S.w - 310, y: 0, w: 310, h: 310 };
+  it('docks the Kill Tasks window directly under 21, left-aligned, and a taller 21 pushes it down', () => {
     expect(SNAPPABLE_WINDOW_IDS).toContain(KILL_TASKS_WINDOW_ID);
-    expect(defaultLayout().windows.get(24)).toEqual({ to: 14, edge: 'bottom', align: 'right' });
-    const pos = resolveLayout(defaultLayout(), new Map([[14, { w: 310, h: 310 }], [24, { w: 340, h: 200 }]]), new Map(), S);
-    expect(pos.get(24)).toEqual({ x: S.w - 340, y: 310 });
+    expect(defaultLayout().windows.get(24)).toEqual({ to: 21, edge: 'bottom', align: 'left' });
+    for (const h of [200, 260]) {
+      const pos = resolveLayout(defaultLayout(), new Map([[21, { w: 340, h }], [24, { w: 340, h: 200 }]]), new Map(), S);
+      expect(pos.get(24)).toEqual({ x: 8, y: 84 + h });
+    }
   });
-  it('23 is snappable and the default layout docks it directly under 21, left-aligned', () => {
+  it('23 is snappable and the default layout docks it under the radar, right edges aligned', () => {
     expect(SNAPPABLE_WINDOW_IDS).toContain(PINS_WINDOW_ID);
     expect(PINS_WINDOW_ID).toBe(23);
-    expect(defaultLayout().windows.get(23)).toEqual({ to: 21, edge: 'bottom', align: 'left' });
-    const sizes = new Map([[21, { w: 340, h: 200 }], [23, { w: 320, h: 120 }]]);
-    const pos = resolveLayout(defaultLayout(), sizes, new Map(), S);
-    expect(pos.get(21)).toEqual({ x: 8, y: 84 });
-    expect(pos.get(23)).toEqual({ x: 8, y: 284 }); // directly under window 21: its top is 21's bottom
+    expect(defaultLayout().windows.get(23)).toEqual({ to: 14, edge: 'bottom', align: 'right' });
+    const pos = resolveLayout(defaultLayout(), new Map([[14, { w: 310, h: 310 }], [23, { w: 310, h: 120 }]]), new Map(), S);
+    expect(pos.get(23)).toEqual({ x: S.w - 310, y: 310 });
   });
-  it('a taller window 21 pushes 23 down with it', () => {
-    const sizes = new Map([[21, { w: 340, h: 260 }], [23, { w: 320, h: 120 }]]);
-    expect(resolveLayout(defaultLayout(), sizes, new Map(), S).get(23)).toEqual({ x: 8, y: 344 });
-  });
-  it('a saved layout from before window 23 docks it under 21 when it loads, saved once; 23 keeps its dock when 21 is closed (not on screen)', () => {
-    const t = make({ 8: CHAT, 21: QP, 23: PINS });
+  it('a saved layout from before window 23 docks it under the radar when it loads, saved once; with no radar on screen it keeps its own fallback', () => {
+    const t = make({ 8: CHAT, 14: RADAR, 23: PINS });
     t.c.onLayoutLoaded(OLD_LAYOUT);
-    expect(t.c.placeFor(23, 320, 120)).toEqual({ x: 8, y: 264 }); // 21 takes its own late default (8,84), 340x180: 23 sits at its bottom edge, left edges aligned
-    expect(parseUiLayout(t.saves[0])!.windows.get(23)).toEqual({ to: 21, edge: 'bottom', align: 'left' });
+    expect(t.c.placeFor(23, 310, 120)).toEqual({ x: S.w - 310, y: 310 });
+    expect(parseUiLayout(t.saves[0])!.windows.get(23)).toEqual({ to: 14, edge: 'bottom', align: 'right' });
     const closed = make({ 8: CHAT, 23: PINS });
     closed.c.onLayoutLoaded(OLD_LAYOUT);
-    expect(closed.c.placeFor(23, 320, 120)).toBeNull(); // no leader on screen and no stored place: the window keeps its own fallback
+    expect(closed.c.placeFor(23, 310, 120)).toBeNull(); // no leader on screen and no stored place: the window keeps its own fallback
   });
   it('a player who already placed 23 (a stored position) keeps it: no late default', () => {
     const t = make({ 8: CHAT, 21: QP, 23: PINS }, { 23: { x: 40, y: 50 } });
@@ -136,7 +133,7 @@ describe('window 21 default dock', () => {
     const t = make({ 8: CHAT, 21: QP }, {}, flag);
     t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}');
     expect(t.saves).toHaveLength(1);
-    expect(flag.set).toBe(true);
+    expect(flag.rev).toBe(2);
     const t2 = make({ 8: CHAT, 21: QP }, {}, flag);
     t2.c.onLayoutLoaded(t.saves[0]);
     expect(t2.saves).toHaveLength(0);
@@ -158,7 +155,7 @@ describe('window 21 default dock', () => {
     const t = make({ 8: CHAT, 21: QP });
     const c = new SnapController({
       screen: () => S, rects: () => new Map([[8, CHAT], [21, QP]]), fallback: () => null, applyPositions: () => {}, clearGeometry: () => {}, showGuides: () => {},
-      save: (j) => { t.saves.push(j); }, qpDockMigrated: () => false, markQpDockMigrated: () => { /* storage disabled: the host swallows the failure and nothing is stored */ },
+      save: (j) => { t.saves.push(j); }, docksRev: () => 0, markDocksRev: () => { /* storage disabled: the host swallows the failure and nothing is stored */ },
     });
     c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}'); // migrates; nothing persisted
     expect(c.placeFor(21, 340, 180)).toEqual({ x: 8, y: 84 });

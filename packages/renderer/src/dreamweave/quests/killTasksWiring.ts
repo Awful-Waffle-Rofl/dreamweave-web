@@ -2,7 +2,7 @@
  * DreamWeave Kill Tasks: the hookups main.ts makes, in one place so the tests share them. One model and one window over the row
  * store; the character's stored choices are read when the character changes (never on a reconnect of the same one). A row the
  * server marks as the answer to a Track or a Random (a chat command too) is brought into view here, and the Quest List's
- * buttons wait for it before opening Quests & Pins. A route never outlives its button: hiding its task, or turning the window
+ * buttons wait for it before opening the Quests window. A route never outlives its button: hiding its task, or turning the window
  * off, ends it.
  */
 import { KILL_TASKS_WINDOW_ID, loadFloatyWindowStates, saveFloatyWindowState } from '../../ui/FloatyWindowModel.js';
@@ -22,7 +22,7 @@ export interface KillTasksWiringDeps {
   tracker: Pick<QuestTrackerStore, 'tracker'>;
   /** Sends op 1; false when it did not go out. */
   track(questId: string): boolean;
-  /** Opens Quests & Pins when the player had closed it. */
+  /** Opens the Quests window when the player had closed it. */
   revealQuests(): void;
   storage(): Pick<Storage, 'getItem' | 'setItem'>;
   /** The character the saved choices belong to; '' before the first one. */
@@ -36,6 +36,7 @@ export interface KillTasksWiringDeps {
   adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
   snapHooks?(): WindowSnapHooks | null;
   keepClear?(): ReadonlyArray<{ x: number; y: number; w: number; h: number }>;
+  resized?(): void;
 }
 
 type Tracker = QuestTrackerStore['tracker'];
@@ -64,7 +65,7 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
   };
   const window = new KillTasksWindow(doc, host, {
     model, store: deps.store, wanted: () => wanted, now: () => deps.now(), directions: deps.directions, windowOpacity: deps.windowOpacity,
-    placeFor: deps.placeFor, adjustResize: deps.adjustResize, snapHooks: deps.snapHooks, keepClear: deps.keepClear,
+    placeFor: deps.placeFor, adjustResize: deps.adjustResize, snapHooks: deps.snapHooks, keepClear: deps.keepClear, resized: deps.resized,
     loadGeometry: () => loadFloatyWindowStates(deps.storage(), scope)[KILL_TASKS_WINDOW_ID] ?? null,
     saveGeometry: (g) => saveFloatyWindowState(deps.storage(), scope, KILL_TASKS_WINDOW_ID, g),
   });
@@ -86,14 +87,14 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
     }
   };
 
-  /** The pick was a quest, which Quests & Pins shows, or the wait is over. */
+  /** The pick was a quest, which the Quests window shows, or the wait is over. */
   const answerWait = (nowMs: number): void => {
     if (!wait) return;
     const t = deps.tracker.tracker;
     // The tracker is also sent again as it was, and can arrive before the row: only another quest is an answer.
     const quest = t !== wait.tracker && (wait.id === null ? questOf(t) !== questOf(wait.tracker) : questOf(t) === wait.id);
     if (!quest && nowMs < wait.until) return;
-    // Silence (no tracker, no row) opens Quests & Pins, as these buttons did before there were kill tasks, except for a Track
+    // Silence (no tracker, no row) opens the Quests window, as these buttons did before there were kill tasks, except for a Track
     // of a known kill task. The tracker sent again as it was is an answer: a refused Track, or a Random with nothing to pick.
     if (quest || (t === wait.tracker && (wait.id === null ? !wait.answered : !wait.known))) deps.revealQuests();
     wait = null;
