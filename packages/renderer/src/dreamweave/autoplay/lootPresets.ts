@@ -77,9 +77,9 @@ const eachUpTo = (count: number, names: string[]): LootRule[] => names.map((name
 
 /**
  * The "Quest & Trophies" part of the DreamWeave Beginner loot template on www.acdreamweave.com (its trophy list is
- * curated from LootSnob V4): every rule that is on there, and those off there whose item a step of our quest guides
- * waits for by class id (marked "guide"). Left out: Summoning essences, picked by rating as gear is. No more of what the
- * guides name is added (owner 2026-12-27).
+ * curated from LootSnob V4): every rule that is on there, and those off there that take a creature's drop a step of
+ * our quest guides waits for by class id (marked "guide"). Left out: Summoning essences, picked by rating as gear is.
+ * No more of what the guides name is added (owner 2026-12-27).
  */
 const TROPHIES: LootRule[] = [
   // Quest trophies.
