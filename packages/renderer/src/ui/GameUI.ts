@@ -11998,7 +11998,10 @@ export class GameUI {
       this.snapPageHooks.get(id)?.resetSize?.();
     }
     this.markChatOptionsDirty();
-    if (windowIds.includes(MAIN_CHAT_WINDOW_ID)) this.resetMainChatSize();
+    if (windowIds.includes(MAIN_CHAT_WINDOW_ID)) {
+      this.resetMainChatSize();
+      this.resetMainPopout();
+    }
     if (windowIds.includes(TOOLBAR_WINDOW_ID)) this.resetToolbarSize();
     if (windowIds.includes(RADAR_WINDOW_ID)) this.squareRadar?.resetSize(); // the 1999 disc radar has one size
     if (windowIds.includes(POWERBAR_WINDOW_ID)) this.resetPowerBarSize();
@@ -12025,6 +12028,21 @@ export class GameUI {
     const x = Math.max(0, Math.min(cur.x, this.hudLogicalWidth() - w));
     const y = Math.max(this.mainChatMinTop(), Math.min(cur.y + cur.h - h, this.hudLogicalHeight() - h));
     this.applyMainChatGeometry({ x, y, w, h });
+  }
+
+  /**
+   * Chat tabs: Main's pop-out has no WindowID of its own, so it goes with window 8. It takes its default size and
+   * place (nothing else places it) and stays popped out or not; persisting it moves the stored `mainRect` too.
+   */
+  private resetMainPopout(): void {
+    const inst = this.chatTabMainFloaty;
+    if (!inst) return;
+    inst.resetSize();
+    const r = inst.def.defaultRect;
+    const at = clampWindowPosition(r.x, r.y, r.w, r.h, this.hudLogicalWidth(), this.hudLogicalHeight());
+    inst.panelEl.style.left = `${at.x}px`;
+    inst.panelEl.style.top = `${at.y}px`;
+    this.persistFloatyChatState(inst.def.index);
   }
 
   private resetToolbarSize(): void {

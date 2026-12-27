@@ -20,6 +20,8 @@ import { FLOATY_CHAT_WINDOWS, MAIN_CHAT_WINDOW, loadFloatyChatStates, saveFloaty
 import {
   KILL_TASKS_WINDOW_ID, loadFloatyWindowStates, saveFloatyWindowState,
 } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+import { MAIN_FLOATY_DEF } from '../packages/renderer/src/dreamweave/ui/chatTabs/popout.js';
+import { loadChatTabsRecord } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
 import { LayoutRenderer } from '../packages/renderer/src/ui/LayoutRenderer.js';
 import { PANELS_WINDOW } from '../packages/renderer/src/ui/PanelsWindow.js';
 
@@ -220,6 +222,23 @@ describe('window layout reset restores default sizes', () => {
     const def = FLOATY_CHAT_WINDOWS[1].defaultRect;
     expect(size(chatPanel(2))).toEqual([`${def.w}px`, `${def.h}px`]);
     expect(chatPanel(2).style.display).toBe('none');
+  });
+
+  it('a popped-out Main chat goes back to its default size and place, still popped out', () => {
+    const r = rig();
+    expect(r.ui.popOutChatTab('main')).toBe(true);
+    const panel = chatPanel(0);
+    Object.assign(panel.style, { left: '600px', top: '300px', width: '600px', height: '400px' });
+    r.ui.persistFloatyChatState(0);
+    const mainRect = () => r.ui.chatTabsState.tabs.find((t: any) => t.id === 'main').rect;
+    const record = () => loadChatTabsRecord(H.win.localStorage, SCOPE).mainRect;
+    expect([mainRect(), record()]).toEqual([{ x: 600, y: 300, w: 600, h: 400 }, { x: 600, y: 300, w: 600, h: 400 }]);
+    r.reset();
+    const d = MAIN_FLOATY_DEF.defaultRect;
+    expect([panel.style.left, panel.style.top, panel.style.width, panel.style.height]).toEqual([`${d.x}px`, `${d.y}px`, `${d.w}px`, `${d.h}px`]);
+    expect([mainRect(), record()]).toEqual([d, d]);
+    expect(r.ui.isChatTabPoppedOut('main')).toBe(true);
+    expect(panel.style.display).toBe('');
   });
 
   it('the side by side vitals bar goes back to its own default width', () => {
