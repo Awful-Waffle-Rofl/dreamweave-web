@@ -433,6 +433,13 @@ export function numbers(r: Recording): Numbers {
 export interface Verdict { verdict: 'PASS' | 'FAIL' | 'INVALID'; why: string[]; numbers: Numbers }
 
 const statusSeen = (r: Recording, re: RegExp): boolean => r.samples.some((s) => s.status.some((l) => re.test(l)));
+/** What the Loot icon's hover text said, a mark each time the case pointed at it. */
+export const HOVER_MARK = 'loot hover: ';
+/** Null: the hover text read while looting was stopped says why, or this recording never read it (made before the tool did). */
+export function hoverFault(marks: readonly Mark[], why: RegExp): string | null {
+  const read = marks.filter((m) => m.what.startsWith(HOVER_MARK));
+  return read.length === 0 || read.some((m) => why.test(m.what)) ? null : `the Loot icon's hover text never says why looting stopped: ${JSON.stringify(read[0]!.what.slice(HOVER_MARK.length))}`;
+}
 const markAt = (r: Recording, what: string): number | null => r.marks.find((m) => m.what === what)?.t ?? null;
 
 /** Case 4: the buff whose components the setup leaves out (no life focus), and the two it pays for. */
@@ -512,7 +519,10 @@ function caseFailures(r: Recording, n: Numbers, facts: CorpseFact[]): { invalid:
       const startedBlocked = facts.filter((c) => c.openedAt !== null && r.samples.some((s) => s.t === c.openedAt && blocked(s)));
       if (!r.samples.some(blocked)) invalid.push(burden ? 'burden never reached 100%' : 'the pack never got down to 2 free slots');
       if (startedBlocked.length) fail.push(`${startedBlocked.length} corpse(s) were started with no room`);
-      if (!statusSeen(r, burden ? /carrying too much/i : /pack is full/i)) fail.push('the status never says why looting stopped');
+      const stopped = burden ? /carrying too much/i : /pack is full/i;
+      if (!statusSeen(r, stopped)) fail.push('the status never says why looting stopped');
+      const hover = hoverFault(r.marks, stopped);
+      if (hover) fail.push(hover);
       const room = markAt(r, 'room-made');
       if (room === null) invalid.push('room was never made');
       else if (!facts.some((c) => c.openedAt !== null && c.openedAt > room)) fail.push('looting did not resume after room was made');

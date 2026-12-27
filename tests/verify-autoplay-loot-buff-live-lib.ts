@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  attackToWeaponS, castDue, corpses, idleSwaps, judgeLoot, longestMagicNoCastMs, newLines, numbers, parseRecording, poolCharacter, starterWants, swapLoop,
+  attackToWeaponS, castDue, corpses, HOVER_MARK, hoverFault, idleSwaps, judgeLoot, longestMagicNoCastMs, newLines, numbers, parseRecording, poolCharacter, starterWants, swapLoop,
   swapPairs, utlText, utlWants, verdict, wandUnderAttackMs, type ListedItem, type Recording, type Sample,
 } from '../tools/lib/autoplay-loot-buff-live-lib.js';
 import { parseLootFilter } from '../packages/renderer/src/dreamweave/autoplay/lootFilter.js';
@@ -14,6 +14,15 @@ import { parseLootFilter } from '../packages/renderer/src/dreamweave/autoplay/lo
 const rec = parseRecording(readFileSync(new URL('./fixtures/autoplay-loot-buff-prove.jsonl', import.meta.url), 'utf8'));
 const copy = (): Recording => structuredClone(rec);
 const item = (over: Partial<ListedItem>): ListedItem => ({ guid: 1, name: 'Thing', wcid: 5, value: 10, burden: 10, itemType: 0x80, underlay: 0, stack: 1, ...over });
+
+describe('the Loot icon\'s hover text', () => {
+  const read = (...texts: string[]) => hoverFault(texts.map((x) => ({ k: 'm' as const, t: 1, what: `${HOVER_MARK}${x}` })), /pack is full/i);
+  it('passes one that says why, and a recording that never read it; fails one that does not', () => {
+    expect(read('Loot: on\nNot looting: pack is full')).toBeNull();
+    expect(read()).toBeNull();
+    expect(read('Loot: on')).toMatch(/never says why looting stopped: "Loot: on"/);
+  });
+});
 
 describe('a real recording', () => {
   it('has the two swaps, one of them with no cast', () => {

@@ -21,12 +21,14 @@ async function setup(opts: { reduced?: boolean; store?: Record<string, string>; 
   for (const [k, v] of Object.entries(opts.store ?? {})) win.localStorage.setItem(k, v);
   const setRun = vi.fn();
   const setAssist = vi.fn();
+  /** What the controller says is wrong. */
+  const problems: { buff: string[]; loot: string[] } = { buff: [], loot: [] };
   const filters = createLootFilterStore({ files: opts.files ?? memoryFilterBackend(), prefs: fakePrefs(), parse: fakeParse });
   const picker = createLootFilterPicker({ store: filters, who: opts.who ?? (() => 'Srv:Ann'), read: fakeRead });
   /** What the next "Load a file..." hands over; null: the player cancels the browser's picker. */
   const pick: { file: ReturnType<typeof fakeFilterFile> | null; opened: number } = { file: null, opened: 0 };
   const pickFile = (onFile: (f: ReturnType<typeof fakeFilterFile>) => void): void => { pick.opened++; if (pick.file) onFile(pick.file); };
-  const hud = createAutoPlayHud(doc, doc.body, { setRun, setAssist, picker, pickFile });
+  const hud = createAutoPlayHud(doc, doc.body, { setRun, setAssist, picker, pickFile, problems: () => problems });
   hud.setVisible(true);
   const root = doc.getElementById(AUTO_HUD_ROOT_ID) as HTMLElement;
   const icon = root.querySelector('.dwap-auto') as HTMLElement;
@@ -51,7 +53,7 @@ async function setup(opts: { reduced?: boolean; store?: Record<string, string>; 
     await settle();
   };
   await settle();
-  return { win, doc, hud, root, icon, more, tray, attack, nav, buff, loot, q, options, optionNames, notes, filterName, hint, openFilter, loadFile, pick, picker, filters, setRun, setAssist };
+  return { win, doc, hud, root, icon, more, tray, attack, nav, buff, loot, q, options, optionNames, notes, filterName, hint, openFilter, loadFile, pick, picker, filters, setRun, setAssist, problems };
 }
 
 describe('auto-play HUD', () => {
@@ -297,6 +299,29 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     const buttons = [...a.q('.dwap-toggles').querySelectorAll('button')].filter((b) => !a.q('.dwap-filter').contains(b));
     expect(buttons.slice(-2)).toEqual([a.loot, a.q('.dwap-filter-btn')]);
     expect([...a.q('.dwap-tray-in').children].map((e) => e.className)).toEqual(['dwap-toggles', 'dwap-hint']);
+  });
+
+  it('pointing at Buff or Loot says why it is not doing its part, while a run goes and it is on', async () => {
+    const a = await setup();
+    const point = (el: HTMLElement): string => { el.dispatchEvent(new a.win.Event('pointerenter')); return el.title; };
+    a.problems.buff = ['No buffs: no wand you can use'];
+    a.problems.loot = ['Not looting: pack is full'];
+    expect([point(a.buff), point(a.loot)], 'nothing runs').toEqual(['Buff: on', 'Loot: on']);
+    a.hud.render({ fight: true, patrol: false });
+    expect(point(a.buff)).toBe('Buff: on\nNo buffs: no wand you can use');
+    expect(point(a.loot)).toBe('Loot: on\nNot looting: pack is full');
+    expect([point(a.attack), point(a.nav)]).toEqual(['Attack: on', 'Nav: off']);
+    a.problems.loot = [];
+    expect(point(a.loot), 'room again').toBe('Loot: on');
+    a.problems.loot = ['Not looting: carrying too much'];
+    a.loot.dispatchEvent(new a.win.Event('focus'));
+    expect(a.loot.title, 'by the keyboard').toBe('Loot: on\nNot looting: carrying too much');
+    a.hud.render({ fight: false, patrol: false });
+    expect(a.loot.title, 'the run ended').toBe('Loot: on');
+    a.hud.render({ fight: true, patrol: false });
+    a.buff.click();
+    expect(a.buff.title, 'switched off').toBe('Buff: off');
+    expect(point(a.buff)).toBe('Buff: off');
   });
 
   it('Buff and Loot are on at first and stored under the dw-autoplay- keys; the filter can be opened with Loot off', async () => {

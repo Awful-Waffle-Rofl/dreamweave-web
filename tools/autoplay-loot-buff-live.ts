@@ -20,7 +20,7 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ConsoleMessage, Page } from 'playwright';
-import { newLines, PAID_BUFFS, parseRecording, poolCharacter, SHORT_BUFF, utlText, verdict, type Header } from './lib/autoplay-loot-buff-live-lib.ts';
+import { HOVER_MARK, newLines, PAID_BUFFS, parseRecording, poolCharacter, SHORT_BUFF, utlText, verdict, type Header } from './lib/autoplay-loot-buff-live-lib.ts';
 import { AT_CHAR_SELECT_JS, createCharacterIfNeeded, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, REPO, withParams } from './lib/game-session.ts';
 import { runLive } from './lib/perf-preflight.ts';
 import { bootPage, shardTargetProblem } from './playtest/phase0-gate-lib.ts';
@@ -303,6 +303,16 @@ class Hands {
     await this.page.click('.dwap-filter-btn');
     return row;
   }
+  /** The Loot icon's hover text with the real pointer on it, and a picture of the panel; the pointer is taken away again. */
+  async lootHover(png: string): Promise<string> {
+    await this.openTray();
+    await this.page.hover('.dwap-loot');
+    const title = await this.page.getAttribute('.dwap-loot', 'title') ?? '';
+    const box = await this.page.locator('#dw-autoplay-hud').boundingBox();
+    if (box) await this.page.screenshot({ path: png, clip: { x: Math.max(0, box.x - 10), y: Math.max(0, box.y - 10), width: 420, height: 240 } });
+    await this.page.mouse.move(640, 400);
+    return title;
+  }
   async master(on: boolean): Promise<void> {
     if (await this.running() !== on) await this.page.click('.dwap-auto');
   }
@@ -394,7 +404,7 @@ async function runCase(page: Page, c: CaseSpec, outDir: string, timeoutMs: numbe
   rec.mark('run-start');
   const started = rec.now();
 
-  let sent = false, room = 0, quietSince = 0, madeAt = 0, waves = c.spawn > 0 ? 1 : 0;
+  let sent = false, hovered = false, room = 0, quietSince = 0, madeAt = 0, waves = c.spawn > 0 ? 1 : 0;
   await rec.run(timeoutMs, async (s, now) => {
     const t = now - started;
     if (c.case === 1 && c.variant === 'attacked' && !sent && s.main?.kind === 'wand') { sent = true; rec.mark('attack-sent'); await spawn(h, WCID.drudgeStalker, 2); }
@@ -403,6 +413,10 @@ async function runCase(page: Page, c: CaseSpec, outDir: string, timeoutMs: numbe
     if (farGuid && !sent && t > 8000) { sent = true; rec.mark('far-kill'); await h.smite(farGuid); }
     // Cases that fight need something to fight after the buffs: one wave once the first round is over.
     if ((c.case === 1 || c.case === 4) && waves === 0 && t > 45_000) { waves = 1; await spawn(h, WCID.drudge, 2); }
+    if (c.case === 6 && !room && !hovered && s.status.some((l: string) => l.startsWith('Not looting'))) {
+      hovered = true;
+      rec.mark(`${HOVER_MARK}${await h.lootHover(file.replace(/\.jsonl$/, '.png'))}`);
+    }
     if (c.case === 6 && !room && t > 60_000) {
       room = t;
       const spare = (await h.inventory()).filter((i) => i.where !== 'equipped' && i.wcid === (c.variant === 'pack' ? WCID.ring : WCID.lugianAxe)).slice(0, c.variant === 'pack' ? 12 : 100);

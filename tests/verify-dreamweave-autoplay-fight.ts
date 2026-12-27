@@ -1449,6 +1449,34 @@ describe('auto-play Loot and Buff: the controller', () => {
     expect(statuses[statuses.length - 1]).toEqual([]);
   });
 
+  it('problems(): why Buff and Loot are not doing their part, with no status listener; nothing while all is well or nothing runs', async () => {
+    const c = withGear({ status: undefined, patrolPlan: async () => plan(HOLD) });
+    const fine = { buff: [], loot: [] };
+    buffNow = buff({ problem: 'no-wand' });
+    lootNow = { taken: 3, freeSlots: 2, stopped: 'pack' };
+    expect(c.problems(), 'nothing runs').toEqual(fine);
+    await c.setRun(true, false, undefined, BOTH);
+    expect(c.problems()).toEqual({ buff: [AUTO_STATUS.noWand], loot: [AUTO_STATUS.lootPackFull] });
+    buffNow = buff({ problem: 'no-skill' });
+    lootNow = { taken: 3, freeSlots: 9, stopped: 'burden' };
+    expect(c.problems()).toEqual({ buff: [AUTO_STATUS.noBuffMagic], loot: [AUTO_STATUS.lootBurdened] });
+    buffNow = buff({ phase: 'held', heldFor: 'mana', skippedForComponents: 2 });
+    lootNow = { taken: 3, freeSlots: 9, stopped: null };
+    expect(c.problems()).toEqual({ buff: [AUTO_STATUS.buffsHeldMana, '2 buffs skipped: not enough components'], loot: [] });
+    buffNow = buff({ phase: 'held', heldFor: 'fight' });
+    expect(c.problems().buff).toEqual([AUTO_STATUS.buffsHeld]);
+    buffNow = buff({ phase: 'casting', toCast: 4 });
+    expect(c.problems()).toEqual(fine);
+    lootNow = null;
+    await c.setRun(false, true, undefined, BOTH);
+    expect(c.problems()).toEqual({ buff: [], loot: [AUTO_STATUS.navOnlyLoot] });
+    c.setAssist({ buff: true, loot: null });
+    expect(c.problems()).toEqual(fine);
+    c.stop('player');
+    buffNow = buff({ problem: 'no-wand' });
+    expect(c.problems()).toEqual(fine);
+  });
+
   it('a Nav-only run keeps its one line, reports its buffs, and says Loot waits for Attack', async () => {
     const noLoot = 'Not looting: Attack is off';
     const c = controller({ patrolPlan: async () => plan(HOLD) });
