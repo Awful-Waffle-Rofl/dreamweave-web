@@ -337,15 +337,16 @@ export class FrameRecorder {
         r.armed = true;
         num[NUM.start] = now;
         num[NUM.stream] = 0;
-        this.clearMarks();
+        recorderMarks.netMs = 0;
+        recorderMarks.messages = 0;
+        this.clearFrameParts(r);
       } else {
         this.record(r);
       }
       num[NUM.lastFrameTime] = num[NUM.frameTime];
     } else {
       // A beat that drew nothing: what it marked belongs to no row. The message totals stay: the next row's interval spans the same gap.
-      recorderMarks.ms.fill(0);
-      if (r.particles) { r.particles.particlePrepMs = 0; r.particles.gpuTimer?.cpuMs.fill(0); }
+      this.clearFrameParts(r);
     }
     const elapsed = now - num[NUM.start];
     if (r.armed && elapsed >= r.nextSample) {
@@ -421,6 +422,12 @@ export class FrameRecorder {
     });
     recorderMarks.messages = 0;
     r.chatAt = chat;
+  }
+
+  /** Forget the parts marked so far this frame: they belong to no row. */
+  private clearFrameParts(r: Run): void {
+    recorderMarks.ms.fill(0);
+    if (r.particles) { r.particles.particlePrepMs = 0; r.particles.gpuTimer?.cpuMs.fill(0); }
   }
 
   private clearMarks(): void {

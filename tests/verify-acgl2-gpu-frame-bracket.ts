@@ -70,6 +70,8 @@ describe('the page handle', () => {
       latest: () => recs[recs.length - 1] ?? null,
       drain: (out) => { const n = recs.length; out.push(...recs.splice(0)); return n; },
       stats: () => ({ enabled: on }) as GpuTimerStats,
+      hostFrame: 0,
+      sink: null,
     };
     return { t, log };
   }
