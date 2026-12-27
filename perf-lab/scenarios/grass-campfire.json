@@ -33,5 +33,5 @@
     "buildId": "seed",
     "at": "2026-12-27T00:00:00.000Z"
   },
-  "notes": "A campfire in full grass at night: the scene the lamp, torch and weapon light on the grass (acgl2 shaders/grass.ts GLSL_GRASS_GLOW) is looked at. Landblock 0xCC97, west of Eastham: flat LushGrass at 20 m, no building, no road near; the lit static 0x02000354 (light 0.63 m up, falloff 4, so a glow range of 8.4 m) stands at local (95, 36.8), 7 m ahead of the character, who faces east. Position, aim, light and terrain come from the dat (Setup light, terrain types, vertex heights). Pins: High preset, night (timeOfDay 0.9533, day group 15, as eastham-square-night)."
+  "notes": "A campfire in full grass at night: the scene the lamp, torch and weapon light on the grass (acgl2 shaders/grass.ts GLSL_GRASS_GLOW) is looked at. Landblock 0xCC97, north-west of Eastham: flat LushGrass at 20 m, no building, no road near; the lit static 0x02000354 (light 0.63 m up, falloff 4, so a glow range of 8.4 m) stands at local (95, 36.8), 7 m ahead of the character, who faces east. Position, aim, light and terrain come from the dat (Setup light, terrain types, vertex heights). Pins: High preset, night (timeOfDay 0.9533, day group 15, as eastham-square-night)."
 }

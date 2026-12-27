@@ -14,7 +14,7 @@
  *   Retail lights the landscape and every object outside an env cell with the sun alone (`useSunlightSet(1)`), so a torch on a post lights no ground. The pre-acgl2
  *   DreamWeave build added the nearest 8 lamps / torches as a per-pixel term on land and objects (`gfx/lights`, docs/acgl2-dropped-enhanced.md section 6). They live
  *   in their own 8-slot region, apart from the retail table: they never take a retail light slot, never join a light set, and only the `land` and `mesh` programs
- *   (per fragment, `glowLight` in shaders/common.ts) and the grass programs (the same term once per instance root, GLSL_GRASS_GLOW in shaders/grass.ts) read them. `LightTable.setGlow` writes one; `reset` forgets them all.
+ *   (per fragment, `glowLight` in shaders/common.ts) and the grass programs (the same term in the vertex stage, at the instance's root; the shell at its ground quads' corners, GLSL_GRASS_GLOW in shaders/grass.ts) read them. `LightTable.setGlow` writes one; `reset` forgets them all.
  *
  * ---- What the numbers mean --------------------------------------------------------------------------------------------------------
  *   range    = falloff * 1.5: `PrimD3DRender::config_hardware_light` @ 0059ad30 programs D3DLIGHT.Range = falloff * rangeAdjust (.data 0x820cc4

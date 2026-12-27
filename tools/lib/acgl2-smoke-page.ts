@@ -774,7 +774,7 @@ function main(): unknown {
   }
 
   // 8b2c. The lamp, torch and weapon light on the grass (shaders/grass.ts GLSL_GRASS_GLOW), on the real GL: the shipped grass programs against the same programs with the glow edits undone (preGlowGrass:
-  //       the grass before). The flat grassland block and the patch of 8b2, no sun shadow, one warm lamp 0.5 m above the ground at the patch's west edge, beside the front row (the blades behind are hidden by it), with a 1 m range, so it reaches the west side only.
+  //       the grass before). The flat grassland block and the patch of 8b2, no sun shadow, one warm lamp 0.5 m above the ground at the patch's west edge, beside the front row (under the identity view it hides the blades behind; the shells are seen from above), with a 1 m range, so it reaches the west side only.
   //       Frames: before (its program has no Lights block), after with no glow light (byte-identical), after with the lamp: the west blades brighter and redder, the east side byte-identical.
   {
     const BX = 100, BY = 100, CAMY = 20.5;
