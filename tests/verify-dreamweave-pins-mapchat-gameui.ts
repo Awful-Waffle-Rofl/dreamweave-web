@@ -211,6 +211,17 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
       ui.refreshPinMapIcons();
       expect(document.querySelectorAll('[data-pin-map="quest-x"]')).toHaveLength(1);
     });
+    it('a kill task route\'s pin draws on its own, and beside the quest pin', () => {
+      const state = { pin: null as typeof qpin | null, version: 1 };
+      host(state);
+      ui.pinsMap.killTaskPin = () => ({ ...qpin, label: 'Hunter' });
+      const titles = () => Array.from(document.querySelectorAll('[data-pin-map="quest"]'), (n) => (n as HTMLElement).title);
+      ui.refreshPinMapIcons(true);
+      expect(titles()).toEqual(['Hunter']);
+      state.pin = qpin; state.version = 2;
+      ui.refreshPinMapIcons();
+      expect(titles()).toEqual(['Greeter', 'Hunter']);
+    });
     it('a non-DreamWeave edition draws nothing', () => {
       host({ pin: qpin, version: 1 });
       ui.refreshPinMapIcons(true);

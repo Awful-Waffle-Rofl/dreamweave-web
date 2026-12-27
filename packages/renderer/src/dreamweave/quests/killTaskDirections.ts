@@ -6,7 +6,8 @@
  *  - the trip ends silently when the task's row leaves the state it was started in, or disappears (a new list included), and
  *    through stop() when the window takes the way to stop it off the screen (the row hidden, the window turned off);
  *  - the notes under an NPC are the route's own, worded for a click on the name (killTaskClearedText);
- *  - the gold marker: while a pending or active route is on indicator 6, this owns the quest pin (questPin.ts QuestPinWatch).
+ *  - the cyan pin (pin()): the route's current leg while a pending or active route is on indicator 6. It stands beside the gold quest pin,
+ *    and the player's hide choice for the quest pin does not hide it.
  *
  * Nothing is sent before a kill task list has arrived this session (`store.supported`): an older server has no op 3.
  */
@@ -15,7 +16,7 @@ import { navClearedText } from './questsPinsModel.js';
 import type { KillTaskRow, KillTaskState, TrackerPin } from './questTracker.js';
 import type { NavState } from '../nav/navStore.js';
 import { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, KILL_TASK_NAV_INDICATOR, NavClearReason } from '../nav/navWire.js';
-import { nextWaypoint, type NavWaypoint } from '../nav/navWaypoint.js';
+import { nextWaypoint, routeEnd } from '../nav/navWaypoint.js';
 
 export interface KillTaskDirectionsDeps {
   /** The kill task rows (killTaskStore.ts). */
@@ -48,10 +49,15 @@ export class KillTaskDirections {
   private held: { id: string; state: KillTaskState } | null = null;
   private changes = 0;
   private seen: NavState = NONE;
-  private leg: NavWaypoint | null = null;
-  private pin: TrackerPin | null = null;
+  /** The route state `leg` was read from. */
+  private legFor: NavState | null = null;
+  private leg: TrackerPin | null = null;
+  private lastPin: TrackerPin | null = null;
   private box: LegBoxView | null = null;
   private boxFor: NavState | null = null;
+
+  /** Moves only when pin() returns another pin, so the maps redraw on that and not on every frame. */
+  pinVersion = 0;
 
   constructor(private readonly deps: KillTaskDirectionsDeps) {
     deps.store.subscribe(() => this.onRows());
@@ -90,32 +96,33 @@ export class KillTaskDirections {
     if (!nav || !this.deps.store.supported || !row?.directions) return;
     if (!nav.feed.startGuide(id, 'killTasks')) return;
     this.held = { id, state: row.state };
+    this.legFor = null;
     this.leg = null;
-    this.pin = null;
     this.changes++;
   }
 
-  /** While true the gold marker is this route's: goldPin(), even when that is nothing, and never the quest's pin. */
-  ownsGoldPin(): boolean { return isKillTaskRoute(this.state()); }
-
-  /** The current leg's waypoint; the last one while a new route is planned; null before the first and on a leg with none (a recall). */
-  goldPin(): TrackerPin | null {
+  /**
+   * The route's pin, or null with no route: the current leg's waypoint, the route's end on a leg with none (a recall or a gem), and
+   * the last one while a new route is planned. The same object while it does not change.
+   */
+  pin(): TrackerPin | null {
     const s = this.state();
-    if (s.kind === 'pending') return this.pin;
-    const w = isKillTaskRoute(s) ? nextWaypoint(s) : null;
-    if (w !== this.leg) {
-      this.leg = w;
+    if (s.kind === 'route' && s !== this.legFor && isKillTaskRoute(s)) {
+      this.legFor = s;
+      const w = nextWaypoint(s) ?? routeEnd(s);
       const next = w ? legPin(w) : null;
-      if (!next || !this.pin || !samePin(this.pin, next)) this.pin = next;
+      if (!next || !this.leg || !samePin(this.leg, next)) this.leg = next;
     }
-    return this.pin;
+    const pin = isKillTaskRoute(s) ? this.leg : null;
+    if (pin !== this.lastPin) { this.lastPin = pin; this.pinVersion++; }
+    return pin;
   }
 
   /** The session ended. Nothing is sent. */
   reset(): void {
     this.held = null;
+    this.legFor = null;
     this.leg = null;
-    this.pin = null;
     this.box = null;
     this.boxFor = null;
     this.changes++;

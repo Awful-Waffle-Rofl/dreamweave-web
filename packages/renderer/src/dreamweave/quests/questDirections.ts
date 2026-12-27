@@ -8,7 +8,7 @@
  *    leg as the nav store's current index advances, and the step target again once the route ends, the step completes or Directions
  *    are toggled off.
  *
- * The gray Nav-to marker (beam, radar ring) is for PLAYER pin routes only: navWaypoint.ts grayWaypoint returns nothing for a quest route.
+ * The gray Nav-to marker (beam, radar ring) is for PLAYER pin routes only: navWaypoint.ts grayWaypoint returns nothing for a quest or kill task route.
  */
 import type { TrackerPin } from './questTracker.js';
 import type { TrackerState } from './questTrackerStore.js';
@@ -77,7 +77,7 @@ export function isQuestRoute(state: NavState): boolean {
   return (state.kind === 'pending' || state.kind === 'route') && state.indicator === QUEST_NAV_INDICATOR;
 }
 
-/** The gold pin standing at a route's current leg. */
+/** A quest or kill task pin standing at a route's leg. */
 export function legPin(w: NavWaypoint): TrackerPin {
   return {
     mode: w.indoor ? 'indoor' : 'beam', gated: false, routeWaypoint: true, otherRealm: false,

@@ -6,7 +6,7 @@ import { landblockX, landblockY } from '@ac/shared';
 import { RadarBlipShape, type RadarDot } from '../../ui/RadarBlips.js';
 import { formatPinDistance, PIN_COLORS } from './pinPlacement.js';
 import { PinFlag, type PinEntry } from './pinWire.js';
-import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
+import { KILL_TASK_PIN_COLOR, QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
 import type { NavState } from '../nav/navStore.js';
 import { formatDistance } from '../nav/navStepText.js';
@@ -74,9 +74,11 @@ export function appendPinRadarDots(
   }
 }
 
-/** The quest pin's one pooled dot, and the rounded metres its label was built for. */
-let questDot: RadarDot | null = null;
-let questLabelMetres = -1;
+/** A target pin's one pooled dot, and the rounded metres its label was built for. */
+interface TargetDot { readonly dot: RadarDot; metres: number }
+const targetDot = (color: string): TargetDot => ({ dot: { dx: 0, dz: 0, dy: 0, color, guid: 0, shape: RadarBlipShape.Pin, name: '', edge: true }, metres: -1 });
+const questDot = targetDot(QUEST_PIN_COLOR);
+const killTaskDot = targetDot(KILL_TASK_PIN_COLOR);
 
 /**
  * Appends the quest pin's gold dot when it shows on the radar (questPin.ts questPinDecision: the pins' same-landblock indoor rule;
@@ -85,19 +87,21 @@ let questLabelMetres = -1;
 export function appendQuestPinRadarDot(
   out: RadarDot[], pin: TrackerPin | null, viewer: { x: number; y: number; z: number }, viewerCellId: number,
 ): boolean {
+  return appendTargetDot(out, questDot, pin, viewer, viewerCellId);
+}
+
+function appendTargetDot(
+  out: RadarDot[], t: TargetDot, pin: TrackerPin | null, viewer: { x: number; y: number; z: number }, viewerCellId: number,
+): boolean {
   const viewerIndoors = (viewerCellId & 0xffff) >= 0x100;
   if (!pin || !questPinDecision(pin, viewerIndoors, viewerCellId).radar) return false;
   const dx = landblockX(pin.cellId) * 192 + pin.x - viewer.x;
   const dz = viewer.z - (landblockY(pin.cellId) * 192 + pin.y);
-  const d = questDot ??= { dx: 0, dz: 0, dy: 0, color: QUEST_PIN_COLOR, guid: 0, shape: RadarBlipShape.Pin, name: '' };
+  const d = t.dot;
   const metres = Math.round(Math.hypot(dx, pin.z - viewer.y, dz));
-  if (questLabelMetres !== metres) { questLabelMetres = metres; d.label = formatPinDistance(metres); }
-  d.dx = dx; d.dz = dz; d.dy = 0;
-  d.color = QUEST_PIN_COLOR;
-  d.guid = 0;
-  d.shape = RadarBlipShape.Pin;
+  if (t.metres !== metres) { t.metres = metres; d.label = formatPinDistance(metres); }
+  d.dx = dx; d.dz = dz;
   d.name = pin.label;
-  d.edge = true;
   out.push(d);
   return true;
 }
@@ -141,6 +145,8 @@ export interface PinRadarFeed {
   currentSurfaceCellId: number;
   /** The quest pin (questPin.ts QuestPinWatch; an other-realm target is only its current route leg), or null/absent. */
   questPin?: TrackerPin | null;
+  /** A kill task route's pin (killTaskDirections.ts pin), or null/absent. */
+  killTaskPin?: TrackerPin | null;
   /** The Nav-to route state and the player's realm (null: unknown), or absent. */
   nav?: { state: NavState; playerRealm: number | null } | null;
 }
@@ -151,7 +157,7 @@ function feedCell(f: PinRadarFeed): number {
 }
 
 /** One marker for the dungeon 3D view: landblock-local x east, y north, z up (metres). */
-export interface DungeonPin { x: number; y: number; z: number; color: string; name: string; kind: 'pin' | 'quest' | 'nav' }
+export interface DungeonPin { x: number; y: number; z: number; color: string; name: string; kind: 'pin' | 'quest' | 'killTask' | 'nav' }
 
 /** Result of collectDungeonPins; one module-level object, valid until the next call. */
 const dungeonResult = { count: 0, questOutside: false };
@@ -168,7 +174,7 @@ function putDungeonPin(
 }
 
 /**
- * Dungeon-only (viewer indoors): the pins, quest pin and nav waypoint feedPinRadar shows (same decisions, order, colours and names)
+ * Dungeon-only (viewer indoors): the pins, quest pin, kill task pin and nav waypoint feedPinRadar shows (same decisions, order, colours and names)
  * that sit in an indoor cell of the viewer's landblock, with z kept and positions landblock-local. Outdoor pins pass the radar rule
  * but live in a different frame from the dungeon, so they are left out. Writes into `out[0..count)`, reusing its records (entries
  * past `count` are stale). `questOutside`: a quest pin exists but is not in this dungeon (not for an unreachable one). The returned
@@ -194,6 +200,10 @@ export function collectDungeonPins(out: DungeonPin[], f: PinRadarFeed): { count:
       putDungeonPin(out, n++, q.x, q.y, q.z, QUEST_PIN_COLOR, q.label, 'quest');
     } else if (q.mode !== 'unreachable') r.questOutside = true;
   }
+  const k = f.killTaskPin;
+  if (k && isIndoorCell(k.cellId) && questPinDecision(k, isIndoorCell(cell), cell).radar) {
+    putDungeonPin(out, n++, k.x, k.y, k.z, KILL_TASK_PIN_COLOR, k.label, 'killTask');
+  }
   if (f.nav && navShowsOnRadar(f.nav.state, cell, f.nav.playerRealm)) {
     const w = grayWaypoint(f.nav.state)!;
     if (isIndoorCell(w.cell)) putDungeonPin(out, n++, w.x, w.y, w.z, NAV_COLOR, w.step.label, 'nav');
@@ -209,6 +219,7 @@ export function feedPinRadar(out: RadarDot[], f: PinRadarFeed): boolean {
   let did = false;
   if (f.store && f.store.enabled) { appendPinRadarDots(out, f.store.entries(), f.viewer, cell); did = true; }
   if (f.questPin && appendQuestPinRadarDot(out, f.questPin, f.viewer, cell)) did = true;
+  if (f.killTaskPin && appendTargetDot(out, killTaskDot, f.killTaskPin, f.viewer, cell)) did = true;
   if (f.nav && appendNavRadarDot(out, f.nav.state, f.viewer, cell, f.nav.playerRealm)) did = true;
   return did;
 }

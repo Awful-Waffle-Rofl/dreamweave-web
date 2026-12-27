@@ -7,7 +7,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { TrackerPin, TrackerQuest, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import {
-  QUEST_PIN_COLOR, QUEST_PIN_UNREACHABLE_TEXT, QuestPinWatch, currentStepNpcWcid, effectiveQuestPin, npcHintGuids, parsePinHidden, questPinDecision, questPinLine,
+  KILL_TASK_PIN_COLOR, QUEST_PIN_COLOR, QUEST_PIN_UNREACHABLE_TEXT, QuestPinWatch, currentStepNpcWcid, effectiveQuestPin, npcHintGuids, parsePinHidden, questPinDecision, questPinLine,
 } from '../packages/renderer/src/dreamweave/quests/questPin.js';
 import {
   PIN_SLOT_COUNT, PinBeamOverlay, QUEST_BEAM_FAR_M, QUEST_BEAM_NEAR_INTENSITY, QUEST_BEAM_NEAR_M, PIN_POOL_RADIUS, PLAYER_POOL_INTENSITY, QUEST_POOL_INTENSITY, questBeamIntensity,
@@ -136,6 +136,26 @@ describe('the quest pin beam pool entry', () => {
     overlay.updateQuest(null, far(p), false, OUTDOOR, camera);
     expect(overlay.slotOf(6)!.beamOn).toBe(false);
     expect(overlay.visibleCount).toBe(5);
+  });
+  it('a kill task route\'s pin has an entry of its own (cyan) beside the quest pin, with no world label', () => {
+    const { overlay, camera, items } = setup();
+    const quest = qpin(), kill = qpin({ x: 40, y: 50, label: 'Hunter' });
+    const w = pinWorld(kill), near = { x: w.x - 10, y: w.y, z: w.z };
+    overlay.updateQuest(quest, near, false, OUTDOOR, camera);
+    overlay.updateKillTask(kill, near, false, OUTDOOR, camera);
+    const q = overlay.slotOf(overlay.questSlotIndex + 1)!, k = overlay.slotOf(overlay.killTaskSlotIndex + 1)!;
+    expect(k).not.toBe(q);
+    expect([...k.rgb]).toEqual(linearOfHex(KILL_TASK_PIN_COLOR));
+    expect([q.beamOn, k.beamOn, k.poolOn, k.labelOn]).toEqual([true, true, true, false]);
+    expect([k.bx, k.bz]).not.toEqual([q.bx, q.bz]);
+    expect(items().filter((i) => i.mesh === items()[0].mesh)).toHaveLength(2); // two beams drawn
+    overlay.updateKillTask(null, near, false, OUTDOOR, camera);
+    expect([q.beamOn, k.beamOn, k.poolOn]).toEqual([true, false, false]);
+    overlay.updateKillTask(kill, near, false, OUTDOOR, camera);
+    overlay.updateQuest(null, near, false, OUTDOOR, camera);
+    expect([q.beamOn, k.beamOn]).toEqual([false, true]);
+    overlay.clear();
+    expect(overlay.visibleCount).toBe(0);
   });
 
   it('questBeamIntensity: 0.35 at or inside 20 m, 1 at or beyond 120 m, smooth and monotonic between', () => {
@@ -293,6 +313,20 @@ describe('quest pin radar dot', () => {
     appendPinRadarDots(ref, [e], base.viewer, OUTDOOR);
     expect(out2[0]!.color).toBe(ref[0]!.color);
   });
+  it('feedPinRadar draws the kill task pin beside the quest pin, each with its own place and distance', () => {
+    const quest = qpin(), kill = qpin({ x: quest.x + 60, label: 'Hunter' });
+    const base = { isDreamWeave: true, store: null, viewer: at(quest), playerInDungeon: false, dungeonLandblockId: 0, currentSurfaceCellId: OUTDOOR, questPin: quest, killTaskPin: kill };
+    const out: RadarDot[] = [];
+    feedPinRadar(out, base);
+    expect(out.map((d) => [d.color, d.name, d.edge])).toEqual([[QUEST_PIN_COLOR, 'Academy Greeter', true], [KILL_TASK_PIN_COLOR, 'Hunter', true]]);
+    expect(out[1]!.dx - out[0]!.dx).toBeCloseTo(60);
+    expect(out[0]!.label).toBe('50 m');
+    expect(out[1]!.label).not.toBe('50 m');
+    const alone: RadarDot[] = [];
+    expect(feedPinRadar(alone, { ...base, questPin: null })).toBe(true);
+    expect(alone.map((d) => d.color)).toEqual([KILL_TASK_PIN_COLOR]);
+    expect([...PIN_COLORS, QUEST_PIN_COLOR]).not.toContain(KILL_TASK_PIN_COLOR);
+  });
 });
 
 describe('quest pin on the map', () => {
@@ -309,6 +343,13 @@ describe('quest pin on the map', () => {
     expect(x).toHaveLength(1);
     expect(x[0]!.kind).toBe('quest-x');
     expect(pinMapMarkers([], A, 'eor', qpin({ mode: 'unreachable', cellId: 0 }))).toEqual([]);
+  });
+  it('a kill task route\'s pin is a cyan diamond after the quest pin, or on its own', () => {
+    const kill = qpin({ label: 'Hunter' });
+    const both = pinMapMarkers([], A, 'eor', qpin(), OUTDOOR, kill);
+    expect(both.map((m) => [m.colour, m.kind, m.label])).toEqual([[QUEST_PIN_COLOR, 'quest', 'Academy Greeter'], [KILL_TASK_PIN_COLOR, 'quest', 'Hunter']]);
+    expect(pinMapMarkers([], A, 'eor', null, OUTDOOR, kill).map((m) => m.colour)).toEqual([KILL_TASK_PIN_COLOR]);
+    expect(pinMapMarkers([], A, 'eor', null, OUTDOOR, qpin({ mode: 'indoor', cellId: 0x12340105 }))).toEqual([]);
   });
   it('rides after the player pins without changing them, and renders a diamond and an X', async () => {
     const e: PinEntry = { slot: 1, flags: 0, cellId: 0xa9b40001, x: 100, y: 100, z: 50, realmId: 0, label: 'Camp', place: '' };
@@ -444,6 +485,10 @@ describe('quest pin on the MapPin hosts (enhanced map, World Map window)', () =>
     expect(all[0]).toBe(players[0]);
     expect(all[1]).toBe(q);
     expect(combineMapPins(players, null)).toBe(players);
+    const kill = questMapPin(qpin({ label: 'Hunter' }), OUTDOOR, KILL_TASK_PIN_COLOR)!;
+    expect(kill).toMatchObject({ kind: 'quest', color: KILL_TASK_PIN_COLOR, label: 'Hunter' });
+    expect(combineMapPins(players, q, [], kill)).toEqual([players[0], q, kill]);
+    expect(combineMapPins(players, null, [], kill)).toEqual([players[0], kill]);
   });
 });
 

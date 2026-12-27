@@ -29,18 +29,19 @@ export const NAV_COLOR = '#d4d4d4';
 
 export const isIndoorCell = (cell: number): boolean => (cell & 0xffff) >= 0x100;
 
-/** The nav indicator of the quest pin (player pins are 1 to 5). A route for it is carried by the GOLD quest pin, never by the gray marker. */
+/** The nav indicator of the quest pin (player pins are 1 to 5). A route for it is carried by the gold quest pin, never by the gray marker. */
 export const QUEST_NAV_INDICATOR = 0;
 
-/** A route whose current leg the GOLD pin carries: the tracked quest's Directions, or a kill task's route. Every other route is gray. */
-export const isGoldIndicator = (indicator: number): boolean => indicator === QUEST_NAV_INDICATOR || indicator === KILL_TASK_NAV_INDICATOR;
+/** A route whose current leg has a pin of its own: the tracked quest's Directions (gold) or a kill task's route (cyan). Every other route is gray. */
+export const hasOwnPin = (indicator: number): boolean => indicator === QUEST_NAV_INDICATOR || indicator === KILL_TASK_NAV_INDICATOR;
 
 /**
- * The waypoint the GRAY marker (world beam, radar ring) draws: nextWaypoint for a player-pin route, null for a gold one. A gold route's
- * current leg is the quest pin's target instead (quests/questPin.ts QuestPinWatch), so the gray one would only duplicate it.
+ * The waypoint the GRAY marker (world beam, radar ring) draws: nextWaypoint for a player-pin route, null for a route with a pin of its own.
+ * That one's current leg is the quest pin's target (quests/questPin.ts QuestPinWatch) or the kill task pin's
+ * (quests/killTaskDirections.ts pin), so the gray one would only duplicate it.
  */
 export function grayWaypoint(state: NavState): NavWaypoint | null {
-  return state.kind === 'route' && isGoldIndicator(state.indicator) ? null : nextWaypoint(state);
+  return state.kind === 'route' && hasOwnPin(state.indicator) ? null : nextWaypoint(state);
 }
 
 /** The held route's current step, or null with no route. */
@@ -64,12 +65,24 @@ export function nextWaypoint(state: NavState): NavWaypoint | null {
 
 function build(state: NavState): NavWaypoint | null {
   if (state.kind !== 'route') return null;
-  const step = state.steps[state.current];
+  return waypointAt(state.steps, state.current);
+}
+
+function waypointAt(steps: readonly NavStep[], index: number): NavWaypoint | null {
+  const step = steps[index];
   if (!step || (step.flags & NavStepFlag.NoWaypoint) !== 0) return null;
   return {
-    step, index: state.current, total: state.steps.length, cell: step.cell, x: step.x, y: step.y, z: step.z,
+    step, index, total: steps.length, cell: step.cell, x: step.x, y: step.y, z: step.z,
     indoor: isIndoorCell(step.cell) || (step.flags & NavStepFlag.Indoor) !== 0,
   };
+}
+
+/** Where the held route ends, or null: no route, or an end in another realm than the current step's (its place means nothing from here). Not cached. */
+export function routeEnd(state: NavState): NavWaypoint | null {
+  const here = currentStep(state);
+  if (state.kind !== 'route' || !here) return null;
+  const end = waypointAt(state.steps, state.steps.length - 1);
+  return end && end.step.realm === here.realm ? end : null;
 }
 
 /** False when the player's realm is known and the waypoint's step is in another. */

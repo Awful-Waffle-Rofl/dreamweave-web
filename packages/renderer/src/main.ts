@@ -357,11 +357,11 @@ import { createQuestWindowOptions } from './dreamweave/quests/questWindowOptions
 import { parseQpUi } from './dreamweave/quests/questsPinsModel.js';
 import { dropLegacyTrackerPosition } from './dreamweave/quests/questsPinsStorage.js';
 import { createFinishedQuestLeave } from './dreamweave/quests/finishedQuestLeave.js';
-import { QuestPinWatch, currentStepNpcWcid, npcHintGuids, parsePinHidden } from './dreamweave/quests/questPin.js';
+import { KILL_TASK_PIN_COLOR, QuestPinWatch, currentStepNpcWcid, npcHintGuids, parsePinHidden } from './dreamweave/quests/questPin.js';
 import { QuestDirections } from './dreamweave/quests/questDirections.js';
 import { KillTaskDirections } from './dreamweave/quests/killTaskDirections.js';
 import { PinsWindow, PINS_WINDOW_ROOT_ID } from './dreamweave/pins/PinsWindow.js';
-import { QuestDirectionMarker } from './dreamweave/quests/QuestDirectionMarker.js';
+import { KILL_TASK_DIRECTION_STYLE, QuestDirectionMarker } from './dreamweave/quests/QuestDirectionMarker.js';
 import { questDirectionTarget, questDirectionPlace } from './dreamweave/quests/questDirectionFrame.js';
 import { readQuestDirectionEnabled } from './dreamweave/quests/questDirectionSettings.js';
 import type { TrackerPin } from './dreamweave/quests/questTracker.js';
@@ -1206,6 +1206,8 @@ let worldMapWindow: WorldMapWindow | null = null;
 let mapPinSource: MapPinSource | null = null;
 /** The quest pin as the two maps draw it (null: none, hidden, Disabled or untracked). */
 let questMapPinNow: MapPin | null = null;
+/** A kill task route's pin as the two maps draw it. */
+let killTaskMapPinNow: MapPin | null = null;
 /** The Nav-to route as the two maps draw it (nav/navMapPins.ts), rebuilt by refreshMapPins. */
 let navMapPinsNow: readonly MapPin[] = [];
 const NO_PIN_ENTRIES: readonly PinEntry[] = [];
@@ -7517,7 +7519,7 @@ async function main() {
     // World pins: a click opens the add-pin popover (this window has no teleport, so a PSR gets it too).
     pinAtCell: (gid, at) => { if (isDreamWeave() && pinsSession?.store.enabled) openMapPopover(gid, at); },
     pinCursor: () => isDreamWeave() && !!pinsSession?.store.enabled,
-    pins: () => combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow),
+    pins: () => combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow, killTaskMapPinNow),
   });
 
   // DreamWeave Dungeon 3D View: a floaty window, drawn by acgl2, over the radar's dungeon map, opened by the radar's "3D" button or its keybind.
@@ -10207,7 +10209,7 @@ async function main() {
     now: () => performance.now(),
     tripRunning: agentTripRunning,
   });
-  // Directions to a kill task's NPC (dreamweave/quests/killTaskDirections.ts): Nav-to indicator 6; while its route runs it owns the gold quest pin.
+  // Directions to a kill task's NPC (dreamweave/quests/killTaskDirections.ts): Nav-to indicator 6; its route has a cyan pin of its own beside the gold quest pin.
   const killTaskDirections = new KillTaskDirections({ store: killTaskStore, nav: () => navSession, tripRunning: agentTripRunning });
   const questsPinsPanel = new QuestsPinsPanel(document, document.body, {
     untrack: () => { questTrackerFeed.untrack(); },
@@ -10306,15 +10308,17 @@ async function main() {
   });
   // The quest pin to draw in the world, radar and map (null: none, hidden by the player, Disabled or untracked; an other-realm target is only its current route leg while Directions are on). DreamWeave only.
   // The watch reads the saved hide choice only while a tracker exists (so never before the character's scope is set), and its version moves only on a pin change.
-  const questPinWatch = new QuestPinWatch({ isDreamWeave, store: questTrackerStore, panel: questsPinsPanel, directions: questDirections, goldClaim: killTaskDirections });
+  const questPinWatch = new QuestPinWatch({ isDreamWeave, store: questTrackerStore, panel: questsPinsPanel, directions: questDirections });
   const activeQuestPin = (): TrackerPin | null => questPinWatch.get();
+  /** Moves when the quest pin or the kill task pin does (both only count up). */
+  const targetPinsVersion = (): number => { questPinWatch.get(); killTaskDirections.pin(); return questPinWatch.version + killTaskDirections.pinVersion; };
   // Both map hosts get the player pins plus the quest pin; redrawn when either changes.
   function refreshMapPins(): void {
     // The Nav-to route (the whole remaining route) rides the same list. The realm is not known client-side (null: unfiltered; a route may cross realms, so a step can be in another realm than the player).
     navMapPinsNow = isDreamWeave() && navSession
       ? navRouteMapPins(navSession.store.state, navStartCell(currentSurfaceCellId, playerInDungeon))
       : [];
-    const pins = combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow);
+    const pins = combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow, killTaskMapPinNow);
     gameUI.setMapPins(pins);
     worldMapWindow?.setPins(pins);
   }
@@ -10368,8 +10372,9 @@ async function main() {
       entries: () => session?.store.entries() ?? [],
       version: () => (session?.store.version ?? 0) * 2 + (session?.store.enabled ? 1 : 0),
       questPin: activeQuestPin,
+      killTaskPin: () => killTaskDirections.pin(),
       // The version also moves with the viewer's landblock while an indoor pin is held (its map dot shows only from inside that landblock).
-      questPinVersion: () => { questPinWatch.get(); return questPinWatch.version * 0x10000 + (questMapLb & 0xffff); },
+      questPinVersion: () => targetPinsVersion() * 0x10000 + (questMapLb & 0xffff),
       viewerCell: () => (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0,
     };
     // The one add-pin popover host (dreamweave/pins/PinPopover.ts); the map, augmentation rows and chat links open it.
@@ -22427,6 +22432,7 @@ async function main() {
   const pinBeams = new PinBeamOverlay(markerRecord);
   // The quest pin's screen-space direction marker (shows through walls; Options > UI Options toggle).
   const questDirMarker = new QuestDirectionMarker(document, (el) => gameUI.mountHudOverlay(el));
+  const killTaskDirMarker = new QuestDirectionMarker(document, (el) => gameUI.mountHudOverlay(el), KILL_TASK_DIRECTION_STYLE);
   // DreamWeave Nav-to (dreamweave/nav): the next waypoint, a thin gray beam (a small column indoors), drawn with the pins under the same world gate.
   const navBeam = new NavWaypointOverlay(markerRecord);
   const pinViewer = { x: 0, y: 0, z: 0 };
@@ -22478,10 +22484,11 @@ async function main() {
     const gate = pinWorldGate(g);
     const playerPinsOn = gate.playerPins;
     const questPin = DW_DIAG_BUILD && questPinProbe ? questPinProbe : gate.questPin ? activeQuestPin() : null;
+    const killTaskPin = gate.questPin ? killTaskDirections.pin() : null;
     const navStore = gate.questPin ? navSession?.store : undefined;
-    // The overlay itself draws nothing for a quest route (Directions): the gold quest pin carries it (navWaypoint.ts grayWaypoint).
+    // The overlay itself draws nothing for a quest or kill task route: its own pin carries it (navWaypoint.ts grayWaypoint).
     const navOn = !!navStore && navStore.state.kind === 'route';
-    if (!serverObjectManager || (!playerPinsOn && !questPin && !navOn)) { pinBeams.clear(); navBeam.clear(); questDirMarker.hide(); return; }
+    if (!serverObjectManager || (!playerPinsOn && !questPin && !killTaskPin && !navOn)) { pinBeams.clear(); navBeam.clear(); questDirMarker.hide(); killTaskDirMarker.hide(); return; }
     const selfRecord = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.record;
     if (selfRecord?.geometry) {
       pinViewer.x = selfRecord.pos[0]; pinViewer.y = selfRecord.pos[1]; pinViewer.z = selfRecord.pos[2];
@@ -22490,7 +22497,9 @@ async function main() {
     pinBeams.update(playerPinsOn && store ? store.entries() : NO_PIN_ENTRIES, pinViewer, indoors, sceneManager.cameraRecord);
     const viewerCell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
     pinBeams.updateQuest(questPin, pinViewer, indoors, viewerCell, sceneManager.cameraRecord);
+    pinBeams.updateKillTask(killTaskPin, pinViewer, indoors, viewerCell, sceneManager.cameraRecord);
     questDirectionTarget(questDirMarker, true, readQuestDirectionEnabled(), questPin, pinViewer, playerInDungeon, viewerCell);
+    questDirectionTarget(killTaskDirMarker, true, readQuestDirectionEnabled(), killTaskPin, pinViewer, playerInDungeon, viewerCell);
     if (navOn) {
       navBeam.update(
         navStore!.state, pinViewer, indoors, viewerCell, null, sceneManager.cameraRecord,
@@ -23810,6 +23819,7 @@ async function main() {
         pinRadarFeed.playerInDungeon = playerInDungeon; pinRadarFeed.dungeonLandblockId = dungeonLandblockId;
         pinRadarFeed.currentSurfaceCellId = currentSurfaceCellId;
         pinRadarFeed.questPin = activeQuestPin();
+        pinRadarFeed.killTaskPin = killTaskDirections.pin();
         const navForRadar = navSession?.store;
         if (navForRadar && navForRadar.state.kind === 'route') {
           navRadarFeed.state = navForRadar.state;
@@ -23819,11 +23829,16 @@ async function main() {
         if (isDreamWeave()) {
           const qNow = performance.now();
           const qRev = questTrackerStore.revision;
-          const qPin = activeQuestPin();
+          const qPin = activeQuestPin(), kPin = killTaskDirections.pin(), qSig = targetPinsVersion();
           // An indoor quest pin has a map dot only while the viewer is in its landblock, so a landblock change redraws it too.
           const qViewerCell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
-          const qLbMoved = qPin !== null && qPin.mode === 'indoor' && (qViewerCell >>> 16) !== questMapLb;
-          if (questPinWatch.version !== questMapSig || qLbMoved) { questMapSig = questPinWatch.version; questMapLb = qViewerCell >>> 16; questMapPinNow = questMapPin(qPin, qViewerCell); refreshMapPins(); }
+          const qLbMoved = (qPin?.mode === 'indoor' || kPin?.mode === 'indoor') && (qViewerCell >>> 16) !== questMapLb;
+          if (qSig !== questMapSig || qLbMoved) {
+            questMapSig = qSig; questMapLb = qViewerCell >>> 16;
+            questMapPinNow = questMapPin(qPin, qViewerCell);
+            killTaskMapPinNow = questMapPin(kPin, qViewerCell, KILL_TASK_PIN_COLOR);
+            refreshMapPins();
+          }
           questsPinsPanel.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
           if (!blockingForCells()) finishedQuestLeave.frame(Date.now()); // held events may carry the quest the player has moved to
           pinsWindow.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
@@ -23955,6 +23970,7 @@ async function main() {
     updateVividTargetIndicator();
     // After the camera update and the render, so the marker does not trail the canvas by a frame.
     questDirectionPlace(questDirMarker, worldCameraMatrices, gameUI.hudViewWidth, gameUI.hudViewHeight);
+    questDirectionPlace(killTaskDirMarker, worldCameraMatrices, gameUI.hudViewWidth, gameUI.hudViewHeight);
   }
 
   // DreamWeave debug (dreamweave/perf/blackFrameInstall.ts): the black-frame watcher for the owner's irregular single black frame. The control is built only
