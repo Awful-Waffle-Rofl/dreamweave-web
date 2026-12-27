@@ -581,6 +581,7 @@ import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
 import { findNameInLines, markChatStamp, parseNameRange, senderLinkName, wrapChatRun, PLAIN_SENDER, type ChatSender, type NameRange } from '../dreamweave/ui/chatTextLayer.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
+import { RaiseInFlight, type RaiseKind } from '../dreamweave/ui/raiseInFlight.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
 import { CHAT_TABS_ENABLED } from '../dreamweave/ui/chatTabs/flag.js';
@@ -3928,6 +3929,8 @@ export class GameUI {
   private selectedStatRow: { kind: 'attribute' | 'vital'; id: number } | null = null;
   private selectedSkillId: number | null = null;
   private statRaiseAwaiting = false;
+  /** DreamWeave: the XP raise statRaiseAwaiting waits on, until its stat's record shows it (dreamweave/ui/raiseInFlight.ts). */
+  private readonly raiseInFlight = new RaiseInFlight(() => { this.statRaiseAwaiting = false; this.refreshCharPanel(); });
   /** m_bAwaitingRaise: a raise is in flight and the raise buttons ignore clicks. */
   get raiseAwaiting(): boolean { return this.statRaiseAwaiting; }
   /**
@@ -24147,8 +24150,7 @@ export class GameUI {
    * hosted in the list region 0x1000023d, and the footer region via
    * renderStatPaneFooter (CORE.7 — prompt footer 0x10000240 when idle,
    * button footer 0x10000241 with the raise buttons when a row is
-   * selected; the meter footer 0x10000247 stays hidden — the EoL client
-   * never sets its page state 0x10000013). CORE.6.b — the
+   * selected, the meter footer 0x10000247 for a trained skill). CORE.6.b - the
    * luminance rows 0x100005c5/0x100005c6 show only for a level-200+
    * character with luminance (gate + strings per UpdateExperience, see
    * inline comment below). CORE.6.a
@@ -24305,9 +24307,9 @@ export class GameUI {
 
     // CORE.7 — footer page-state swap (gmStatManagementUI::GetFooter* @
     // 004f0170+: page state 0x10000011 → prompt footer 0x10000240,
-    // 0x10000012 → button footer 0x10000241 with the raise buttons; the
-    // meter footer 0x10000247 / state 0x10000013 has no setter in the EoL
-    // client and stays hidden).
+    // 0x10000012 → button footer 0x10000241 with the raise buttons;
+    // 0x10000013, a trained skill → meter footer 0x10000247, the same plus
+    // the meter of XP already banked toward the next rank).
     this.renderStatPaneFooter(body, kind);
   }
 
@@ -24814,9 +24816,9 @@ export class GameUI {
     raiseEnabled: boolean; raise10Visible: boolean; raise10Enabled: boolean;
     onRaise: () => void; onRaise10: () => void;
     /**
-     * BUG.ac1999-skill-xp-bar — the fill of the line-one meter (0..1), set only where the era draws
-     * one (EraClientRules.skillFooterMeter: the 1999 SkillInfoBox); the footer then shows the meter
-     * footer 0x10000247 in place of the button footer 0x10000241.
+     * BUG.ac1999-skill-xp-bar - the fill of the line-one meter (0..1), set for a trained skill where
+     * the era draws one (EraClientRules.skillFooterMeter); the footer then shows the meter footer
+     * 0x10000247 in place of the button footer 0x10000241.
      */
     meterFraction?: number;
   } | null {
@@ -24870,6 +24872,7 @@ export class GameUI {
         }
       }
       const send = (cost: number): void => {
+        this.holdForRaise(sel.kind, sel.id, cost);
         if (sel.kind === 'attribute') this.raiseCallbacks.onRaiseAttribute?.(sel.id, cost);
         else this.raiseCallbacks.onRaiseVital?.(sel.id, cost);
       };
@@ -24909,8 +24912,8 @@ export class GameUI {
         raiseEnabled: costs.cost1 > 0 && costs.cost1 <= availXp,
         raise10Visible: raiseTen,
         raise10Enabled: costs.cost10 > 0 && costs.cost10 <= availXp,
-        onRaise: () => this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost1),
-        onRaise10: () => this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost10),
+        onRaise: () => { this.holdForRaise('skill', skill.id, costs.cost1); this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost1); },
+        onRaise10: () => { this.holdForRaise('skill', skill.id, costs.cost10); this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost10); },
         ...(this.clientRules.skillFooterMeter
           ? { meterFraction: GameUI.skillPartFraction(table, skill.raises, skill.pp) } : {}),
       };
@@ -24940,6 +24943,9 @@ export class GameUI {
       // BUG.ac1999-eor-ui-values — the 1999 Raise press trains at once (0x005471f9 sends 0x47;
       // EraClientRules.trainSkillConfirm null).
       onRaise: () => {
+        // Retail holds no raise guard for training (gmSkillUI::RaiseSelection @ 0049c8c0 returns from TrainSkill first),
+        // so answering No must not leave the raise buttons dead.
+        if (isDreamWeave()) this.statRaiseAwaiting = false;
         const confirm = this.clientRules.trainSkillConfirm;
         if (confirm === null) { this.raiseCallbacks.onTrainSkill?.(skill.id, trainCost); return; }
         this.showConfirmationDialog(
@@ -24949,6 +24955,35 @@ export class GameUI {
       },
       onRaise10: () => {},
     };
+  }
+
+  /** The XP a stat's record says is spent on it (ExperienceSpent; without one, exactly its rank's), or undefined for no record. */
+  private raiseSpent(kind: RaiseKind, id: number): number | undefined {
+    const T = this.xpCostTables;
+    if (kind === 'skill') {
+      const s = this.charInfo.skills.find((k) => k.id === id);
+      return s && (s.pp ?? (s.status === 'Specialized' ? T.specializedSkill : T.trainedSkill)?.[s.raises]);
+    }
+    const ids = kind === 'attribute' ? GameUI.ATTR_WIRE_IDS : GameUI.VITAL_WIRE_IDS;
+    const key = Object.keys(ids).find((k) => ids[k] === id);
+    const rec = key ? (kind === 'attribute' ? this.charInfo.attributes : this.charInfo.vitals)[key] : undefined;
+    return rec && (rec.xp ?? (kind === 'attribute' ? T.attribute : T.vital)?.[rec.raises]);
+  }
+
+  /** DreamWeave: a raise of `cost` is about to go out; no other may until its stat's record shows it. */
+  private holdForRaise(kind: RaiseKind, id: number, cost: number): void {
+    if (isDreamWeave()) this.raiseInFlight.sent(kind, id, this.raiseSpent(kind, id) ?? 0, cost);
+  }
+
+  /**
+   * A press on a raise button drawn from `drawn`. DreamWeave prices it again from the records as they are now: an update
+   * that lands while the mouse is down redraws the panel only after the click (PanelPressGuard), so the button under it
+   * still carries the older cost.
+   */
+  private pressRaise(kind: 'attributes' | 'skills', drawn: NonNullable<ReturnType<GameUI['statFooterModel']>>, ten: boolean): void {
+    const m = isDreamWeave() ? this.statFooterModel(kind) : drawn;
+    if (!m || !(ten ? m.raise10Enabled : m.raiseEnabled)) { this.statRaiseAwaiting = false; return; }
+    if (ten) m.onRaise10(); else m.onRaise();
   }
 
   /** gmSkillUI::TrainSkill's prompt (.rdata 0x7a7864, a literal: no string-table entry). */
@@ -24972,7 +25007,8 @@ export class GameUI {
     // BUG.ac1999-skill-xp-bar — a model with a meter fill uses the DAT's meter footer 0x10000247
     // (page state 0x10000013: the button footer's children plus the line-one meter 0x10000247,
     // track 0x060011a6 under fill child 0x2, 0x06000f8a), the 1999 SkillInfoBox's row. Without
-    // one it stays hidden (end of retail never sets that state).
+    // one it stays hidden. End of retail sets that state for a trained skill too (gmSkillUI::
+    // UpdateSelection @ 0049c0a0, the push at 0049c1c6 the decompiled C drops).
     const meterFooter = this.datChild(body, 0x10000247);
     const useMeter = model?.meterFraction !== undefined && meterFooter !== null;
     if (meterFooter) meterFooter.style.display = useMeter ? 'block' : 'none';
@@ -25051,8 +25087,8 @@ export class GameUI {
       this.setDatLabel(buttonFooter, 0x10000244, model.line2Label, { justify: 'near' });
       this.setDatLabel(buttonFooter, 0x10000245, model.line2Value, { justify: 'far' });
       // DisplaySelectionFooter_Untrained @ 0049b350 SetVisible(0)s the +10.
-      this.bindDatRaiseButton(buttonFooter, 0x100005eb, model.raise10Visible, model.raise10Enabled, () => model.onRaise10());
-      this.bindDatRaiseButton(buttonFooter, 0x10000246, true, model.raiseEnabled, () => model.onRaise());
+      this.bindDatRaiseButton(buttonFooter, 0x100005eb, model.raise10Visible, model.raise10Enabled, () => this.pressRaise(kind, model, true));
+      this.bindDatRaiseButton(buttonFooter, 0x10000246, true, model.raiseEnabled, () => this.pressRaise(kind, model, false));
       return;
     }
     // Template children absent (a hand scaffold) — build the same boxes at
@@ -25117,11 +25153,11 @@ export class GameUI {
     };
     if (model.raise10Visible) {
       mkRaiseBtn(0x100005eb, 0, 0x0600712b, 0x0600712c, model.raise10Enabled,
-        'Raise 10 times', () => model.onRaise10());
+        'Raise 10 times', () => this.pressRaise(kind, model, true));
     }
     mkRaiseBtn(0x10000246, 26, 0x06004cb6, 0x06004cb7, model.raiseEnabled,
       model.line1Label === this.clientText(this.clientRules.statFooterText.creditsToTrain) ? 'Train this skill' : 'Raise once',
-      () => model.onRaise());
+      () => this.pressRaise(kind, model, false));
   }
 
   /**
@@ -40017,8 +40053,9 @@ export class GameUI {
     // CORE.7 — server ack of a raise/train lands here as a change in the
     // spendable pools (AvailableExperience / AvailableSkillCredits); that
     // clears the awaiting-raise click guard (retail msg 0x10000004 path in
-    // gmStatManagementUI::ListenToElementMessage @ 004efbe0).
-    if (this.statRaiseAwaiting
+    // gmStatManagementUI::ListenToElementMessage @ 004efbe0). A DreamWeave raise
+    // waits for its own stat's record instead (raiseInFlight, below).
+    if (this.statRaiseAwaiting && !this.raiseInFlight.pending
         && (this.charInfo.unassignedXp !== Number(state.xp.availableXp)
           || this.charInfo.skillCredits !== (state.xp.availableSkillCredits ?? 0))) {
       this.statRaiseAwaiting = false;
@@ -40063,6 +40100,7 @@ export class GameUI {
       },
       skills: skillList,
     };
+    if (this.raiseInFlight.landed((kind, id) => this.raiseSpent(kind, id))) this.statRaiseAwaiting = false;
 
     // STATS.burden-capacity-augs-buffs — burdenMax is owned by setBurden /
     // setInventoryData (fed PlayerState.encumbranceCapacity: buffed Strength

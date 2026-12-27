@@ -14,11 +14,11 @@
  *
  * The local DAT keeps that row: layout 0x21000045's meter footer 0x10000247
  * (page state 0x10000013) holds the meter 0x10000247 (track 0x060011a6, fill
- * child 0x2 = 0x06000f8a). End of retail never shows it:
- * gmSkillUI::DisplaySelectionFooter_Trained @ 0049b860 sets the same fraction
- * through GetFooterMeter @ 004f0260, but the client only ever sets page states
- * 0x10000011 / 0x10000012, and the button footer 0x10000241 has no meter child.
- * So end of retail and Dark Majesty keep the button footer, unchanged.
+ * child 0x2 = 0x06000f8a). End of retail shows it too: gmSkillUI::UpdateSelection
+ * @ 0049c0a0 sets page state 0x10000013 for a trained or specialized skill (the
+ * push at 0049c1c6; the decompiled C drops that branch, the disassembly has it),
+ * and DisplaySelectionFooter_Trained @ 0049b860 sets the same fraction through
+ * GetFooterMeter @ 004f0260. Its meter footer also carries the +10 button.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
@@ -66,12 +66,11 @@ describe('skillPartFraction: SetProficiencyPoints @ 0x00545ed0', () => {
 });
 
 describe('the era rule', () => {
-  it('1999 draws the meter; end of retail and every classic era do not', () => {
-    expect(R1999.skillFooterMeter).toBe(true);
-    for (const id of [EOR_ERA_ID, 'classic-dereth', 'classicace-customdm', 'classicace-infiltration']) {
-      expect(eraClientRules(eraProfile(id)).skillFooterMeter, id).toBe(false);
+  it('every era draws the meter (the classic eras run the end-of-retail exe)', () => {
+    for (const id of ['ac1999-retail', EOR_ERA_ID, 'classic-dereth', 'classicace-customdm', 'classicace-infiltration']) {
+      expect(eraClientRules(eraProfile(id)).skillFooterMeter, id).toBe(true);
     }
-    expect(eraClientRules(null).skillFooterMeter).toBe(false);
+    expect(eraClientRules(null).skillFooterMeter).toBe(true);
   });
 });
 
@@ -122,40 +121,38 @@ for (const [era, rules] of [['ac1999-retail', R1999], ['eor', EOR]] as const) {
     }, 60_000);
     afterAll(() => H?.teardown());
 
-    it(is1999 ? 'a trained skill shows the meter footer, half filled, with the row text and the Raise button' : 'a trained skill keeps the button footer; the meter footer stays hidden', () => {
+    it('a trained skill shows the meter footer, half filled, with the row text and the Raise buttons', () => {
       ui.selectedSkillId = 6;
       const m = ui.statFooterModel('skills');
-      expect(m.meterFraction).toBe(is1999 ? 0.5 : undefined);
+      expect(m.meterFraction).toBe(0.5);
       render();
-      expect(meterFooter().style.display).toBe(is1999 ? 'block' : 'none');
-      expect(buttonFooter().style.display).toBe(is1999 ? 'none' : 'block');
-      const shown = is1999 ? meterFooter() : buttonFooter();
-      expect(shown.querySelector('[data-element-id="0x10000243"]')!.textContent).toContain('100');
-      expect(shown.querySelector('[data-element-id="0x10000246"]')!.getAttribute('data-raise-button')).toBe('0x10000246');
-      if (is1999) expect(fill().style.width).toBe('50.00%');
+      expect(meterFooter().style.display).toBe('block');
+      expect(buttonFooter().style.display).toBe('none');
+      const button = (id: number): HTMLElement => meterFooter().querySelector(`[data-element-id="0x${id.toString(16)}"]`)!;
+      expect(button(0x10000243).textContent).toContain('100');
+      expect(button(0x10000246).getAttribute('data-raise-button')).toBe('0x10000246');
+      expect(button(0x100005eb).style.display).toBe(is1999 ? 'none' : ''); // 1999 has no +10
+      expect(fill().style.width).toBe('50.00%');
     });
 
     it('switching selection updates the fill; a boundary rank reads empty; after a raise it follows the new pp', () => {
       ui.selectedSkillId = 6;
       ui.charInfo.skills[0] = { ...ui.charInfo.skills[0], raises: 2, pp: 300 }; // the raise landed: a rank boundary
       render();
-      if (is1999) expect(fill().style.width).toBe('0.00%');
-      else expect(meterFooter().style.display).toBe('none');
+      expect(fill().style.width).toBe('0.00%');
       ui.charInfo.skills[0] = { ...ui.charInfo.skills[0], raises: 2, pp: 450 };
       render();
-      if (is1999) expect(fill().style.width).toBe('50.00%');
+      expect(fill().style.width).toBe('50.00%');
     });
 
-    it('a skill at its last rank shows an empty bar (1999) and INFINITY', () => {
+    it('a skill at its last rank shows an empty bar and infinity', () => {
       ui.selectedSkillId = 16;
       const m = ui.statFooterModel('skills');
-      expect(m.meterFraction).toBe(is1999 ? 0 : undefined);
+      expect(m.meterFraction).toBe(0);
       render();
-      if (is1999) {
-        expect(meterFooter().style.display).toBe('block');
-        expect(fill().style.width).toBe('0.00%');
-        expect(m.line1Value).toBe('INFINITY');
-      }
+      expect(meterFooter().style.display).toBe('block');
+      expect(fill().style.width).toBe('0.00%');
+      expect(m.line1Value).toBe(is1999 ? 'INFINITY' : 'Infinity!');
     });
 
     it('an untrained skill has no meter: the button footer with the train line', () => {
@@ -185,7 +182,7 @@ for (const [era, rules] of [['ac1999-retail', R1999], ['eor', EOR]] as const) {
 }
 
 const hasEolDats = existsSync(DAT_PATHS.local) && existsSync(DAT_PATHS.portal);
-describe.skipIf(!hasEolDats)('DAT ground truth: layout 0x21000045 keeps the 1999 meter row', () => {
+describe.skipIf(!hasEolDats)('DAT ground truth: layout 0x21000045 has the meter row', () => {
   let find: (id: number, scope?: Map<number, ElementDesc>) => ElementDesc | undefined;
   let root: Map<number, ElementDesc>;
   beforeAll(() => {
@@ -213,9 +210,12 @@ describe.skipIf(!hasEolDats)('DAT ground truth: layout 0x21000045 keeps the 1999
     expect(fillDesc.media.map((m) => m.file)).toContain(0x06000f8a);
   });
 
-  it('the button footer 0x10000241 has no meter child (why end of retail draws none)', () => {
+  it('the meter footer has every child the button footer has, the +10 button included', () => {
+    const ids = (e: ElementDesc): number[] => [...e.children.values()].map((c) => c.elementId);
     const button = find(0x10000241)!;
-    expect(find(0x10000247, button.children)).toBeUndefined();
+    expect(ids(button)).toContain(0x100005eb);
+    expect(ids(find(0x10000247)!)).toEqual(expect.arrayContaining(ids(button)));
+    expect(find(0x10000247, button.children)).toBeUndefined(); // an untrained skill's footer has no meter
   });
 });
 
