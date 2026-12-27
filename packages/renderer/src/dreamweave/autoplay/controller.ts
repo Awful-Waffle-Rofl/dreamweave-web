@@ -23,7 +23,9 @@
  * the engine reports on its way to stopping goes out beside this controller's own line.
  *
  * The weapon (weaponPick.ts, with deps.gear): the run fights with the main-hand weapon wielded at turn-on, pinned so it
- * never hops to another carried weapon; with none (or untrained) it fights with the wand. A launcher run whose ammunition
+ * never hops to another carried weapon; with none (or one known untrained) it fights with the wand. Gear a buff round still
+ * owes is what the player holds for the pick, and the round's caster is not (weaponPick.ts asHeld): a run restarted before
+ * the weapons are back keeps them. A launcher run whose ammunition
  * runs out (none carried and none fletchable, polled every AMMO_WATCH_MS; or the engine's nothing-to-attack report) is
  * restarted quietly with the wand, when there is one, instead of saying that report. Every run it starts (a turn-on,
  * Patrol off, the switch to the wand) hands its status lines to deps.status (weaponPick.ts buildStatusLines; the
@@ -46,7 +48,7 @@ import type { MovementEventSource } from '../../scene/CameraController.js';
 import type { RoutineLifecycleEvent, RoutineStopReason } from '../../telemetry/AutomationReporter.js';
 import { AUTO_COPY, AUTO_STATUS, assistProblems, assistStatusLines, engineReportCopy, type AssistProblems, type AutoCopyKey } from './copy.js';
 import { buildAutoProfile } from './profile.js';
-import { buildStatusLines, chooseWeapons, firesAmmo, inHands, isInShieldSlot, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
+import { asHeld, buildStatusLines, chooseWeapons, firesAmmo, inHands, isInShieldSlot, launcherOutOfAmmo, type AutoGear, type GearItem, type WeaponChoice } from './weaponPick.js';
 import { isPlayerTakeover } from './takeover.js';
 import type { ThreadZoneState } from './threadZone.js';
 
@@ -466,7 +468,8 @@ export class AutoPlayController {
   }
 
   /**
-   * Before a weapon pick: a run stopped mid-round left the wand out, and the pick reads what is wielded. Null when there
+   * Before a weapon pick: a run stopped mid-round left the wand out, and the weapons go back in hand first (the pick counts
+   * them as held whether or not this lands: weaponPick.ts asHeld). Null when there
    * is nothing to wait for (the usual turn-on, which then gathers at once).
    */
   private restoreBeforePick(): Promise<void> | null {
@@ -626,6 +629,7 @@ export class AutoPlayController {
     }
     let input: LoadoutInput;
     let gear: AutoGear | null;
+    let owedBefore: DisplacedGear | null = null;
     const t0 = this.clock();
     let tRuntime = t0;
     try {
@@ -637,6 +641,8 @@ export class AutoPlayController {
         await back;
         if (gen !== this.gen || !this.fight) return;
       }
+      // What a buff round owes, read before the gathers too: a put-back that lands while they run clears the record.
+      owedBefore = this.displaced();
       const gearFor = this.deps.gear;
       [input, gear] = await Promise.all([this.deps.loadout(), gearFor ? gearFor.call(this.deps) : Promise.resolve(null)]);
       this.trace(`turn-on phase gather (loadout${gearFor ? ' and gear' : ''}): ${Math.round(this.clock() - tRuntime)} ms`);
@@ -654,7 +660,11 @@ export class AutoPlayController {
     }
     const tPick = this.clock();
     const generated = generateLoadout(input);
-    const choice = gear ? chooseWeapons(gear, input.skills) : null;
+    const owedNow = this.displaced();
+    const owed = owedNow && owedBefore
+      ? { weapon: owedNow.weapon ?? owedBefore.weapon, offhand: owedNow.offhand ?? owedBefore.offhand, caster: owedNow.caster }
+      : owedNow ?? owedBefore;
+    const choice = gear ? chooseWeapons({ ...gear, items: asHeld(gear.items, owed) }, input.skills) : null;
     this.trace(`turn-on phase weapon pick: ${Math.round(this.clock() - tPick)} ms`);
     if (choice ? !choice.fightWith : !generated.items.length) { this.end('no-weapon'); return; }
     const loadout = choice?.fightWith ? pinnedLoadout(generated, choice.fightWith) : generated;

@@ -556,6 +556,24 @@ export class VtMacro {
     return this.api.inventory().some((i) => isCaster(i) && (i.where === 'equipped' || (!this.api.equipHeld(i.guid) && p.vtank.items.some((x) => vtItemIs(x, i)))));
   }
 
+  /** The weapon whose held wield the fight has said it waits for (waitForWeapon). */
+  private waitingSaid: number | null = null;
+
+  /**
+   * DreamWeave fork, auto-play (profile.ts DreamWeaveKeepWeapon): the run's weapon is carried, a caster is in hand and the
+   * weapon's wield is held (just refused: equipHeld leaves it out of the plan). Planned without it, the caster would be the
+   * weapon, or the offhand would be asked for beside it for ever. The fight waits for the weapon instead.
+   */
+  private waitForWeapon(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
+    const id = settings.DreamWeaveKeepWeapon === true ? p.vtank.monsters[0]?.weaponId : undefined;
+    const weapon = id === undefined ? undefined : this.api.inventory().find((i) => (i.guid >>> 0) === (id >>> 0));
+    const why = weapon && weapon.where !== 'equipped' && !isCaster(weapon) && this.casterInHand() ? this.api.equipHeld(weapon.guid) : null;
+    if (!weapon || !why) { this.waitingSaid = null; return null; }
+    const quiet = this.waitingSaid === weapon.guid;
+    this.waitingSaid = weapon.guid;
+    return { label: `combat: waiting to take ${weapon.name} back`, quiet, run: async () => { await new Promise((ok) => setTimeout(ok, 250)); return { ok: true, message: why }; } };
+  }
+
   /** The buff assist's caster (buffRound.ts): its id, 'wait' while one is examined, null with none you can use. */
   private buffWand(settings: Record<string, string | number | boolean>): number | 'wait' | null {
     const items = this.api.inventory().filter((i) => i.where === 'equipped' || !this.api.equipHeld(i.guid));
@@ -699,7 +717,7 @@ export class VtMacro {
     this.itemTimers = ledger ?? new ItemBuffLedger();
     this.targets = new TargetTracker(now);
     this.gate = new ModeGate(now);
-    this.round = new BuffRound(now);
+    this.round = new BuffRound(now, (guid) => this.api.wieldPending(guid));
   }
 
   /** VTank's monster blacklist and ghosts (targetTracker.ts). */
@@ -1789,6 +1807,8 @@ export class VtMacro {
     if (hasTarget) {
       const loading = this.monstersLoading;
       if (loading) return { label: 'combat: reading the monster table', run: async () => { await loading; return { ok: true, message: 'monster table read' }; } };
+      const waiting = this.waitForWeapon(p, settings);
+      if (waiting) return waiting;
       const alone = stuckTo ? planCombat({ ...combatBase(), monsters: [stuckTo] }) : null;
       // Nothing to plan against the commitment alone (its row says leave it): it is let go, and the whole pool is planned.
       if (stuckTo && !alone) this.sticky.release();

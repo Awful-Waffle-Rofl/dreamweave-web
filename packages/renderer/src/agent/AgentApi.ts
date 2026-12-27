@@ -9598,6 +9598,9 @@ export class AgentApi {
     return kind === 'gear' ? worn : `${this.packSlots()?.free ?? '?'}|${worn}|${inv.length}`;
   }
 
+  /** A wield of `guid` is shown in hand by the client and not yet answered by the server (which may take it back). */
+  wieldPending(guid: number): boolean { return !!this.host.inventoryPending?.(guid); }
+
   /**
    * Why a wield of `guid` would be refused again now, or null: the client turned it down (WIELD_REFUSED_BY_STATE) and
    * neither the packs nor the gear have changed since, within EQUIP_REFUSED_HOLD_MS. equip() answers with it and sends

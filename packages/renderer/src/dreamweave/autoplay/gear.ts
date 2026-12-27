@@ -4,8 +4,9 @@
  *
  * gather() is the turn-on read: weapons and casters not yet examined are examined first, the wielded ones first, a few at
  * a time, waiting at most `timeoutMs` (the loadout gather, defaultLoadout.ts, asks about the weapons too, but its answers
- * can land after this read was taken: a wielded sword read unexamined was no primary, and the first turn-on after a login
- * stopped with "nothing to fight with"). One still unanswered then is unusable. The recipe and special-ammunition tables
+ * can land after this read was taken: a wielded sword read unexamined was once no primary, and the first turn-on after a
+ * login stopped with "nothing to fight with"). One still unanswered then is unusable from the pack (a wand); a wielded one
+ * is fought with all the same (weaponPick.ts). The recipe and special-ammunition tables
  * are loaded once and kept, each waiting at most `timeoutMs`. now() is the same read without waiting (the controller's
  * ammunition watch).
  */

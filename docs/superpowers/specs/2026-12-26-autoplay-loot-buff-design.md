@@ -258,6 +258,10 @@ Where this section and the text above differ, this section is what the code does
 - The shield gets no armor buffs from auto-play: the wand takes it off.
 - Out of mana: a cheaper buff first; else the round is left after 5 seconds with a monster in range, 30 without.
 - No step of a round is waited on past 10 seconds. A wield the server answers late, up to 30 seconds, still has its weapon put back.
+- What is held when auto-play starts is what it fights with (owner). A wielded weapon whose skill is not yet read counts as usable; only one known to be
+  untrained falls to the wand. Gear a round still owes counts as held at a restart, and the round's wand does not; a weapon the client only shows as
+  wielded, not yet confirmed by the server, is still owed.
+- While the run's weapon cannot be wielded again (just refused) and a caster is in hand, the fight waits for it rather than fighting with the caster.
 - With Buff or Loot on, a healing, stamina or mana spell refused 3 times in a row rests 10 seconds, or until there is mana for it if that was the reason, so
   that the buffs and the fight get their turn. Refusals that pass by themselves (busy, in the air, broken by movement) count apart: 10 in a row, 3 seconds.
 - Status says `Buffs: N up, M to cast` while buffs are due and wait their turn; the time of the next one is shown only when none is due.

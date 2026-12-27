@@ -1,13 +1,14 @@
 /**
  * DreamWeave fork, auto-play: what Auto Fight (and Patrol) fights with (owner request 2026-12-03).
  *
- * - Primary: the weapon wielded in the main hand at turn-on (melee, launcher or caster), when you are trained in its skill
- *   (a caster: any magic school trained). Auto-play fights with it and never hops to another carried weapon: the profile
+ * - Primary: the weapon wielded in the main hand at turn-on (melee, launcher or caster), unless it is KNOWN to be untrained
+ *   (a caster: any magic school trained). A skill not yet read off its examination counts as yours: the server let you wield
+ *   it. Gear a buff round still owes counts as wielded, and the caster it brought out does not (asHeld). Auto-play fights with it and never hops to another carried weapon: the profile
  *   lists it alone and pins it on the Monsters tab's <DEFAULT> row (profile.ts), so VTank's <AUTO> ladder never runs.
  * - Wand: one usable caster, the first one on the item quick bar (lowest slot) that you still carry, else the first in the
  *   pack. Usable: a magic school trained, its appraisal back, and no wield requirement it states unmet (AgentApi
  *   wieldRequirements, ACE CheckWieldRequirements); one still unexamined after the gather is not usable.
- * - The wand is fought with only when the primary cannot be: nothing wielded (or its skill untrained), or a launcher with no
+ * - The wand is fought with only when the primary cannot be: nothing wielded (or its skill known untrained), or a launcher with no
  *   ammunition left for it that fletching cannot make (ammoCraft.ts planAmmoCraft). A caster primary is its own wand.
  *
  * Pure: main.ts reads the game into an AutoGear (gear.ts) and the controller decides with these.
@@ -56,11 +57,11 @@ export interface AutoGear {
 }
 
 export interface WeaponChoice {
-  /** The trained main-hand weapon at turn-on, or null. */
+  /** The main-hand weapon at turn-on (not one known to be untrained), or null. */
   primary: GearItem | null;
   /**
    * The rest of the primary set (owner ruling 2026-12-03): what the offhand held at turn-on, a shield or a dual-wield
-   * weapon you are trained in; null with no primary, a two-handed primary, or nothing (usable) in the offhand.
+   * weapon (not one known to be untrained); null with no primary, a two-handed primary, or nothing (usable) in the offhand.
    */
   offhand: GearItem | null;
   /** The usable wand (the primary itself when it is a caster), or null. */
@@ -109,15 +110,40 @@ export function inHands(items: GearItem[]): GearItem[] {
   return items.filter((i) => inMainHand(i) || isInShieldSlot(i));
 }
 
-/** You can fight with it: a caster with a magic school trained, a weapon whose examined skill you are trained in. */
+/**
+ * You can fight with what you wield: a caster with a magic school trained, a weapon unless its examined skill is one you are
+ * not trained in. One with no skill read yet (no examination answer) is yours: the server let you wield it.
+ */
 function trainedFor(i: GearItem, skills: PlanSkill[]): boolean {
   if (isCaster(i)) return anyMagic(skills);
   const skill = i.ints?.[P_WEAPON_SKILL];
-  if (skill === undefined) return false;
-  return trained(skills.find((s) => s.id === skill));
+  return skill === undefined || trained(skills.find((s) => s.id === skill));
 }
 
-/** The weapon in the main hand when you are trained in it; null when nothing is wielded there or it is untrained. */
+/** What a buff round took out of the hands and has not put back (buffRound.ts), and the caster it brought out. */
+export interface OwedGear { weapon: number | null; offhand: number | null; caster: number }
+
+/**
+ * The items as the player holds them for the pick: gear a buff round still owes is in its hand again, whether or not the
+ * put-back has succeeded, and the round's caster is in the pack. Another weapon taken in the main hand since was a choice
+ * (BuffRound.settle): the hands are then read as they are.
+ */
+export function asHeld(items: GearItem[], owed: OwedGear | null): GearItem[] {
+  if (!owed) return items;
+  const is = (i: GearItem | undefined, guid: number | null): boolean => !!i && guid !== null && (i.guid >>> 0) === (guid >>> 0);
+  const main = items.find((i) => inMainHand(i) && isWeapon(i));
+  // With no weapon owed, the one in hand is the run's own, already back: the record would be gone had it been another.
+  if (main && owed.weapon !== null && ![owed.caster, owed.weapon, owed.offhand].some((g) => is(main, g))) return items;
+  return items.map((i) => {
+    // A weapon already back in hand keeps its own row (its mask says whether it is two-handed).
+    if (is(i, owed.weapon) && !inMainHand(i)) return { ...i, where: 'equipped', mask: 0, slot: MAIN_HAND_SLOT.exec(i.fits ?? '')?.[2] ?? 'MeleeWeapon' };
+    if (is(i, owed.offhand) && !isInShieldSlot(i)) return { ...i, where: 'equipped', mask: EM_SHIELD, slot: 'Shield' };
+    if (is(i, owed.caster) && i.where === 'equipped') return { ...i, where: 'pack', mask: 0, slot: undefined };
+    return i;
+  });
+}
+
+/** The weapon in the main hand; null when nothing is wielded there or it is known to be untrained. */
 export function pickPrimary(items: GearItem[], skills: PlanSkill[]): GearItem | null {
   const main = items.find((i) => inMainHand(i) && isWeapon(i));
   return main && trainedFor(main, skills) ? main : null;
@@ -125,7 +151,7 @@ export function pickPrimary(items: GearItem[], skills: PlanSkill[]): GearItem | 
 
 /**
  * The primary set's offhand: the item worn in the shield slot beside `main` (a shield counts; a dual-wield weapon counts
- * when you are trained in it). None beside a two-handed main hand, a caster, or a launcher that fires ammunition: each
+ * unless it is known to be untrained). None beside a two-handed main hand, a caster, or a launcher that fires ammunition: each
  * keeps the shield slot empty (AutoWield blocksUseOfShield), so nothing there belongs with it.
  */
 export function pickOffhand(items: GearItem[], skills: PlanSkill[], main: GearItem | null): GearItem | null {

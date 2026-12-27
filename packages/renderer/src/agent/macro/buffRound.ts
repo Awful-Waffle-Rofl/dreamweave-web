@@ -106,7 +106,8 @@ export class BuffRound {
   /** When each caster's examination was asked for. */
   private readonly asked = new Map<number, number>();
 
-  constructor(private readonly now: () => number) {}
+  /** `pending`: a wield the client shows and the server has not answered (AgentApi.wieldPending). */
+  constructor(private readonly now: () => number, private readonly pending: (guid: number) => boolean = () => false) {}
 
   /** A new run: the casters are tried afresh. What is still to be put back stays. */
   newRun(): void {
@@ -278,7 +279,7 @@ export class BuffRound {
     this.settle(items);
     const g = this.gear;
     if (!g || this.wielding) return g;
-    const back = backIn(items);
+    const back = this.backIn(items);
     // All still in hand: the record of a late wield, with nothing to put back yet.
     if (back(g.weapon) && back(g.offhand)) return null;
     return { weapon: back(g.weapon) ? null : g.weapon, offhand: back(g.offhand) ? null : g.offhand, caster: g.caster };
@@ -300,19 +301,22 @@ export class BuffRound {
     if (this.brought !== null && !this.late && !items.some((i) => i.guid === this.brought && i.where === 'equipped')) this.brought = null;
     const g = this.gear;
     if (!g) return;
-    const back = backIn(items);
+    const back = this.backIn(items);
     const hand = wieldedWeapon(items);
     const changed = !!hand && hand.item.guid !== g.caster && hand.item.guid !== g.weapon && hand.item.guid !== g.offhand;
     if (changed || (!this.late && back(g.weapon) && back(g.offhand))) this.gear = null;
     if (changed) { this.late = null; this.brought = null; }
   }
-}
 
-/** Whether a kept piece needs no putting back: there was none, it is worn again, or it is no longer carried. */
-function backIn(items: AgentItem[]): (guid: number | null) => boolean {
-  return (guid) => {
-    if (guid === null) return true;
-    const it = items.find((i) => i.guid === guid);
-    return !it || it.where === 'equipped';
-  };
+  /**
+   * Whether a kept piece needs no putting back: there was none, it is worn again, or it is no longer carried. One the
+   * client only shows as worn is still owed: the server's refusal would take it out of the hand again.
+   */
+  private backIn(items: AgentItem[]): (guid: number | null) => boolean {
+    return (guid) => {
+      if (guid === null) return true;
+      const it = items.find((i) => i.guid === guid);
+      return !it || (it.where === 'equipped' && !this.pending(guid));
+    };
+  }
 }
