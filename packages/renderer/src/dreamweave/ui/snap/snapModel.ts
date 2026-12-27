@@ -228,7 +228,7 @@ export function heightAnchor(s: WindowSnap, leader: Rect | undefined, screen: Sc
   if (s.edge === 'top') return { bottom: leader.y };
   if (s.edge === 'bottom') return { top: leader.y + leader.h };
   if (s.align === 'bottom') return { bottom: leader.y + leader.h };
-  return { top: leader.y + (s.align === 'top' ? 0 : s.o ?? 0) };
+  return { top: Math.max(0, leader.y + (s.align === 'top' ? 0 : s.o ?? 0)) };
 }
 
 // ---------------------------------------------------------------- detect

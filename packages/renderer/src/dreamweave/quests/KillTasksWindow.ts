@@ -14,7 +14,7 @@ import { capHeight } from '../ui/snap/snapHeight.js';
 import { QUESTS_PINS_DEFAULT_DX, QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapModel.js';
 import { hudDesignScale } from '../map/worldMapHost.js';
 import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
-import { QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, clampQpSize } from './questsPinsModel.js';
+import { QP_REFRESH_MS, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, clampQpSize } from './questsPinsModel.js';
 import { KT_ROWS, type KillTasksModel, type KtActiveRow, type KtNpcRow, type KtTimerRow, type KtView } from './killTasksModel.js';
 import type { KillTaskStore } from './killTaskStore.js';
 import type { LegBoxView } from './questDirections.js';
@@ -127,10 +127,10 @@ export class KillTasksWindow {
   private drawn: KtView | null = null;
   private drawnRoute = -1;
   private lastHeight = -1;
-  /** The top the window was last placed for: another one means a leader moved it, and its height cap is stale. */
-  private placedTop = '';
-  /** The viewport height it was last placed for: the room below changes with it, whether or not the top does. */
-  private placedViewH = 0;
+  /** The snap layout placed the window: its height cap is stale. */
+  private stale = false;
+  /** The update() clock at the last refresh: what moves outside the layout (the chat, the toolbar) is taken up once a second. */
+  private refreshedMs = 0;
   /** The saved geometry, read once a session: the row cap asks for it every frame. */
   private geometry: KillTasksGeometry | null | undefined;
   /** The control that takes the focus at the next draw, when the focused one is about to go. */
@@ -167,7 +167,11 @@ export class KillTasksWindow {
       this.drawnRoute = route;
       this.draw(view);
     }
-    if (this.root!.style.top !== this.placedTop || this.page().h !== this.placedViewH) this.place();
+    if (this.stale || nowMs - this.refreshedMs >= QP_REFRESH_MS) {
+      this.stale = false;
+      this.refreshedMs = nowMs;
+      this.place();
+    }
     if (this.revealId !== null) this.showRevealed();
   }
 
@@ -193,6 +197,9 @@ export class KillTasksWindow {
     this.pressed = false;
     this.revealId = null;
   }
+
+  /** The snap layout placed the window, moved or not: the next update() caps its height again. */
+  markPlaced(): void { this.stale = true; }
 
   /** The stored position was forgotten: an open window goes where one with none goes. */
   forgetPosition(): void {
@@ -364,8 +371,6 @@ export class KillTasksWindow {
       const p = this.deps.placeFor?.(w, h);
       if (p) placePanel(root, p.x, p.y);
     }
-    this.placedTop = root.style.top;
-    this.placedViewH = this.page().h;
     if (resized) this.deps.resized?.();
   }
 

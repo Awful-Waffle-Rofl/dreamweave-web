@@ -1663,6 +1663,14 @@ function sameParts(a: readonly number[] | null, b: readonly number[] | null): bo
   return true;
 }
 
+/** A standalone page panel's part in window snapping, beyond being found. */
+export interface SnapPagePanelHooks {
+  /** The snap layout placed the panel, moved or not: what it keeps clear of may have moved. */
+  placed?(): void;
+  /** Its stored position was forgotten: it places itself where one with none goes. */
+  forgotten?(): void;
+}
+
 export class GameUI {
   private container: HTMLElement;
   private uiManager: UIManager;
@@ -11879,13 +11887,13 @@ export class GameUI {
 
   /** Standalone DOM panels on the page body (DreamWeave's Quests, Quest List and Pins windows) that take part in window snapping, by WindowID. */
   private readonly snapPagePanels = new Map<number, () => HTMLElement | null>();
-  /** What a page panel does when its stored position is forgotten (it places itself; GameUI cannot). */
-  private readonly snapPageForgets = new Map<number, () => void>();
+  /** What page panels do when the snap layout places them and when their stored position is forgotten. */
+  private readonly snapPageHooks = new Map<number, SnapPagePanelHooks>();
 
   /** Lets a standalone page panel snap: `get` returns its root while it is open, else null. Registering again replaces the getter. */
-  registerSnapPagePanel(windowId: number, get: () => HTMLElement | null, forgotten?: () => void): void {
+  registerSnapPagePanel(windowId: number, get: () => HTMLElement | null, hooks?: SnapPagePanelHooks): void {
     this.snapPagePanels.set(windowId, get);
-    if (forgotten) this.snapPageForgets.set(windowId, forgotten);
+    if (hooks) this.snapPageHooks.set(windowId, hooks);
   }
 
   /** Every snappable window that is on screen right now, keyed by WindowID (the element list reclampFloatyWindowsToScreen walks). */
@@ -11937,6 +11945,7 @@ export class GameUI {
     for (const [id, pos] of positions) {
       const el = elements.get(id);
       if (!el) continue;
+      this.snapPageHooks.get(id)?.placed?.();
       // The main chat keeps its tab strip on screen, as reclampFloatyWindowsToScreen does (a top-snapped chat resolves to y 0).
       const p = id === MAIN_CHAT_WINDOW_ID ? { x: pos.x, y: Math.max(pos.y, this.mainChatMinTop()) } : pos;
       const stored = this.storedFloatyWindowGeometry(id);
@@ -11971,7 +11980,7 @@ export class GameUI {
       const live = this.serverChatOptions?.chatWindows.get(id);
       if (live) { delete live.x; delete live.y; }
       this.markChatOptionsDirty();
-      this.snapPageForgets.get(id)?.();
+      this.snapPageHooks.get(id)?.forgotten?.();
       const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
       if (chat) {
         const r = chat.def.defaultRect;

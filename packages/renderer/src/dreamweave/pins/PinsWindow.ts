@@ -121,8 +121,8 @@ export class PinsWindow {
   /** What the window currently shows: an identical redraw is skipped, so scroll, selection and focus survive a tick. */
   private lastSig = '';
   private lastHeight = -1;
-  /** The top the window was last placed for: another one means a leader moved it, and its height cap is stale. */
-  private placedTop = '';
+  /** The snap layout placed the window: its height cap is stale. */
+  private stale = false;
   private renaming = false;
   private renameInput: HTMLInputElement | null = null;
   /** Ends the active rename in place (the label comes back, no redraw), so the control that was pressed stays in the DOM. */
@@ -139,6 +139,9 @@ export class PinsWindow {
   get wanted(): boolean { return this.wantOpen ??= this.deps.loadOpen(); }
   /** The window-opacity options changed (a slider moved): repaint the background in place. */
   refreshOpacity(): void { this.opacity?.apply(); }
+
+  /** The snap layout placed the window, moved or not: the next update() caps its height again. */
+  markPlaced(): void { this.stale = true; }
 
   // ---- open / close
 
@@ -227,7 +230,7 @@ export class PinsWindow {
   update(nowMs: number, revision: number, pinVersion: number, build: () => PinsWindowInput): void {
     if (this.root && !this.root.isConnected) { this.close(); this.lastRevision = -1; } // the HUD was built again, and our window went with it
     if (!this.root && !this.wanted) return;
-    if (this.root && this.root.style.top !== this.placedTop) this.place();
+    if (this.root && this.stale) { this.stale = false; this.place(); }
     const navVersion = this.deps.nav?.version() ?? 0;
     const changed = revision !== this.lastRevision || pinVersion !== this.lastPinVersion || navVersion !== this.lastNavVersion;
     this.lastNavVersion = navVersion;
@@ -309,7 +312,6 @@ export class PinsWindow {
     this.lastHeight = h;
     const p = this.deps.placeFor?.(w, h);
     if (p && (resized || `${Math.round(p.x)}px` !== root.style.left || `${Math.round(p.y)}px` !== root.style.top)) placePanel(root, p.x, p.y);
-    this.placedTop = root.style.top;
     if (resized) this.deps.resized?.();
   }
 

@@ -9,7 +9,7 @@ import { KT_NOW, ktRow } from './_harness/killTasks.js';
 import { qpDeps } from './_harness/questsPins.js';
 import { SnapController, type SnapControllerDeps } from '../packages/renderer/src/dreamweave/ui/snap/snapController.js';
 import { docksRevStore, wireWindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/wireWindowSnap.js';
-import { parseUiLayout, type Rect } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
+import { heightAnchor, parseUiLayout, type Rect } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
 import { createKillTasks } from '../packages/renderer/src/dreamweave/quests/killTasksWiring.js';
 import { KILL_TASKS_ROOT_ID } from '../packages/renderer/src/dreamweave/quests/KillTasksWindow.js';
@@ -87,11 +87,14 @@ describe('windows docked to a window whose content changes height', () => {
       screen: () => screen,
       rects: () => new Map(elements().map(([id, el]) => [id, box(el)])),
       fallback: () => null,
-      applyPositions: (p) => { for (const [id, el] of elements()) { const at = p.get(id); if (at) { el.style.left = `${at.x}px`; el.style.top = `${at.y}px`; } } },
+      applyPositions: (p) => {
+        for (const [id, el] of elements()) { const at = p.get(id); if (at) { el.style.left = `${at.x}px`; el.style.top = `${at.y}px`; if (id === 24) placed(); } }
+      },
       clearGeometry: () => {}, showGuides: () => {},
       save: (j) => { saves.push(j); },
       docksRev: () => 2,
     };
+    let placed = (): void => {};
     const ctl = new SnapController(deps);
     const quests = new QuestsPinsPanel(doc, doc.body, qpDeps({
       loadUi: () => ({ collapsed: false, closed: questsClosed, stepsFor: 'q', heightRev: 1 }),
@@ -103,6 +106,7 @@ describe('windows docked to a window whose content changes height', () => {
       scope: () => 'a:b', now: () => 0,
       placeFor: (w, h) => ctl.placeFor(24, w, h), snapHooks: () => ctl, resized: () => ctl.placeFollowers(24),
     });
+    placed = () => killTasks.window.markPlaced();
     let rev = 0;
     const quest = (steps: number): void => { rev++; quests.update(rev * 2000, rev, 0, () => questView(steps)); };
     const tasks = (n: number): void => {
@@ -210,18 +214,31 @@ describe('windows docked to a window whose content changes height', () => {
     expect(stacked(r)).toEqual([0, 0, 0]);
   });
 
-  it('Kill Tasks takes up a new viewport height though its top stays', async () => {
+  it('Kill Tasks already at the screen bottom is capped again when Quests grows, though its top stays', async () => {
+    const r = await rig(DOCKED);
+    r.tasks(5);
+    r.quest(10);
+    r.killTasks.update(0);
+    const k = r.doc.getElementById(KILL_TASKS_ROOT_ID)!;
+    const top = k.style.top;
+    expect([k.style.maxHeight, r.at(24).y + r.at(24).h]).toEqual(['224px', S.h]);
+    r.quest(13);
+    expect(k.style.top).toBe(top);
+    r.killTasks.update(0);
+    expect(k.style.maxHeight).toBe('140px');
+  });
+
+  it('what moves outside the layout is taken up once a second', async () => {
     const r = await rig(DOCKED);
     r.tasks(5);
     const k = r.doc.getElementById(KILL_TASKS_ROOT_ID)!;
     const full = k.offsetHeight, h = win.innerHeight;
     try {
       win.innerHeight = 400;
-      r.killTasks.update(0);
-      expect(k.offsetHeight).toBeLessThan(full);
-      win.innerHeight = h;
-      r.killTasks.update(0);
+      r.killTasks.update(999);
       expect(k.offsetHeight).toBe(full);
+      r.killTasks.update(1000);
+      expect(k.offsetHeight).toBeLessThan(full);
     } finally { win.innerHeight = h; }
   });
 
@@ -417,7 +434,7 @@ describe('the radar default size and the pin button', () => {
       store, tracker: { tracker: null }, track: () => true, revealQuests: () => {}, storage, scope: () => 'acct:A', now: () => 0,
       placeFor: (w, h) => ui.windowSnap?.placeFor(KILL_TASKS_WINDOW_ID, w, h) ?? null, snapHooks: () => ui.windowSnap,
     });
-    ui.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => win.document.getElementById(KILL_TASKS_ROOT_ID), () => killTasks.window.forgetPosition());
+    ui.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => win.document.getElementById(KILL_TASKS_ROOT_ID), { forgotten: () => killTasks.window.forgetPosition() });
     store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts: 1, rows: [ktRow('A', { touchedAtUnix: KT_NOW })] });
     killTasks.update(0);
     const root = win.document.getElementById(KILL_TASKS_ROOT_ID) as HTMLElement;
@@ -428,6 +445,44 @@ describe('the radar default size and the pin button', () => {
     root.remove(); // the HUD is built again: the next window reads what is stored now, not what it held
     killTasks.update(0);
     expect((win.document.getElementById(KILL_TASKS_ROOT_ID) as HTMLElement).style.top).toBe('84px');
+  });
+
+  it('after a browser resize the chat moves a frame later: the next applied position heals Kill Tasks at once', () => {
+    const undoLayout = layOut();
+    const h = win.innerHeight;
+    try {
+      win.innerHeight = 900;
+      const ui = makeUI();
+      const storage = () => win.localStorage as Storage;
+      const wired = wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: () => {}, log: () => {}, ...docksRevStore(storage, () => 'acct:A') });
+      let chat = { x: 0, y: 700, w: 410, h: 200 };
+      const store = new KillTaskStore(() => 0);
+      const killTasks = createKillTasks(win.document, ui.hudContainer, {
+        store, tracker: { tracker: null }, track: () => true, revealQuests: () => {}, storage, scope: () => 'acct:A', now: () => 0,
+        placeFor: (w, ht) => ui.windowSnap?.placeFor(KILL_TASKS_WINDOW_ID, w, ht) ?? null, snapHooks: () => ui.windowSnap, keepClear: () => [chat],
+      });
+      ui.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => win.document.getElementById(KILL_TASKS_ROOT_ID), { placed: () => killTasks.window.markPlaced() });
+      store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts: 1, rows: Array.from({ length: 5 }, (_, i) => ktRow(`T${i}`, { touchedAtUnix: KT_NOW - i })) });
+      wired.controller.onLayoutLoaded('{"v":1,"windows":{"24":{"h":"left","v":"top","dx":8,"dy":200}}}');
+      killTasks.update(0);
+      const k = () => (win.document.getElementById(KILL_TASKS_ROOT_ID) as HTMLElement).offsetHeight;
+      const full = k();
+      win.innerHeight = 620;
+      chat = { ...chat, y: 420 };
+      wired.controller.screenResized();
+      killTasks.update(0);
+      expect(k()).toBeLessThan(full);
+      win.innerHeight = 900;
+      killTasks.update(1000); // a frame before GameUI's reflow: the chat is still where the small screen had it
+      expect(k()).toBeLessThan(full);
+      chat = { ...chat, y: 700 };
+      wired.controller.screenResized();
+      killTasks.update(1000);
+      expect(k()).toBe(full);
+    } finally {
+      win.innerHeight = h;
+      undoLayout();
+    }
   });
 
   it('a Quest List redraw that changes its height tells its followers', () => {
@@ -546,7 +601,7 @@ describe('the Pins window in the right column', () => {
     const rects = (): Map<number, Rect> => new Map(elements().map(([id, el]) => [id, { ...box(el), w: parseInt(el.style.width, 10) || 310 }]));
     const ctl = new SnapController({
       screen: () => S, rects, fallback: () => null,
-      applyPositions: (p) => { for (const [id, el] of elements()) { const at = p.get(id); if (at) { el.style.left = `${at.x}px`; el.style.top = `${at.y}px`; } } },
+      applyPositions: (p) => { for (const [id, el] of elements()) { const at = p.get(id); if (at) { el.style.left = `${at.x}px`; el.style.top = `${at.y}px`; if (id === 23) pins.markPlaced(); } } },
       clearGeometry: () => {}, showGuides: () => {}, save: () => {}, docksRev: () => 2,
     });
     const pins = new PinsWindow(doc, doc.body, {
@@ -576,6 +631,20 @@ describe('the Pins window in the right column', () => {
       expect(parseInt(c.bar.style.top, 10)).toBe(310 + heights.at(-1)!);
     }
     expect(heights).toEqual([140, 260, 100, 260]); // five pin slots: six asked for shows five
+  });
+
+  it('the toolbar docked under Pins is left its height at the screen bottom, not covered', () => {
+    const c = column();
+    c.bar.style.height = '250px';
+    c.ctl.onLayoutLoaded('{"v":1,"windows":{"23":{"to":"14","edge":"bottom","align":"right"},"10":{"to":"23","edge":"bottom","align":"right"}}}');
+    for (const n of [6, 1, 6]) {
+      const h = c.rows(n);
+      expect([h, parseInt(c.bar.style.top, 10)]).toEqual(n === 1 ? [100, 410] : [208, S.h - 250]);
+    }
+  });
+
+  it('a side dock that would hold a window above the screen holds it at the top', () => {
+    expect(heightAnchor({ to: 14, edge: 'left', o: -300 }, { x: 714, y: 100, w: 310, h: 310 }, S)).toEqual({ top: 0 });
   });
 
   it('it stops above the panels window while that is open, and grows back when it closes', () => {
@@ -608,7 +677,7 @@ describe('the Pins window in the right column', () => {
     pins.update(2000, 1, 0, input);
     expect(heard).toBe(1);
     top = 600; // its leader grew
-    root.style.top = '600px';
+    pins.markPlaced();
     pins.update(2001, 1, 0, input);
     expect(root.style.maxHeight).toBe('120px');
   });

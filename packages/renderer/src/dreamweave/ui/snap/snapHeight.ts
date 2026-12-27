@@ -29,16 +29,18 @@ export function keepClearOf(rects: ReadonlyMap<number, HeightRect>, ids: readonl
 
 /**
  * The height between `y` and the screen's bottom, or the top of a window the panel has to keep clear: none when one already
- * covers `y`. A window that hangs from the panel moves with it and is not in its way.
+ * covers `y`. A window docked under the panel moves with it, so room for its height is left at the screen's bottom instead.
  */
 function roomBelow(o: HeightCapOpts, x: number, y: number): number {
   const hooks = o.snapHooks?.();
   let floor = o.screenH();
+  let under = 0;
   for (const r of o.keepClear?.() ?? []) {
-    if (r.id !== undefined && hooks?.followsChain(r.id, o.windowId)) continue;
-    if (r.x < x + o.w && x < r.x + r.w && r.y + r.h > y) floor = Math.min(floor, r.y);
+    if (!(r.x < x + o.w && x < r.x + r.w && r.y + r.h > y)) continue;
+    if (r.id !== undefined && hooks?.followsChain(r.id, o.windowId)) under += r.h;
+    else floor = Math.min(floor, r.y);
   }
-  return floor - y;
+  return Math.min(floor, o.screenH() - under) - y;
 }
 
 /** Sets the panel's max-height. Never from its current height: a panel held by its bottom edge could not grow again. */
