@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { makeAgentTravel, type AgentTravelOptions } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
+import { makeAgentTravel, type AgentTravelHostHooks, type AgentTravelOptions } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
 import { DEFAULT_TRAVEL_LIMITS, type HostResult, type TravelHost, type TravelOutcome } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 import { DEFAULT_GATE_MAX_HOLD_MS } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
 import { TELEPORT_ANIM_WARM_HOLD_MAX_TIME } from '../packages/renderer/src/effects/PortalSpaceModel.js';
@@ -77,6 +77,7 @@ const trackerMsg = (pin: TrackerPin | null, n: number): QuestTrackerUpdate => ({
  * radius, seen by the real agent API from the floor below (the host's inUseRange is the real travel host's).
  */
 function rig(mode: 'once' | 'today', portal: Array<'refused' | 'stuck' | WatchPos> = [], item: number | null = null) {
+  let hooks: AgentTravelHostHooks | null = null;
   const seen = new FakeHost();
   seen.me = { ...seen.me, cell: target.cell, x: below.x, y: below.y, z: below.z };
   if (item !== null) seen.add({ guid: 0x80000601, name: 'Silver Gem', itemType: 0x800, cell: target.cell, x: target.x, y: target.y, z: target.z, useRadius: item, radius: 0.3, height: 0.2 });
@@ -131,11 +132,12 @@ function rig(mode: 'once' | 'today', portal: Array<'refused' | 'stuck' | WatchPo
     walk: (a) => { walks.push(a.elevated === true); return new Promise<HostResult>((res) => { walking = { resolve: res, elevated: a.elevated === true }; }); },
     talk: async () => ({ result: 'refused', message: '' }), recall: async () => ({ result: 'refused', message: '' }), useGem: async () => ({ result: 'refused', message: '' }),
   };
-  const travel = makeAgentTravel({ api: {} as unknown as AgentApi, nav: () => session, now: () => Date.now(), makeHost: () => host });
+  const travel = makeAgentTravel({ api: {} as unknown as AgentApi, nav: () => session, now: () => Date.now(), makeHost: (_api, h) => { hooks = h; return host; } });
   session.onLoginComplete();
   const tick = async (ms = 0): Promise<void> => { await vi.advanceTimersByTimeAsync(ms); };
   return {
     session, said, walks, tick,
+    hooks: (): AgentTravelHostHooks => hooks!,
     uses: (): number => used,
     starts: (): number => sent.filter((b) => b[8] === NavOp.Start).length,
     at: (p: WatchPos) => { place = { ...p }; },
@@ -158,6 +160,18 @@ function rig(mode: 'once' | 'today', portal: Array<'refused' | 'stuck' | WatchPo
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1000); });
 afterEach(() => { vi.useRealTimers(); });
+
+describe('a trip whose walks fought', () => {
+  it('carries each fight\'s line, and the monsters killed, in its outcome', async () => {
+    const r = rig('once');
+    const trip = await r.toTheWalk();
+    const foe = { guid: 0x80000001, name: 'Blocker', dist: 1.2 };
+    r.hooks().onCleared('first', { foe: { ...foe, wcid: 4711 }, end: 'died', corpse: 0x91 });
+    r.hooks().onCleared('second', { foe, end: 'gone' });
+    await r.walked(target);
+    expect(trip.out).toMatchObject({ result: 'arrived', cleared: ['first', 'second'], killed: [{ guid: foe.guid, name: foe.name, wcid: 4711, corpse: 0x91 }] });
+  });
+});
 
 describe.each(['once', 'today'] as const)('a two-portal trip, server answers %s', (mode) => {
   it('both portals, then the walk onto the target: arrived, one request, nothing said', async () => {

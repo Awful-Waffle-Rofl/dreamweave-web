@@ -3,6 +3,7 @@
  * against a fake shard and a fake agent on a fake clock. No browser, no server, no daemon. Each test pins one rule of the loop: where the item drops, what the cap
  * does, how a death and a missing weapon are classified, that Auto Fight is turned off on every way out, and that Auto Fight's kill count is summed across pauses.
  */
+import type { WalkHooks } from '../tools/playtest/runner-core.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runPlan, defaultGuideTimeoutMs, TRAVEL_BUDGET_CAP_S, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
@@ -1406,7 +1407,7 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
   const TARGET = 0x500;
   const NEAR = { name: GOLEM_NAME, kind: 'monster' };
   const notes = (rec: { steps: Array<{ actions: string[] }> }): string => rec.steps[0].actions.join('\n');
-  interface Walk { target: string; within?: number; timeoutS?: number; line?: boolean; at: number }
+  interface Walk { target: string; within?: number; timeoutS?: number; line?: boolean; clear?: boolean; at: number }
 
   /**
    * A scene with the golem standing 6 m off, never engaged by Auto Fight. `verdict(now)` is the page's engage verdict for it (a refusal text, or null for "would engage"). A walk to it
@@ -1427,9 +1428,9 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
     if (!o.noVerdictPort) {
       a.engageVerdicts = async (g: number[]) => { asked.push(g); return o.wholeNull || runOff() ? null : Object.fromEntries(g.map((x) => [String(x), verdict(w.now, x)])); };
     }
-    a.walkTo = async (target: string, opts?: { within?: number; timeoutS?: number; line?: boolean }) => {
+    a.walkTo = async (target: string, opts?: { within?: number; timeoutS?: number; line?: boolean; clear?: boolean }) => {
       agent.calls.push(`walk ${target}`);
-      walks.push({ target, ...(opts?.within !== undefined ? { within: opts.within } : {}), ...(opts?.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}), ...(opts?.line !== undefined ? { line: opts.line } : {}), at: w.now });
+      walks.push({ target, ...(opts?.within !== undefined ? { within: opts.within } : {}), ...(opts?.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}), ...(opts?.line !== undefined ? { line: opts.line } : {}), ...(opts?.clear !== undefined ? { clear: opts.clear } : {}), at: w.now });
       w.now += 4000;
       if (o.throwText !== undefined) throw new Error(o.throwText);
       if (o.failText !== undefined) return { ok: false, text: o.failText };
@@ -1531,6 +1532,8 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
       const { ports, walks } = scene(() => LOS);
       await runPlan(planOf([fightLoot(3)]), ports, OPTS);
       expect(walks[0].line).toBe(true);
+      // The walk-in clears nothing on the way: the fight step counts its own kills (AgentPort.walkHooks).
+      expect(walks[0].clear).toBe(false);
       // The runner's other walkTo calls (executor.ts: a guide's walk, the lever doors, the npc walk) pass no options at all, so no `line`.
       const src = readFileSync(new URL('../tools/playtest/executor.ts', import.meta.url), 'utf8');
       const withLine = src.split('\n').filter((l) => /walkTo\(/.test(l) && /line:\s*true/.test(l));
@@ -1731,5 +1734,127 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
     expect(engageRefusal('not a target')).toBe('other');
     expect(engageRefusal('not the quest target')).toBe('other');
     expect(engageRefusal('something the page says tomorrow')).toBe('other');
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------ walk kills
+
+describe('a creature the step\'s own walk killed belongs to the step\'s fight (WalkHooks.killed)', () => {
+  const CORPSE = 0x90001;
+  /** The server's navto and the trip it starts: two actions of one step. */
+  const trip: Action[] = [shard('navto npc 12698'), { kind: 'agent', op: 'travel', timeoutMs: 60_000 }];
+  /** A rig whose trip fights: it kills `name` on the way, leaving CORPSE (listed in the scene; `drops` puts the item on it). `credit` marks the step done with the trip. */
+  const walking = (o: { name?: string; wcid?: number; drops?: boolean; credit?: boolean; /** The corpse the walk reports; null: none was seen. */ corpse?: number | null; /** false: the scene at the fight lists no corpse of it. */ listed?: boolean } = {}) => {
+    const r = rig();
+    let hooks: WalkHooks | null = null;
+    r.agent.kills = o.listed === false ? [] : [{ at: 0, guid: CORPSE, drops: o.drops === true }];
+    const corpse = o.corpse === null ? {} : { corpse: o.corpse ?? CORPSE };
+    const a = r.agent as unknown as { walkHooks: (h: WalkHooks) => void; travel: () => Promise<unknown> };
+    a.walkHooks = (h) => { hooks = h; };
+    a.travel = async () => { hooks!.killed!({ name: o.name ?? GOLEM_NAME, guid: 0x500, ...(o.wcid !== undefined ? { wcid: o.wcid } : {}), ...corpse }); if (o.credit) r.w.done.add('s0'); return { ok: true, text: 'arrived', reason: null, elapsedMs: 1 }; };
+    return r;
+  };
+  const notesOf = (rec: Awaited<ReturnType<typeof runPlan>>): string => rec.steps.flatMap((s) => s.actions).join('\n');
+
+  it('a loot fight loots that corpse first and never starts Auto Fight when the item is on it', async () => {
+    const { agent, ports } = walking({ drops: true });
+    const rec = await runPlan(planOf([...trip, fightLoot(3)]), ports, OPTS);
+    expect(rec.failure).toBeNull();
+    expect(agent.loots.map((l) => l.container)).toEqual([CORPSE]);
+    expect(agent.calls).not.toContain('autoplay attack');
+    expect(notesOf(rec)).toContain('1 Sparring Golem killed by this step\'s own walk(s) counted');
+  });
+
+  it('a fight step that has its kills from the walk goes on without looking for another creature', async () => {
+    const { agent, ports } = walking({ credit: true });
+    const rec = await runPlan(planOf([...trip, fight(1)]), ports, OPTS);
+    expect(rec.failure).toBeNull();
+    expect(agent.calls).not.toContain('autoplay attack');
+    expect(notesOf(rec)).toContain('=> 1 kill(s)');
+  });
+
+  it('the walk\'s kill adds to Auto Fight\'s own: a fight for 2 needs one more', async () => {
+    const { agent, ports } = walking();
+    agent.kills.push({ at: 4000, guid: 0x80002, credit: true });
+    const rec = await runPlan(planOf([...trip, fight(2)]), ports, OPTS);
+    expect(rec.failure).toBeNull();
+    expect(notesOf(rec)).toContain('=> 2 kill(s)');
+    // The walk's corpse, still lying there, is not counted a second time: Auto Fight has to make the other kill.
+    expect(agent.calls).toContain('autoplay attack');
+  });
+
+  it('a loot fight whose whole cap the walk killed is notdropped, with no Auto Fight', async () => {
+    const { agent, ports } = walking();
+    const rec = await runPlan(planOf([...trip, fightLoot(1)]), ports, OPTS);
+    expect(rec.failure?.reason).toMatch(/^notdropped: 1 kill\(s\) of Sparring Golem \(cap 1\)/);
+    expect(agent.loots.map((l) => l.container)).toEqual([CORPSE]);
+    expect(agent.calls).not.toContain('autoplay attack');
+  });
+
+  it('a namesake with another class id is not counted', async () => {
+    const { agent, ports } = walking({ wcid: GOLEM + 1, drops: true });
+    agent.kills.push({ at: 4000, guid: 0x80002, drops: true });
+    const rec = await runPlan(planOf([...trip, fightLoot(3)]), ports, OPTS);
+    expect(rec.failure).toBeNull();
+    expect(agent.loots.map((l) => l.container)).toEqual([0x80002]);
+  });
+
+  it('the class ids decide alone when both are known: the fought one under another name is counted', async () => {
+    const { agent, ports } = walking({ wcid: GOLEM, name: 'Golem of Another Name', drops: true });
+    const rec = await runPlan(planOf([...trip, fightLoot(3)]), ports, OPTS);
+    expect(rec.failure).toBeNull();
+    expect(agent.loots.map((l) => l.container)).toEqual([CORPSE]);
+  });
+
+  it('a kill with no class id is matched by its name', async () => {
+    const { agent, ports } = walking({ credit: true });
+    const rec = await runPlan(planOf([...trip, fight(1)]), ports, OPTS);
+    expect(notesOf(rec)).toContain('1 Sparring Golem killed by this step\'s own walk(s) counted');
+  });
+
+  it('a kill whose corpse was not seen is not counted at the handover', async () => {
+    const { agent, ports } = walking({ corpse: null, listed: false });
+    agent.kills.push({ at: 4000, guid: 0x80002, credit: true });
+    const rec = await runPlan(planOf([...trip, fight(1)]), ports, OPTS);
+    expect(agent.calls).toContain('autoplay attack');
+    expect(notesOf(rec)).not.toContain('own walk(s) counted');
+  });
+
+  it('a walk corpse that comes into view only later is counted once', async () => {
+    const { agent, ports } = walking({ listed: false });
+    agent.kills.push({ at: 4000, guid: CORPSE });
+    const rec = await runPlan(planOf([...trip, fight(2)]), ports, OPTS);
+    expect(rec.failure).not.toBeNull();
+    expect(notesOf(rec)).not.toContain('=> 2 kill(s)');
+  });
+
+  it('a loot step: a kill whose corpse is not listed neither counts nor blocks the spawn reload', async () => {
+    const { w, agent, ports } = walking({ listed: false });
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.near = () => [];
+    const spawns = { [String(GOLEM)]: [{ cell: '0x01E20010', x: 1, y: 10, z: 0, realm: 0, via: 'direct' as const, respawnS: 30 }] };
+    await runPlan(planOf([...trip, fightLoot(3)]), ports, { ...OPTS, spawns });
+    expect(w.reloads).toHaveLength(1);
+  });
+
+  it('a creature of another kind changes nothing', async () => {
+    const { agent, ports } = walking({ name: 'Drudge Prowler', drops: true });
+    agent.kills.push({ at: 4000, guid: 0x80002, drops: true });
+    const rec = await runPlan(planOf([...trip, fightLoot(3)]), ports, OPTS);
+    expect(rec.failure).toBeNull();
+    expect(agent.loots.map((l) => l.container)).toEqual([0x80002]);
+  });
+
+  it('a kill an earlier step\'s walk made is not this step\'s', async () => {
+    const { agent, ports, w } = walking({ credit: true });
+    agent.kills.push({ at: 4000, guid: 0x80002, credit: false, drops: true });
+    const plan = planOf(trip);
+    plan.steps.push({ ...stepOf('s1', [fight(1)]), idx: 1 });
+    const loot = agent.scene;
+    agent.scene = async () => { if (w.now >= 4000) w.done.add('s1'); return loot(); };
+    const rec = await runPlan(plan, ports, OPTS);
+    expect(agent.calls).toContain('autoplay attack');
+    expect(notesOf(rec)).not.toContain('own walk(s) counted');
   });
 });

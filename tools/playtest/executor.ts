@@ -47,7 +47,7 @@ import { doorText, DOOR_UNOPENABLE_TEXT, guidTarget, openerDoorGuids, openLeverD
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { liveNavto, MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnPool, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { BlockerClock, corpseName, CORPSE_GRACE_MS, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_MIN_BUDGET_MS, FIGHT_WALKIN_WITHIN_M, MEASURED_LINE_BLOCK, walkInTimeoutS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
+import { BlockerClock, corpseName, CORPSE_GRACE_MS, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_MIN_BUDGET_MS, FIGHT_WALKIN_WITHIN_M, MEASURED_LINE_BLOCK, walkInTimeoutS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, isWalkKillOf, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GrantedDrop, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -440,6 +440,8 @@ class Attempt implements AttemptApi {
    * corpses that were already there. Per attempt, never carried over: a retry builds a new Attempt, and the world it starts in is a fresh one.
    */
   private readonly ownCorpses = new Map<number, { name: string; looted: boolean }>();
+  /** Monsters this step's own walks killed (WalkHooks.killed): the step's fight takes those of its creature. Emptied as each step starts. */
+  private walkKills: Array<{ name: string; guid: number; wcid?: number; corpse?: number }> = [];
   readonly stepMs: number;
   private readonly walkTries: number;
   /** Strict mode: the gate every shard call goes through (null in a plain run). */
@@ -473,6 +475,8 @@ class Attempt implements AttemptApi {
     this.walkTries = o.walkTries ?? DEFAULT_WALK_TRIES;
     this.gate = o.strict === true ? new StrictGate() : null;
     this.control = this.gate === null ? ports.control : this.gate.wrap(ports.control);
+    // A walk that creatures hold clears them inside the port (AgentPort.walkHooks): the run's deadline bounds those fights, and each is noted on the running step.
+    ports.agent?.walkHooks?.({ leftMs: () => this.deadline - this.now(), note: (line) => { this.note(this.current, `walk: ${line}`); this.log(`walk: ${line}`); }, killed: (k) => { this.walkKills.push(k); } });
   }
 
   private log(line: string): void { this.ports.log(redactSecrets(`[run] ${this.plan.guideId} ${line}`)); }
@@ -1017,14 +1021,14 @@ class Attempt implements AttemptApi {
     if (ranked.length === 0) return server(`no nearby baked spawn is reachable on foot (${routes.filter((r) => r === ROUTE_UNREACHABLE).length} with no route this body can take (none in the cell graph, or one that needs a drop or leap it cannot make); the rest unmeasured indoors, or more than ${UNMEASURED_DZ_M} m above or below the body on the landscape)`);
     const failures: string[] = [];
     // One budget for the whole baked attempt, both tries: the second try gets what the first left, and none when nothing is left.
-    const bakedDeadline = this.now() + BAKED_WALK_MAX_MS;
+    let bakedDeadline = this.now() + BAKED_WALK_MAX_MS;
     for (const best of ranked.slice(0, BAKED_TRIES)) {
       if (failures.length > 0 && this.now() >= bakedDeadline) break;
       const cell = `0x${best.point.cell.toString(16).toUpperCase().padStart(8, '0')}`;
       const walkMs = Math.max(1000, Math.min(a.timeoutMs, best.routeM !== null ? BAKED_WALK_MAX_MS : UNMEASURED_WALK_MS, bakedDeadline - this.now()));
       const tTry = this.now();
       for (;;) {
-        let r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs));
+        let r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs, { onFight: (ms) => { bakedDeadline += ms; } }));
         if (r.ok && STILL_RUNNING.test(r.text)) {
           // Not an arrival: the walk is running on. Stop it before anything else moves the body.
           await ag.stopMoving?.().catch(() => undefined);
@@ -1688,7 +1692,16 @@ class Attempt implements AttemptApi {
     if (first === null) throw new GuideFailure(label, 'runner', `fight-no-scene: the page gave no scene (not in the world?) for ${FIGHT_SCENE_WAIT_MS / 1000} s before the fight`);
     // Every corpse of the creature already there is ignored as a kill of THIS action; the ones this attempt made itself and has not looted are looted below (fightLoot only).
     const there = first.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid);
+    // What this step's own walks killed of this creature is this fight's: the kill counts, and its corpse is one to loot, not one that was "already there".
+    // Only a kill whose corpse is listed here is taken now; any other is counted by the loop below, once, if its corpse comes into view.
+    const walked = this.walkKills.filter((k) => isWalkKillOf(k, { wcid: creatureWcid, name: creature }));
+    this.walkKills = this.walkKills.filter((k) => !walked.includes(k));
+    const mine = walked.flatMap((k) => (k.corpse !== undefined && there.includes(k.corpse) ? [k.corpse] : []));
     tally.ignore(there);
+    tally.hand(mine.length);
+    for (const g of mine) this.ownCorpses.set(g, { name: corpse, looted: false });
+    if (mine.length > 0) this.note(rec, `${describeAction(a)} => ${mine.length} ${creature} killed by this step's own walk(s) counted`);
+    if (loot === null && tally.kills >= want) { this.note(rec, `${describeAction(a)} => ${tally.kills} kill(s)`); return; }
     const ownUnlooted = loot === null ? [] : there.filter((g) => this.ownCorpses.get(g)?.looted === false);
     const progress = new FightProgress(this.now());
     let seenKills = 0;
@@ -1746,6 +1759,11 @@ class Attempt implements AttemptApi {
     };
     let looted = false;
     const lootFailed: number[] = [];
+    /** The loot fight's kills are spent without the item. A corpse that could not be opened may have held it: that is the run's failure (runner), not the drop table's. */
+    const capSpent = (l: { wcid: number; name: string; cap: number }): never => {
+      if (lootFailed.length > 0) throw new GuideFailure(label, 'runner', `loot-failed: ${lootFailed.length} corpse(s) of ${creature} could not be opened (${lootFailed.map((g) => `#${(g >>> 0).toString(16)}`).join(', ')}); ${tally.kills} kill(s), cap ${l.cap}, ${l.name} (${l.wcid}) not held`);
+      throw new GuideFailure(label, 'strict', `notdropped: ${tally.kills} kill(s) of ${creature} (cap ${l.cap}) and ${l.name} (${l.wcid}) was not on a corpse`);
+    };
     /**
      * Take the item from corpse `guid` (the window is open while the call runs) and read the shard. `max` 1 takes the first item of that NAME, which can be another weenie's: it took
      * one, the wanted item is not held and the reply says items were left, so the same corpse is looted once more for all of them. Records the reply and where the time went in the
@@ -1953,8 +1971,9 @@ class Attempt implements AttemptApi {
       let walked: { ok: boolean; text: string; noLine?: boolean } | undefined;
       let thrown: unknown;
       // Any error the walk throws ends the step the way an agent call's error does anywhere else (`agentCall` rethrows it; a lost daemon is an AbortBatch): only a walk that ANSWERS not-ok is a failed walk.
+      // `clear: false`: this walk clears nothing on the way (the fight step has its own clearing and counts its kills; a creature of its kind killed by a walk would be outside that count).
       // `line: true` (this walk only): the walker keeps closing in until the line of fire to the creature is open, so "2 m from it" on the far side of a house wall is not an arrival.
-      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M, timeoutS: walkInTimeoutS(this.deadline - this.now()), line: true })); } catch (e) { thrown = e; }
+      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M, timeoutS: walkInTimeoutS(this.deadline - this.now()), line: true, clear: false })); } catch (e) { thrown = e; }
       // Auto Fight goes on whatever the walk did (a failed walk may still have come nearer, and a creature that woke up comes to the player), with a fresh engage window.
       try { await resume('after a walk-in'); } catch (e) { thrown ??= e; }
       if (thrown !== undefined) throw thrown;
@@ -1990,13 +2009,14 @@ class Attempt implements AttemptApi {
       if (loot !== null) {
         // Corpses this attempt made itself and has not looted (an earlier `fight` step's kill): the item may be on one of them, so loot before fighting anything else.
         for (const guid of ownUnlooted) {
-          this.note(rec, `${describeAction(a)} => own unlooted corpse #${(guid >>> 0).toString(16)} of ${creature} from an earlier action`);
+          this.note(rec, `${describeAction(a)} => own unlooted corpse #${(guid >>> 0).toString(16)} of ${creature} from ${mine.includes(guid) ? 'this step\'s walk' : 'an earlier action'}`);
           // No run is going (Auto Fight starts below), so nothing is held or resumed: recorded as a restart with no pause.
           const lc = await lootCorpse(guid, loot, this.now(), 'restart');
           this.log(lc.line());
           if (lc.held) { looted = true; this.note(rec, `${describeAction(a)} => item held from an earlier kill`); return; }
           if (await grantAfterEmptyLoot(lc, ownUnlooted.indexOf(guid) + 1)) { looted = true; return; }
         }
+        if (tally.kills >= loot.cap) capSpent(loot);
       }
       const fightT0 = this.now();
       await start('at the start of the fight');
@@ -2087,9 +2107,7 @@ class Attempt implements AttemptApi {
           // The corpse of the last counted kill (Auto Fight's own count can lead the scene by a poll) gets CORPSE_GRACE_MS to show up and be looted first.
           capAt ??= this.now();
           if (tally.corpses < loot.cap && this.now() - capAt < CORPSE_GRACE_MS) continue;
-          // A corpse that could not be opened may have held the item: that is the run's failure (runner), not the drop table's.
-          if (lootFailed.length > 0) throw new GuideFailure(label, 'runner', `loot-failed: ${lootFailed.length} corpse(s) of ${creature} could not be opened (${lootFailed.map((g) => `#${(g >>> 0).toString(16)}`).join(', ')}); ${tally.kills} kill(s), cap ${loot.cap}, ${loot.name} (${loot.wcid}) not held`);
-          throw new GuideFailure(label, 'strict', `notdropped: ${tally.kills} kill(s) of ${creature} (cap ${loot.cap}) and ${loot.name} (${loot.wcid}) was not on a corpse`);
+          capSpent(loot);
         }
         const window = escalated ? FIGHT_ESCALATED_ENGAGE_MS : FIGHT_ENGAGE_MS;
         if (this.now() - lastEngaged > window) {
@@ -2286,6 +2304,7 @@ class Attempt implements AttemptApi {
     const rec: StepRecord = { id: step.id, mode: step.mode, pre: 'none', post: 'none', actions: [], stampDiff: [], ms: 0 };
     this.steps.push(rec);
     this.current = rec;
+    this.walkKills = [];
     this.lastGotoName = null;
     try {
       if (step.mode === 'skip') {

@@ -818,6 +818,23 @@ describe('travel controller: the budget scales with progress (a trip that keeps 
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
   });
 
+  it('a host that declares a fight (extend) moves the step\'s deadline that much later, and no further', async () => {
+    const t = setup({ limits: { walkPerMeterMs: 0, walkIndoorExtraMs: 0 } });
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    const g = t.calls[0]!.point!;
+    t.me.x = g.x + 500; t.me.y = g.y; t.me.z = g.z;
+    const ctl = t.calls[0]!.ctl;
+    const left = ctl.remainingMs!();
+    ctl.extend!(60 * S);
+    expect(ctl.remainingMs!()).toBe(left + 60 * S);
+    for (let s = 0; s * S < left + 55 * S; s++) { t.me.x -= 1; await t.tick(S); }
+    expect(ctl.alive()).toBe(true);
+    for (let s = 0; s < 10; s++) { t.me.x -= 1; await t.tick(S); }
+    expect(ctl.alive()).toBe(false);
+  });
+
   it('a walk that moves AWAY from its goal is not progress (only getting closer is): it fails at its window', async () => {
     const t = setup();
     t.store.apply(snap([WALK], 0));

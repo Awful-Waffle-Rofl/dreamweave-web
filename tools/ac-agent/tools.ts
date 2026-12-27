@@ -85,7 +85,7 @@ export const result = (r: AgentResult): ToolOutput => {
   const phases = r.phases !== null && typeof r.phases === 'object' ? r.phases : undefined;
   // ac_loot's structured answer (AgentApi.loot): what the container listed, how many names were still missing, what was not tried.
   const listing = typeof r.listed === 'number' ? { listed: r.listed, ...(typeof r.unnamed === 'number' ? { unnamed: r.unnamed } : {}), ...(Array.isArray(r.notTried) ? { notTried: r.notTried } : {}) } : {};
-  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...listing, ...(reason ? { reason } : {}), ...(phases ? { phases } : {}), ...(r.locked === true ? { locked: true } : {}), ...(r.noLine === true ? { noLine: true } : {}) };
+  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...listing, ...(reason ? { reason } : {}), ...(phases ? { phases } : {}), ...(r.locked === true ? { locked: true } : {}), ...(r.noLine === true ? { noLine: true } : {}), ...(Array.isArray(r.hemmedBy) && r.hemmedBy.length > 0 ? { hemmedBy: r.hemmedBy } : {}) };
   return { text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Object.keys(data).length > 0 ? { data } : {}) };
 };
 
@@ -129,10 +129,10 @@ export const isStillInProgress = (raw: unknown): boolean => {
 };
 
 export function travelOutput(raw: unknown): ToolOutput {
-  const o = raw as Partial<TravelOutcomeData> & { ok?: boolean; message?: string } | null;
+  const o = raw as Partial<TravelOutcomeData> & { ok?: boolean; message?: string; cleared?: unknown; killed?: unknown } | null;
   if (o && (o.result === 'arrived' || o.result === 'failed')) {
     const blocker = isStopReason(o.blocker) ? o.blocker : undefined;
-    return { text: formatTravelOutcome({ result: o.result, reason: o.reason ?? null, stepsDone: Number(o.stepsDone ?? 0), elapsedMs: Number(o.elapsedMs ?? 0), detail: String(o.detail ?? '') }), isError: o.result === 'failed', ...(blocker ? { data: { blocker } } : {}) };
+    return { text: formatTravelOutcome({ result: o.result, reason: o.reason ?? null, stepsDone: Number(o.stepsDone ?? 0), elapsedMs: Number(o.elapsedMs ?? 0), detail: String(o.detail ?? '') }), isError: o.result === 'failed', ...(blocker || Array.isArray(o.cleared) ? { data: { ...(blocker ? { blocker } : {}), ...(Array.isArray(o.cleared) ? { cleared: o.cleared } : {}), ...(Array.isArray(o.killed) ? { killed: o.killed } : {}) } } : {}) };
   }
   return { text: typeof o?.message === 'string' ? o.message : `travel answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true };
 }
