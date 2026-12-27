@@ -16,6 +16,8 @@ export interface ChatSuggestDeps {
   clientCommands: () => readonly SuggestCommand[];
   /** The server's command rows (empty until it answers; read when the popup opens). */
   serverCommands: () => readonly SuggestCommand[];
+  /** Runs after a completed command was put in the input (the browser fires no `input` event for that). */
+  onCompleted?: () => void;
   /** CSS z-index for the popup. */
   zIndex: string;
 }
@@ -127,11 +129,16 @@ export function attachChatCommandSuggest(input: HTMLInputElement, deps: ChatSugg
     set(stateForInput(candidates, input.value, input.selectionStart ?? input.value.length, state));
   };
 
+  function fill(done: { value: string; caret: number }): void {
+    input.value = done.value;
+    input.setSelectionRange(done.caret, done.caret);
+    deps.onCompleted?.();
+  }
+
   function complete(c: SuggestCommand): void {
     const done = completeValue(input.value, state.prefix, c.name);
     set(CLOSED_STATE);
-    input.value = done.value;
-    input.setSelectionRange(done.caret, done.caret);
+    fill(done);
   }
 
   const onKeyDown = (e: KeyboardEvent): void => {
@@ -148,8 +155,7 @@ export function attachChatCommandSuggest(input: HTMLInputElement, deps: ChatSugg
     const done = out.complete ? completeValue(input.value, state.prefix, out.complete.name) : null;
     set(out.state);
     if (done) {
-      input.value = done.value;
-      input.setSelectionRange(done.caret, done.caret);
+      fill(done);
     }
     if (out.handled) {
       e.preventDefault();

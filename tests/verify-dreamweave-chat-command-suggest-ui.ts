@@ -14,6 +14,10 @@ const entry = (name: string, source: 'client' | 'server', description = ''): Sug
 const CLIENT = [entry('tell', 'client', 'Sends a private message.'), entry('die', 'client', 'Kills your character.'), entry('time', 'client')];
 const SERVER = [entry('admin', 'server', 'Admin things.'), entry('adminhelp', 'server'), entry('advance', 'server'), entry('die', 'server', 'server die')];
 
+/** The client's rows and the reply partners the mounted GameUI reads; a test may change them. */
+let clientRows: readonly SuggestCommand[] = CLIENT;
+let partners: Record<string, string> = {};
+
 interface Rig { H: GameUIFixture; sent: string[]; input: HTMLInputElement }
 
 async function mountRig(opts: { edition: 'dreamweave' | 'webac'; server?: readonly SuggestCommand[] }): Promise<Rig> {
@@ -23,7 +27,8 @@ async function mountRig(opts: { edition: 'dreamweave' | 'webac'; server?: readon
   const H = await mountGameUI({
     callbacks: {
       onChatSend: (m: string) => { sent.push(m); },
-      chatSuggestClientCommands: () => CLIENT,
+      chatSuggestClientCommands: () => clientRows,
+      replyPartnerName: (kind: string) => partners[kind] ?? '',
       chatSuggestServerCommands: () => opts.server ?? SERVER,
     },
   });
@@ -98,8 +103,37 @@ describe('DreamWeave edition', () => {
     r.input.blur();
     r.input.value = '';
     r.sent.length = 0;
+    clientRows = CLIENT;
+    partners = {};
     r.input.focus();
   });
+
+  it('typing "/r " puts the last teller in the entry, and Enter sends the tell', () => {
+    const r = rig!;
+    partners = { reply: 'Asha the Bold' };
+    typeText(r, '/r');
+    expect(r.input.value).toBe('/r');
+    typeText(r, '/r ');
+    expect(r.input.value).toBe('/tell Asha the Bold, ');
+    expect(r.input.selectionStart).toBe(r.input.value.length);
+    expect(rowsOf(r)).toEqual([]);
+    typeText(r, `${r.input.value}on my way`);
+    pressKey(r, 'Enter');
+    expect(r.sent).toEqual(['/tell Asha the Bold, on my way']);
+  });
+
+  it('completing /reply from the list, by key or by mouse, puts the last teller in too', () => {
+    const r = rig!;
+    clientRows = [entry('reply', 'client')];
+    partners = { reply: 'Asha' };
+    typeText(r, '/rep');
+    pressKey(r, 'Tab');
+    expect(r.input.value).toBe('/tell Asha, ');
+    typeText(r, '/rep');
+    rowEls(r)[0].dispatchEvent(new r.H.win.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+    expect(r.input.value).toBe('/tell Asha, ');
+  });
+
 
   it('typing /ad opens the matching commands, best match at the bottom, nothing highlighted', () => {
     const r = rig!;
@@ -396,6 +430,7 @@ describe('DreamWeave edition, server never answered', () => {
 
 describe('non-DreamWeave edition', () => {
   it('has no popup and the keys behave as before', async () => {
+    partners = { reply: 'Asha' };
     const r = await mountRig({ edition: 'webac' });
     try {
       r.input.focus();
@@ -404,6 +439,8 @@ describe('non-DreamWeave edition', () => {
       expect(rowsOf(r)).toEqual([]);
       pressKey(r, 'Enter');
       expect(r.sent).toEqual(['/ad']);
+      typeText(r, '/r ');
+      expect(r.input.value).toBe('/r ');
     } finally { r.H.teardown(); resetEdition(); }
   });
 });
