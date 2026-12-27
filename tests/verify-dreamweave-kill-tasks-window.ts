@@ -535,6 +535,14 @@ describe('kill tasks window: docks that grow upward', () => {
     expect(box(r)).toEqual({ top: 768 - 380, height: 380 });
   });
 
+  it('at its smallest the list gives way, not the title bar it is dragged by', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    const title = win.getComputedStyle(r.root()!.querySelector('.dwkt-title')!);
+    expect(title.flexShrink).toBe('0');
+    expect(win.getComputedStyle(r.root()!.querySelector('.dwkt-body')!).flexShrink).toBe('1');
+  });
+
   it('growing downward it stops above a window it is told to keep clear, and only one it is beside', () => {
     layOut();
     const under = dock({ to: 10, edge: 'bottom', align: 'right' }, { x: 684, y: 0, w: 340, h: 180 });

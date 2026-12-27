@@ -69,7 +69,7 @@ function css(): string {
 ${r}{position:fixed;box-sizing:border-box;padding:8px 10px;display:flex;flex-direction:column;gap:6px;
   background:#16140a;border:1px solid #c9a04a;border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.6);color:#e9e1c8;font:13px/1.35 Inter,system-ui,sans-serif;user-select:none}
 ${r} *{box-sizing:border-box;min-width:0}
-${r} .dwkt-title{cursor:move;font-weight:600;color:#e4cc83;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${r} .dwkt-title{flex:none;cursor:move;font-weight:600;color:#e4cc83;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ${r} .dwkt-body{display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 4px;margin:-2px -4px}
 ${r} .dwkt-body>*{flex:none}
 ${r} .dwkt-grip{position:absolute;right:1px;bottom:1px;width:9px;height:9px;cursor:nwse-resize;
