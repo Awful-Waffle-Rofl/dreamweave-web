@@ -402,6 +402,9 @@ export class ServerObjects {
     if (o === null || o.lightDefs !== null && o.lightDefs.length > 0 || o.glow !== null) return false;
     if (this.dyn.poseReach === undefined || !this.dyn.poseReach(o.h, from, to, out)) return false;
     const s = o.scale;
+    // The shadow pass decides the whole object, held items included, by `objRad`: the bounds are never below it, so the host never skips
+    // a body whose shadow the pass would draw. Kept here, before the held items' own reaches are read through `out`.
+    const shadowRad = out[1];
     let reach = s * out[0];
     for (let k = 0; k < o.held.length; k++) {
       const it = o.held[k], hold = it.hold!;
@@ -422,6 +425,7 @@ export class ServerObjects {
       const item = s * Math.sqrt(d2) + parent * (Math.sqrt(hx * hx + hy * hy + hz * hz) + it.scale * Math.max(Math.abs(ix), Math.abs(iy), Math.abs(iz)) * out[0]);
       if (item > reach) reach = item;
     }
+    if (shadowRad > reach) reach = shadowRad;
     out[0] = reach;
     out[1] = reach;
     return true;

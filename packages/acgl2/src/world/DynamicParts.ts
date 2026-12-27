@@ -771,7 +771,8 @@ export class DynamicParts {
   /**
    * Into `out[0]`: the radius about the object's origin, in its own space (before the entry matrix), that holds every vertex of every part
    * when `setObjectPose` poses it with frames anywhere on the lines between `from` and `to` (a part with no frame there stands at its rest
-   * place, as `setObjectPose` draws it). False for a dead handle. Allocates nothing.
+   * place, as `setObjectPose` draws it). Into `out[1]`: `objRad`, the
+   * radius the shadow pass gives the object, which is no part of the reach. False for a dead handle. Allocates nothing.
    */
   poseReach(h: number, from: ArrayLike<PoseFrame | null | undefined> | null, to: ArrayLike<PoseFrame | null | undefined> | null, out: Float64Array): boolean {
     const x = this.slotOfHandle(h);
@@ -794,6 +795,7 @@ export class DynamicParts {
       if (room < 0 || d2 > room * room) reach = Math.sqrt(d2) + mesh; // a square root only where the reach grows
     }
     out[0] = reach;
+    out[1] = this.w.objRad[first]; // the radius the sun shadow pass decides this object by (draw/ShadowPass.ts), rest pose and unscaled
     return true;
   }
 

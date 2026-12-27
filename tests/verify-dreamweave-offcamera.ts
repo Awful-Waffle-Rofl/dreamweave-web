@@ -46,12 +46,13 @@ const setupOf = (parts: number[], frames: PoseFrame[], holds: Record<number, { p
   holdingLocations: new Map(Object.entries(holds).map(([k, v]) => [Number(k), v])), connectionPoints: new Map(),
 }) as unknown as SetupPartsSource;
 
-const BODY = 0x02000001, SWORD = 0x02000002, TALL = 0x02000003, LOD = 0x02000004;
+const BODY = 0x02000001, SWORD = 0x02000002, TALL = 0x02000003, LOD = 0x02000004, PEBBLE = 0x02000005;
 const SETUPS = new Map<number, SetupPartsSource>([
   [BODY, setupOf([1, 2], [fr(0, 0, 0), fr(0, 0, 1)], { 1: { partId: 0, frame: fr(0.5, 0, 0) } })], // reach 1 + 3.5 = 4.5
   [SWORD, setupOf([3], [fr(0, 0, 0)])], // reach 4 + 4 = 8
   [TALL, setupOf([1, 2], [fr(0, 0, 0), fr(0, 0, 9)])], // reach 9 + 3.5 = 12.5
   [LOD, setupOf([1], [fr(0, 0, 0)])], // its chain has a second level of radius 7
+  [PEBBLE, setupOf([1], [fr(0, 0, 0)])], // reach 0.5, shadow radius 2.5
 ]);
 
 function band() {
@@ -103,7 +104,7 @@ describe('the reach of a body over the real dynamic band', () => {
     expect(reachOf(so, so.create({ setupId: BODY }))).toBeCloseTo(4.5, 12);
     expect(reachOf(so, so.create({ setupId: LOD }))).toBeCloseTo(7, 12);
     expect(reachOf(so, so.create({ setupId: BODY, objScale: 2 }))).toBeCloseTo(9, 12);
-    expect(reachOf(so, so.create({ setupId: BODY, objScale: 0.5 }))).toBeCloseTo(2.25, 12);
+    expect(reachOf(so, so.create({ setupId: BODY, objScale: 0.5 }))).toBeCloseTo(3.5, 12); // 2.25, floored at the shadow pass's radius
   });
 
   it('holds a pose between two frame arrays from either end, and a rest place for a part with no frame', () => {
@@ -113,6 +114,16 @@ describe('the reach of a body over the real dynamic band', () => {
     expect(reachOf(so, h, near, far)).toBeCloseTo(13.5, 12);
     expect(reachOf(so, h, far, near)).toBeCloseTo(13.5, 12);
     expect(reachOf(so, h, [fr(0, 0, 0)], [fr(0, 0, 0)])).toBeCloseTo(4.5, 12);
+  });
+
+  it('is never below the shadow pass\'s radius, which does not add to a held item', () => {
+    const { so } = band();
+    const folded = [fr(0, 0, 0), fr(0, 0, 0)];
+    expect(reachOf(so, so.create({ setupId: TALL }), folded)).toBeCloseTo(11.5, 12); // the pose reaches 3.5
+    expect(reachOf(so, so.create({ setupId: TALL, objScale: 0.5 }), folded)).toBeCloseTo(11.5, 12);
+    const h = so.create({ setupId: BODY }), pebble = so.create({ setupId: PEBBLE });
+    so.attach(h, pebble, 1);
+    expect(reachOf(so, h, [fr(0, 0, 6), fr(0, 0, 1)])).toBeCloseTo(7, 12); // hand 6 + offset 0.5 + pebble 0.5
   });
 
   it('gives none for a dead handle, or for lights or glow on the body or on what it holds', () => {
@@ -370,6 +381,35 @@ describe('off-camera limb posing', () => {
     expect(posesAt(-14.9, { shadow: { valid: true, map } })).toBe(3);
     expect(posesAt(-15.1, { shadow: { valid: true, map } })).toBe(1);
     expect(posesAt(-14.9, { shadow: { valid: false, map } })).toBe(1);
+  });
+
+  it('keeps a body posed whose shadow the pass would still draw on lower ground, however small its pose or scale', () => {
+    // Sun overhead (the map's sun axis is -y), and a camera that sees only what lies 20 m or more below the body's origin.
+    const map = new Float64Array(16);
+    map[6] = -1;
+    const below = (d: number): Float64Array => new Float64Array([0, -1, 0, -d, ...Array.from({ length: 5 }, () => [0, 0, 0, 1]).flat()]);
+    /** draw/ShadowPass.ts's anchored on-screen rule, from its own constants and the band's own radius. */
+    const passDraws = (rad: number, cf: Float64Array, sunY = 1): boolean => {
+      const len = (rad + SHADOW_COVER_SLACK_M) / Math.max(sunY, SHADOW_COVER_MIN_SUN_Y), ey = -sunY * len; // `objH` is `objRad`
+      for (let k = 0; k < 24; k += 4) if (cf[k + 3] < -rad && cf[k + 1] * ey + cf[k + 3] < -rad) return false; // the origin is at (0, 0, 0)
+      return true;
+    };
+    for (const [objScale, folded] of [[1, true], [0.5, false]] as const) {
+      const posesBelow = (d: number): number => {
+        const obj = body(0, { setupId: TALL });
+        obj.record!.objScale = objScale;
+        const r = feedRig(obj, { shadow: { valid: true, map } });
+        r.view.frustum = below(d);
+        if (folded) { r.anim.from = [fr(0, 0, 0), fr(0, 0, 0)]; r.anim.to = r.anim.from; }
+        r.run(3);
+        const h = r.poses[0].h;
+        const rad = (r.so as unknown as { dyn: { w: { objRad: Float32Array }; slotOfHandle(h: number): number; objFirst: Int32Array } }).dyn;
+        expect(passDraws(rad.w.objRad[rad.objFirst[rad.slotOfHandle(h)]], below(d))).toBe(d <= 20);
+        return r.poses.length;
+      };
+      expect(posesBelow(20)).toBe(3);
+      expect(posesBelow(40)).toBe(1); // the control: past both rules it is skipped
+    }
   });
 
   it('skips nothing while the shadow has no character anchor or is not cast by whole objects', () => {
