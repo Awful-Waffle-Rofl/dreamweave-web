@@ -249,6 +249,15 @@ export class QuestsPinsPanel {
     this.redraw();
   }
 
+  /** The stored size was forgotten: an open window takes the default width and sizes to its content. Folding is kept. */
+  resetSize(): void {
+    if (!this.root) return;
+    this.root.style.width = `${QP_WIDTH_DEFAULT}px`;
+    this.root.style.height = '';
+    this.root.classList.remove('dwqp-sized');
+    this.lastHeight = -1;
+  }
+
   private loadUiOnce(): void {
     if (this.uiLoaded) return;
     this.uiLoaded = true;

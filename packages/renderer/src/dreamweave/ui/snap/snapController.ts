@@ -51,6 +51,8 @@ export interface SnapControllerDeps {
   markDocksRev?(rev: number): void;
   /** Gives a radar still at the earlier default size the new one (the rev 2 step), before any rect is read. */
   adoptRadarDefaultSize?(): void;
+  /** The window layout reset: forget these windows' stored sizes and give the shown ones their default size. */
+  resetSizes?(ids: readonly number[]): void;
 }
 
 export class SnapController implements WindowSnapHooks {
@@ -289,6 +291,7 @@ export class SnapController implements WindowSnapHooks {
     this.layout = { windows: new Map(defaults.windows) };
     this.touched = new Set(SNAPPABLE_WINDOW_IDS);
     if (!this.isLoaded) this.droppedBeforeLoad = true;
+    this.deps.resetSizes?.(SNAPPABLE_WINDOW_IDS); // first: the positions below resolve against the new sizes
     this.deps.clearGeometry(SNAPPABLE_WINDOW_IDS.filter((id) => !defaults.windows.has(id)));
     this.deps.applyPositions(this.visibleOnly(this.resolve()));
     this.save();

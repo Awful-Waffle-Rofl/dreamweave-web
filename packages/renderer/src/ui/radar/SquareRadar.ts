@@ -321,6 +321,12 @@ export class SquareRadar {
   private get windowHeight(): number { return this.size; }
 
   /** Re-reads the persisted geometry (a PlayerModule restore) and re-applies it, clamped on screen. */
+  /** The window layout reset: the default side. applyGeometry keeps the current one when none is stored. */
+  resetSize(): void {
+    this.size = RADAR_SIZE_DEFAULT;
+    this.layout();
+  }
+
   applyGeometry(): void {
     const geo = this.deps.loadGeometry();
     if (typeof geo.w === 'number' && Number.isFinite(geo.w)) {

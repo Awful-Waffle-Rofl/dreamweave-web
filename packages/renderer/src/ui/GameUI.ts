@@ -1644,6 +1644,8 @@ interface FloatyChatInstance {
   w?: number;
   h?: number;
   title?: string;
+  /** Back to the template size, on screen and in `w`/`h` (the window layout reset). */
+  resetSize: () => void;
   setTitle: (title: string | undefined) => void;
   /** Removes listeners this instance put on a log that outlives it (Main's pop-out). */
   dispose?: () => void;
@@ -1669,6 +1671,8 @@ export interface SnapPagePanelHooks {
   placed?(): void;
   /** Its stored position was forgotten: it places itself where one with none goes. */
   forgotten?(): void;
+  /** Its stored size was forgotten (the window layout reset): an open panel takes its default size. */
+  resetSize?(): void;
 }
 
 export class GameUI {
@@ -11968,8 +11972,94 @@ export class GameUI {
   }
 
   /**
+   * The Options page's window layout reset: forget the stored w/h of these windows (browser storage and the live
+   * PlayerModule copy, so a relog keeps the default) and give each one on screen its default size now. A window
+   * that is closed or not built opens at its default size later. Runs before the positions are applied.
+   */
+  resetSnapWindowSizes(windowIds: readonly number[]): void {
+    const local = pageStorage('local');
+    const scope = this.floatyChatScope;
+    for (const id of windowIds) {
+      const cached = this.floatyWindowGeometry.get(id);
+      if (cached) { delete cached.w; delete cached.h; }
+      const stored = loadFloatyWindowStates(local, scope)[id];
+      if (stored) saveFloatyWindowState(local, scope, id, { ...stored, w: undefined, h: undefined });
+      const live = this.serverChatOptions?.chatWindows.get(id);
+      if (live) { delete live.w; delete live.h; }
+      const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
+      if (chat) {
+        chat.resetSize();
+        this.persistFloatyChatState(chat.def.index);
+      } else {
+        const def = FLOATY_CHAT_WINDOWS.find((d) => d.windowId === id);
+        const state = def ? loadFloatyChatStates(local, scope)[def.index] : undefined;
+        if (def && state) saveFloatyChatState(local, scope, def.index, { ...state, w: undefined, h: undefined });
+      }
+      this.snapPageHooks.get(id)?.resetSize?.();
+    }
+    this.markChatOptionsDirty();
+    if (windowIds.includes(MAIN_CHAT_WINDOW_ID)) this.resetMainChatSize();
+    if (windowIds.includes(TOOLBAR_WINDOW_ID)) this.resetToolbarSize();
+    if (windowIds.includes(RADAR_WINDOW_ID)) this.squareRadar?.resetSize(); // the 1999 disc radar has one size
+    if (windowIds.includes(POWERBAR_WINDOW_ID)) this.resetPowerBarSize();
+    const sideBySide = this.optionOn('sideBySideVitals');
+    if (windowIds.includes(sideBySide ? VITALS_SIDE_BY_SIDE_WINDOW_ID : VITALS_STACKED_WINDOW_ID)
+      && this.vitalsContainer && parseInt(this.vitalsContainer.style.width) !== (sideBySide ? 460 : 160)) {
+      this.refreshVitalsCluster();
+    }
+    if (windowIds.includes(PANELS_WINDOW.windowId)) {
+      const panels = this.snapWindowElements().get(PANELS_WINDOW.windowId);
+      if (panels && parseInt(panels.style.height) !== PANELS_WINDOW.height) this.redrawPanelsWindow();
+    }
+    // The combat window is rebuilt at its default rect by resetSnapWindowGeometry, which follows.
+  }
+
+  /** Main chat at its default size and not maximised, its bottom edge staying where it was. */
+  private resetMainChatSize(): void {
+    if (!this.chatContainer) return;
+    const cur = this.mainChatRect();
+    const { width: w, height: h } = MAIN_CHAT_WINDOW;
+    if (cur.w === w && cur.h === h && !this.mainChatMaximize.maximized) return;
+    this.mainChatMaximize = { maximized: false, oldY: 0, oldHeight: 0 };
+    this.chatHandle?.setState(MAIN_CHAT_WINDOW.maximizeButtonId, MAIN_CHAT_MAXIMIZE_STATE_NORMAL);
+    const x = Math.max(0, Math.min(cur.x, this.hudLogicalWidth() - w));
+    const y = Math.max(this.mainChatMinTop(), Math.min(cur.y + cur.h - h, this.hudLogicalHeight() - h));
+    this.applyMainChatGeometry({ x, y, w, h });
+  }
+
+  private resetToolbarSize(): void {
+    const el = this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window');
+    if (!el || parseInt(el.style.height) === 100) return;
+    el.style.height = '100px';
+    if (this.toolbarHandle) {
+      this.toolbarHandle.root.style.height = '100px';
+      this.toolbarHandle.resizeSubtree?.(TOOLBAR_WIDTH, 100);
+    }
+    const viewport = el.querySelector<HTMLElement>('#hud-toolbar-viewport');
+    if (viewport) viewport.style.height = '90px';
+  }
+
+  /** Authored default: L1/R1 edges stretch the 610-wide power bar to the screen width minus the 95px margins. */
+  private powerBarDefaultWidth(): number {
+    return Math.max(50, this.hudLogicalWidth() - 2 * 95);
+  }
+
+  private resetPowerBarSize(): void {
+    const el = this.powerBarContainer;
+    const w = this.powerBarDefaultWidth();
+    if (!el || parseInt(el.style.width) === w) return;
+    el.style.width = `${w}px`;
+    if (this.powerBarHandle) {
+      this.powerBarHandle.root.style.width = `${w}px`;
+      this.powerBarHandle.resizeSubtree?.(w, parseInt(el.style.height) || 25);
+      this.tilePowerBarArt();
+    }
+  }
+
+  /**
    * Forget the stored x/y of these windows and put each back where the client places it with nothing stored
-   * (the Options page's window layout reset: windows the default layout does not stick anywhere). Sizes are kept.
+   * (the window layout reset: windows the default layout does not stick anywhere; and the dock migration, which
+   * forgets only the position). Sizes are the business of resetSnapWindowSizes, which the reset calls first.
    */
   resetSnapWindowGeometry(windowIds: readonly number[]): void {
     for (const id of windowIds) {
@@ -12501,9 +12591,7 @@ export class GameUI {
     const rootElId = POWERBAR_ELEMENTS.root;
     const authoredW = 610, authoredH = 25;
     const geo = this.getFloatyWindowGeometry(POWERBAR_WINDOW_ID);
-    // Authored default: L1/R1 edges stretch the 610-wide bar to the screen
-    // width minus the 95px margins on either side.
-    const defaultW = Math.max(50, this.hudLogicalWidth() - 2 * 95);
+    const defaultW = this.powerBarDefaultWidth();
     const w = typeof geo.w === 'number' ? Math.max(50, Math.min(810, Math.round(geo.w))) : defaultW;
     const h = authoredH;
     const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
@@ -16077,27 +16165,30 @@ export class GameUI {
       defaultW: P.width, defaultH: P.height,
       onResize: (_w, nh) => { host.style.height = `${nh}px`; },
       // A finished resize redraws whichever panel the window shows.
-      onResizeEnd: () => {
-        if (this.book.open && this.bookPanelHandle) this.renderBookPanel();
-        else if (this.inventoryVisible) this.renderInventoryPanel();
-        else if (this.charPanelVisible) this.renderCharPanel();
-        else if (this.optionsPanelVisible) this.renderOptionsPanel();
-        else if (this.magicVisible) this.renderMagicPanel();
-        else if (this.mapPanelVisible) this.renderMapPanel();
-        else if (this.socialPanelVisible) this.renderSocialPanel();
-        else if (this.contractVisible) this.renderContractPanel();
-        else if (this.charInfoTextPanelVisible) this.renderCharacterInfoTextPanel();
-        else if (this.vitaePanelVisible) this.renderVitaePanel();
-        else if (this.automationPanelVisible) this.renderAutomationPanel();
-        else if (this.linkStatusPanelVisible) { this.renderLinkStatusPanel(); this.paintLinkStatusPanelText(); }
-        else if (this.miniGamePanelVisible) { this.renderMiniGamePanel(); this.renderMiniGameBoard(); }
-        else {
-          for (const def of this.effectsWindowDefs()) {
-            if (this.effectsWindows[def.key].visible) this.renderEffectsWindow(def);
-          }
-        }
-      },
+      onResizeEnd: () => this.redrawPanelsWindow(),
     });
+  }
+
+  /** Draws the panel the panels window shows again, at the window's current stored size. */
+  private redrawPanelsWindow(): void {
+    if (this.book.open && this.bookPanelHandle) this.renderBookPanel();
+    else if (this.inventoryVisible) this.renderInventoryPanel();
+    else if (this.charPanelVisible) this.renderCharPanel();
+    else if (this.optionsPanelVisible) this.renderOptionsPanel();
+    else if (this.magicVisible) this.renderMagicPanel();
+    else if (this.mapPanelVisible) this.renderMapPanel();
+    else if (this.socialPanelVisible) this.renderSocialPanel();
+    else if (this.contractVisible) this.renderContractPanel();
+    else if (this.charInfoTextPanelVisible) this.renderCharacterInfoTextPanel();
+    else if (this.vitaePanelVisible) this.renderVitaePanel();
+    else if (this.automationPanelVisible) this.renderAutomationPanel();
+    else if (this.linkStatusPanelVisible) { this.renderLinkStatusPanel(); this.paintLinkStatusPanelText(); }
+    else if (this.miniGamePanelVisible) { this.renderMiniGamePanel(); this.renderMiniGameBoard(); }
+    else {
+      for (const def of this.effectsWindowDefs()) {
+        if (this.effectsWindows[def.key].visible) this.renderEffectsWindow(def);
+      }
+    }
   }
 
   /** Set side pack GUIDs for container filtering. Index 0 = main pack (player guid). */
@@ -17150,6 +17241,16 @@ export class GameUI {
         w: typeof persistedW === 'number' ? w : undefined,
         h: typeof persistedH === 'number' ? h : undefined,
         title: storedTitle,
+        resetSize: () => {
+          instance.w = instance.h = undefined;
+          const { w: dw, h: dh } = def.defaultRect;
+          if (parseInt(panelEl.style.width) === dw && parseInt(panelEl.style.height) === dh) return;
+          logWasAtEnd = !logEl || this.chatWasAtBottom(logEl);
+          panelEl.style.width = `${dw}px`;
+          panelEl.style.height = `${dh}px`;
+          handle.resizeSubtree?.(dw, dh);
+          syncAfterResize();
+        },
         get historyState(): ChatHistoryState { return history(); },
         historyIndex: -1,
         // Retitle (gmFloatyChatUI::SetWindowTitle: sets the 0x100004d9 text
