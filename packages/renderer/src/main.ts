@@ -6294,11 +6294,9 @@ async function main() {
   const publishSquelchList = (): void => {
     gameUI.setSquelchList(squelchedNames.displayEntries());
   };
-  // @reply / @retell partners (gmCCommunicationSystem GetLastTeller* / GetLastTelleeName).
+  // @reply / @retell / Monarch-Reply / Patron-Reply partners (gmCCommunicationSystem GetLastTeller* / GetLastTelleeName /
+  // GetLastAtMonarchUserName / GetLastAtPatronUserName).
   const tellPartners = new TellPartners(() => aceCharGuid);
-  /** gmCCommunicationSystem::Set/GetLastAtMonarchUserName / LastAtPatronUserName (Monarch-Reply / Patron-Reply). */
-  let lastAtMonarchUserName: string | null = null;
-  let lastAtPatronUserName: string | null = null;
 
   // FAITHFUL.521/.522 — Strip the trailing Olthoi marker (`&` for
   // Olthoi-talk, `^` for NoOlthoiTalk) that ACE appends per
@@ -7214,6 +7212,7 @@ async function main() {
   }
 
   const gameUI = new GameUI(document.body, {
+    replyPartnerName: (kind) => tellPartners.nameFor(kind),
     onCharacterCreated: (_wizard: CharacterCreateWizard) => {
       // Character creation is handled by ACE server — this callback is overridden below
     },
@@ -14397,8 +14396,7 @@ async function main() {
         // Handle_Communication__ChannelBroadcast @ 00570b90: a Monarch (0x4000) / Patron (0x2000)
         // line from someone else names the Monarch-Reply / Patron-Reply partner.
         const replyTo = channelReplyPartner(data.channel, data.senderName);
-        if (replyTo === 'monarch') lastAtMonarchUserName = data.senderName;
-        else if (replyTo === 'patron') lastAtPatronUserName = data.senderName;
+        if (replyTo) tellPartners.spoke(replyTo, data.senderName);
         // SWEEP1999.commands — the era client's wording (1999: "X says to your fellowship, …").
         const line = channelBroadcastToShow(data, squelchedNames, [], eraRules.socialLineText);
         // DreamWeave: a broadcast names its sender only by name (guid unknown, 0), enough for a /tell link.
@@ -21989,7 +21987,7 @@ async function main() {
     // teller (gmCCommunicationSystem::GetLastAtMonarchUserName / GetLastAtPatronUserName /
     // GetLastTellerName) as ID_AssistedTell; nothing when there is none.
     replyKey: (kind) => {
-      const name = kind === 'monarch' ? lastAtMonarchUserName : kind === 'patron' ? lastAtPatronUserName : tellPartners.tellerName;
+      const name = tellPartners.nameFor(kind);
       if (name) gameUI.startTell(name);
     },
     // ChatInterface::HandleCommandOrAliasKey @ 004f2ff0: the entry opens holding ID_CmdPrefix.
