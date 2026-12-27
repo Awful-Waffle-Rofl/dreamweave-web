@@ -18067,7 +18067,10 @@ export class GameUI {
    * counts only while that tab is docked and not the active one) and coalesces the strip redraw.
    * Retail routing (targeted vs untargeted, per-window filters) is decided by the callers, unchanged.
    */
+  /** Lines appended to chat tabs since the page loaded (`/perfview record` reports the difference). */
+  chatLinesAdded = 0;
   private appendLineToTab(windowId: number, makeLine: (wrapWidth: number | undefined) => HTMLElement): void {
+    this.chatLinesAdded++;
     const log = this.chatLogForWindow(windowId);
     if (!log) return;
     // A popped-out tab's log lives in its own window: it behaves like an un-hosted floaty (own indicator, no count).

@@ -201,10 +201,12 @@ export interface PerfViewDeps {
    * (a deployed build). Optional so every existing caller and test stays valid.
    */
   blackFrames?: () => { lines: string[]; json: string } | null;
+  /** `/perfview record [label]` and `/perfview recordings` (frameRecorder.ts); null before the frame loop exists. Optional, as above. */
+  recorder?: () => { start(label: string | undefined): void; downloadAll(): void } | null;
 }
 
 const PERFVIEW_RE = /^\s*\/perfview(?:\s+(.*?))?\s*$/i;
-const USAGE = 'Usage: /perfview save <name>  (name: lowercase letters, digits and hyphens) | /perfview blackframes';
+const USAGE = 'Usage: /perfview record [label] | /perfview recordings | /perfview save <name> | /perfview blackframes  (label, name: lowercase letters, digits and hyphens)';
 
 /**
  * Routes `/perfview save <name>`. Returns true when the line was handled; false for any line that is not a /perfview command or
@@ -222,6 +224,15 @@ export function perfViewChatHandled(message: string, deps: PerfViewDeps): boolea
     if (!bf) { deps.print('/perfview blackframes: the black-frame watcher is not on this page (open it with ?blackframe=1 on a dev or overrides build).'); return true; }
     for (const line of bf.lines) deps.print(line);
     deps.download(`dwblackframes-${deps.now().toISOString().replace(/[:.]/g, '-')}.json`, bf.json + '\n');
+    return true;
+  }
+  const verb = sub?.toLowerCase();
+  if ((verb === 'record' && words.length <= 2) || (verb === 'recordings' && words.length === 1)) {
+    if (arg !== undefined && !NAME_RE.test(arg)) { deps.print(`/perfview record: bad label "${arg}". ${USAGE}`); return true; }
+    const rec = deps.recorder?.() ?? null;
+    if (!rec) deps.print(`/perfview ${verb}: not ready yet (enter the world first).`);
+    else if (verb === 'record') rec.start(arg);
+    else rec.downloadAll();
     return true;
   }
   if (sub?.toLowerCase() !== 'save' || arg === undefined || words.length > 2) { deps.print(USAGE); return true; }

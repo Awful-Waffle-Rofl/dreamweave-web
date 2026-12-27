@@ -51,6 +51,7 @@ import type { UpdatePositionData, AutonomousPositionData, ObjDescEventData, Move
 import { wavePrefetch } from '../audio/WavePrefetch.js';
 import type { TerrainCollision } from '@ac/shared';
 import { showableOnRadar } from '../ui/RadarBlips.js';
+import { recorderMarks, REC_MARK } from '../dreamweave/perf/frameRecorder.js';
 import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch } from '@ac/shared';
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
 import type { LightingLevels } from './SelectionLighting.js';
@@ -3497,8 +3498,10 @@ export class ServerObjectManager {
         if (obj.checkEthereal) this.setEthereal(obj, false);
         obj.moveTo?.useTime();
         stepped.add(obj.guid);
+        const lodT = recorderMarks.begin();
         body.update(deltaTime, null, env, now);
         this.syncBodyToMesh(obj);
+        recorderMarks.end(REC_MARK.animMove, lodT);
         continue;
       }
       // UpdateObjectInternal @ 005156b0: a held object (CHECK_ETHEREAL)
@@ -3522,15 +3525,19 @@ export class ServerObjectManager {
           player?.takeSteps();
           // 30 Hz limb posing (AnimatedEntity.update -> updateQuantised): everything but the player's own character and what it wields.
           anim.everyFrame = this.isOwnCharacterOrBelongsToIt(obj);
+          const poseT = recorderMarks.begin();
           anim.update(deltaTime, motion);
+          recorderMarks.end(REC_MARK.animPose, poseT);
           if ((obj.itemType & ItemType.Creature) !== 0) lodAnimated++;
           offset = motion.frame;
           if (player) seqStep = { steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch };
         }
         stepped.add(obj.guid);
       }
+      const moveT = recorderMarks.begin();
       body.update(deltaTime, offset, env, now, seqStep);
       this.syncBodyToMesh(obj);
+      recorderMarks.end(REC_MARK.animMove, moveT);
     }
 
     // Update projectile physics (velocity + gravity + rotation)
@@ -3555,7 +3562,9 @@ export class ServerObjectManager {
       if (o?.lostCell || o?.outOfWorld) continue;
       // What a character wields poses with it: every frame for our own, 30 Hz for anyone else's (the local player's own entity keeps its flag).
       if (o && guid !== this.localPlayerGuid) anim.everyFrame = this.isOwnCharacterOrBelongsToIt(o);
+      const restT = recorderMarks.begin();
       anim.update(deltaTime);
+      recorderMarks.end(REC_MARK.animPose, restT);
     }
     this.inactiveLastFrame = inactive;
     animLodStats.frozenCreatures = lodFrozen;

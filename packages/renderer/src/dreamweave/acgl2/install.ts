@@ -4,6 +4,7 @@ import type { WorldReadySource } from './worldReady.js';
 import { grassHost } from './grassHost.js';
 import { makeGpuPassHandle, type GpuPassTimerLike } from './gpuPassHandle.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { recorderMarks, REC_MARK } from '../perf/frameRecorder.js';
 import { gradeRecord as sharedGrade } from '@ac/world-geom/records/grade.js';
 import { godRaysRecord as sharedGodRays, type GodRaysRecord } from '@ac/world-geom/records/godRays.js';
 import { noteAcgl2Frame } from './frameCount.js';
@@ -664,6 +665,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       if (id !== lastFocus) { lastFocus = id; try { a.setFocus(id); } catch (err) { log('[acgl2] setFocus threw', err); } }
     }
     // The cell frame: the host's visibility rules have run (this is inside the draw); acgl2 gets the snapshot.
+    const feedT = recorderMarks.begin(); // `/perfview record`: the cell and object feed
     if (cellState === 'attached' && deps.cells) {
       deps.cells.hub.update(deps.cells.sources, inputs.cameraArrays(), ++cellFrameNo);
       if (a.setViewerLight && deps.cells.viewerLight) {
@@ -696,6 +698,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         }
       }
     } else { deps.weaponGlow?.release(); deps.hoverHighlight?.release(); } // no object feed this frame: no held copy to light, and the ones it lit are gone
+    recorderMarks.end(REC_MARK.renderFeed, feedT);
     // The looping statics: stepped before beginFrame by retail's own gate (drawn or not).
     const held = deps.statics === true && feedState === 'attached' ? a.statics : null;
     if (held && (a.updateStaticsFrom || a.updateStatics)) {
