@@ -16,26 +16,23 @@
  * ticking / vital training updated the HUD (which reads playerState directly
  * every frame) but left the panel's rows frozen.
  *
- * Fix: added `GameUI.refreshVitalsPanel(state, levelXpTable)` — a single
- * named call wrapping syncFromPlayerState()+refreshCharPanel() — and wired
- * it into both main.ts vital-update call sites (main.ts is a self-executing
- * bootstrap module that cannot be imported in a test environment, so the
- * actual glue call sites aren't directly exercisable here; this test proves
- * the extracted, importable half of the fix — that refreshVitalsPanel makes
- * a real vitals mutation show up in the rendered panel — behaviorally, with
- * a real PlayerState and a real GameUI instance in happy-dom, rather than
- * regex-pinning source text per CLAUDE.md "Never Break Tests").
+ * Fix: both main.ts vital-update call sites report to StatRefresh.panelChanged()
+ * (dreamweave/ui/statRefresh.ts), which syncs the panel data at once; the frame
+ * step then repaints the panel. main.ts is a self-executing bootstrap module that
+ * cannot be imported here, so this test drives a real StatRefresh wired as main.ts
+ * wires it, with a real PlayerState and a real GameUI instance in happy-dom.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { VitalId } from '@ac/shared';
+import { StatRefresh } from '../packages/renderer/src/dreamweave/ui/statRefresh.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
 
 const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event', 'MouseEvent'] as const;
 
-describe('BUG.char-panel-vitals-stale-on-tick — refreshVitalsPanel (behavioral)', () => {
+describe('BUG.char-panel-vitals-stale-on-tick - StatRefresh repaints the panel (behavioral)', () => {
   const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let ui: any;
@@ -107,11 +104,18 @@ describe('BUG.char-panel-vitals-stale-on-tick — refreshVitalsPanel (behavioral
     ui.charPanelTab = 'attributes';
   });
 
+  /** What main.ts does for a vital message, then its frame step. */
+  function vitalMessageThenFrame(state: unknown): void {
+    const refresh = new StatRefresh({ applyMovement: () => {}, sync: () => ui.syncFromPlayerState(state), repaint: () => ui.refreshCharPanel() });
+    refresh.panelChanged();
+    refresh.flushStatRefresh();
+  }
+
   function panelText(): string {
     return (ui.charPanel as HTMLElement)?.textContent ?? '';
   }
 
-  it('a current-vital tick (damage/heal/regen) updates the open panel via refreshVitalsPanel', () => {
+  it('a current-vital tick (damage/heal/regen) updates the open panel at the next frame', () => {
     const state = new PlayerState();
     state.vitals.initToMax(state.attributes); // Endurance=10 -> Health max 5, Stamina max 10; Self=10 -> Mana max 10
     ui.syncFromPlayerState(state);
@@ -120,13 +124,13 @@ describe('BUG.char-panel-vitals-stale-on-tick — refreshVitalsPanel (behavioral
 
     // Simulate a damage tick: server sends a bare current-value update.
     state.vitals.setCurrent(VitalId.Health, 2, state.attributes);
-    ui.refreshVitalsPanel(state);
+    vitalMessageThenFrame(state);
 
     expect(panelText()).toContain('2/5');
     expect(panelText()).not.toContain('5/5');
   });
 
-  it('a max-vital update (training/raise) updates the open panel via refreshVitalsPanel', () => {
+  it('a max-vital update (training/raise) updates the open panel at the next frame', () => {
     const state = new PlayerState();
     state.vitals.initToMax(state.attributes);
     ui.syncFromPlayerState(state);
@@ -136,12 +140,12 @@ describe('BUG.char-panel-vitals-stale-on-tick — refreshVitalsPanel (behavioral
     // Simulate a training raise: Stamina raises pushed from 0 to 20.
     state.vitals.setRaises(VitalId.Stamina, 20);
     state.vitals.setCurrent(VitalId.Stamina, 30, state.attributes);
-    ui.refreshVitalsPanel(state);
+    vitalMessageThenFrame(state);
 
     expect(panelText()).toContain('30/30');
   });
 
-  it('without calling refreshVitalsPanel, a vitals mutation does NOT reach the rendered panel (proves the assertions above exercise the fix, not a tautology)', () => {
+  it('without StatRefresh, a vitals mutation does NOT reach the rendered panel (proves the assertions above exercise the fix, not a tautology)', () => {
     const state = new PlayerState();
     state.vitals.initToMax(state.attributes);
     ui.syncFromPlayerState(state);
@@ -149,7 +153,7 @@ describe('BUG.char-panel-vitals-stale-on-tick — refreshVitalsPanel (behavioral
     expect(panelText()).toContain('5/5');
 
     state.vitals.setCurrent(VitalId.Health, 1, state.attributes);
-    // No refreshVitalsPanel/refreshCharPanel call — this is the exact
+    // No StatRefresh/refreshCharPanel call - this is the exact
     // pre-fix behavior (mutate playerState.vitals, never re-render).
     expect(panelText()).toContain('5/5');
     expect(panelText()).not.toContain('1 / 5');

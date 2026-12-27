@@ -63,6 +63,7 @@ describe('chat log cap: end of retail counts glyphs (10000 → 7500)', () => {
     Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 20 * log.children.length });
     Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v; } });
     for (let i = 0; i < 20; i++) H.ui.addSystemMessage(`line ${i}`);
+    H.ui.flushChatBurst(); // lines of one frame scroll once, at its end
     expect(scrollTop).toBe(400);
   });
 

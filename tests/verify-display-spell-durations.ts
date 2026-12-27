@@ -170,6 +170,7 @@ describe('FAITHFUL.494 — the effects window rows gate their duration text', ()
     H.ui.addEnchantment({ spellId: 2, layer: 1, name: 'Zz Test Buff', iconId: 0, isBeneficial: true,
       isVitae: false, isCooldown: false, duration: 3600, startTime: 0, casterGuid: 0 });
     if (!H.ui.isEffectsPanelVisible('positive')) H.ui.togglePositiveEffectsPanel();
+    H.ui.flushEffectsWindows(); // the frame step's call
     const row = H.container.querySelector('[data-effects-panel="positive"] [data-effects-row="2"]') as HTMLElement;
     expect(row).toBeTruthy();
     const label = row.querySelector('[data-effects-label]') as HTMLElement;

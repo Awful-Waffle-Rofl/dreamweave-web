@@ -66,6 +66,7 @@ import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js'
 import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, rynthLinkAllowed, vectorUiTextAvailable } from '../dreamweave/edition.js';
 import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
+import { syncChildren } from '../dreamweave/ui/syncChildren.js';
 import { addRynthLinkRow } from '../dreamweave/rynthlink/settingsRow.js';
 import { rynthConnector } from '../dreamweave/rynthlink/runtime.js';
 import { mountRynthStripIcon } from '../dreamweave/rynthlink/stripIcon.js';
@@ -3122,10 +3123,14 @@ export class GameUI {
     builtAt: number;
     /** spellId → the row's value text host 0x1000012b (UpdateDurations refills it in place). */
     valueEls: Map<number, HTMLElement>;
+    /** spellId → the built row and what it shows, so a buff change keeps the rows it does not touch. */
+    rowEls: Map<number, { el: HTMLElement; shows: string }>;
   }> = {
-    positive: { handle: null, root: null, visible: false, selectedSpell: 0, rows: [], builtAt: 0, valueEls: new Map() },
-    negative: { handle: null, root: null, visible: false, selectedSpell: 0, rows: [], builtAt: 0, valueEls: new Map() },
+    positive: { handle: null, root: null, visible: false, selectedSpell: 0, rows: [], builtAt: 0, valueEls: new Map(), rowEls: new Map() },
+    negative: { handle: null, root: null, visible: false, selectedSpell: 0, rows: [], builtAt: 0, valueEls: new Map(), rowEls: new Map() },
   };
+  /** An enchantment came or went since the open effects windows were built (flushEffectsWindows, once per frame). */
+  private effectsWindowsStale = false;
   /**
    * gmPanelUI's visible panels-window panel + the one to restore
    * (RecvNotice_SetPanelVisibility @ 004bc6f0), across the inventory,
@@ -6302,6 +6307,7 @@ export class GameUI {
    * nothing and is skipped by the per-run width check).
    */
   rewrapChatLog(log: HTMLElement | null | undefined): number {
+    this.flushChatBurst(); // the width the burst's lines were laid out at is no longer the log's
     return this.rewrapACText(log, GameUI.chatLogWrapWidth(log));
   }
 
@@ -15509,6 +15515,7 @@ export class GameUI {
   private static SCROLL_STICK_THRESHOLD_PX = 20;
   private chatWasAtBottom(log: HTMLElement | null = this.activeChatLog()): boolean {
     if (!log) return true;
+    if (this.chatBurstLayout.get(log)?.scrollDue) return true; // lines of this frame it is about to scroll to
     const distance = log.scrollHeight - log.scrollTop - log.clientHeight;
     return distance < GameUI.SCROLL_STICK_THRESHOLD_PX;
   }
@@ -15521,6 +15528,7 @@ export class GameUI {
    * area) — matches retail's behavior of leaving ~1 line of overlap.
    */
   scrollChatPanel(direction: 1 | -1, fraction = 0.9): void {
+    this.flushChatBurst(); // a scroll still owed to this frame's lines would undo the page
     const log = this.activeChatLog();
     if (!log) return;
     const delta = Math.max(1, Math.round(log.clientHeight * fraction));
@@ -15555,7 +15563,7 @@ export class GameUI {
     if (this.vcsHandle(`${sender}: ${text}`, color, type, 0, null, null)) return;
     // CORE.17.s — wrap the body at the hosting log's inner width (see
     // buildSystemChatLine); the sender prefix keeps its own canvas.
-    const makeLine = (log: HTMLElement): HTMLElement => {
+    const makeLine = (wrapWidth: number | undefined): HTMLElement => {
       const msg = document.createElement('div');
       Object.assign(msg.style, {
         marginBottom: '1px', display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'baseline',
@@ -15570,7 +15578,7 @@ export class GameUI {
         msg.appendChild(this.renderChatText(`[${hh}:${mm}:${ss}]`, AC_COLORS.textDim));
       }
       msg.appendChild(this.renderChatText(`${sender}:`, AC_COLORS.gold));
-      msg.appendChild(this.renderChatText(text, color, 1, GameUI.chatLogWrapWidth(log)));
+      msg.appendChild(this.renderChatText(text, color, 1, wrapWidth));
       return msg;
     };
     // CORE.3.d — the main chat window is ChatInterface window id 8 with its
@@ -15707,7 +15715,7 @@ export class GameUI {
     if (targetWindowId !== 0 && targetWindowId !== MAIN_CHAT_WINDOW_ID) {
       const inst = this.floatyChatInstances.find((i) => i.def.windowId === targetWindowId);
       if (inst) {
-        this.appendLineToTab(inst.def.windowId, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), sender, rowLinks));
+        this.appendLineToTab(inst.def.windowId, (wrapWidth) => this.buildSystemChatLine(text, color, type, wrapWidth, sender, rowLinks));
         if (sniff) this.callbacks.onChatLine?.(text);
         return;
       }
@@ -15715,7 +15723,7 @@ export class GameUI {
     }
     // CORE.3.d — main window (id 8) text-type filter, same as addChatMessage.
     if (targetWindowId === MAIN_CHAT_WINDOW_ID || this.mainChatTypeVisible(type)) {
-      this.appendLineToTab(MAIN_CHAT_WINDOW_ID, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), sender, rowLinks));
+      this.appendLineToTab(MAIN_CHAT_WINDOW_ID, (wrapWidth) => this.buildSystemChatLine(text, color, type, wrapWidth, sender, rowLinks));
     }
     // FAITHFUL.270 — emit sniffer line for /logging dump (no-op if unsubscribed).
     if (sniff) this.callbacks.onChatLine?.(text);
@@ -15723,7 +15731,7 @@ export class GameUI {
     if (targetWindowId === MAIN_CHAT_WINDOW_ID) return;
     // CORE.3.c — route into floating chat windows by text type
     // (ChatInterface::TypeIsActive against each window's filter).
-    this.appendToFloatyChatLogs(type, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), sender, rowLinks));
+    this.appendToFloatyChatLogs(type, (wrapWidth) => this.buildSystemChatLine(text, color, type, wrapWidth, sender, rowLinks));
   }
 
   /**
@@ -17014,8 +17022,7 @@ export class GameUI {
           const startY = parseInt(panelEl.style.top) || 0;
           const startW = parseInt(panelEl.style.width) || def.defaultRect.w;
           const startH = parseInt(panelEl.style.height) || def.defaultRect.h;
-          logWasAtEnd = !logEl
-            || (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) < GameUI.SCROLL_STICK_THRESHOLD_PX;
+          logWasAtEnd = !logEl || this.chatWasAtBottom(logEl);
           const parent = this.hudContainer!;
           const onMove = (me: MouseEvent) => {
             // Screen px → HUD design space (the HUD scales uniformly).
@@ -18039,7 +18046,7 @@ export class GameUI {
    * Text accumulates while a window is hidden — retail floaty ChatInterfaces
    * receive display notices regardless of visibility.
    */
-  private appendToFloatyChatLogs(type: number, makeLine: (log: HTMLElement) => HTMLElement): void {
+  private appendToFloatyChatLogs(type: number, makeLine: (wrapWidth: number | undefined) => HTMLElement): void {
     for (const inst of this.floatyChatInstances) {
       // CORE.3.d — each window's LIVE filter: the PostInit default mask
       // adjusted by the Chat Options page checkboxes (option 0x1000007f;
@@ -18060,17 +18067,19 @@ export class GameUI {
    * counts only while that tab is docked and not the active one) and coalesces the strip redraw.
    * Retail routing (targeted vs untargeted, per-window filters) is decided by the callers, unchanged.
    */
-  private appendLineToTab(windowId: number, makeLine: (log: HTMLElement) => HTMLElement): void {
+  private appendLineToTab(windowId: number, makeLine: (wrapWidth: number | undefined) => HTMLElement): void {
     const log = this.chatLogForWindow(windowId);
     if (!log) return;
     // A popped-out tab's log lives in its own window: it behaves like an un-hosted floaty (own indicator, no count).
     const hosted = this.chatTabsHosted && !this.chatTabPoppedOut(windowId);
     const visible = !hosted || this.activeChatLog() === log;
-    const wasAtBottom = this.chatWasAtBottom(log);
-    log.appendChild(makeLine(log));
+    const burst = this.chatBurstLayout.get(log);
+    const layout = burst ?? this.readChatLayout(log);
+    log.appendChild(makeLine(layout.wrapWidth));
     trimChatLog(log, this.clientRules.world.chatHistory);
-    if (wasAtBottom) {
-      log.scrollTop = log.scrollHeight;
+    if (layout.atBottom) {
+      if (burst) burst.scrollDue = true;
+      else log.scrollTop = log.scrollHeight;
     } else if (!hosted) {
       const indicator = windowId === MAIN_CHAT_WINDOW_ID
         ? (this.chatTabPoppedOut(windowId) ? this.chatTabMainFloaty?.indicatorEl ?? null : this.chatNewTextIndicator)
@@ -18093,6 +18102,35 @@ export class GameUI {
         }
       }
     }
+  }
+
+  /**
+   * The logs that got a line since the last frame, with their layout as that first line found it. The first line reads and scrolls at
+   * once; each later one of the same frame reuses the reading and leaves the scroll to flushChatBurst. Reading the scroll position back
+   * after every append lays the page out again per line, and a burst brings 60 lines in one frame (a shard's buffs landing or expiring).
+   */
+  private readonly chatBurstLayout = new Map<HTMLElement, { atBottom: boolean; wrapWidth: number | undefined; scrollDue: boolean }>();
+
+  /** The burst's frame scheduler; a test replaces it with a manual queue. */
+  chatBurstRequestFrame: (cb: () => void) => void = (cb) => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => cb());
+    else setTimeout(cb, 16);
+  };
+
+  private readChatLayout(log: HTMLElement): { atBottom: boolean; wrapWidth: number | undefined; scrollDue: boolean } {
+    const layout = { atBottom: this.chatWasAtBottom(log), wrapWidth: GameUI.chatLogWrapWidth(log), scrollDue: false };
+    if (this.chatBurstLayout.size === 0) this.chatBurstRequestFrame(() => this.flushChatBurst());
+    this.chatBurstLayout.set(log, layout);
+    return layout;
+  }
+
+  /**
+   * The next frame, before it is laid out and painted (or a log re-wrapping at a new width): the logs whose later lines left them
+   * short of the bottom go there, and the next line reads the layout again.
+   */
+  private flushChatBurst(): void {
+    for (const [log, layout] of this.chatBurstLayout) if (layout.scrollDue) log.scrollTop = log.scrollHeight;
+    this.chatBurstLayout.clear();
   }
 
   /** Chat links (DreamWeave only): the log's one delegated click + mousemove listener. Upstream editions get none. */
@@ -23975,19 +24013,6 @@ export class GameUI {
     }
   }
 
-  /**
-   * BUG.char-panel-vitals-stale-on-tick — re-sync + refresh in one call for
-   * vital-only updates (damage/heal/regen ticks, vital training). Mirrors the
-   * syncFromPlayerState()+refreshCharPanel() pair already used by the
-   * attribute/skill update handlers; vital updates were missing it entirely,
-   * so the panel's Health/Stamina/Mana rows froze while the HUD (which reads
-   * playerState directly every frame) kept updating.
-   */
-  refreshVitalsPanel(state: PlayerStateLike, levelXpTable?: bigint[]): void {
-    this.syncFromPlayerState(state, levelXpTable);
-    this.refreshCharPanel();
-  }
-
   // FAITHFUL.471 — `setCharacterInfo` removed. It was a defined-but-
   // uncalled orphan: main.ts uses `syncFromPlayerState` (GameUI.ts:
   // ~10420) which fully replaces `this.charInfo` from a PlayerState
@@ -26966,7 +26991,7 @@ export class GameUI {
       appliedAt: Date.now() / 1000,
     });
     console.log(`[Enchantment] ${data.isBeneficial ? '+' : '-'} ${data.name} (${data.spellId}) dur=${data.duration}s`);
-    this.refreshEffectsWindows();
+    this.effectsWindowsStale = true;
     this.updateEnchantmentIndicator();
     // webac#25 — a shared cooldown starting shows on its shortcut slots.
     if (data.isCooldown) this.refreshItemShortcutOverlays();
@@ -27001,13 +27026,13 @@ export class GameUI {
       this.activeEnchantments.delete(key);
       if (ench.isCooldown) this.refreshItemShortcutOverlays();
     }
-    this.refreshEffectsWindows();
+    this.effectsWindowsStale = true;
     this.updateEnchantmentIndicator();
   }
 
   clearEnchantments(): void {
     this.activeEnchantments.clear();
-    this.refreshEffectsWindows();
+    this.effectsWindowsStale = true;
     this.updateEnchantmentIndicator();
   }
 
@@ -27038,7 +27063,7 @@ export class GameUI {
         this.activeEnchantments.delete(key);
       }
     }
-    this.refreshEffectsWindows();
+    this.effectsWindowsStale = true;
     this.updateEnchantmentIndicator();
   }
 
@@ -27049,7 +27074,7 @@ export class GameUI {
         this.activeEnchantments.delete(key);
       }
     }
-    this.refreshEffectsWindows();
+    this.effectsWindowsStale = true;
     this.updateEnchantmentIndicator();
   }
 
@@ -27200,6 +27225,7 @@ export class GameUI {
       w.handle = null;
       w.root = null;
       w.valueEls.clear();
+      w.rowEls.clear();
       this.panelsWindowFrameHandle = null;
       this.sweepDatScrollbarBindings();
     }
@@ -29980,8 +30006,10 @@ export class GameUI {
   /**
    * gmEffectsUI::RebuildList @ 004b8350 + UpdateSelection @ 004b7f90: the
    * rows (EffectInfoRegion per spell, alphabetical) and the info text.
+   * `keepRows`: a row that shows the same spell the same way stays as built
+   * (its time is refilled); otherwise every row is built afresh.
    */
-  private populateEffectsWindow(def: EffectsWindowDef): void {
+  private populateEffectsWindow(def: EffectsWindowDef, keepRows = false): void {
     const w = this.effectsWindows[def.key];
     const handle = w.handle;
     if (!handle) return;
@@ -29992,7 +30020,10 @@ export class GameUI {
     if (w.selectedSpell && ![...this.activeEnchantments.values()].some((e) => e.spellId === w.selectedSpell)) {
       w.selectedSpell = 0;
     }
+    const keptRows = keepRows ? new Map(w.rowEls) : null;
+    const keptValues = new Map(w.valueEls);
     w.valueEls.clear();
+    w.rowEls.clear();
 
     const list = handle.elements.get(EFFECTS_ELEMENTS.list);
     if (list) {
@@ -30001,8 +30032,24 @@ export class GameUI {
         overflowY: 'auto', overflowX: 'hidden', scrollbarWidth: 'none', pointerEvents: 'auto', display: 'block',
       });
       hideNativeScrollbar(list); // COMPAT.safari-native-scrollbars
-      list.replaceChildren();
-      for (const row of w.rows) list.appendChild(this.buildEffectsRow(def, row, row.spellId === w.selectedSpell));
+      const rowEls: HTMLElement[] = [];
+      for (const row of w.rows) {
+        const selected = row.spellId === w.selectedSpell;
+        const shows = `${selected ? 1 : 0}|${row.icon}|${row.name}`;
+        const kept = keptRows?.get(row.spellId);
+        const keptValue = keptValues.get(row.spellId);
+        let el: HTMLElement;
+        if (kept && kept.shows === shows && keptValue) {
+          el = kept.el;
+          this.fillEffectsValue(keptValue, row.remaining);
+          w.valueEls.set(row.spellId, keptValue);
+        } else {
+          el = this.buildEffectsRow(def, row, selected);
+        }
+        w.rowEls.set(row.spellId, { el, shows });
+        rowEls.push(el);
+      }
+      syncChildren(list, rowEls);
       // The list's p114 names scrollbar 0x10000124 (the 0x2100003e:0x10000367
       // widget, hide-when-fitting); a click steps one 32 px row.
       const sb = handle.elements.get(EFFECTS_ELEMENTS.listScrollbar);
@@ -30134,10 +30181,19 @@ export class GameUI {
   }
 
   /** RecvNotice_EnchantmentsChanged @ 004b86e0 — rebuild the visible windows. */
-  private refreshEffectsWindows(): void {
+  private refreshEffectsWindows(keepRows = false): void {
+    this.effectsWindowsStale = false;
     for (const def of this.effectsWindowDefs()) {
-      if (this.effectsWindows[def.key].visible) this.populateEffectsWindow(def);
+      if (this.effectsWindows[def.key].visible) this.populateEffectsWindow(def, keepRows);
     }
+  }
+
+  /**
+   * The frame step's call: bring the open effects windows up to the enchantments as they are now, once however many came or went
+   * since the last frame (a shard's 59 buffs land, and expire, as 59 messages).
+   */
+  flushEffectsWindows(): void {
+    if (this.effectsWindowsStale) this.refreshEffectsWindows(true);
   }
 
   /** Render the social panel. */

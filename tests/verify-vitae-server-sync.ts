@@ -70,10 +70,10 @@ describe('FAITHFUL.273 — vitae penalty applied from server enchantment', () =>
       const block = MAIN_TS.match(/onMagicUpdateMultipleEnchantments: \(data\) => \{[\s\S]+?\n      \},/)?.[0] ?? '';
       expect(block).toContain('if (enchantment.isVitae)');
       expect(block).toContain('playerState.vitae.setVitaePenalty(penalty)');
-      // syncFromPlayerState is called once after the loop (not per-enchantment).
-      // Count actual call sites — `gameUI.syncFromPlayerState(`, not the
-      // mention in the explanatory comment.
-      const callMatches = (block.match(/gameUI\.syncFromPlayerState\(/g) ?? []).length;
+      // The stats are refreshed once, after the loop (not per enchantment): the panel data follows in the frame step
+      // (dreamweave/ui/statRefresh.ts).
+      const callMatches = (block.match(/refreshBuffedStats\(\)/g) ?? []).length;
+      expect(block).toMatch(/\n {8}refreshBuffedStats\(\);\n {6}\},$/);
       expect(callMatches).toBe(1);
     });
 

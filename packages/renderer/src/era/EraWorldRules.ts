@@ -415,16 +415,26 @@ export function trimChatLog(log: Element, cap: EraWorldRules['chatHistory']): vo
     while (log.children.length > cap.trimTo) log.removeChild(log.children[0]);
     return;
   }
+  const last = log.lastElementChild;
+  if (!last) return;
+  // One line longer than the last trim left it: add that line. Anything else (cleared, first use): count them all.
+  const known = glyphTotals.get(log);
   let total = 0;
-  for (const c of log.children) total += chatLineGlyphs(c);
-  if (total <= cap.max) return;
-  // Keep at least the newest message, however long.
-  while (total > cap.trimTo && log.children.length > 1) {
-    const first = log.children[0];
-    total -= chatLineGlyphs(first);
-    log.removeChild(first);
+  if (known && known.first === log.firstElementChild && known.last === last.previousElementSibling) total = known.total + chatLineGlyphs(last);
+  else for (const c of log.children) total += chatLineGlyphs(c);
+  if (total > cap.max) {
+    // Keep at least the newest message, however long.
+    while (total > cap.trimTo && log.children.length > 1) {
+      const first = log.children[0];
+      total -= chatLineGlyphs(first);
+      log.removeChild(first);
+    }
   }
+  glyphTotals.set(log, { first: log.firstElementChild!, last, total });
 }
+
+/** Each log's glyph count as the last trim left it, and the lines it ran from and to. */
+const glyphTotals = new WeakMap<Element, { first: Element; last: Element; total: number }>();
 
 /**
  * Every UI sound some era's client plays on its own beyond end of retail's: the shared call sites
