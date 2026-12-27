@@ -194,6 +194,9 @@ export class DynamicParts {
   private readonly rowSlot: Int32Array;
   /** Per band row: how far the part's mesh reaches from the part's origin, scaled, over every level its chain can draw (`poseReach`). */
   private readonly partReach: Float64Array;
+  /** Per band row: the part's Setup index, and the squared distance of its rest place from the object's origin (`poseReach`, kept flat for its loop). */
+  private readonly partSetupIndex: Int32Array;
+  private readonly partRest2: Float64Array;
   private readonly worldM: Float64Array;
   private readonly filed: Array<Int32Array | null>;
   private readonly filedN: Int32Array;
@@ -245,6 +248,8 @@ export class DynamicParts {
     this.partV = new Float32Array(cap);
     this.rowSlot = new Int32Array(cap).fill(-1);
     this.partReach = new Float64Array(cap);
+    this.partSetupIndex = new Int32Array(cap);
+    this.partRest2 = new Float64Array(cap);
     this.worldM = new Float64Array(cap * 16);
     this.filed = new Array<Int32Array | null>(cap).fill(null);
     this.filedN = new Int32Array(cap);
@@ -350,6 +355,8 @@ export class DynamicParts {
       w.doorExempt[i] = 0;
       w.resetFadeState(i); // V4: the row may carry the previous object's level history and a running fade
       this.partReach[i] = this.meshReach(p.chain) * Math.max(colLen(p.local, 0), colLen(p.local, 1), colLen(p.local, 2));
+      this.partSetupIndex[i] = p.index;
+      this.partRest2[i] = p.local[12] * p.local[12] + p.local[13] * p.local[13] + p.local[14] * p.local[14];
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
@@ -769,17 +776,22 @@ export class DynamicParts {
   poseReach(h: number, from: ArrayLike<PoseFrame | null | undefined> | null, to: ArrayLike<PoseFrame | null | undefined> | null, out: Float64Array): boolean {
     const x = this.slotOfHandle(h);
     if (x < 0) return false;
-    const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x];
+    const first = this.objFirst[x], end = first + this.objCount[x];
+    const index = this.partSetupIndex, rest = this.partRest2, meshes = this.partReach;
     let reach = 0;
-    for (let k = 0; k < n; k++) {
-      const p = rec.parts[k], L = p.local;
-      const rest = L[12] * L[12] + L[13] * L[13] + L[14] * L[14];
-      const a = from ? from[p.index] : null, b = to ? to[p.index] : null;
-      let d2 = a ? a.origin.x * a.origin.x + a.origin.y * a.origin.y + a.origin.z * a.origin.z : rest;
-      const e2 = b ? b.origin.x * b.origin.x + b.origin.y * b.origin.y + b.origin.z * b.origin.z : rest;
-      if (e2 > d2) d2 = e2;
-      const r = Math.sqrt(d2) + this.partReach[first + k];
-      if (r > reach) reach = r;
+    for (let i = first; i < end; i++) {
+      const at = index[i];
+      const a = from ? from[at] : null;
+      let d2 = rest[i];
+      if (a) { const o = a.origin; d2 = o.x * o.x + o.y * o.y + o.z * o.z; }
+      if (to !== from) {
+        const b = to ? to[at] : null;
+        let e2 = rest[i];
+        if (b) { const o = b.origin; e2 = o.x * o.x + o.y * o.y + o.z * o.z; }
+        if (e2 > d2) d2 = e2;
+      }
+      const mesh = meshes[i], room = reach - mesh;
+      if (room < 0 || d2 > room * room) reach = Math.sqrt(d2) + mesh; // a square root only where the reach grows
     }
     out[0] = reach;
     return true;

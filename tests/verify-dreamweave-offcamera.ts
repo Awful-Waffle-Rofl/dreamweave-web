@@ -429,6 +429,16 @@ describe('off-camera limb posing', () => {
     expect(r.hides.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('a body that faulted while skipped is posed once when it is built again', () => {
+    const r = feedRig(body(-50));
+    r.run(3);
+    const bounds = r.so.offCameraBounds.bind(r.so);
+    r.so.offCameraBounds = () => { r.so.offCameraBounds = bounds; throw new Error('once'); };
+    r.run(600); // past the backoff
+    expect(r.poses.length).toBe(2);
+    expect(r.poses[1].h).not.toBe(r.poses[0].h);
+  });
+
   it('never skips a lit body, or one whose state or scale changed this frame', () => {
     const lit = feedRig(body(-50));
     lit.run(1);
