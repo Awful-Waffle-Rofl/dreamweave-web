@@ -4,11 +4,15 @@
  * pointing inward, in three.js world space. An all-zero record (no camera yet) puts nothing outside, so an unknown frustum reads as on camera.
  */
 
-/** The capsule from (ox, oy, oz) to (ex, ey, ez) of radius `r` lies wholly behind one plane. Equal ends: a sphere. Allocates nothing. */
-export function capsuleOutsideFrustum(planes: ArrayLike<number>, ox: number, oy: number, oz: number, ex: number, ey: number, ez: number, r: number): boolean {
+/**
+ * The capsule `c` = [start x, y, z, end x, y, z, radius] lies wholly behind one plane. Equal ends: a sphere. The capsule is an array, not seven numbers, so the call
+ * allocates nothing whether or not V8 inlines it.
+ */
+export function capsuleOutsideFrustum(planes: ArrayLike<number>, c: Float64Array): boolean {
+  const ox = c[0], oy = c[1], oz = c[2], ex = c[3], ey = c[4], ez = c[5], r = c[6];
   for (let k = 0; k < 24; k += 4) {
-    const a = planes[k], b = planes[k + 1], c = planes[k + 2], d = planes[k + 3];
-    if (a * ox + b * oy + c * oz + d < -r && a * ex + b * ey + c * ez + d < -r) return true;
+    const a = planes[k], b = planes[k + 1], n = planes[k + 2], d = planes[k + 3];
+    if (a * ox + b * oy + n * oz + d < -r && a * ex + b * ey + n * ez + d < -r) return true;
   }
   return false;
 }

@@ -33,6 +33,7 @@ export const offCameraProjectileStats = { held: 0, stepped: 0, offSteps: 0, caug
 
 export class ProjectileThrottle {
   private clock = 0;
+  private readonly capsule = new Float64Array(7);
   constructor(private readonly view: () => MissileView | null) {}
 
   /** Once per frame, before the first {@link take}. */
@@ -47,7 +48,9 @@ export class ProjectileThrottle {
     const speed = Math.sqrt(body.vel.x * body.vel.x + body.vel.y * body.vel.y + body.vel.z * body.vel.z);
     const r = Math.max(body.radius, OFF_CAMERA_MISSILE_MIN_RADIUS_M) + speed * OFF_CAMERA_STEP_S * 1.5
       + Math.sqrt(dx * dx + dy * dy + dz * dz) * OFF_CAMERA_TURN_SLACK_RAD;
-    return !capsuleOutsideFrustum(v.frustum, x, y, z, x, y, z, r);
+    const s = this.capsule;
+    s[0] = s[3] = x; s[1] = s[4] = y; s[2] = s[5] = z; s[6] = r;
+    return !capsuleOutsideFrustum(v.frustum, s);
   }
 
   /**

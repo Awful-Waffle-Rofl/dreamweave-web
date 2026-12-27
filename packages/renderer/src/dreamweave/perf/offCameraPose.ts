@@ -31,23 +31,25 @@ export interface OffCameraView {
   shadow: { readonly valid: boolean; readonly map: ArrayLike<number> };
 }
 
+const capsule = new Float64Array(7);
+
 /**
  * Whether the body at `pos` (three.js world) with `bounds` = [sphere radius about the origin, height of its top above it] shows nothing and shadows nothing on
  * screen. Arrays only, no number arguments from the caller: allocates nothing.
  */
 export function bodyOffCamera(view: OffCameraView, pos: ArrayLike<number>, bounds: ArrayLike<number>): boolean {
-  const ox = pos[0], oy = pos[1], oz = pos[2];
-  const r = bounds[0] + OFF_CAMERA_BODY_MARGIN_M;
-  let ex = ox, ey = oy, ez = oz;
+  const c = capsule;
+  c[0] = c[3] = pos[0]; c[1] = c[4] = pos[1]; c[2] = c[5] = pos[2];
+  c[6] = bounds[0] + OFF_CAMERA_BODY_MARGIN_M;
   const s = view.shadow;
   if (s.valid) {
     const m = s.map;
     const kw = Math.sqrt(m[2] * m[2] + m[6] * m[6] + m[10] * m[10]) || 1;
     const sx = -m[2] / kw, sy = -m[6] / kw, sz = -m[10] / kw; // unit, toward the sun, as ShadowPass.prepareAnchored reads it
     const len = (bounds[1] + OFF_CAMERA_BODY_MARGIN_M + OFF_CAMERA_SHADOW_SLACK_M) / Math.max(sy, OFF_CAMERA_MIN_SUN_Y);
-    ex = ox - sx * len; ey = oy - sy * len; ez = oz - sz * len;
+    c[3] -= sx * len; c[4] -= sy * len; c[5] -= sz * len;
   }
-  return capsuleOutsideFrustum(view.frustum, ox, oy, oz, ex, ey, ez, r);
+  return capsuleOutsideFrustum(view.frustum, c);
 }
 
 /** Counters since the last acDebug report: bodies skipped and bodies posed, summed over frames. */

@@ -10,6 +10,7 @@ import { objectKnobsFromSearch } from '../packages/renderer/src/dreamweave/acgl2
 import {
   OFF_CAMERA_MIN_SUN_Y, OFF_CAMERA_SHADOW_SLACK_M, offCameraPoseSource, setOffCameraPoseOverride,
 } from '../packages/renderer/src/dreamweave/perf/offCameraPose.ts';
+import { capsuleOutsideFrustum } from '../packages/renderer/src/dreamweave/perf/offCamera.ts';
 import { OFF_CAMERA_STEP_S, ProjectileThrottle, setOffCameraProjectilesOverride, type MissileView, type OwedBody } from '../packages/renderer/src/dreamweave/perf/offCameraProjectiles.ts';
 import { SHADOW_COVER_MIN_SUN_Y, SHADOW_COVER_SLACK_M } from '../packages/acgl2/src/draw/ShadowCoverage.ts';
 import { ServerObjects } from '../packages/acgl2/src/world/ServerObjects.ts';
@@ -19,6 +20,17 @@ const half = (nx: number, d = 0): Float64Array => new Float64Array([nx, 0, 0, d,
 const SEES_PLUS_X = half(1), SEES_MINUS_X = half(-1);
 
 afterEach(() => { setOffCameraPoseOverride(null); setOffCameraProjectilesOverride(null); });
+
+describe('the shared frustum test', () => {
+  it('a capsule is outside only when both ends are further than its radius behind the same plane', () => {
+    const c = (sx: number, ex: number, r: number): boolean => capsuleOutsideFrustum(SEES_PLUS_X, new Float64Array([sx, 0, 0, ex, 0, 0, r]));
+    expect(c(-5, -5, 1)).toBe(true);
+    expect(c(-5, -5, 6)).toBe(false);
+    expect(c(-5, 3, 1)).toBe(false);
+    expect(c(3, -5, 1)).toBe(false);
+    expect(capsuleOutsideFrustum(new Float64Array(24), new Float64Array([-5, 0, 0, -5, 0, 0, 1]))).toBe(false); // no camera yet
+  });
+});
 
 // ------------------------------------------------------------------------------------------------------------------ limb posing
 
