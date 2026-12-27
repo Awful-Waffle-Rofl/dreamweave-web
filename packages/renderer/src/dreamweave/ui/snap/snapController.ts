@@ -122,7 +122,7 @@ export class SnapController implements WindowSnapHooks {
       const defaults = defaultLayout();
       for (const id of LATE_DEFAULT_DOCK_IDS) {
         const d = defaults.windows.get(id);
-        if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id)) { base.windows.set(id, d); mustSave = true; }
+        if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id) && !(isFollow(d) && wouldLoop(base, id, d.to))) { base.windows.set(id, d); mustSave = true; }
       }
       // A window whose default has moved: an entry still exactly an earlier default takes the new one. Once per revision (kept
       // per character by the host): after that, an earlier-default entry is the player's own choice and stays.
@@ -131,9 +131,12 @@ export class SnapController implements WindowSnapHooks {
         [2, PINS_WINDOW_ID, PINS_OLD_DEFAULT_DOCKS],
         [2, KILL_TASKS_WINDOW_ID, KILL_TASKS_OLD_DEFAULT_DOCKS],
       ];
-      const moves = steps.filter(([step, id, old]) => rev < step && !this.touched.has(id) && old.some((o) => isExactDock(base.windows.get(id), o)));
-      // All of them are chosen from the layout as saved, then applied.
-      for (const [, id] of moves) { base.windows.set(id, defaults.windows.get(id)!); mustSave = true; }
+      for (const [step, id, old] of steps) {
+        if (rev >= step || this.touched.has(id) || !old.some((o) => isExactDock(base.windows.get(id), o))) continue;
+        const d = defaults.windows.get(id)!;
+        if (isFollow(d) && wouldLoop(base, id, d.to)) continue; // the player's own docks hang from this window: theirs stay
+        base.windows.set(id, d); mustSave = true;
+      }
     } else {
       const rects = this.deps.rects();
       const withFallback = new Map<number, Rect>();

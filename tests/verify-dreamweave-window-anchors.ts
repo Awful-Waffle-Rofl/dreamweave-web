@@ -70,7 +70,7 @@ describe('windows docked to a window whose content changes height', () => {
   afterAll(() => undo());
 
   /** Quests (21), Kill Tasks under it (24) and window 5 under Kill Tasks, all real DOM, the controller reading and writing it. */
-  async function rig(layout: string) {
+  async function rig(layout: string, questsClosed = false) {
     const doc: Document = win.document;
     doc.body.replaceChildren();
     const saves: string[] = [];
@@ -90,7 +90,7 @@ describe('windows docked to a window whose content changes height', () => {
     };
     const ctl = new SnapController(deps);
     const quests = new QuestsPinsPanel(doc, doc.body, qpDeps({
-      loadUi: () => ({ collapsed: false, closed: false, stepsFor: 'q', heightRev: 1 }),
+      loadUi: () => ({ collapsed: false, closed: questsClosed, stepsFor: 'q', heightRev: 1 }),
       placeFor: (w, h) => ctl.placeFor(21, w, h), snapHooks: () => ctl, resized: () => ctl.placeFollowers(21),
     }));
     const store = new KillTaskStore(() => 0);
@@ -111,9 +111,9 @@ describe('windows docked to a window whose content changes height', () => {
     quest(1);
     ctl.placeFollowers(21);
     killTasks.update(0);
-    saves.length = 0;
+    const loadSaves = saves.splice(0);
     const at = (id: number): Rect => box(elements().find((e) => e[0] === id)![1]);
-    return { doc, ctl, quests, killTasks, quest, tasks, at, saves, chain };
+    return { doc, ctl, quests, killTasks, quest, tasks, at, saves, loadSaves, chain };
   }
   const DOCKED = '{"v":1,"windows":{"21":{"h":"left","v":"top","dx":8,"dy":84},"24":{"to":"21","edge":"bottom","align":"left"},"5":{"to":"24","edge":"bottom","align":"left"}}}';
   const stacked = (r: Awaited<ReturnType<typeof rig>>) => {
@@ -152,6 +152,19 @@ describe('windows docked to a window whose content changes height', () => {
     const r = await rig('{"v":1,"windows":{"24":{"to":"21","edge":"bottom","align":"left"},"5":{"to":"24","edge":"bottom","align":"left"}}}');
     r.quest(5);
     expect(stacked(r)).toEqual([0, 0, 0]);
+  });
+
+  it('a closed Quests window costs Kill Tasks nothing: the entry is kept and it docks when Quests opens', async () => {
+    const r = await rig(DOCKED, true);
+    expect(r.doc.getElementById(QUESTS_PINS_ROOT_ID)).toBeNull();
+    expect(r.doc.getElementById(KILL_TASKS_ROOT_ID)).not.toBeNull();
+    const kept = { to: 21, edge: 'bottom', align: 'left' };
+    for (const j of r.loadSaves) expect(parseUiLayout(j)!.windows.get(24)).toEqual(kept);
+    r.ctl.drop(CHAIN_ID, box(r.chain), false); // any drop saves the whole layout
+    expect(parseUiLayout(r.saves.at(-1)!)!.windows.get(24)).toEqual(kept);
+    r.quests.reopen();
+    const q = r.at(21), k = r.at(24);
+    expect([k.x, k.y]).toEqual([q.x, q.y + q.h]);
   });
 
   it('a follower being dragged is left where the player holds it', async () => {
@@ -224,6 +237,15 @@ describe('default docks of a saved layout', () => {
   ])('any other entry for %s is kept: %j', (id, entry) => {
     const t = load(layout({ [id]: entry }), memory());
     expect(t.entry(id)).toEqual(parseUiLayout(layout({ [id]: entry }))!.windows.get(id));
+  });
+
+  it.each([
+    ['Quests docked under Kill Tasks', { 21: { to: '24', edge: 'bottom', align: 'left' }, 24: KT_UNDER_RADAR }],
+    ['the radar docked under Pins', { 14: { to: '23', edge: 'bottom', align: 'right' }, 23: PINS_UNDER_QUESTS }],
+    ['Quests docked under a Kill Tasks with no entry', { 21: { to: '24', edge: 'bottom', align: 'left' } }],
+  ])('a new default that would close a loop is not taken: %s', (_name, windows) => {
+    const t = load(layout(windows), memory());
+    for (const [id, s] of parseUiLayout(layout(windows))!.windows) expect(t.entry(id)).toEqual(s);
   });
 
   it('the earlier flag value 1 runs only the new step', () => {

@@ -41,6 +41,8 @@ export const LATE_DEFAULT_DOCK_IDS: readonly number[] = [QUESTS_PINS_WINDOW_ID, 
 export const SNAPPABLE_WINDOW_IDS: readonly number[] = [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17, 21, 22, 23, 24];
 /** Window 9 is never a follow leader; a stored `to: 9` resolves as a missing leader. */
 export const NON_LEADER_WINDOW_IDS: readonly number[] = [9];
+/** The panels the player opens and closes (Quests, Quest List, Pins, Kill Tasks): a dock to one of them is kept while it is closed. */
+export const PLAYER_CLOSED_LEADER_IDS: readonly number[] = [QUESTS_PINS_WINDOW_ID, 22, PINS_WINDOW_ID, KILL_TASKS_WINDOW_ID];
 
 export type HEdge = 'left' | 'right';
 export type VEdge = 'top' | 'bottom';
@@ -355,14 +357,15 @@ export function resolveLayout(
 // ---------------------------------------------------------------- orphans / derivation
 
 /**
- * Followers whose leader is not in `visible` become a single screen-edge snap, keeping the current gap.
+ * Followers whose leader is not in `visible` become a single screen-edge snap, keeping the current gap. A leader the player
+ * opens and closes (PLAYER_CLOSED_LEADER_IDS) keeps its followers' entries: they use their fallback until it is back.
  * A follower that is itself not in `visible` is kept unchanged: resolveLayout falls back while the leader
  * is missing, and a later run with the follower visible converts it.
  */
 export function convertOrphans(layout: UiLayout, visible: ReadonlyMap<number, Rect>, screen: Screen): UiLayout {
   const windows = new Map<number, WindowSnap>();
   for (const [id, s] of layout.windows) {
-    if (!isFollow(s) || (visible.has(s.to) && !isNonLeader(s.to))) { windows.set(id, s); continue; }
+    if (!isFollow(s) || ((visible.has(s.to) || PLAYER_CLOSED_LEADER_IDS.includes(s.to)) && !isNonLeader(s.to))) { windows.set(id, s); continue; }
     const r = visible.get(id);
     if (!r) { windows.set(id, s); continue; }
     const gaps: Array<[Side, number]> = [
