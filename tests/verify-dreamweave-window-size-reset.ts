@@ -249,6 +249,19 @@ describe('window layout reset restores default sizes', () => {
     expect(local()[17]?.w).toBeUndefined();
   });
 
+  it('a save carries no DreamWeave-only window, moved here or already stored, and keeps their local places', () => {
+    const r = rig();
+    r.ui.applySnapPositions(new Map([[21, { x: 40, y: 50 }], [24, { x: 60, y: 300 }]]));
+    r.ui.serverChatOptions.chatWindows.set(23, { x: 5, y: 6 });
+    expect([...r.ui.floatyWindowGeometry.keys()]).toEqual(expect.arrayContaining([21, 24]));
+    const windows = r.ui.buildChatWindowOptionsData().chatWindows;
+    expect([...windows.keys()].filter((id) => id >= 21 && id <= 24)).toEqual([]);
+    expect([windows.get(8)?.x, windows.get(10)?.h, windows.get(14)?.w, windows.get(2)?.w]).toEqual([0, 132, 200, 500]);
+    expect(r.ui.storedWindowPosition(21)).toEqual({ x: 40, y: 50 });
+    expect(r.ui.storedWindowPosition(24)).toEqual({ x: 60, y: 300 });
+    expect([local()[21]?.x, local()[24]?.x]).toEqual([40, 60]);
+  });
+
   it('keeps folded Quests, chat names, filters and opacity, radar zoom and the UI lock', () => {
     const r = rig({ folded: true });
     r.ui.floatyChatInstances[0].setTitle('Loot');

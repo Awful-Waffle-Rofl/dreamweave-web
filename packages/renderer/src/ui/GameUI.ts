@@ -17977,6 +17977,11 @@ export class GameUI {
       if (typeof st.h === 'number') opts.h = Math.round(st.h);
       if (Object.keys(opts).length > 0) windows.set(windowId, { ...(windows.get(windowId) ?? {}), ...opts });
     }
+    // DreamWeave-only ids (21-24) never enter the server's PlayerModule, whether they came from the geometry map
+    // above or from a blob that already carries them: this save drops them from it too.
+    for (const windowId of [...windows.keys()]) {
+      if (isClientLocalWindowId(windowId)) windows.delete(windowId);
+    }
     // CORE.17.h — options 0x10000080/81 are written only once set (a fresh
     // retail PlayerModule carries neither; sending the floaty constructor
     // value 0.5 would dim the main window on the next login).
