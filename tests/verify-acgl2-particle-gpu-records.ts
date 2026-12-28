@@ -319,7 +319,7 @@ describe('billboards, the sort centre, distances and the cut, against layoutEmit
 
   it('a land emitter near the particle distance: the particles past it take the capped distance', () => {
     // The character 9.9 m from the emitter, then 10.2 m: past the 10 m particle distance, inside the band, so each particle keeps its own distance, capped by the emitter's.
-    const d = drawRig([{ mode: 1, to: 10.6 }]);
+    const d = drawRig([{ mode: 1, to: 6 }]);
     const sim = swarm(1, { startScale: 1, finalScale: 1, scaleRand: 0, lifespanRand: 0 });
     const store = new Store(sim, G.eligibility(sim.info, d.chain, d.lib));
     sim.burst(); store.upload(); sim.updateOutputs();
@@ -330,8 +330,10 @@ describe('billboards, the sort centre, distances and the cut, against layoutEmit
     expect(view.shared).toBe(0);
     expect(view.cap).toBeCloseTo(10.2, 6);
     store.header(view);
-    expect(diff(data, store.drawn())).toBe('');
-    const all = data.length / INSTANCE_FLOATS;
+    // capped, every particle is within 10.2 m, so the held rule (5.2 m) draws them all; uncapped, the far ones are past it
+    const all = store.drawn().length;
+    expect(all).toBe(sim.particles.length);
+    expect(all).toBeGreaterThanOrEqual(data.length / INSTANCE_FLOATS);
     view.cap = G.GPU_NO_CAP;
     store.header(view);
     expect(store.drawn().length).toBeLessThan(all);
@@ -357,80 +359,72 @@ describe('billboards, the sort centre, distances and the cut, against layoutEmit
     };
   };
 
-  it('both sides of the cut', () => {
-    const at = boundary(1.5, 1.5); // the edge: 30 m
+  it('both sides of the cut, and of the held rule with a character anchor', () => {
+    const at = boundary(1.5, 1.5); // the plain edge: 30 m
     expect(at(29.99, false)).toEqual([1, 1]);
     expect(at(30.01, false)).toEqual([0, 0]);
-    // The stateless band (design 4.4): at a constant scale it holds nothing the plain rule cuts, while today's holds what it has drawn for FX_GAP_M more.
+    // With an anchor the records always read the held rule (design 4.4); today's holds only what it has already drawn.
+    const fresh = boundary(1.5, 1.5);
+    expect(fresh(30.01, true)).toEqual([0, 1]);
+    expect(fresh(30 + G.GPU_BAND_GAP_M - 0.01, true)).toEqual([0, 1]);
+    expect(fresh(30 + G.GPU_BAND_GAP_M + 0.01, true)).toEqual([0, 0]);
     expect(at(29.99, true)).toEqual([1, 1]);
-    expect(at(30.01, true)).toEqual([1, 0]);
+    expect(at(30.01, true)).toEqual([1, 1]); // today holds it too
     expect(at(30 + G.GPU_BAND_GAP_M + 0.01, true)).toEqual([0, 0]);
   });
 
-  it.each([
-    // scale at age 80 is 0.7: the plain rule cuts at 14 m, the held one at 19 m, both inside the start scale's 30 m
-    ['the held rule ends FX_GAP_M past the plain one', 0.5, 80, [[13.99, 1], [14.01, 1], [18.99, 1], [19.01, 0]]],
-    // scale at age 50 is 1.35: the plain rule cuts at 27 m and the held one would at 32 m, but the start scale's 30 m ends the holding
-    ['the start scale decides which rule', 1.2, 50, [[26.99, 1], [29.99, 1], [30.01, 0]]],
-  ] as Array<[string, number, number, Array<[number, number]>]>)('the band on a shrinking particle at a constant distance, as today: %s', (_name, s1, age, at) => {
-    for (const [dist, count] of at) {
-      const see = boundary(1.5, s1); // fresh: today's history starts at age 0 at this distance
-      see(dist, true, 0);
-      expect(see(dist, true, age), `${dist} m`).toEqual([count, count]);
+  /**
+   * The invariant of the stateless band, particle by particle: what today's layout draws the records draw, with the same values; what only the records draw
+   * the plain rule cuts and lies less than FX_GAP_M past that cut. Returns [drawn by both, by the records only, by neither].
+   */
+  const against = (d: DrawRig, h: number, sim: ParticleEmitterSim, store: Store, frame: Frame, cut: number, label: string): [number, number, number] => {
+    const { data, view } = layout(d, h, frame);
+    store.header(view);
+    const state = (d.particles as unknown as { byHandle: Map<number, { slot: Int8Array }> }).byHandle.get(h)!.slot;
+    const chain = d.chain, out = new Float64Array(G.EV_WORDS), rows: number[][] = [];
+    let both = 0, extra = 0, neither = 0;
+    for (let i = 0; i < sim.particles.length; i++) {
+      const today = state[i] === 0, mine = store.evaluate(sim.particles[i].slot, out);
+      if (today) { expect(mine, `${label}, particle ${i}: today draws it`).toBe(true); rows.push(Array.from(out)); both++; continue; }
+      if (!mine) { neither++; continue; }
+      extra++;
+      // the particle's distance, from its sort centre turned by its frame
+      const q = sim.quats, sc = sim.scales[i];
+      const vx = chain.sortX * sc, vy = chain.sortY * sc, vz = chain.sortZ * sc;
+      const qx = q[i * 4], qy = q[i * 4 + 1], qz = q[i * 4 + 2], qw = q[i * 4 + 3];
+      const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
+      const at = frame.anchor!;
+      const dist = Math.hypot(sim.positions[i * 3] + vx + qw * tx + qy * tz - qz * ty - at[0], sim.positions[i * 3 + 1] + vy + qw * ty + qz * tx - qx * tz - at[1], sim.positions[i * 3 + 2] + vz + qw * tz + qx * ty - qy * tx - at[2]);
+      expect(dist / sc, `${label}, particle ${i}: the plain rule cuts it`).toBeGreaterThan(cut - 1e-3);
+      expect(Math.max(dist - G.GPU_BAND_GAP_M, 0) / sc, `${label}, particle ${i}: within the gap`).toBeLessThan(cut + 1e-3);
     }
-  });
+    expect(diff(data, rows, 1e-4, 1e-4), label).toBe('');
+    return [both, extra, neither];
+  };
 
-  it('the band is exact while distances stay, growing and shrinking scales included', () => {
-    for (const [s0, s1] of [[0.6, 2.4], [2.4, 0.6]]) {
-      const d = drawRig([{ mode: 2, to: 4 }]);
-      const sim = swarm(1, { startScale: s0, finalScale: s1, scaleRand: 0.2 });
-      const store = new Store(sim, G.eligibility(sim.info, d.chain, d.lib));
-      sim.burst(); store.upload();
-      const h = adopt(d, sim);
-      // the character stands apart from the camera
-      const at: Frame = { cam: [109, 8, -34], anchor: [106, 6, -38] };
-      let drawn = 0, cut = 0, needed = 0;
-      for (let k = 0; k < 90; k++) {
-        if (k > 0) sim.advance(1 / 30); // today's history starts at age 0
-        sim.updateOutputs();
-        const { data, view } = layout(d, h, at);
-        store.header(view);
-        expect(diff(data, store.drawn()), `frame ${k}`).toBe('');
-        const broken = store.headF.slice(); broken[G.HDR_DECIDE] = 0; broken[G.HDR_DECIDE + 2] = 0;
-        if (diff(data, store.drawn(false, store.recF, broken)) !== '') needed++;
-        drawn += data.length / INSTANCE_FLOATS; cut += sim.particles.length - data.length / INSTANCE_FLOATS;
-      }
-      expect(drawn).toBeGreaterThan(200);
-      expect(cut).toBeGreaterThan(200);
-      expect(needed, 'the decision origin is read').toBeGreaterThan(30);
-    }
-  });
-
-  it('while distances change inside the band the two may differ, only there', () => {
-    const d = drawRig([{ mode: 1, to: 9 }]);
-    const sim = swarm(2, { startScale: 1, finalScale: 1.4, lifespan: 30, lifespanRand: 0 });
+  it.each([[0.6, 2.4, 1], [2.4, 0.6, 1], [1, 1.4, 2], [1.4, 1, 4]])('the band: nothing today draws is lost, and what is added is within the gap (scale %f to %f, type %i)', (s0, s1, type) => {
+    const d = drawRig([{ mode: 2, to: 9 }], [0.4, 0.9, -0.3]);
+    const sim = swarm(type, { startScale: s0, finalScale: s1, scaleRand: 0.2, lifespan: 10.5, lifespanRand: 0 });
     const store = new Store(sim, G.eligibility(sim.info, d.chain, d.lib));
     sim.burst(); store.upload();
-    const h = adopt(d, sim), out = new Float64Array(G.EV_WORDS);
-    let same = 0, differ = 0;
+    const h = adopt(d, sim);
+    const sum = [0, 0, 0];
+    let needed = 0;
     for (let k = 0; k < 600; k++) {
-      sim.advance(1 / 60); sim.updateOutputs();
-      const cam: [number, number, number] = [111 + 6 * Math.sin(k / 25), 6, -38];
-      const { view } = layout(d, h, { cam, anchor: cam });
-      const state = (d.particles as unknown as { byHandle: Map<number, { slot: Int8Array }> }).byHandle.get(h)!.slot;
-      store.header(view);
-      for (let i = 0; i < sim.particles.length; i++) {
-        const today = state[i] === 0, mine = store.evaluate(sim.particles[i].slot, out);
-        const scale = sim.scales[i];
-        const dist = Math.hypot(sim.positions[i * 3] - cam[0], sim.positions[i * 3 + 1] - cam[1], sim.positions[i * 3 + 2] - cam[2]);
-        const plain = dist / scale < 9, held = Math.max(dist - G.GPU_BAND_GAP_M, 0) / scale < 9;
-        if (plain) expect([today, mine], 'the plain rule draws it').toEqual([true, true]);
-        else if (!held) expect([today, mine], 'past the band').toEqual([false, false]);
-        if (today === mine) same++; else differ++;
-      }
+      if (k > 0) sim.advance(1 / 60); // today's history starts at age 0
+      sim.updateOutputs();
+      // the character, apart from the camera, swings 6 m either side of the cut
+      const cam: [number, number, number] = [111 + 6 * Math.sin(k / 25), 8, -34], anchor: [number, number, number] = [cam[0] - 2, 6, -38];
+      against(d, h, sim, store, { cam, anchor }, 9, `frame ${k}`).forEach((n, i) => { sum[i] += n; });
+      const before = store.drawn().length;
+      store.headF[G.HDR_DECIDE] += 30;
+      if (store.drawn().length !== before) needed++;
     }
-    console.log(`band: ${differ} of ${same + differ} particle frames differ (${(100 * differ / (same + differ)).toFixed(2)}%) in a scene that swings +-6 m over the edge`);
-    expect(differ).toBeLessThan((same + differ) * 0.2);
+    console.log(`band (scale ${s0} to ${s1}, type ${type}): ${sum[0]} drawn by both, ${sum[1]} by the records only, ${sum[2]} by neither`);
+    expect(sum[0]).toBeGreaterThan(1000);
+    expect(sum[1]).toBeGreaterThan(200);
+    expect(sum[2]).toBeGreaterThan(1000);
+    expect(needed, 'the decision origin is read').toBeGreaterThan(100);
   });
 });
 

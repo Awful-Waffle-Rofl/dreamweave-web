@@ -161,9 +161,9 @@ Fold the types on the CPU at pack time into three motion shapes:
 | Soft particles and fog | unchanged; both read only `rel` and depth |
 
 **The band memory (`degradeLevel`) becomes stateless.**
-- Rule: if the plain rule would draw the particle at its start scale at the current distance, use the held rule (distance less 5 m, `FX_GAP_M`). Otherwise use the plain rule.
-- This is exact while the particle's distance stays constant.
-- It can differ only for a particle inside the 5 m band while its distance changes during its short life.
+- Rule (decided 2026-12-28): with a character anchor the held rule always applies, `max(max(dist - FX_GAP_M, 0) / scale - degradeDistance, 0) < T`. Without an anchor the plain rule. The start scale plays no part.
+- Invariant: a particle today's path draws is always drawn by the new path, and one drawn only by the new path lies less than `FX_GAP_M` (5 m) past the plain cut.
+- So the two differ only inside that 5 m ring: today draws there a particle it has already drawn, the new path draws every particle there.
 
 ### 4.5 Lifecycle
 

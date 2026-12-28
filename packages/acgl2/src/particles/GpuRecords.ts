@@ -521,10 +521,10 @@ export function evaluateRecord(rf: Float32Array, ru: Uint32Array, r: number, hf:
   }
   dist = Math.min(dist, hf[h + HDR_CAP]);
 
-  // the cut, with the stateless band: a particle the plain rule draws at its start scale is held until FX_GAP_M past it
+  // The cut, with the stateless band (design 4.4): with a character anchor the held rule always, the distance less FX_GAP_M. So a particle today's path
+  // draws (plain, or held after it was drawn) is ALWAYS drawn here, and one drawn only here lies less than FX_GAP_M past the plain cut.
   const cut = hf[h + HDR_CUT], dd = hf[h + HDR_DEGRADE_DIST];
-  const held = (flags & FLAG_BAND) !== 0 && inCut(f, dist, s0, dd, cut);
-  if (!inCut(f, held ? Math.max(f(dist - GPU_BAND_GAP_M), 0) : dist, scale, dd, cut)) return false;
+  if (!inCut(f, (flags & FLAG_BAND) !== 0 ? Math.max(f(dist - GPU_BAND_GAP_M), 0) : dist, scale, dd, cut)) return false;
 
   out[EV_X] = rel[0]; out[EV_X + 1] = rel[1]; out[EV_X + 2] = rel[2];
   out[EV_SCALE] = scale;
