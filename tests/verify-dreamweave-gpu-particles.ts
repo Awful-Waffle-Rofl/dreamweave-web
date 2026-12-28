@@ -32,18 +32,20 @@ const random = (rng: () => number): void => { stream = rng; vi.spyOn(Math, 'rand
 afterEach(() => { vi.restoreAllMocks(); setGpuParticlesOverride(null); setOffCameraParticlesOverride(null); });
 
 /**
- * The models: additive (two batches), alpha (order dependent: never on records), opaque, additive with a detail chain that ends invisible, and two more such chains for
- * the anchored run: cut at 14 m, and billboards cut at 70 m (past the 50 m where an emitter takes its land cell's distance).
+ * The models: additive (two batches), alpha (order dependent: never on records), opaque, additive with a detail chain that ends invisible, and three more such chains for
+ * the anchored run: cut at 14 m; billboards cut at 70 m (past the 50 m where an emitter takes its land cell's distance); and cut at 17 m, between the level a particle
+ * at the emitter's distance takes and the one its own, farther, distance would (the cap decides it, around the 20 m particle distance).
  */
-const HW = [0x01000701, 0x01000702, 0x01000703, 0x01000704, 0x01000705, 0x01000706];
+const HW = [0x01000701, 0x01000702, 0x01000703, 0x01000704, 0x01000705, 0x01000706, 0x01000707];
 const lods = (cuts: number[][]) => [...cuts, [1e9, 1]].map(([to, degradeMode], k, all) => ({ gfxObjId: k + 1, degradeMode, minDist: k ? all[k - 1][0] : 0, idealDist: to, maxDist: to }));
 const LODS = lods([[12, 1], [25, 1]]);
-const NEAR_CUT = 14, FAR_CUT = 70;
+const NEAR_CUT = 14, FAR_CUT = 70, CAP_CUT = 17;
 
 function models(r: Rig): ModelLib {
   const add = addMesh(r, [PIPE_MESH_ADD_ONE, PIPE_MESH_ADD_ONE]), alpha = addMesh(r, [PIPE_MESH_ALPHA], { slotBase: 2 }), opaque = addMesh(r, [PIPE_MESH_OPAQUE], { slotBase: 3 });
   const chains = [addChain(r, [add], null), addChain(r, [alpha], null), addChain(r, [opaque], null), addChain(r, [add, add, -1], LODS),
-    addChain(r, [add, add, -1], lods([[8, 1], [NEAR_CUT, 1]])), addChain(r, [add, add, -1], lods([[60, 2], [FAR_CUT, 2]]))];
+    addChain(r, [add, add, -1], lods([[8, 1], [NEAR_CUT, 1]])), addChain(r, [add, add, -1], lods([[60, 2], [FAR_CUT, 2]])),
+    addChain(r, [add, add, -1], lods([[8, 1], [CAP_CUT, 1]]))];
   const recs = new Map(HW.map((id, k) => [id, makeRec(id, [chains[k]])]));
   return { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: (id: number) => recs.get(id) ?? null, retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
 }
@@ -332,11 +334,16 @@ describe('with a character anchor, as the game has one after login', () => {
     setOffCameraParticlesOverride(lazy);
     // thirty owners 6 to 30 m out (crossing the 14 m cut, and the 20 m particle distance with its band), ten from 56 to 82 m (land cell distance); billboards cut at 70 m
     // among both, so a shared point shows in what a particle faces
-    const options: WorldOptions = { emitters: 160, owners: 40, out: (k) => (k < 30 ? 6 + (k % 15) * 1.7 : 56 + (k - 30) * 2.9), of: (i) => ({ hwGfxObjId: i % 8 === 7 ? HW[1] : i % 40 < 30 && i % 3 !== 0 ? HW[4] : HW[5] }) };
+    const options: WorldOptions = { emitters: 160, owners: 40, out: (k) => (k < 30 ? 6 + (k % 15) * 1.7 : 56 + (k - 30) * 2.9), of: (i) => ({ hwGfxObjId: i % 8 === 7 ? HW[1] : i % 40 < 30 && i % 3 !== 0 ? HW[i % 3 === 1 ? 4 : 6] : HW[5] }) };
     const off = world(options), on = world({ ...options, records: true });
     for (const w of [off, on]) { w.input.anchorChar = new Float64Array([CX, CY, CZ + 4]); w.input.degradeDistance = 0; }
     const seen = { cellShared: 0, emitterShared: 0, heldCap: 0, cardRows: 0, cardRecords: 0, extra: 0, farthest: 0, missing: 0 };
     const at = { x: 0, y: 0, z: 0 };
+    const cutOf = (s: Measured['slots'][number]): number => {
+      const cut = [undefined, undefined, undefined, undefined, NEAR_CUT, FAR_CUT, CAP_CUT][s.model.chain];
+      expect(cut, `chain ${s.model.chain}`).toBeDefined();
+      return cut!;
+    };
     for (let k = 0; k < 420; k++) {
       off.step(k); on.step(k);
       const m = on.particles as unknown as Measured;
@@ -348,8 +355,7 @@ describe('with a character anchor, as the game has one after login', () => {
         expect(d.head, `frame ${k}: today's path draws less than itself`).not.toBe(0);
         const s = byBase.get(on.card.head[(d.head - 1) * G.HEADER_WORDS + G.HDR_BASE])!;
         m.measure(s, m.emitterPositionOf(s, at));
-        const cut = s.model.chain === 4 ? NEAR_CUT : FAR_CUT;
-        expect([4, 5]).toContain(s.model.chain);
+        const cut = cutOf(s);
         for (const row of rows) {
           const own = Math.hypot(row[0] + on.cam[0] - m.dview.x, row[1] + on.cam[1] - m.dview.y, row[2] + on.cam[2] - m.dview.z);
           const past = Math.min(m.mShared !== 0 ? m.mSharedDist : own, m.mCap) - cut * row[G.EV_SCALE];
@@ -583,6 +589,39 @@ describe('the lifecycle of a record emitter', () => {
     s.r.fake.setOptions({ failLinkContaining: undefined, contextLost: false });
     expect(s.tick()).toMatchObject({ births: 8, headers: 1 });
     expect(s.p.stats.gpuEmitters).toBe(2);
+  });
+});
+
+describe('the cap, where it alone keeps a particle', () => {
+  it('a particle held past the cut only because the emitter is nearer than it is: drawn on both paths', () => {
+    // Particles flying away down -z from an emitter at z = -21, chain cut at 17 m. First seen from 10 m (they take their level), then from 21 m: past the 20 m particle
+    // distance but inside its band, so each particle measures its own distance, capped at the emitter's; 2 s later they are about 27 m out, more than FX_GAP_M past the cut.
+    const make = (records: boolean) => {
+      const s = small({ hwGfxObjId: HW[6], particleType: 2, a: { x: 0, y: -1, z: 0 }, minA: 3, maxA: 3, startScale: 1, finalScale: 1 });
+      const input = s.input as typeof s.input & { particleRecords?: boolean; anchorChar?: Float64Array; particleDistance2dSq?: number };
+      input.particleRecords = records;
+      input.particleDistance2dSq = 400;
+      input.degradeDistance = 0;
+      input.anchorChar = new Float64Array([0, 0, -11]);
+      s.start(-21);
+      s.tick();
+      input.anchorChar = new Float64Array([0, 0, 0]);
+      s.p.step(2);
+      s.tick();
+      return s;
+    };
+    const off = make(false), on = make(true);
+    const m = on.p as unknown as Measured;
+    const slot = m.slots[0];
+    m.measure(slot, m.emitterPositionOf(slot, { x: 0, y: 0, z: 0 }));
+    expect([m.mShared, on.p.stats.gpuEmitters]).toEqual([0, 1]);
+    const a = off.p.instanceData, far = (row: ArrayLike<number>): number => Math.hypot(row[0] - m.dview.x, row[1] - m.dview.y, row[2] - m.dview.z);
+    expect(off.p.instanceCount).toBe(4);
+    expect(far(a)).toBeGreaterThan(CAP_CUT + FX_GAP_M + 1);
+    expect(m.mCap).toBeLessThan(CAP_CUT + FX_GAP_M);
+    const rows = on.card.rows(on.p.recordHead(1, 0) - 1, on.p.recordInfo(1, 0).instCount);
+    expect(rows).toHaveLength(4);
+    expect(same(rows[0], Array.from(a.subarray(0, INSTANCE_FLOATS)))).toBe(true);
   });
 });
 
