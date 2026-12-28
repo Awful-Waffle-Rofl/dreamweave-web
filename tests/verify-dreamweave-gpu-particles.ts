@@ -19,6 +19,7 @@ import { setOffCameraParticlesOverride } from '../packages/renderer/src/dreamwea
 import { FX_GAP_M } from '@ac/world-geom/fxDistance.js';
 import { GPU_PARTICLES_DREAMWEAVE_DEFAULT, gpuParticlesInit, gpuParticlesOn, gpuParticlesPage, gpuParticlesReport, setGpuParticlesOverride } from '../packages/renderer/src/dreamweave/perf/gpuParticles.js';
 import { pageSwitches } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
+import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { Particles, particleHostOf, INSTANCE_FLOATS, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, type ModelLib } from '../packages/acgl2/src/index.js';
 import * as G from '../packages/acgl2/src/particles/GpuRecords.js';
 import { GpuStore, BIRTH_WORDS } from '../packages/acgl2/src/particles/GpuStore.js';
@@ -210,13 +211,32 @@ function passes(t: Tally, said: string): void {
 }
 
 describe('the switch', () => {
-  it('is off by default, and the live override cannot build what the page did not', () => {
-    expect(GPU_PARTICLES_DREAMWEAVE_DEFAULT).toBe(false);
+  it('is on by default in DreamWeave alone, and `?gpuparticles=0` turns it off on a player build', () => {
+    expect(GPU_PARTICLES_DREAMWEAVE_DEFAULT).toBe(true);
+    const on = (search: string, dreamWeave = true, urlOverrides = false): boolean =>
+      perfSwitchOn('gpuparticles', { search, dreamWeave, urlOverrides, dreamWeaveDefault: GPU_PARTICLES_DREAMWEAVE_DEFAULT });
+    expect([on(''), on('?gpuparticles=0'), on('?gpuparticles=off'), on('', false), on('?gpuparticles=1', false), on('?gpuparticles=1', false, true)]).toEqual([true, false, false, false, false, true]);
+  });
+
+  it('a DreamWeave page asks acgl2 for the store with nothing in its URL, and not with `?gpuparticles=0`', async () => {
+    for (const [search, want] of [['', true], ['?gpuparticles=0', false]] as const) {
+      vi.resetModules();
+      vi.stubGlobal('location', { search });
+      try {
+        const ed = await import('../packages/renderer/src/dreamweave/edition.js');
+        ed.setEdition({ edition: 'dreamweave', features: { automation: false } });
+        const m = await import('../packages/renderer/src/dreamweave/perf/gpuParticles.js');
+        expect([m.gpuParticlesPage(), m.gpuParticlesOn(), m.gpuParticlesInit()], search).toEqual([want, want, want ? { particleRecords: true } : {}]);
+      } finally { vi.unstubAllGlobals(); vi.resetModules(); }
+    }
+  });
+
+  it('the live override cannot build what the page did not', () => {
     for (const on of [true, false, null]) {
       setGpuParticlesOverride(on);
       expect([gpuParticlesPage(), gpuParticlesOn(), pageSwitches().gpuparticles]).toEqual([false, false, false]);
     }
-    expect(gpuParticlesReport(null)).toMatchObject({ on: false, usable: false, reason: 'the page was not built with ?gpuparticles=1', store: null, frame: null });
+    expect(gpuParticlesReport(null)).toMatchObject({ on: false, usable: false, reason: 'the page was opened with particle records off (?gpuparticles=0)', store: null, frame: null });
     const w = world({ records: true, emitters: 20 });
     for (let k = 0; k < 5; k++) w.step(k);
     expect(gpuParticlesReport(w.r.a)).toMatchObject({ usable: true, reason: '', store: { refused: 0 } });

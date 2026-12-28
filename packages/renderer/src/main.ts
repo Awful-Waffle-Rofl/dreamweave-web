@@ -18459,7 +18459,7 @@ async function main() {
         if (on !== undefined) setOffCameraParticlesOverride(on === null ? null : !!on);
         return { on: offCameraParticlesOn(), override: offCameraParticlesOverride(), emitters: spellEffects.activeCount };
       },
-      /** DreamWeave perf - A/B: particle records on the card (dreamweave/perf/gpuParticles.ts; `?gpuparticles=1` builds it). false = the attribute path, true / null = the store again. Reports why it is not in use. */
+      /** DreamWeave perf - A/B: particle records on the card (dreamweave/perf/gpuParticles.ts; a page opened with `?gpuparticles=0` has none). false = the attribute path, true / null = the store again. Reports why it is not in use. */
       setGpuParticles: (on?: boolean | null) => {
         if (on !== undefined) setGpuParticlesOverride(on === null ? null : !!on);
         return gpuParticlesReport(acgl2Handle?.debugInstance?.());

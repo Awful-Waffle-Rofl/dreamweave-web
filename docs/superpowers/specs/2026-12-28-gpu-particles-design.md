@@ -1,6 +1,6 @@
 # Particle motion on the graphics card: design (2026-12-28)
 
-Owner go-ahead: 2026-12-28. Behind the page switch `gpuparticles`, off by default until the live check in section 6 clears its bar. Builds on the off-camera skip (`?offcameraparticles=`, "option A" below).
+Owner go-ahead: 2026-12-28. Behind the page switch `gpuparticles`, on by default since the live check in section 6 (results at its end); `?gpuparticles=0` turns it off. Builds on the off-camera skip (`?offcameraparticles=`, "option A" below).
 
 **Baseline.** All citations are `origin/main` at `9daaacec1` unless marked.
 - **[A]** = the uncommitted option A tree, the branch `perf/offcamera-particles`.
@@ -225,6 +225,12 @@ Every PR merges with the switch off until PR 4. Option A must land first.
 4. **Live cost.** 12 paired rounds of off / A / GPU / off2 on the RX 570 scene.
    - **Turn it on only if the gain over A is at least 2.0 ms facing with a confidence interval above 1.0 ms, no loss facing away, and GPU time up by less than 0.3 ms.**
    - Also record the worst frame while turning to face the fight.
+
+**Results (2026-12-28, RX 570, High preset, the fight scene):**
+- Layer 2 on an RX 570 and an RTX 4080 SUPER: largest error 0.0012 mm.
+- Layer 3, 24 views each by day and by night: 7 views identical, 17 with small differences. In the 8 night views saved as pictures, at most 1,712 of 1,215,200 pixels differ, about 90% of them by 1/255 and at most 4 pixels in a view by 10/255 or more. With today's path given positions in f64, the count in a typical view falls from about 1,000 to about 250: most of the difference is today's rounding.
+- The near-origin picture was not run: the f64 run answers the same question at the fight scene.
+- Layer 4, over A: 2.98 ms saved facing (95% CI 2.74 to 3.21), 0.40 ms facing away (0.25 to 0.55), GPU time +0.16 ms facing. Worst frame after a snap turn 17.7 ms against 20.9 ms.
 
 **Invariants if work is split:** the texel layout, flag bits, shape numbers and generation rule live once, in `GpuRecords.ts`. The shader text imports those constants.
 
