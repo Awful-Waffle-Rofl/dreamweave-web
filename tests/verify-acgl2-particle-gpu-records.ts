@@ -12,6 +12,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ParticleEmitterSim, type ParticleState } from '@ac/world-geom/particleKinematics.js';
+import { selectDegradeLevelIn } from '@ac/world-geom/degrade.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { Particles, particleHostOf, INSTANCE_FLOATS, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, type ModelLib } from '../packages/acgl2/src/index.js';
 import * as G from '../packages/acgl2/src/particles/GpuRecords.js';
@@ -432,6 +433,59 @@ describe('billboards, the sort centre, distances and the cut, against layoutEmit
   });
 });
 
+// ------------------------------------------------------------------------------------------------------------------ the cut threshold, a faded particle
+
+describe('the cut threshold packHeader writes', () => {
+  it('cuts where selectDegradeLevelIn leaves the drawn levels: 1 to 5 levels with distinct min, ideal and max distances, any bias', () => {
+    const rand = seeded(77);
+    const sim = new ParticleEmitterSim(info(), seeded(1), { x: 0, y: 0, z: 0 });
+    const frame = G.newGpuFrame(), v = new G.GpuHeaderInput(), f = new Float32Array(G.HEADER_WORDS), u = new Uint32Array(f.buffer);
+    let inside = 0, outside = 0;
+    for (let n = 0; n < 1500; n++) {
+      const drawnLevels = 1 + Math.floor(rand() * 5);
+      const degrades: Array<{ gfxObjId: number; degradeMode: number; minDist: number; idealDist: number; maxDist: number }> = [];
+      let from = 0;
+      for (let i = 0; i < drawnLevels; i++) {
+        const minDist = from + 1 + rand() * 8, idealDist = minDist + 1 + rand() * 8, maxDist = idealDist + 1 + rand() * 8;
+        degrades.push({ gfxObjId: i + 1, degradeMode: 1, minDist, idealDist, maxDist });
+        from = idealDist;
+      }
+      degrades.push({ gfxObjId: 0, degradeMode: 1, minDist: 1e5, idealDist: 1e5, maxDist: 1e5 }); // the draw-nothing level
+      v.degradeDistance = rand() * 20; v.degMul = rand() * 2.4 - 1.2;
+      G.packHeader(f, u, 0, sim, { reason: G.GPU_OK, mesh: 0, mode: 1, degrades: degrades as never, drawnLevels, sortX: 0, sortY: 0, sortZ: 0 }, frame, v, 0, 1);
+      const cut = f[G.HDR_CUT];
+      for (let k = 0; k < 40; k++) {
+        const d = k < 4 ? Math.max(cut, 0) + v.degradeDistance + [-0.05, -0.002, 0.002, 0.05][k] : rand() * (from + 40);
+        const shifted = Math.max(d - v.degradeDistance, 0);
+        if (Math.abs(shifted - cut) < 1e-4) continue;
+        const drawn = selectDegradeLevelIn(degrades as never, [d, v.degradeDistance, v.degMul]) < drawnLevels;
+        if (shifted < cut !== drawn) expect.fail(`case ${n}: ${drawnLevels} levels, bias ${v.degMul}, distance ${d}: the selector ${drawn ? 'draws' : 'does not draw'}, the cut is ${cut}`);
+        if (drawn) inside++; else outside++;
+      }
+    }
+    expect(inside).toBeGreaterThan(5000);
+    expect(outside).toBeGreaterThan(5000);
+  });
+
+  it('a particle with translucency 1 draws nothing on either path, and draws once it has faded in', () => {
+    const d = drawRig();
+    const sim = new ParticleEmitterSim(info({ startTrans: 1, finalTrans: 0 }), seeded(5), { x: 0, y: 0, z: 0 });
+    f64Outputs(sim);
+    sim.setFrameOrigin(1, 2, 3); sim.burst(); sim.updateOutputs();
+    const store = new Store(sim, G.eligibility(sim.info, d.chain, d.lib));
+    store.upload();
+    const h = adopt(d, sim);
+    const both = (): [number, number] => {
+      const { data, view } = layout(d, h, { cam: [1, 2, 9] });
+      store.header(view);
+      return [data.length / INSTANCE_FLOATS, store.drawn().length];
+    };
+    expect(both(), 'age 0').toEqual([0, 0]);
+    sim.advance(0.5); sim.updateOutputs();
+    expect(both(), 'age 0.5 s').toEqual([1, 1]);
+  });
+});
+
 // ------------------------------------------------------------------------------------------------------------------ slots and the store over time
 
 describe('slots and serials', () => {
@@ -589,6 +643,7 @@ describe('eligibility', () => {
     expect(why({}, chain([-1]))).toBe('no mesh');
     expect(why({}, chain([2]))).toBe('order-dependent blend');
     expect(why({ finalTrans: 1 }, chain([3]))).toBe('order-dependent blend'); // a fading part's opaque batch blends
+    expect(why({ startTrans: 0.5 }, chain([3]))).toBe('order-dependent blend'); // each of the three terms on its own
     expect(why({ transRand: 0.1 }, chain([4]))).toBe('order-dependent blend');
     expect(why({}, chain([0, 1], [1, 1]))).toBe('several meshes');
     expect(why({}, chain([0, 0], [2, 5]))).toBe('several degrade modes');

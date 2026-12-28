@@ -45,7 +45,7 @@ import type { FrameUbos } from '../gl/Ubo.js';
 import type { LinkedProgram, ProgramSet } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
-import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPELINE_COUNT, commutes, fadedPipeline, isOpaquePass, particleSoftMode } from '../draw/Pipelines.js';
+import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPELINE_COUNT, commutes, emitterFades, isOpaquePass, particlePipeline, particleSoftMode } from '../draw/Pipelines.js';
 import type { ModelLib, ObjectRec } from '../world/ModelLib.js';
 import type { World } from '../world/World.js';
 import { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './ParticleEmitter.js';
@@ -507,7 +507,7 @@ export class Particles {
     const cap = Math.max(info.maxParticles, 1);
     const nm = model.meshes.length;
     const s: Slot = {
-      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: this.inLandCellOf(parent, opts.inLandCell), ownerCell: 0, inBand: false, sharedOn: false, cellFar: false, fresh: true, dropped: false,
+      h: this.seq.next++, emitter, model, fades: emitterFades(info), inLandCell: this.inLandCellOf(parent, opts.inLandCell), ownerCell: 0, inBand: false, sharedOn: false, cellFar: false, fresh: true, dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
       count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
     };
@@ -534,7 +534,7 @@ export class Particles {
     const cap = Math.max(info.maxParticles, 1);
     const nm = model.meshes.length;
     const s: Slot = {
-      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell, ownerCell: 0, inBand: false, sharedOn: false, cellFar: false, fresh: true, dropped: false,
+      h: this.seq.next++, emitter, model, fades: emitterFades(info), inLandCell, ownerCell: 0, inBand: false, sharedOn: false, cellFar: false, fresh: true, dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
       count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
     };
@@ -1000,7 +1000,7 @@ export class Particles {
       const mesh = lib.meshes[model.meshes[k]];
       let sorted = false;
       for (let r = mesh.batchStart; r < mesh.batchEnd && !sorted; r++) {
-        const p = s.fades ? fadedPipeline(lib.batches.pipeline[r]) : lib.batches.pipeline[r];
+        const p = particlePipeline(lib.batches.pipeline[r], s.fades);
         if (!isOpaquePass(p) && !commutes(p)) sorted = true;
       }
       // The particles of this mesh, far first when their blend is order dependent (retail inserts a cell's parts into the alpha list by viewer distance, CYpt descending: README difference 6).
@@ -1019,7 +1019,7 @@ export class Particles {
         if (lib.batches.count[r] === 0) continue;
         if (this.recN_ === this.recCap) this.growRecords();
         const q = this.recN_++;
-        const p = s.fades ? fadedPipeline(lib.batches.pipeline[r]) : lib.batches.pipeline[r];
+        const p = particlePipeline(lib.batches.pipeline[r], s.fades);
         this.recPipe[q] = p; this.recBucket[q] = lib.batches.bucket[r]; this.recSlot[q] = lib.batches.slot[r];
         this.recFirst[q] = lib.batches.first[r]; this.recCount[q] = lib.batches.count[r];
         // recKey = the emitter's CYpt, the quantity the world's alphaKey holds (a land emitter beyond 50 m: its land cell's 2-D distance)

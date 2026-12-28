@@ -14,7 +14,7 @@ import { DegradeMode, isSpinningParticleType, type ParticleEmitterParams, type P
 import { FX_GAP_M } from '@ac/world-geom/fxDistance.js';
 import { ParticleType } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { GfxObjLOD } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.js';
-import { commutes, fadedPipeline, isOpaquePass } from '../draw/Pipelines.js';
+import { commutes, emitterFades, isOpaquePass, particlePipeline } from '../draw/Pipelines.js';
 
 // ------------------------------------------------------------------------------------------------------------------ layout
 
@@ -235,7 +235,7 @@ export function fastestPhaseRate(info: ParticleEmitterParams): number {
 
 export function eligibility(info: ParticleEmitterParams, chain: GpuChain, lib: GpuModelLib): GpuPlan {
   const dg = chain.degrades !== null && chain.degrades.length > 0 ? chain.degrades : null;
-  const fades = info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0;
+  const fades = emitterFades(info);
   const levels = chain.levelMesh;
   let mesh = -1, mode = 0, drawnLevels = 0;
   let ordered = false, meshes = false, modes = false, gap = false, ended = false;
@@ -249,7 +249,7 @@ export function eligibility(info: ParticleEmitterParams, chain: GpuChain, lib: G
     if (mode === 0) mode = lm; else if (lm !== mode) modes = true;
     const rec = lib.meshes[m];
     for (let r = rec.batchStart; r < rec.batchEnd; r++) {
-      const p = fades ? fadedPipeline(lib.batches.pipeline[r]) : lib.batches.pipeline[r];
+      const p = particlePipeline(lib.batches.pipeline[r], fades);
       if (!isOpaquePass(p) && !commutes(p)) ordered = true;
     }
   }
