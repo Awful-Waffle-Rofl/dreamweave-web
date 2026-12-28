@@ -6,7 +6,8 @@
  *   - every particle type value, parent-local and world-frame, and every packed word: zeroing it breaks the case unless the type does not use it;
  *   - billboard modes, sort centre, shared and own distance, cap, the INVALID cut and its band;
  *   - the store protocol (slots, serials, generation, anchor, epoch) over a long run, and the 32 bit error there;
- *   - eligibility, one emitter per reason.
+ *   - eligibility, one emitter per reason;
+ *   - packing records and headers allocates nothing once warm.
  * NOT COVERED: any GLSL (the shader does not exist yet) and a card's sin / cos precision.
  */
 import { describe, expect, it } from 'vitest';
@@ -15,6 +16,7 @@ import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/
 import { Particles, particleHostOf, INSTANCE_FLOATS, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, type ModelLib } from '../packages/acgl2/src/index.js';
 import * as G from '../packages/acgl2/src/particles/GpuRecords.js';
 import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const HW = 0x01000777;
 const seeded = (seed: number): (() => number) => { let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; };
@@ -510,6 +512,8 @@ describe('slots and serials', () => {
 
   it('32 bit arithmetic, 3 hours in, 49,000 m out, at 20 m/s: the store over minutes of running, frozen stretches included', () => {
     const d = drawRig();
+    const low = new Float64Array(G.EV_WORDS);
+    let rounded = 0;
     let worst = 0, worstF64 = 0, checked = 0, holes = 0, edge = 0, rebases = 0, rewrites = 0;
     for (const type of [2, 5, 6, 7, 8, 11]) for (const local of [false, true]) {
       // particles at 20 m/s themselves, on a parent running at 20 m/s
@@ -540,8 +544,9 @@ describe('slots and serials', () => {
           const draws = store.evaluate(slot, out, true);
           if (i === undefined) { holes++; if (draws) edge++; expect(draws && out[G.EV_ALPHA] > 0.31, 'a hole draws nothing but a particle at its very end').toBe(false); continue; }
           expect(draws).toBe(true);
+          low.set(out);
           for (let c = 0; c < 2; c++) {
-            if (c === 1) store.evaluate(slot, out, false);
+            if (c === 1) { store.evaluate(slot, out, false); if (out[0] !== low[0] || out[1] !== low[1] || out[2] !== low[2]) rounded++; }
             const e = Math.hypot(out[0] - (sim.positions[i * 3] - cam[0]), out[1] - (sim.positions[i * 3 + 1] - cam[1]), out[2] - (sim.positions[i * 3 + 2] - cam[2]));
             if (c === 0) worst = Math.max(worst, e); else worstF64 = Math.max(worstF64, e);
           }
@@ -555,6 +560,7 @@ describe('slots and serials', () => {
     const said = `largest position error: 32 bit ${mm(worst)} mm, the same words in f64 ${mm(worstF64)} mm, over ${checked} particle frames (${holes} holes, ${edge} drawn at their last instant, ${rebases} rebases, ${rewrites} rewrites)`;
     console.log(said);
     expect(checked).toBeGreaterThan(50_000);
+    expect(rounded, 'the 32 bit mode rounds').toBeGreaterThan(checked / 2);
     expect(holes).toBeGreaterThan(100);
     expect(edge).toBeLessThan(holes * 0.001 + 1);
     expect(rebases).toBeGreaterThan(30);
@@ -609,4 +615,28 @@ describe('eligibility', () => {
     }
     expect(why({ particleType: 3, lifespan: 2, b: { x: 900, y: 900, z: 900 }, c: { x: 900, y: 0, z: 0 } })).toBe('eligible'); // no phase
   });
+});
+
+// ------------------------------------------------------------------------------------------------------------------ allocation
+
+describe('the packing is a frame path', () => {
+  it('packing 60 records, a header and the rebase check allocates nothing', () => {
+    const d = drawRig([{ mode: 2, to: 20 }], [0.4, 0.9, -0.3]);
+    const sim = swarm(4);
+    const store = new Store(sim, G.eligibility(sim.info, d.chain, d.lib));
+    sim.advance(3); sim.burst(); store.upload();
+    expect(sim.particles.length).toBe(60);
+    const v = new G.GpuHeaderInput();
+    v.anchored = true;
+    const step = (): void => {
+      v.camX += 0.001; v.decideZ -= 0.001; v.degMul = v.camX > 1 ? 0.5 : -0.5;
+      G.rebaseGpuFrame(store.frame, sim, 1);
+      const ps = sim.particles;
+      for (let i = 0; i < ps.length; i++) G.packRecord(store.recF, store.recU, ps[i].slot * G.RECORD_WORDS, sim, ps[i], store.frame, store.generation);
+      G.packHeader(store.headF, store.headU, 0, sim, store.plan, store.frame, v, 0, store.generation);
+    };
+    expect(positiveControl({ frames: 500 }).bytesPerFrame).toBeGreaterThan(100);
+    const got = allocPerFrame(step, { frames: 500 });
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(4); // one boxed double a particle would read 960
+  }, 120_000);
 });
