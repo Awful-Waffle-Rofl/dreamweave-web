@@ -34,6 +34,8 @@ COPY tools/check-built-assets.mjs ./tools/check-built-assets.mjs
 RUN npm ci --ignore-scripts --no-audit --no-fund
 # DreamWeave fork (after npm ci, so a new image does not bust the install layer): the DreamWeave edition's link-preview image, which vite.config.ts emits into dist/web (editionEmittedFiles).
 COPY deploy/web/dreamweave/og-image.jpg ./deploy/web/dreamweave/og-image.jpg
+# DreamWeave fork: and its icons, emitted the same way.
+COPY deploy/web/dreamweave/favicon-48.png deploy/web/dreamweave/favicon-180.png ./deploy/web/dreamweave/
 # The vite build peaks near 2.7 GB. On a 2 GB host (with swap) Node's default heap
 # limit, sized from physical memory, aborts it (exit 134); give it room explicitly.
 ENV NODE_OPTIONS=--max-old-space-size=3584
@@ -54,6 +56,8 @@ RUN if [ "$EDITION" = "dreamweave" ] && ! grep -q '<meta name="acjs-diag" conten
 # DreamWeave fork: the DreamWeave bundle must carry its link-preview image (vite.config.ts acjs-edition-assets); a dropped plugin would silently ship a text-only preview.
 RUN if [ "$EDITION" = "dreamweave" ] && ! [ -s dist/web/og-image.jpg ]; then \
       echo "dist/web/og-image.jpg is missing or empty: the DreamWeave image must ship its link-preview image" >&2; exit 1; fi
+RUN if [ "$EDITION" = "dreamweave" ] && ! { [ -s dist/web/favicon-48.png ] && [ -s dist/web/favicon-180.png ]; }; then \
+      echo "dist/web/favicon-48.png or favicon-180.png is missing or empty: the DreamWeave image must ship its icons" >&2; exit 1; fi
 
 # Static site files outside the bundle: webAC's (the link-preview image, the pages) or DreamWeave's (robots.txt only).
 FROM scratch AS site-webac

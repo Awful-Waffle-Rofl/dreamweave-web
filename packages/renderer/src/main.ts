@@ -152,7 +152,7 @@ import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
-import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition, showInWorldTitle } from './dreamweave/edition.js';
 import { readXpTable } from './dreamweave/levelChart.js';
 import { installPageArtPolicy } from './dreamweave/ui/art/artRendering.js';
 import { StatRefresh } from './dreamweave/ui/statRefresh.js';
@@ -1698,7 +1698,6 @@ async function main() {
   runtimeConfig = await loadRuntimeConfig();
   // DreamWeave fork: the edition, its feature switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
-  if (isDreamWeave()) document.title = 'DreamWeave';
   installPageArtPolicy();
 
   // DreamWeave fork: the diagnostics switch (dreamweave/diagnostics.ts), read once. Off (the DreamWeave default, `?diag=1`
@@ -6640,6 +6639,7 @@ async function main() {
     gameplayUi.enter();
     gameLoop.start();
     gameStarted = true;
+    showInWorldTitle(document); // DreamWeave fork: the sign-in screens keep the page's long search title
     frontDoorHandoff.worldEntered(); // DreamWeave front door: its "Entering Dereth..." goes; the world is shown
     if (isDreamWeave()) tipsNotify({ type: 'worldEntered' });
     returnHideBanner(); // DreamWeave F5: the claim banner is for the launcher and character select

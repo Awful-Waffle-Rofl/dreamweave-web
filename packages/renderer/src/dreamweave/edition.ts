@@ -86,6 +86,9 @@ export function shadowIndoorSkipConfigOff(): boolean { return shadowIndoorSkipOf
 export function edition(): Edition { return state().edition; }
 export function isDreamWeave(): boolean { return state().edition === 'dreamweave'; }
 
+/** The tab title once in the world: the plain product name in place of index.html's long search title. Upstream's is left alone. */
+export function showInWorldTitle(doc: { title: string }): void { if (isDreamWeave()) doc.title = 'DreamWeave'; }
+
 /**
  * THE automation switch. False means: no agent API (`?agent`, window.__acAgent), no /ub, aliases,
  * /vt, /mt, /goarrow or /automation, no routine sync or relay link, no plugin windows (UB, VTank,
