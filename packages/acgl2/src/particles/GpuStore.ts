@@ -222,6 +222,9 @@ export class GpuStore {
     if (why !== null) this.fail(why);
   }
 
+  /** Off for good, for a reason found outside the store (the particle program that reads records does not link). */
+  turnOff(why: string): void { this.fail(why); }
+
   private fail(why: string): void {
     this.destroy();
     this.usable = false;
@@ -363,7 +366,6 @@ export class GpuStore {
     return null;
   }
 
-  /** Start a frame's writes. */
   /** The frame's start: its headers are counted from 0 again, and the GL objects are made again after a lost context, once; `write` and `flush` keep the answer. */
   beginFrame(): void {
     this.headers = 0;
@@ -485,7 +487,7 @@ export class GpuStore {
     e.size = 0;
   }
 
-  /** Every GL object is gone with the context (the blocks and the emitters stay): they are made again at the next `write`, and everything uploaded again. */
+  /** Every GL object is gone with the context (the blocks and the emitters stay): they are made again at the next `beginFrame`, and everything uploaded again. */
   contextLost(): void {
     this.ready = false;
     this.records = null; this.recordFb = null; this.headerTex = null; this.headerRows = 0; this.scatter = null; this.uSize = null; this.vao = null; this.buffer = null; this.bufferWords = 0;

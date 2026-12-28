@@ -6,7 +6,7 @@
  * v_fogRel, v_light and v_alpha of every vertex. The f64 reference is `Particles` over a twin simulation that writes its outputs in f64 (today's
  * closed forms with no 32 bit rounding), placed in JS; with a character anchor, where the two paths cut differently by design, it is `evaluateRecord`.
  */
-import { Particles, particleHostOf, type Acgl2, type ModelLib } from '../../packages/acgl2/src/index.js';
+import { Acgl2, Particles, particleHostOf, type ModelLib } from '../../packages/acgl2/src/index.js';
 import { BatchTable } from '../../packages/acgl2/src/index.js';
 import { PIPE_MESH_ADD_ONE } from '../../packages/acgl2/src/draw/Pipelines.js';
 import { INSTANCE_FLOATS } from '../../packages/acgl2/src/particles/Particles.js';
@@ -664,6 +664,12 @@ export function particleRecordCases(gl: WebGL2RenderingContext, a: Acgl2, size: 
   const error = gl.getError();
   results.push({ name: 'particle records: no GL error', samples: [], ok: error === 0, note: `0x${error.toString(16)}` });
   store.dispose();
+  a.invalidateGlState();
+  // The start as the game makes it with the switch on: the whole program family, the `particle` program reading records, on this driver.
+  const whole = new Acgl2({ gl, particleRecords: true });
+  const linked = whole.finishPrograms();
+  results.push({ name: 'particle records: a whole acgl2 asked for records links every program and keeps the store', samples: [], ok: linked === null && whole.health.ok && whole.particleStore?.usable === true, note: `${linked ?? 'linked'}; store ${whole.particleStore?.usable ? 'usable' : whole.particleStore?.reason}` });
+  whole.dispose();
   a.invalidateGlState();
   return results;
 }

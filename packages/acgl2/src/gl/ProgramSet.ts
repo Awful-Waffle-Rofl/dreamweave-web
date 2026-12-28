@@ -238,6 +238,13 @@ export class ProgramSet {
    */
   finish(): string | null { return this.resolve('base'); }
 
+  /** One plain program's link answer ahead of `finish` (it waits for that program alone): null = linked, else why not. */
+  linkFailure(name: ProgramSource['name']): string | null {
+    const gl = this.gl, p = this.pending.find((q) => q.src.name === name);
+    if (!p || gl.getProgramParameter(p.program, gl.LINK_STATUS)) return null;
+    return `program ${name} failed to link: ${(gl.getShaderInfoLog(p.vs) ?? '').trim()} ${(gl.getProgramInfoLog(p.program) ?? '').trim()}`.trim();
+  }
+
   /** Query the grade twins' link results (as `finish`); null on success. */
   finishTwins(): string | null { return this.resolve('twin'); }
 

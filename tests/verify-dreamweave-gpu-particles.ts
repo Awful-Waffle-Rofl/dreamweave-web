@@ -16,6 +16,7 @@ import type { ParticleSystem } from '../packages/renderer/src/effects/ParticleSy
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { WorldParticleAdopter } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.js';
 import { setOffCameraParticlesOverride } from '../packages/renderer/src/dreamweave/perf/offCameraParticles.js';
+import { FX_GAP_M } from '@ac/world-geom/fxDistance.js';
 import { GPU_PARTICLES_DREAMWEAVE_DEFAULT, gpuParticlesInit, gpuParticlesOn, gpuParticlesPage, gpuParticlesReport, setGpuParticlesOverride } from '../packages/renderer/src/dreamweave/perf/gpuParticles.js';
 import { pageSwitches } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
 import { Particles, particleHostOf, INSTANCE_FLOATS, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, type ModelLib } from '../packages/acgl2/src/index.js';
@@ -30,13 +31,19 @@ let stream: () => number = () => 0.5;
 const random = (rng: () => number): void => { stream = rng; vi.spyOn(Math, 'random').mockImplementation(() => stream()); };
 afterEach(() => { vi.restoreAllMocks(); setGpuParticlesOverride(null); setOffCameraParticlesOverride(null); });
 
-/** The four models: additive (two batches), alpha (order dependent: never on records), opaque, additive with a detail chain that ends invisible. */
-const HW = [0x01000701, 0x01000702, 0x01000703, 0x01000704];
-const LODS = [[12, 1], [25, 1], [1e9, 1]].map(([to, degradeMode], k, all) => ({ gfxObjId: k + 1, degradeMode, minDist: k ? all[k - 1][0] : 0, idealDist: to, maxDist: to }));
+/**
+ * The models: additive (two batches), alpha (order dependent: never on records), opaque, additive with a detail chain that ends invisible, and two more such chains for
+ * the anchored run: cut at 14 m, and billboards cut at 70 m (past the 50 m where an emitter takes its land cell's distance).
+ */
+const HW = [0x01000701, 0x01000702, 0x01000703, 0x01000704, 0x01000705, 0x01000706];
+const lods = (cuts: number[][]) => [...cuts, [1e9, 1]].map(([to, degradeMode], k, all) => ({ gfxObjId: k + 1, degradeMode, minDist: k ? all[k - 1][0] : 0, idealDist: to, maxDist: to }));
+const LODS = lods([[12, 1], [25, 1]]);
+const NEAR_CUT = 14, FAR_CUT = 70;
 
 function models(r: Rig): ModelLib {
   const add = addMesh(r, [PIPE_MESH_ADD_ONE, PIPE_MESH_ADD_ONE]), alpha = addMesh(r, [PIPE_MESH_ALPHA], { slotBase: 2 }), opaque = addMesh(r, [PIPE_MESH_OPAQUE], { slotBase: 3 });
-  const chains = [addChain(r, [add], null), addChain(r, [alpha], null), addChain(r, [opaque], null), addChain(r, [add, add, -1], LODS)];
+  const chains = [addChain(r, [add], null), addChain(r, [alpha], null), addChain(r, [opaque], null), addChain(r, [add, add, -1], LODS),
+    addChain(r, [add, add, -1], lods([[8, 1], [NEAR_CUT, 1]])), addChain(r, [add, add, -1], lods([[60, 2], [FAR_CUT, 2]]))];
   const recs = new Map(HW.map((id, k) => [id, makeRec(id, [chains[k]])]));
   return { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: (id: number) => recs.get(id) ?? null, retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
 }
@@ -82,8 +89,14 @@ class Card {
 interface Drawn { pipeline: number; bucket: number; slot: number; first: number; count: number; key: number; head: number; rows: number[][] }
 
 const EMITTERS = 160, OWNERS = 40;
-interface WorldOptions { emitters?: number; owners?: number; info?: Partial<Record<string, unknown>>; init?: boolean }
-function world({ records = false, emitters = EMITTERS, owners: ownerCount = OWNERS, info = {} }: WorldOptions & { records?: boolean } = {}) {
+interface WorldOptions {
+  emitters?: number; owners?: number; info?: Partial<Record<string, unknown>>;
+  /** How far owner `k` starts from the camera (m). */
+  out?: (k: number) => number;
+  /** Fields of emitter `i`'s info, over `info`. */
+  of?: (i: number) => Partial<Record<string, unknown>>;
+}
+function world({ records = false, emitters = EMITTERS, owners: ownerCount = OWNERS, info = {}, out = (k: number) => 2 + (k % 20) * 2, of = () => ({}) }: WorldOptions & { records?: boolean } = {}) {
   const r = rig(records ? { particleRecords: true } : {});
   const lib = models(r);
   const particles = new Particles(particleHostOf(r.a, lib), { getFileData: () => null });
@@ -91,17 +104,17 @@ function world({ records = false, emitters = EMITTERS, owners: ownerCount = OWNE
   const adopter = new WorldParticleAdopter(effects);
   const rng = seeded(7), kinds = seeded(99);
   const owners = Array.from({ length: ownerCount }, (_, k) => {
-    const o = new ObjectRecord(), a = k * 2.4, d = 2 + (k % 20) * 2;
+    const o = new ObjectRecord(), a = k * 2.4, d = out(k);
     o.pos[0] = CX + Math.cos(a) * d; o.pos[1] = CY; o.pos[2] = CZ + Math.sin(a) * d; o.quat[3] = 1;
     return o;
   });
   random(rng);
   const systems: ParticleSystem[] = [];
-  for (let i = 0; i < emitters; i++) systems.push(effects.spawnParticleEffect(randomInfo(kinds, i, info), { x: 0, y: 0, z: 0 }, undefined, { gfx: fallbackParticleGfx(1) }, { frameSource: makeRecordEmitterFrameSource(owners[i % ownerCount], { x: 0.2, y: 0.1, z: 0.5 }, -1) }));
+  for (let i = 0; i < emitters; i++) systems.push(effects.spawnParticleEffect(randomInfo(kinds, i, { ...info, ...of(i) }), { x: 0, y: 0, z: 0 }, undefined, { gfx: fallbackParticleGfx(1) }, { frameSource: makeRecordEmitterFrameSource(owners[i % ownerCount], { x: 0.2, y: 0.1, z: 0.5 }, -1) }));
   const cam = new Float64Array([CX, CY + 2, CZ]), f = 1 / Math.tan(Math.PI / 8), n = 0.1, far = 500;
   const proj = new Float64Array([f / 1.4, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + n) / (n - far), -1, 0, 0, 2 * far * n / (n - far), 0]);
   const view = new Float64Array(16);
-  const input = { cameraPos: cam, degMul: 0, particleDistance2dSq: 400, degradeDistance: 50, view, proj, particleRecords: true as boolean };
+  const input: { cameraPos: Float64Array; degMul: number; particleDistance2dSq: number; degradeDistance: number; view: Float64Array; proj: Float64Array; particleRecords: boolean; anchorChar?: Float64Array } = { cameraPos: cam, degMul: 0, particleDistance2dSq: 400, degradeDistance: 50, view, proj, particleRecords: true };
   const card = new Card();
   let mark = r.fake.log.length;
   let yaw = 0;
@@ -304,6 +317,83 @@ describe('the picture does not change', () => {
     if (name === 'a store that grows') { expect(store.stats.grown).toBeGreaterThan(2); expect(store.stats.refused).toBe(0); }
     on.particles.dispose();
     expect(store.stats.slotsInUse).toBe(0);
+  });
+});
+
+/** What the test reads of a `Particles`' own measurement: independent of what the record path writes into the header. */
+interface Measured {
+  slots: Array<{ gpu: { base: number } | null; model: { chain: number } }>;
+  measure(s: unknown, e: unknown): void; emitterPositionOf(s: unknown, out: { x: number; y: number; z: number }): { x: number; y: number; z: number };
+  mShared: number; mSharedDist: number; mCap: number; anchored: boolean; dview: { x: number; y: number; z: number };
+}
+
+describe('with a character anchor, as the game has one after login', () => {
+  it.each([['outputs worked out by the owner', false], ['outputs left to the layout', true]])('%s: no particle missing, and every one more than today\'s path draws lies within FX_GAP_M past the plain cut', (_name, lazy) => {
+    setOffCameraParticlesOverride(lazy);
+    // thirty owners 6 to 30 m out (crossing the 14 m cut, and the 20 m particle distance with its band), ten from 56 to 82 m (land cell distance); billboards cut at 70 m
+    // among both, so a shared point shows in what a particle faces
+    const options: WorldOptions = { emitters: 160, owners: 40, out: (k) => (k < 30 ? 6 + (k % 15) * 1.7 : 56 + (k - 30) * 2.9), of: (i) => ({ hwGfxObjId: i % 8 === 7 ? HW[1] : i % 40 < 30 && i % 3 !== 0 ? HW[4] : HW[5] }) };
+    const off = world(options), on = world({ ...options, records: true });
+    for (const w of [off, on]) { w.input.anchorChar = new Float64Array([CX, CY, CZ + 4]); w.input.degradeDistance = 0; }
+    const seen = { cellShared: 0, emitterShared: 0, heldCap: 0, cardRows: 0, cardRecords: 0, extra: 0, farthest: 0, missing: 0 };
+    const at = { x: 0, y: 0, z: 0 };
+    for (let k = 0; k < 420; k++) {
+      off.step(k); on.step(k);
+      const m = on.particles as unknown as Measured;
+      expect(m.anchored).toBe(true);
+      const byBase = new Map(m.slots.filter((s) => s.gpu !== null && s.gpu.base >= 0).map((s) => [s.gpu!.base, s]));
+      /** A record's rows today's path does not draw: how far past the plain cut each one lies, from the CPU's own distances. */
+      const more = (d: Drawn, rows: number[][]): void => {
+        if (rows.length === 0) return;
+        expect(d.head, `frame ${k}: today's path draws less than itself`).not.toBe(0);
+        const s = byBase.get(on.card.head[(d.head - 1) * G.HEADER_WORDS + G.HDR_BASE])!;
+        m.measure(s, m.emitterPositionOf(s, at));
+        const cut = s.model.chain === 4 ? NEAR_CUT : FAR_CUT;
+        expect([4, 5]).toContain(s.model.chain);
+        for (const row of rows) {
+          const own = Math.hypot(row[0] + on.cam[0] - m.dview.x, row[1] + on.cam[1] - m.dview.y, row[2] + on.cam[2] - m.dview.z);
+          const past = Math.min(m.mShared !== 0 ? m.mSharedDist : own, m.mCap) - cut * row[G.EV_SCALE];
+          expect(past, `frame ${k}: metres past the plain cut`).toBeLessThanOrEqual(FX_GAP_M + 0.002);
+          if (on.outside(row)) continue; // the bound is looser than the box: out of view it is no difference
+          expect(past, `frame ${k}: today's path leaves out a particle inside the cut`).toBeGreaterThan(-0.002);
+          seen.extra++;
+          if (past > seen.farthest) seen.farthest = past;
+        }
+      };
+      for (const s of m.slots) {
+        if (s.gpu === null || s.gpu.base < 0) continue;
+        m.measure(s, m.emitterPositionOf(s, at));
+        if (m.mShared === 2) seen.cellShared++; else if (m.mShared === 1) seen.emitterShared++; else if (m.mCap < 1e9) seen.heldCap++;
+      }
+      const a = off.picture(), b = on.picture();
+      for (let p = 0; p < 2; p++) {
+        let j = 0;
+        for (const d of a[p]) {
+          const meta = (e: Drawn): boolean => e.pipeline === d.pipeline && e.bucket === d.bucket && e.slot === d.slot && e.first === d.first && e.count === d.count && e.key === d.key;
+          /** The rows of `e` that are left over after `d`'s are taken from it, or null when one of `d`'s is not there. */
+          const rest = (e: Drawn): number[][] | null => {
+            const left = e.rows.slice();
+            for (const row of d.rows) { const i = left.findIndex((x) => same(x, row)); if (i < 0) return null; left.splice(i, 1); }
+            return left;
+          };
+          let found = j;
+          while (found < b[p].length && !(meta(b[p][found]) && rest(b[p][found]) !== null)) found++;
+          if (found === b[p].length) { seen.missing += d.rows.length; continue; }
+          while (j < found) { more(b[p][j], b[p][j].rows); j++; }
+          const e = b[p][j++];
+          if (e.head !== 0) { seen.cardRecords++; seen.cardRows += d.rows.length; more(e, rest(e)!); }
+        }
+        while (j < b[p].length) { more(b[p][j], b[p][j].rows); j++; }
+      }
+      expect(seen.missing, `frame ${k}: particles today's path draws and the records do not`).toBe(0);
+    }
+    const said = JSON.stringify(seen);
+    expect(seen.cardRows, said).toBeGreaterThan(10_000);
+    expect(seen.cellShared, said).toBeGreaterThan(500);
+    expect(seen.emitterShared, said).toBeGreaterThan(100);
+    expect(seen.heldCap, `${said}: a cap on particles that take their own distance`).toBeGreaterThan(0);
+    expect(seen.extra, `${said}: the cut is crossed`).toBeGreaterThan(100);
+    expect(seen.farthest, said).toBeGreaterThan(1);
   });
 });
 
@@ -525,6 +615,44 @@ describe('the wiring', () => {
     // each record draw names its header: u_draw.x = head + 1
     expect(log.filter((c) => c.name === 'uniform2i').map((c) => c.args[1]).filter((x) => x !== 0).sort()).toEqual([1, 1, 2]); // the additive emitter's two surfaces, the opaque one's
     expect(p.stats.gpuEmitters).toBe(2);
+  });
+
+  it.each([['a driver that cannot link the record `particle` program', true], ['control: one that can', false]])('%s', (_name, refuses) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => { /* the one line it prints */ });
+    // only the particle program's own vertex text has this line: the store's self-check programs link
+    const r = rig({ particleRecords: true }, refuses ? { failLinkContaining: 'u_draw.x > 0 && !particleRecord(' } : {});
+    expect([r.a.health.ok, r.a.particleStore!.usable]).toEqual([true, !refuses]);
+    expect(r.a.particleStore!.reason).toMatch(refuses ? /program particle failed to link/ : /^$/);
+    const p = new Particles(particleHostOf(r.a, models(r)), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles }).particles = p;
+    p.start(randomInfo(seeded(3), 0, { initialParticles: 3, hwGfxObjId: HW[0], lifespan: 50 }), { matrix: matrix(96, 0, 70) }, -1, { x: 0, y: 0, z: 0 }, { rng: seeded(1), inLandCell: true });
+    r.a.beginFrame(frameInput([96, 3, 60]));
+    const from = r.fake.log.length;
+    r.a.drawOpaque(target);
+    r.a.drawAlpha(target);
+    expect([p.recordHead(1, 0) > 0, p.instanceCount, p.stats.gpuEmitters]).toEqual(refuses ? [false, 3, 0] : [true, 0, 1]);
+    // the program the particles were drawn with, and its vertex text
+    const calls = r.fake.log.slice(from);
+    const draw = calls.findIndex((c) => c.name === 'drawElementsInstanced');
+    const used = calls.slice(0, draw).filter((c) => c.name === 'useProgram').pop()!.args[0];
+    const attached = new Set(r.fake.log.filter((c) => c.name === 'attachShader' && c.args[0] === used).map((c) => c.args[1]));
+    const texts = r.fake.log.filter((c) => c.name === 'shaderSource' && attached.has(c.args[0])).map((c) => String(c.args[1]));
+    expect(texts).toHaveLength(2);
+    expect(texts.some((t) => t.includes('u_particleRec'))).toBe(!refuses);
+  });
+
+  it('the recorder\'s particle time takes in the record flush, which runs where the target is bound', () => {
+    const r = rig({ particleRecords: true });
+    const p = new Particles(particleHostOf(r.a, models(r)), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles }).particles = p;
+    p.start(randomInfo(seeded(3), 0, { initialParticles: 3, hwGfxObjId: HW[0], lifespan: 50 }), { matrix: matrix(96, 0, 70) }, -1, { x: 0, y: 0, z: 0 }, { rng: seeded(1), inLandCell: true });
+    // a clock that moves only when the scatter draw runs: the layout takes no time on it
+    r.a.particleClock = () => 7 * r.fake.log.filter((c) => c.name === 'drawArraysInstanced').length;
+    r.a.beginFrame(frameInput([96, 3, 60]));
+    expect(r.a.particlePrepMs).toBe(0);
+    r.a.drawOpaque(target);
+    r.a.drawAlpha(target);
+    expect(r.a.particlePrepMs).toBe(7);
   });
 
   it('a caller of `draw` with no flush before it keeps its viewport', () => {

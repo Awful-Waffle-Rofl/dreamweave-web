@@ -734,7 +734,21 @@ export class Acgl2 {
     }
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
-    mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
+    const build = (): ProgramSet => new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
+    mutable.programs = build();
+    // The store's self-check runs small programs of its own; a driver can pass it and still not link the `particle` program that reads records, which would take all of
+    // acgl2 with it. So that one link is asked for here (every link is already issued; `finishPrograms` would wait for it anyway): refused, the family is built plain.
+    if (this.shaderParams.particleGpu === true) {
+      const why = mutable.programs.linkFailure('particle');
+      if (why !== null) {
+        this.particleStore!.turnOff(why);
+        console.warn(`[acgl2] particle records are off; particles keep the attribute path (${why})`);
+        const { particleGpu: _off, ...plain } = this.shaderParams;
+        this.shaderParams = plain;
+        mutable.programs.dispose();
+        mutable.programs = build();
+      }
+    }
     this.multiBuilt = this.wantsMulti(init.executor);
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.textures = new TextureArrays(gl, this.cache, this.caps, init.textures);
@@ -1713,7 +1727,7 @@ export class Acgl2 {
   private skyBeforeOn = false;
   private skyAfterOn = false;
   private submitMs = 0;
-  /** DreamWeave `/perfview record`: while set, `beginFrame` times the world particles' layout and sort into `particlePrepMs`. Null = not timed. */
+  /** DreamWeave `/perfview record`: while set, `beginFrame` times the world particles' layout and sort into `particlePrepMs`, and a record flush adds its time to it. Null = not timed. */
   particleClock: (() => number) | null = null;
   particlePrepMs = 0;
   private lastFrame: FrameInput | null = null;
@@ -2366,7 +2380,13 @@ export class Acgl2 {
   }
 
   private bindTarget(t: DrawTarget): void {
-    this.particles?.flushRecords(); // the frame's particle records, before its target is bound: the viewport below is then certainly this target's
+    // The frame's particle records, before its target is bound: the viewport below is then certainly this target's. Timed into `particlePrepMs` with their layout.
+    const ps = this.particles;
+    if (ps !== null && ps.flushDue) {
+      const pc = this.particleClock;
+      if (pc === null) ps.flushRecords();
+      else { const t0 = pc(); ps.flushRecords(); this.particlePrepMs += pc() - t0; }
+    }
     this.cache.bindDrawFramebuffer(t.framebuffer);
     this.cache.viewport(0, 0, t.width, t.height);
   }

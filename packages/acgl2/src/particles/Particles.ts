@@ -161,7 +161,10 @@ export interface ParticleStats {
   /** Emitters alive, and the live particles across them. */
   emitters: number;
   particles: number;
-  /** Instances written for this frame's draw, draw records built, and emitters left out because they were degraded out. */
+  /**
+   * Instances written for this frame's draw, draw records built, and emitters left out because they were degraded out. A record emitter adds every live particle to
+   * `instances`, also the invisible and past-the-cut ones the card collapses (the attribute path counts only what it draws): not comparable between the two.
+   */
   instances: number;
   records: number;
   degradedOut: number;
@@ -330,7 +333,7 @@ export class Particles {
 
   // Particle records on the card: the store this frame's emitters are written to (null = the attribute path), the live particles drawn from it, what one header needs, and whether a flush is owed.
   private records: GpuStore | null = null;
-  /** Made by `createLayer` / `createSkyLayer`: it never writes the store (its frame runs after the world's, and would reuse the header indices). */
+  /** Made by `createSkyLayer` (a viewport layer is told by its `scope`): it never writes the store (its frame runs after the world's, and would reuse the header indices). */
   private isLayer = false;
   private recordLive = 0;
   private readonly header = new GpuHeaderInput();
@@ -1099,6 +1102,9 @@ export class Particles {
     this.stats.gpuHoles += slots - live;
     return true;
   }
+
+  /** Records or headers wait for `flushRecords` (the owner times only such a call). */
+  get flushDue(): boolean { return this.recordsPending; }
 
   /**
    * The frame's new records and headers onto the card, once, before the frame's target is bound (`Acgl2` calls this where it binds one). A no-op when nothing was
