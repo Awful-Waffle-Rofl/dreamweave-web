@@ -48,6 +48,8 @@ import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
 import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPELINE_COUNT, commutes, emitterFades, isOpaquePass, particlePipeline, particleSoftMode } from '../draw/Pipelines.js';
 import type { ModelLib, ObjectRec } from '../world/ModelLib.js';
 import type { World } from '../world/World.js';
+import { GPU_OK, GpuHeaderInput, eligibility, type GpuPlan } from './GpuRecords.js';
+import { GpuEmitter, type GpuStore } from './GpuStore.js';
 import { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './ParticleEmitter.js';
 import { PART_CELL } from '../world/PartFlags.js';
 import { Frustum, sphereVisibleIn } from '../world/Frustum.js';
@@ -105,6 +107,8 @@ export interface ParticleHost {
   readonly programs: ProgramSet | null;
   readonly lib: ModelLib | null;
   readonly world: World | null;
+  /** Particle records on the card (particles/GpuStore.ts; README "Particle records on the card"): only when the particle programs were built to read them. */
+  readonly particleStore?: GpuStore | null;
   standardPipelines(): readonly ExecPipeline[] | null;
   /** The soft glow variant of the particle program while the effect is bound (soft glow edges, shaders/softDepth.ts); null or absent otherwise. */
   softParticle?(): LinkedProgram | null;
@@ -131,7 +135,7 @@ export function particleHostOf(a: ParticleHost, lib: ModelLib | null): ParticleH
   return {
     get gl() { return a.gl; }, get cache() { return a.cache; }, get executor() { return a.executor; }, get arena() { return a.arena; },
     get textures() { return a.textures; }, get surfaces() { return a.surfaces; }, get parts() { return a.parts; }, get ubos() { return a.ubos; },
-    get programs() { return a.programs; }, get lib() { return lib; }, get world() { return a.world; },
+    get programs() { return a.programs; }, get lib() { return lib; }, get world() { return a.world; }, get particleStore() { return a.particleStore ?? null; },
     standardPipelines: () => a.standardPipelines(),
     scopeFor: a.scopeFor ? (h: number) => a.scopeFor!(h) : undefined,
   };
@@ -149,6 +153,8 @@ export interface ParticleFrameInput {
   particleDistance2dSq?: number;
   /** The character's position [x, feet y, z] (`FrameInput.anchorChar`; absent before login and in Map View): the world layer measures its distance decisions from it, with a band, instead of from the camera. */
   anchorChar?: ArrayLike<number>;
+  /** false: every emitter takes the attribute path this frame, whatever the host's particle store could do (the live switch). */
+  particleRecords?: boolean;
 }
 
 export interface ParticleStats {
@@ -168,6 +174,11 @@ export interface ParticleStats {
   culled: number;
   /** Times the staging buffer (and its GPU twin) grew, cumulative. */
   grown: number;
+  /** This frame, particle records on the card: emitters drawn from records, records scattered, slots their draws cover that hold no live particle, and record draws that directly follow one of the same mesh, pipeline, texture and pass (what merging them could save). */
+  gpuEmitters: number;
+  gpuBirths: number;
+  gpuHoles: number;
+  mergeableRuns: number;
 }
 
 interface Model {
@@ -200,6 +211,9 @@ interface Slot {
   fresh: boolean;
   /** This frame's layout dropped a run of this emitter (no room in the staging buffer even after growing): the owner of an adopted emitter reads it and hands the emitter back. */
   dropped: boolean;
+  /** Its block in the record store and its eligibility, both from the first frame that asks. */
+  gpu: GpuEmitter | null;
+  plan: GpuPlan | null;
   /** Per particle scratch (capacity max_particles): the distinct-mesh slot (-1 = not drawn), the sort key and the draw rotation. */
   slot: Int8Array;
   key: Float32Array;
@@ -245,7 +259,7 @@ function poseOf(m: ArrayLike<number>, pos: Float64Array, q: { x: number; y: numb
 }
 
 export class Particles {
-  readonly stats: ParticleStats = { emitters: 0, particles: 0, instances: 0, records: 0, degradedOut: 0, waiting: 0, dropped: 0, refused: 0, culled: 0, grown: 0 };
+  readonly stats: ParticleStats = { emitters: 0, particles: 0, instances: 0, records: 0, degradedOut: 0, waiting: 0, dropped: 0, refused: 0, culled: 0, grown: 0, gpuEmitters: 0, gpuBirths: 0, gpuHoles: 0, mergeableRuns: 0 };
   private readonly slots: Slot[] = [];
   private readonly byHandle = new Map<number, Slot>();
   private readonly models = new Map<number, Model>();
@@ -311,6 +325,16 @@ export class Particles {
   alphaLand = new Uint8Array(this.recCap);
   /** Per record: 1 when its emitter is in a land cell (the landscape's pass), 0 for an env cell (the cells' pass). */
   private recLand = new Uint8Array(this.recCap);
+  /** Per record: 0 = instances of the staging buffer, else the record store's header index + 1 (`u_draw.x`). */
+  private recHead = new Int32Array(this.recCap);
+
+  // Particle records on the card: the store this frame's emitters are written to (null = the attribute path), the live particles drawn from it, what one header needs, and whether a flush is owed.
+  private records: GpuStore | null = null;
+  /** Made by `createLayer` / `createSkyLayer`: it never writes the store (its frame runs after the world's, and would reuse the header indices). */
+  private isLayer = false;
+  private recordLive = 0;
+  private readonly header = new GpuHeaderInput();
+  private recordsPending = false;
 
   // GL.
   private vao: WebGLVertexArrayObject | null = null;
@@ -369,7 +393,7 @@ export class Particles {
     const host: ParticleHost = {
       get gl() { return base.gl; }, get cache() { return base.cache; }, get executor() { return base.executor; }, get arena() { return base.arena; },
       get textures() { return base.textures; }, get surfaces() { return base.surfaces; }, get parts() { return base.parts; }, get ubos() { return ubos(); },
-      get programs() { return base.programs; }, get lib() { return base.lib; }, get world() { return base.world; },
+      get programs() { return base.programs; }, get lib() { return base.lib; }, get world() { return base.world; }, get particleStore() { return base.particleStore ?? null; },
       standardPipelines: pipelines,
     };
     const layer = new Particles(host, this.portal, capacity, scope, this.seq);
@@ -400,10 +424,11 @@ export class Particles {
     const host: ParticleHost = {
       get gl() { return base.gl; }, get cache() { return base.cache; }, get executor() { return base.executor; }, get arena() { return base.arena; },
       get textures() { return base.textures; }, get surfaces() { return base.surfaces; }, get parts() { return base.parts; }, get ubos() { return base.ubos; },
-      get programs() { return base.programs; }, get lib() { return base.lib; }, get world() { return base.world; },
+      get programs() { return base.programs; }, get lib() { return base.lib; }, get world() { return base.world; }, get particleStore() { return base.particleStore ?? null; },
       standardPipelines: skyPipelines,
     };
     const layer = new Particles(host, this.portal, capacity, null, this.seq, viewScale);
+    layer.isLayer = true;
     this.layers.push(layer);
     return layer;
   }
@@ -509,7 +534,7 @@ export class Particles {
     const s: Slot = {
       h: this.seq.next++, emitter, model, fades: emitterFades(info), inLandCell: this.inLandCellOf(parent, opts.inLandCell), ownerCell: 0, inBand: false, sharedOn: false, cellFar: false, fresh: true, dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
-      count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
+      count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm), gpu: null, plan: null,
     };
     this.slots.push(s);
     this.byHandle.set(s.h, s);
@@ -536,7 +561,7 @@ export class Particles {
     const s: Slot = {
       h: this.seq.next++, emitter, model, fades: emitterFades(info), inLandCell, ownerCell: 0, inBand: false, sharedOn: false, cellFar: false, fresh: true, dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
-      count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
+      count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm), gpu: null, plan: null,
     };
     this.slots.push(s);
     this.byHandle.set(s.h, s);
@@ -614,6 +639,7 @@ export class Particles {
       slots.pop();
     }
     this.byHandle.delete(s.h);
+    if (s.gpu !== null) this.host.particleStore?.release(s.gpu);
     if (--s.model.users === 0) {
       this.models.delete(s.model.gfxId);
       this.host.lib?.releaseObject(s.model.rec);
@@ -818,6 +844,7 @@ export class Particles {
     this.alphaKeys = new Float64Array(n);
     this.alphaLand = new Uint8Array(n);
     const lnd = new Uint8Array(n); lnd.set(this.recLand); this.recLand = lnd;
+    this.recHead = g32(this.recHead);
     const oi = new Uint32Array(n); oi.set(this.opaqueIdx); this.opaqueIdx = oi; // the indices written so far belong to this frame's records
     const ai = new Uint32Array(n); ai.set(this.alphaIdx); this.alphaIdx = ai;
     this.recCap = n;
@@ -855,6 +882,12 @@ export class Particles {
     const st = this.stats;
     st.culled = 0;
     st.emitters = this.slots.length; st.particles = 0; st.instances = 0; st.degradedOut = 0; st.waiting = 0;
+    st.gpuEmitters = 0; st.gpuBirths = 0; st.gpuHoles = 0; st.mergeableRuns = 0;
+    // records on the card: the world layer only (a viewport or the sky keeps the attribute path)
+    const store = this.ownsStore ? this.host.particleStore ?? null : null;
+    if (store !== null && store.usable) store.beginFrame();
+    this.records = store !== null && store.usable && f.particleRecords !== false ? store : null;
+    this.recordLive = 0; this.recordsPending = false;
     const lib = this.host.lib;
     if (!lib) return;
     for (let i = 0; i < this.slots.length; i++) {
@@ -864,7 +897,7 @@ export class Particles {
       if (!s.emitter.drawn) { if (s.emitter.waiting) st.waiting++; else st.degradedOut++; s.fresh = true; continue; } // not laid out: its band memory goes stale, so its next sighting takes the plain rule
       this.layoutEmitter(s, lib);
     }
-    st.instances = this.used;
+    st.instances = this.used + this.recordLive;
     st.records = this.recN_;
     this.sortRecords();
   }
@@ -887,7 +920,7 @@ export class Particles {
     const heading = this.headingSrc;
     if (this.scope === null && !this.inRange(s)) return; // ShouldDrawParticles (always true in a viewport layer)
     if (anc) this.cameraCy(s, emitter); else this.mSort = this.mCy;
-    const sortKey = this.mSort;
+    if (this.records !== null && this.layoutRecords(s, lib, this.records)) return;
     if (sim.outputsStale) { // the owner left the outputs to this layout: an emitter whose bound misses the view costs neither them nor the walk below
       if (this.frustumKnown) {
         if (model.reach[0] < 0) model.reach[0] = this.reachOf(model, lib);
@@ -1015,18 +1048,69 @@ export class Particles {
         inst[o + 8] = alp[i];
         o += INSTANCE_FLOATS;
       }
-      for (let r = mesh.batchStart; r < mesh.batchEnd; r++) {
-        if (lib.batches.count[r] === 0) continue;
-        if (this.recN_ === this.recCap) this.growRecords();
-        const q = this.recN_++;
-        const p = particlePipeline(lib.batches.pipeline[r], s.fades);
-        this.recPipe[q] = p; this.recBucket[q] = lib.batches.bucket[r]; this.recSlot[q] = lib.batches.slot[r];
-        this.recFirst[q] = lib.batches.first[r]; this.recCount[q] = lib.batches.count[r];
-        // recKey = the emitter's CYpt, the quantity the world's alphaKey holds (a land emitter beyond 50 m: its land cell's 2-D distance)
-        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = sortKey; this.recLand[q] = s.inLandCell || (s.ownerCell !== 0 && this.cellEarly(s.ownerCell)) ? 1 : 0;
-        if (isOpaquePass(p)) this.opaqueIdx[this.opaqueN++] = q; else this.alphaIdx[this.alphaN++] = q;
-      }
+      for (let r = mesh.batchStart; r < mesh.batchEnd; r++) if (lib.batches.count[r] !== 0) this.addRecord(s, lib, r, s.base[k], c, 0);
     }
+  }
+
+  /** A draw record of batch `r` for the emitter being laid out: `n` instances from `first` of the staging buffer (`head` 0), or of the record store under header `head - 1`. Its sort key is `mSort`. */
+  private addRecord(s: Slot, lib: ModelLib, r: number, first: number, n: number, head: number): void {
+    if (this.recN_ === this.recCap) this.growRecords();
+    const q = this.recN_++;
+    const p = particlePipeline(lib.batches.pipeline[r], s.fades);
+    this.recPipe[q] = p; this.recBucket[q] = lib.batches.bucket[r]; this.recSlot[q] = lib.batches.slot[r];
+    this.recFirst[q] = lib.batches.first[r]; this.recCount[q] = lib.batches.count[r];
+    // recKey = the emitter's CYpt, the quantity the world's alphaKey holds (a land emitter beyond 50 m: its land cell's 2-D distance)
+    this.recInst[q] = first; this.recN[q] = n; this.recHead[q] = head; this.recKey[q] = this.mSort; this.recLand[q] = s.inLandCell || (s.ownerCell !== 0 && this.cellEarly(s.ownerCell)) ? 1 : 0;
+    if (isOpaquePass(p)) this.opaqueIdx[this.opaqueN++] = q; else this.alphaIdx[this.alphaN++] = q;
+  }
+
+  /**
+   * This emitter from the record store (particles/GpuStore.ts), after `layoutEmitter`'s range check and sort key: a header, its new records, and one draw record a
+   * surface batch with `liveSlots` instances. No outputs are worked out and no particle is walked, so it culls by the simulation's bound, whether or not the owner
+   * marked the outputs stale. False: this emitter takes the attribute path this frame (not eligible, or no room).
+   */
+  private layoutRecords(s: Slot, lib: ModelLib, store: GpuStore): boolean {
+    const sim = s.emitter.sim;
+    let plan = s.plan;
+    if (plan === null) plan = s.plan = eligibility(sim.info, lib.chains[s.model.chain], lib);
+    if (plan.reason !== GPU_OK) return false;
+    if (this.frustumKnown) {
+      if (s.model.reach[0] < 0) s.model.reach[0] = this.reachOf(s.model, lib);
+      sim.boundInto(this.cullSphere, s.model.reach);
+      if (!sphereVisibleIn(this.frustum, this.cullSphere)) { this.stats.culled++; return true; }
+    }
+    const slots = sim.liveSlots;
+    if (slots > this.capacity && !this.ensureInstances(slots)) return false; // the instance attribute arrays stay enabled for a record draw: the buffer must cover it
+    const v = this.header, cam = this.viewer, dv = this.dview, heading = this.headingSrc;
+    v.camX = cam.x; v.camY = cam.y; v.camZ = cam.z;
+    v.decideX = dv.x; v.decideY = dv.y; v.decideZ = dv.z;
+    v.shared = this.mShared; v.sharedDist = this.mSharedDist; v.cap = this.mCap;
+    v.headingX = heading.x; v.headingY = heading.y; v.headingZ = heading.z;
+    v.degradeDistance = this.degradeDistance; v.degMul = this.degMul; v.anchored = this.anchored;
+    if (s.gpu === null) s.gpu = new GpuEmitter();
+    const head = store.write(s.gpu, sim, s.h, plan, v);
+    if (head < 0) return false;
+    this.recordsPending = true;
+    const mesh = lib.meshes[plan.mesh];
+    for (let r = mesh.batchStart; r < mesh.batchEnd; r++) if (lib.batches.count[r] !== 0) this.addRecord(s, lib, r, 0, slots, head + 1);
+    const live = sim.particles.length;
+    this.recordLive += live;
+    this.stats.gpuEmitters++;
+    this.stats.gpuHoles += slots - live;
+    return true;
+  }
+
+  /**
+   * The frame's new records and headers onto the card, once, before the frame's target is bound (`Acgl2` calls this where it binds one). A no-op when nothing was
+   * written. The store restores what the state cache knows; a viewport it does not know is left forgotten, so the caller binds its viewport after this.
+   */
+  flushRecords(): void {
+    if (!this.recordsPending) return;
+    this.recordsPending = false;
+    const store = this.host.particleStore!;
+    const before = store.stats.births;
+    store.flush();
+    this.stats.gpuBirths = store.stats.births - before;
   }
 
   /** Grow the staging buffer to hold `need` instances (doubling, up to `maxCapacity`), keeping what this frame has laid out. False when `need` is past the maximum. Allocates: a growth step, not a steady-state cost. */
@@ -1089,11 +1173,21 @@ export class Particles {
     return { pipeline: this.recPipe[q], bucket: this.recBucket[q], slot: this.recSlot[q], first: this.recFirst[q], count: this.recCount[q], instFirst: this.recInst[q], instCount: this.recN[q] };
   }
   recordCount(pass: 0 | 1): number { return pass === 0 ? this.opaqueN : this.alphaN; }
+  /** `u_draw.x` of record `i` of `pass`: 0 = staged instances, else the record store's header + 1. */
+  recordHead(pass: 0 | 1, i: number): number { return this.recHead[pass === 0 ? this.opaqueIdx[i] : this.alphaIdx[i]]; }
 
   /** Context loss: every GL object here is gone (the CPU records stay). Call after the host's own restore. */
   contextLost(): void {
     for (let i = 0; i < this.layers.length; i++) this.layers[i].contextLost();
-    this.vao = null; this.ibuf = null; this.gpuCapacity = 0; this.linkedV = null; this.linkedI = null; this.pipes = null; this.pipesSrc = null; this.uploaded = false;
+    this.dropGl();
+    if (this.ownsStore) this.host.particleStore?.contextLost();
+  }
+
+  /** The world's layer: the only one that writes the record store. */
+  private get ownsStore(): boolean { return !this.isLayer && this.scope === null && this.viewScale === 1; }
+
+  private dropGl(): void {
+    this.vao = null; this.ibuf = null; this.gpuCapacity = 0; this.linkedV = null; this.linkedI = null; this.pipes = null; this.pipesSrc = null; this.uploaded = false; this.recordsPending = false;
   }
 
   dispose(): void {
@@ -1101,7 +1195,7 @@ export class Particles {
     const gl = this.host.gl;
     if (this.vao) gl.deleteVertexArray(this.vao);
     if (this.ibuf) gl.deleteBuffer(this.ibuf);
-    this.contextLost();
+    this.dropGl(); // the record store is the host's: `clear` gives this layer's blocks back
     this.clear();
   }
 
@@ -1167,11 +1261,17 @@ export class Particles {
     const gl = h.gl, cache = h.cache;
     const pl = this.pipelines();
     if (!pl || !h.arena || !h.textures || !h.surfaces || !h.parts || !h.ubos) return false;
+    if (this.recordsPending) { // a caller that bound its target itself (`Acgl2` has flushed by now): keep its viewport, which the store may not know
+      const box = gl.getParameter(gl.VIEWPORT) as Int32Array;
+      this.flushRecords();
+      cache.viewport(box[0], box[1], box[2], box[3]);
+    }
     h.arena.upload(cache); // creates / grows the arena buffers: before the VAO links them
     h.textures.flush();
     h.surfaces.flush();
     if (!this.link()) return false;
     cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
+    h.particleStore?.bind(); // the particle program's record samplers (units 16 and 17), when it was built with them
     h.ubos.bind();
     cache.bindVertexArray(this.vao);
     if (!this.uploaded) {
@@ -1181,7 +1281,7 @@ export class Particles {
         this.gpuCapacity = this.capacity;
         cache.note();
       }
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.used * INSTANCE_FLOATS);
+      if (this.used > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.used * INSTANCE_FLOATS); // a length of 0 would send the whole array
       cache.note(2);
       this.uploaded = true;
     }
@@ -1205,7 +1305,7 @@ export class Particles {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.ibuf);
     const idx = pass === 0 ? this.opaqueIdx : this.alphaIdx;
     // Opaque pass: opaque before clip (retail's clip list is flushed after the scene); the lists are small, so a selection pass per pipeline.
-    let curPl = -1, curBucket = -2, curSlot = -1, curInst = -1, drawn = 0;
+    let curPl = -1, curBucket = -2, curSlot = -1, curHead = 0, curInst = -1, drawn = 0, prev = -1;
     for (let w = 0; w < (pass === 0 ? 2 : 1); w++) {
       const only = w === 0 ? PIPE_MESH_OPAQUE : PIPE_MESH_CLIP;
       for (let i = from; i < to; i++) {
@@ -1229,7 +1329,10 @@ export class Particles {
         const bucket = this.recBucket[q];
         if (bucket !== curBucket) { if (bucket >= 0) cache.bindTextureArray(TEX_UNIT_ARRAY, h.textures!.texture(bucket)); curBucket = bucket; }
         const slot = this.recSlot[q];
-        if (slot !== curSlot) { cache.uniform2i(exec.program.uDraw, 0, slot); curSlot = slot; }
+        const head = this.recHead[q];
+        if (slot !== curSlot || head !== curHead) { cache.uniform2i(exec.program.uDraw, head, slot); curSlot = slot; curHead = head; }
+        if (head !== 0 && prev >= 0 && this.recHead[prev] !== 0 && this.recPipe[prev] === p && this.recBucket[prev] === bucket && this.recFirst[prev] === this.recFirst[q] && this.recCount[prev] === this.recCount[q] && this.recLand[prev] === this.recLand[q]) this.stats.mergeableRuns++;
+        prev = q;
         if (this.recInst[q] !== curInst) { this.bindInstances(this.recInst[q]); curInst = this.recInst[q]; }
         cache.drawElementsInstanced(gl.TRIANGLES, this.recCount[q], gl.UNSIGNED_INT, this.recFirst[q] * 4, this.recN[q]);
         drawn++;

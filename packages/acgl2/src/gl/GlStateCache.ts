@@ -361,8 +361,8 @@ export class GlStateCache {
   }
 
   /**
-   * Put back the framebuffer and every other value the shadow knew at `beginOffscreen`. What it did not know stays as the pass set it, and the shadow says so;
-   * an unknown viewport is forgotten, so the next `viewport` call is issued whatever it asks for (every draw that has a target sets it).
+   * Put back the framebuffer and every other value the shadow knew at `beginOffscreen`. What it did not know stays as the pass set it, which is GL's default
+   * for each but the depth write (put back to its default, on), and the shadow says so; an unknown viewport is forgotten, so the next `viewport` call is issued whatever it asks for (every draw that has a target sets it).
    */
   endOffscreen(): void {
     this.bindDrawFramebuffer(this.offFb);
@@ -371,7 +371,7 @@ export class GlStateCache {
     this.bindVertexArray(this.offVao ?? null); // never leave the pass's own vertex array bound: element-buffer binds would land in it
     if (this.offBlend !== undefined) this.setBlend(this.offBlend);
     if (this.offDepthTest !== undefined) this.setDepthTest(this.offDepthTest);
-    if (this.offDepthMask !== undefined) this.depthMask(this.offDepthMask);
+    this.depthMask(this.offDepthMask ?? true);
     if (this.offCull !== undefined) this.setCull(this.offCull);
     if (this.offStencil !== undefined) this.setStencilTest(this.offStencil);
     if (this.offScissor !== undefined) this.setScissorTest(this.offScissor);

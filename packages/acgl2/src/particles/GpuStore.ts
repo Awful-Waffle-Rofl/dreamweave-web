@@ -182,6 +182,8 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram 
 export class GpuStore {
   /** False: this context cannot keep records (`reason` says why); every `write` answers -1 and nothing else is affected. */
   usable = true;
+  /** This frame's `beginFrame` found the GL objects: `write` and `flush` work until a lost context. */
+  private ready = false;
   reason = '';
   readonly stats: GpuStoreStats = { births: 0, bytes: 0, slotsInUse: 0, capacity: 0, refused: 0, grown: 0 };
   private readonly maxSlots: number;
@@ -249,6 +251,7 @@ export class GpuStore {
     try {
       const made = this.ensure();
       if (made !== null) return made;
+      this.ready = true; // the check's own flushes, before any frame
       const slot = Math.min(SLOTS_PER_ROW + 1, this.blocks.capacity - 1);
       let at = this.births.reserve(slot);
       for (let i = 0; i < RECORD_WORDS; i++) this.births.u32[at + i] = checkWord(i);
@@ -294,6 +297,7 @@ export class GpuStore {
       cache.invalidate(); // a throw inside the pass leaves the shadow in the middle of it
       return `self-check: ${e instanceof Error ? e.message : String(e)}`;
     } finally {
+      this.ready = false;
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFb);
       if (program) { cache.useProgram(null); gl.deleteProgram(program); }
       if (vao) { cache.bindVertexArray(null); gl.deleteVertexArray(vao); }
@@ -360,9 +364,15 @@ export class GpuStore {
   }
 
   /** Start a frame's writes. */
+  /** The frame's start: its headers are counted from 0 again, and the GL objects are made again after a lost context, once; `write` and `flush` keep the answer. */
   beginFrame(): void {
     this.headers = 0;
     this.writes = 0;
+    this.ready = false;
+    if (!this.usable) return;
+    const missing = this.ensure();
+    if (missing === null) this.ready = true;
+    else if (!this.gl.isContextLost()) this.fail(missing); // a lost context answers the same way until it is restored: no verdict from that
   }
 
   /** The record texture doubled (never past `maxSlots`). Every live record of this frame's emitters is queued again; the others at their next `write`. */
@@ -388,7 +398,7 @@ export class GpuStore {
    * this frame's measurement; `handle` is the emitter's. Returns the header index, or -1: not usable, or no room (`stats.refused`).
    */
   write(e: GpuEmitter, sim: ParticleEmitterSim, handle: number, plan: GpuPlan, view: GpuHeaderInput): number {
-    if (!this.usable || this.ensure() !== null) return -1;
+    if (!this.ready) return -1;
     if (e.base < 0) {
       const size = blockSize(Math.max(sim.info.maxParticles, 1));
       let base = this.blocks.alloc(size);
@@ -417,7 +427,7 @@ export class GpuStore {
 
   /** The frame's births into the record texture (one upload, one draw) and its headers into the header texture (one upload). Before any frame target is bound. */
   flush(): void {
-    if (!this.usable || (this.births.count === 0 && this.headers === 0) || this.ensure() !== null) return;
+    if (!this.ready || (this.births.count === 0 && this.headers === 0)) return;
     const gl = this.gl, cache = this.cache;
     const n = this.births.count;
     if (n > 0) {
@@ -459,8 +469,9 @@ export class GpuStore {
     }
   }
 
-  /** The two textures on their units, for the draws. */
+  /** The two textures on their units, for the draws. With none made (a context just restored) there is nothing to read: every draw then has `u_draw.x` = 0. */
   bind(): void {
+    if (this.records === null || this.headerTex === null) return;
     this.cache.bindTexture2D(PARTICLE_REC_UNIT, this.records);
     this.cache.bindTexture2D(PARTICLE_HEAD_UNIT, this.headerTex);
   }
@@ -476,6 +487,7 @@ export class GpuStore {
 
   /** Every GL object is gone with the context (the blocks and the emitters stay): they are made again at the next `write`, and everything uploaded again. */
   contextLost(): void {
+    this.ready = false;
     this.records = null; this.recordFb = null; this.headerTex = null; this.headerRows = 0; this.scatter = null; this.uSize = null; this.vao = null; this.buffer = null; this.bufferWords = 0;
     this.textureEpoch++;
     this.births.count = 0;

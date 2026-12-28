@@ -38,6 +38,7 @@ import { ServerObjects } from './world/ServerObjects.js';
 import { ViewportSet, type ViewportHost, type ViewportRect } from './world/Viewports.js';
 import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
+import { GpuStore } from './particles/GpuStore.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
 import { ContactShadowPass, type ContactShadowInput } from './world/ContactShadows.js';
@@ -173,6 +174,8 @@ export interface FrameInput {
    * `World.cull` measures every object detail decision from it (the part degrade level and the level that hides a part, the billboard level) with a band: finer exactly where the camera rule turns finer, coarser only a band (max(2 m, 10%)) past it. The camera stays the origin of the frustum, the draw-sort key and the billboard heading. Absent: from the camera, as before.
    */
   anchorChar?: Float64Array;
+  /** Particle records on the card (`Acgl2Init.particleRecords`): false sends every emitter down the attribute path this frame. Absent: the store is used where it was built. */
+  particleRecords?: boolean;
   /**
    * Distance rule (fog): the fog factor of this frame is measured PER PIXEL from the character (`anchorChar`) instead of retail's per-vertex fog from the eye. The host sets it on every Enhanced preset and leaves it
    * off (absent) on Classic, which keeps retail's fog bit for bit. Takes effect only with an anchor `writeAnchorRel` accepts (within ANCHOR_MISMATCH_MAX_M of the camera, its offset's height clamped so it is at most ANCHOR_REL_MAX_M long) and fog on; with no anchor (Map View, before login) the frame fogs
@@ -458,6 +461,11 @@ export interface Acgl2Init {
   animatedStatics?: boolean;
   /** Retail's pacing for those statics, seconds: `MIN_QUANTUM` (1/30) when omitted; 0 steps on every `updateStatics` like the three.js driver. */
   staticMinQuantum?: number;
+  /**
+   * World particle emitters whose blend needs no order are drawn from records on the graphics card (particles/GpuStore.ts; README "Particle records on the card"):
+   * the particle programs are compiled with the record branch and the store is made. A context that fails the store's gate or self-check keeps the attribute path.
+   */
+  particleRecords?: boolean;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -607,6 +615,8 @@ export class Acgl2 {
   private programsDone = false;
   private programFailure: string | null = null;
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
+  /** The particle record store (`Acgl2Init.particleRecords`; `usable` false with a `reason` when this context cannot keep records), or null when not asked for. */
+  readonly particleStore: GpuStore | null = null;
   private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
   /** V4: the fade variants of the mesh / cell programs (plain pair, gl_DrawID pair) are compiled the first time a frame asks for the fade, so Classic never links them. */
@@ -716,6 +726,12 @@ export class Acgl2 {
     this.filterSpace = init.textures?.filterSpace ?? 'gamma';
     // The linearTex key is present only in the measurement mode, so the default params object is exactly what it was.
     this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), ...(this.filterSpace === 'linear' ? { linearTex: true } : {}) };
+    if (init.particleRecords === true) { // before the program family: the particle programs read records only when the store works
+      const store = new GpuStore(gl, this.cache);
+      (this as { particleStore: GpuStore | null }).particleStore = store;
+      if (store.usable) this.shaderParams = { ...this.shaderParams, particleGpu: true };
+      else console.warn(`[acgl2] particle records are off; particles keep the attribute path (${store.reason})`);
+    }
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
@@ -2350,6 +2366,7 @@ export class Acgl2 {
   }
 
   private bindTarget(t: DrawTarget): void {
+    this.particles?.flushRecords(); // the frame's particle records, before its target is bound: the viewport below is then certainly this target's
     this.cache.bindDrawFramebuffer(t.framebuffer);
     this.cache.viewport(0, 0, t.width, t.height);
   }
@@ -2760,6 +2777,7 @@ export class Acgl2 {
     this.terrainArrays?.terr.contextLost(); this.terrainArrays?.alpha.contextLost();
     this.detail?.contextLost();
     this.particles?.contextLost();
+    if (this.particles === null) this.particleStore?.contextLost(); // with no manager yet, nothing else tells it
     this.horizon?.contextLost();
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
@@ -2836,6 +2854,7 @@ export class Acgl2 {
     for (const p of this.skyProbes) p.dispose();
     this.skyProbes.length = 0;
     this.particles?.dispose();
+    this.particleStore?.dispose();
     this.sky?.dispose();
     this.horizon?.dispose();
     this.markers?.dispose();
