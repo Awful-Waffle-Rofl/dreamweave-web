@@ -57,7 +57,7 @@ export type ComparisonName = typeof COMPARISONS[number][0];
 /** The comparisons that are the claim (a nonzero one is a difference the switches made). */
 export const SWITCH_COMPARISONS: ComparisonName[] = ['allVsOff', 'lodVsOff', 'pcullVsOff', 'pfreezeVsOff'];
 /**
- * Comparisons that are REPORTED and never judged: not in SWITCH_COMPARISONS. `gpuVsOff` is particle records on the card (`?gpuparticles=1`, acDebug.setGpuParticles) against the
+ * Comparisons that are REPORTED and never judged: not in SWITCH_COMPARISONS. `gpuVsOff` is particle records on the card (on by default, `?gpuparticles=0` off; acDebug.setGpuParticles) against the
  * attribute path: the two place a particle by different arithmetic, so the bar is a small difference, not the same bytes (design 2026-12-28-gpu-particles 6.3: at most 2/255 near the
  * world origin). Every other arm holds the records off. A page built without the switch draws both alike (the arm's `gpuOn` false).
  */

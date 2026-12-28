@@ -445,7 +445,7 @@ off with the reason and every program is built plain.
   submitted where the attribute path would have dropped it; the GPU clips it.
 - **Stats**: `gpuEmitters`, `gpuBirths`, `gpuHoles` (slots drawn with no live particle), `mergeableRuns` (record draws that directly follow one of the same mesh,
   pipeline, texture and pass: what merging could save). `particles` and `emitters` count record emitters; `instances` counts their live particles.
-- **DreamWeave**: the page switch `?gpuparticles=1` (`dreamweave/perf/gpuParticles.ts`, default off) asks for the store; `acDebug.setGpuParticles(false | true | null)`
+- **DreamWeave**: the page switch `gpuparticles` (`dreamweave/perf/gpuParticles.ts`, on by default, `?gpuparticles=0` off) asks for the store; `acDebug.setGpuParticles(false | true | null)`
   moves every emitter to the attribute path and back without a reload, and reports `usable`, `reason` and the store's counts. `tools/perf-pixel-twin.ts` reports
   the difference between the two in its `GPU` arm.
 - **Self-check**: at construction the store needs 18 combined and 3 vertex texture units, scatters one record, reads it back through a vertex shader, and on any
