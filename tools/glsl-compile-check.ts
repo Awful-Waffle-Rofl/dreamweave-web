@@ -100,7 +100,7 @@ export function killWindowsProcessesMatching(marker: string): Promise<number> {
  * acknowledges within about 30 ms, and `timeout` signals the whole process group, so the browser relay often closes
  * first and the signal lands while cleanup is already running: a synchronous cleanup is killed halfway.
  */
-async function runWindows(executable: string, html: string, timeoutMs: number): Promise<GlslPageResult> {
+async function runWindows(executable: string, html: string, timeoutMs: number, flags: readonly string[]): Promise<GlslPageResult> {
   const winTemp = interop('cmd.exe', ['/c', 'echo %TEMP%'], 'reading the Windows %TEMP%');
   const linuxTemp = interop('wslpath', ['-u', winTemp], 'translating %TEMP%');
   if (!linuxTemp.startsWith('/')) throw new Error(`glsl-check: %TEMP% translated to a non-absolute path '${linuxTemp}'`);
@@ -130,7 +130,7 @@ async function runWindows(executable: string, html: string, timeoutMs: number): 
     const winPage = interop('wslpath', ['-w', page], 'translating the page path').replace(/\\/g, '/');
     // Percent-encode each segment (encodeURI would leave a `#` or `?` in the user's %TEMP% to cut the URL short).
     const url = `file:///${winPage.split('/').map((seg, i) => (i === 0 ? seg : encodeURIComponent(seg))).join('/')}`;
-    const child = spawn(executable, [...BROWSER_FLAGS, `--user-data-dir=${winDir}\\profile`, '--virtual-time-budget=30000', '--dump-dom', url], {
+    const child = spawn(executable, [...flags, `--user-data-dir=${winDir}\\profile`, '--virtual-time-budget=30000', '--dump-dom', url], {
       cwd: dir, stdio: ['ignore', 'pipe', 'ignore'],
     });
     // The limit starts with the browser (the interop calls above are synchronous and would eat it before any event).
@@ -158,8 +158,9 @@ async function runWindows(executable: string, html: string, timeoutMs: number): 
   }
 }
 
-export function runPage(choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number): Promise<GlslPageResult> {
-  return choice.kind === 'playwright' ? runPlaywright(html, timeoutMs) : runWindows(choice.executable, html, timeoutMs);
+/** `windowsFlags` replaces the software-renderer flags of a Windows browser (tools/acgl2-gl-smoke.ts --gpu). */
+export function runPage(choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number, windowsFlags: readonly string[] = BROWSER_FLAGS): Promise<GlslPageResult> {
+  return choice.kind === 'playwright' ? runPlaywright(html, timeoutMs) : runWindows(choice.executable, html, timeoutMs, windowsFlags);
 }
 
 // Run only as a script, so the module stays safe to import.
