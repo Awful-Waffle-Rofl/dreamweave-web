@@ -76,7 +76,9 @@ function inputEvents(b: Uint8Array): InputEvent[] {
   return out;
 }
 
-const CLICK_AWAY: InputEvent[] = [{ kind: 'move', x: -1, y: -1 }, { kind: 'button', button: 0, down: true }, { kind: 'button', button: 0, down: false }];
+/** Far outside Rynth's area. */
+const FAR = { kind: 'move', x: -10000, y: -10000 } as const;
+const CLICK_AWAY: InputEvent[] = [FAR, { kind: 'button', button: 0, down: true }, { kind: 'button', button: 0, down: false }];
 
 let canvas: HTMLCanvasElement;
 let hud: HTMLElement;
@@ -327,7 +329,7 @@ describe('whose click it is', () => {
     move(canvas, ON_RYNTH);
     move(hud, ON_RYNTH);
     move(hud, ON_WORLD);
-    expect(r.heard()).toEqual([{ kind: 'move', x: 50, y: 40 }, { kind: 'move', x: -1, y: -1 }]);
+    expect(r.heard()).toEqual([{ kind: 'move', x: 50, y: 40 }, FAR]);
   });
 
   it('Rynth\'s to the end of a drag, over a window of ours too', () => {
@@ -374,6 +376,10 @@ describe('the rest of the mouse', () => {
     expect(r.heard().filter((e) => e.kind === 'button')).toEqual([{ kind: 'button', button: 0, down: false }]);
     expect(press(hud, ON_WORLD)).toBe(true);
     press(canvas, ON_RYNTH);
+    r.wait(PRESS_COUNTS_MS + 1);
+    move(hud, ON_WORLD, 0);
+    expect(r.windows.playerActed).toBe(false); // noticed now, but not done now
+    press(canvas, ON_RYNTH);
     r.heard();
     expect(press(hud, ON_WORLD)).toBe(true); // no move came between
     expect(r.heard().filter((e) => e.kind === 'button')).toEqual([{ kind: 'button', button: 0, down: false }]);
@@ -389,6 +395,20 @@ describe('the rest of the mouse', () => {
     expect(r.heard()).toEqual([{ kind: 'other' }]); // FOCUS_LOST
     expect(release(canvas, ON_RYNTH)).toBe(true);
     expect(press(hud, ON_WORLD)).toBe(true);
+    // Nor does a later press of another button count as that click.
+    r.wait(PRESS_COUNTS_MS + 1);
+    reaches(canvas, 'pointerdown', { ...ON_RYNTH, button: 2, buttons: 2 });
+    expect(r.ask(RAISE_SKILL, words(6, 110))?.status).toBe(REFUSED);
+  });
+
+  it('a drag that the pointer lock or a lost drawing interrupts does not throw the window away', () => {
+    const r = shown();
+    move(canvas, ON_RYNTH);
+    press(canvas, ON_RYNTH);
+    r.heard();
+    r.layer()!.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost'));
+    move(canvas, ON_WORLD, 1);
+    expect(r.heard()).toEqual([]);
   });
 
   it.each([['a texture that is not here', { texture: 9n }], ['a clip that is no number', { clipLeft: NaN }]])('%s: the world keeps the click', (_what, o) => {
@@ -396,6 +416,14 @@ describe('the rest of the mouse', () => {
     r.rynth.frame(UI_FRAME, picture(o));
     nextFrame();
     expect(press(canvas, ON_RYNTH)).toBe(true);
+  });
+
+  it('in a browser that cannot draw them the world keeps its clicks and keys', () => {
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((fn) => { fn(0); return 0; }); // drawn at once: no WebGL here
+    const r = shown(WANT_KEYS);
+    expect(press(canvas, ON_RYNTH)).toBe(true);
+    expect(key(document.body, 'KeyA', 65, 'a')).toBe(true);
+    expect(logged.join()).toContain('no WebGL');
   });
 
   it('with the drawing taken away by the browser the world keeps its clicks and keys', () => {
@@ -431,6 +459,20 @@ describe('whose key it is', () => {
     expect(key(document.body, 'Enter', 13, 'Enter', true)).toBe(false); // or our chat opens
     expect(keyUp(document.body, 'Enter', 13)).toBe(false);
     expect(r.heard()).toEqual([{ kind: 'key', vk: 13, down: true }, { kind: 'key', vk: 13, down: false }]);
+  });
+
+  it('a key Rynth took is not the game\'s to repeat when Rynth can take no more', () => {
+    const r = shown(WANT_KEYS);
+    expect(key(document.body, 'KeyW', 87, 'w')).toBe(false);
+    r.layer()!.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost'));
+    expect(key(document.body, 'KeyW', 87, 'w', true)).toBe(false); // the game would run on: its release is Rynth's
+    expect(keyUp(document.body, 'KeyW', 87)).toBe(false);
+    // A release that never came: the next press is the game's, and so is its release.
+    r.layer()!.querySelector('canvas')!.dispatchEvent(new Event('webglcontextrestored'));
+    expect(key(document.body, 'KeyW', 87, 'w')).toBe(false);
+    r.picture(0, 2);
+    expect(key(document.body, 'KeyW', 87, 'w')).toBe(true);
+    expect(keyUp(document.body, 'KeyW', 87)).toBe(true);
   });
 
   it('Rynth hears a modifier go up wherever the focus is by then', () => {
@@ -604,6 +646,10 @@ describe('what Rynth sends', () => {
     r.rynth.frame(UI_FRAME, big);
     r.rynth.frame(UI_FRAME, big);
     expect(logged).toHaveLength(before + 1);
+    nextFrame();
+    r.rynth.frame(UI_FRAME, picture({ repeat: 2 }));
+    expect(logged).toHaveLength(before + 2);
+    expect(logged.at(-1)).toContain('could not be read');
     expect(key(document.body, 'KeyA', 65, 'a')).toBe(false); // the picture before it stands
   });
 

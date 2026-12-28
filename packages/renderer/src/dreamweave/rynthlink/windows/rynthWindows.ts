@@ -57,7 +57,6 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
   try { wanted = d.storage?.getItem(RYNTH_WINDOWS_KEY) !== '0'; } catch { /* unreadable: shown */ }
   let onPress: (() => void) | null = null;
   let actedAt = -Infinity;
-  let held = false;
   /** A picture has been read since the last frame was drawn; the newest one after it waits for the next. */
   let read = false;
   let waiting: Uint8Array | null = null;
@@ -81,7 +80,7 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
       parent: layer,
       accepts,
       onPress: (down, drawn) => {
-        if (drawn) { held = down; actedAt = d.now(); }
+        if (drawn) actedAt = d.now();
         if (!down) return;
         const field = d.doc.activeElement;
         if (isKeyboardField(field)) (field as HTMLElement).blur();
@@ -99,21 +98,23 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
     panels?.show(on);
   };
 
+  const tell = (problem: string): void => {
+    if (!problem || problem === told) return;
+    told = problem;
+    d.log(`rynthlink: ${problem}`);
+  };
+
   const draw = (body: Uint8Array): void => {
     read = true;
+    const before = panels?.frames;
     panels?.receive(UiFrameType.Frame, body);
+    if (panels?.shown && panels.frames === before) tell('a picture of Rynth\'s windows could not be read');
     d.nextFrame(() => {
       read = false;
       const next = waiting;
       waiting = null;
       if (next) draw(next);
     });
-  };
-
-  const tell = (problem: string): void => {
-    if (!problem || problem === told) return;
-    told = problem;
-    d.log(`rynthlink: ${problem}`);
   };
 
   return {
@@ -144,7 +145,7 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
       refresh();
     },
     bindPress(fn) { onPress = fn; },
-    get playerActed() { return (held && !!panels?.holding) || d.now() - actedAt <= PRESS_COUNTS_MS; },
+    get playerActed() { return !!panels?.holdingDrawn || d.now() - actedAt <= PRESS_COUNTS_MS; },
     get wanted() { return wanted; },
     setWanted(on) {
       wanted = on;

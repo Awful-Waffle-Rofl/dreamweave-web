@@ -22,8 +22,8 @@ and sends the player's mouse and keys back. Rynth's code does not run in the pag
 - **One layer.** All of Rynth's windows are one picture, so they cannot be mixed with ours. They are over the world and under
   every window of ours (`ZLayer.RYNTH_WINDOWS`).
 - **Clicks.** The mouse is Rynth's only where the world would have had it. What lies on top of Rynth's windows keeps its
-  clicks. There it takes them where the player sees something of Rynth's, and nowhere else: Rynth's own claim on the mouse
-  also covers windows with nothing in them. Rynth hears of any other click as one outside its area, so its menus close. A
+  clicks. There it takes them where Rynth has drawn something, and nowhere else: Rynth's own claim on the mouse also
+  covers windows with nothing in them. Rynth hears of any other click as one outside its area, so its menus close. A
   drag that began in a Rynth window is Rynth's to its end.
 - **Keys.** A Rynth text box takes the keys while it has the keyboard, but never from a focused field of ours. A press in a
   Rynth window takes the focus from our field; a press on a window of ours takes the keyboard from Rynth. A held key
@@ -34,7 +34,7 @@ and sends the player's mouse and keys back. Rynth's code does not run in the pag
   again. Inside one it changes nothing.
 - **Raising and training** (`0x0044` to `0x0047`) is accepted only during such a click or for 3 seconds after. It cannot be
   undone, and only Rynth's own windows send it. This stops Rynth from raising by itself. It cannot stop a program that
-  draws a button and then does something else with the click; the player runs that program and trusts it with the character.
+  draws a button, or something see-through, and then does something else with the click; the player runs that program and trusts it with the character.
 - **Limits.** One picture is read per drawn frame: 4 MiB, 256 lists and 8192 draws at most. Textures are kept up to 1024 and
   128 MiB in all.
 

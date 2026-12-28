@@ -24,8 +24,9 @@ const MAX_TEXTURE_BYTES = 128 * 1024 * 1024;
 const MAX_TEXTURES = 1024;
 const MAX_LISTS = 256;
 const MAX_COMMANDS = 8192;
-/** DreamWeave: Rynth was last told the pointer is outside its area. */
-const AWAY = '-1 -1';
+/** DreamWeave: far outside Rynth's area, where no window of its can be, and `lastPoint` while Rynth has the pointer there. */
+const FAR = -10000;
+const AWAY = `${FAR} ${FAR}`;
 
 export interface UiCommand {
   clip: [number, number, number, number];
@@ -248,6 +249,8 @@ export class RynthPanels {
   get shown(): boolean { return this.on; }
   /** DreamWeave: a button pressed on one of Rynth's windows is still down. */
   get holding(): boolean { return this.takenButtons.size > 0; }
+  /** DreamWeave: the left button is still down from a press on something Rynth has drawn. */
+  get holdingDrawn(): boolean { return this.takenButtons.has(0) && this.pressDrawn; }
 
   /** Turn the windows on or off. May be called before the link is up. While off, Rynth draws and sends nothing. */
   show(on: boolean): void {
@@ -489,13 +492,14 @@ export class RynthPanels {
 
   /** DreamWeave: a button that is not in `held` (the bits of `buttons`) is up, though the browser never told its release. */
   private releaseLost(held: number, e: PointerEvent): void {
-    for (const button of [...this.takenButtons]) if ((held & (1 << button)) === 0) this.letGo(button, this.point(e));
+    for (const button of [...this.takenButtons]) if ((held & (1 << button)) === 0) this.letGo(button, this.point(e), false);
   }
 
-  private letGo(button: number, p: Point): void {
+  /** `told`: by the browser, now. A release only noticed later is no act of the player's at this moment. */
+  private letGo(button: number, p: Point, told: boolean): void {
     this.takenButtons.delete(button);
     this.input(uiEvent.mouse(p.x, p.y), uiEvent.button(button, false));
-    this.o.onPress?.(false, button === 0 && this.pressDrawn);
+    this.o.onPress?.(false, told && button === 0 && this.pressDrawn);
   }
 
   private pointerMove(e: PointerEvent): void {
@@ -542,16 +546,16 @@ export class RynthPanels {
     const { wantMouse, wantKeyboard, wantText } = this.picture!;
     if (!this.on || !this.send || !(wantMouse || wantKeyboard || wantText)) return;
     this.lastPoint = AWAY;
-    this.input(uiEvent.mouse(-1, -1), uiEvent.button(0, true), uiEvent.button(0, false));
+    this.input(uiEvent.mouse(FAR, FAR), uiEvent.button(0, true), uiEvent.button(0, false));
     this.picture!.wantMouse = this.picture!.wantKeyboard = this.picture!.wantText = false;
     this.gameKeysUntil = performance.now() + ANSWER_MS;
   }
 
   /** DreamWeave: the pointer is over the page's own windows: nothing of Rynth's stays lit under it. */
   private pointerAway(): void {
-    if (!this.on || !this.send || !this.lastPoint || this.lastPoint === AWAY) return;
+    if (!this.on || !this.send || this.takenButtons.size || !this.lastPoint || this.lastPoint === AWAY) return;
     this.lastPoint = AWAY;
-    this.input(uiEvent.mouse(-1, -1));
+    this.input(uiEvent.mouse(FAR, FAR));
   }
 
   private pointerUp(e: PointerEvent): void {
@@ -559,7 +563,7 @@ export class RynthPanels {
     if (button === undefined || !this.takenButtons.has(button)) return;
     this.swallowUntil.set(e.button, performance.now() + 50);
     stop(e);
-    this.letGo(button, this.point(e));
+    this.letGo(button, this.point(e), true);
   }
 
   private mouseAfter(e: MouseEvent): void {
@@ -581,14 +585,14 @@ export class RynthPanels {
 
   private keyDown(e: KeyboardEvent): void {
     const vk = virtualKey(e);
-    if (!this.live(e)) return;
-    const wants = (this.picture!.wantKeyboard || this.picture!.wantText) && performance.now() >= this.gameKeysUntil;
+    const live = this.live(e);
+    const wants = live && (this.picture!.wantKeyboard || this.picture!.wantText) && performance.now() >= this.gameKeysUntil;
     // DreamWeave: text an input method composes is not Rynth's, but typed at its text box it is not the game's either.
     if (!vk) { if (wants) stop(e); return; }
-    if (isModifier(vk)) { if (!e.repeat) { this.toldModifiers.add(vk); this.input(uiEvent.key(vk, true)); } return; }
+    if (isModifier(vk)) { if (live && !e.repeat) { this.toldModifiers.add(vk); this.input(uiEvent.key(vk, true)); } return; }
     // DreamWeave: a held key stays with the side that had its press, which must hear the release: a character would run on.
     if (e.repeat && !this.takenKeys.has(vk)) return;
-    if (!wants) { if (e.repeat) stop(e); return; }
+    if (!wants) { if (e.repeat) stop(e); else this.takenKeys.delete(vk); return; }
     this.takenKeys.add(vk);
     const typed = this.picture!.wantText ? typedCharacter(e) : 0;
     this.input(uiEvent.key(vk, true), typed ? uiEvent.char(typed) : []);
