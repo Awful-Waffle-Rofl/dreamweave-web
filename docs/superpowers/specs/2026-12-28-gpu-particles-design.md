@@ -227,9 +227,9 @@ Every PR merges with the switch off until PR 4. Option A must land first.
    - Also record the worst frame while turning to face the fight.
 
 **Results (2026-12-28, RX 570, High preset, the fight scene):**
-- Layer 2 on an RX 570 and an RTX 4080 SUPER: largest error 0.0012 mm.
-- Layer 3, 24 views each by day and by night: 7 views identical, 17 with small differences. In the 8 night views saved as pictures, at most 1,712 of 1,215,200 pixels differ, about 90% of them by 1/255 and at most 4 pixels in a view by 10/255 or more. With today's path given positions in f64, the count in a typical view falls from about 1,000 to about 250: most of the difference is today's rounding.
-- The near-origin picture was not run: the f64 run answers the same question at the fight scene.
+- Layer 2 on an RX 570 and an RTX 4080 SUPER, every case inside its limit: largest error against f64 0.0012 mm over the motion types, 0.13 mm for particles that live across a re-anchor of 1,100 m (RTX only; that case came after the RX 570 run).
+- Layer 3, 24 views each by day and by night: 7 views identical, 17 with small differences, at most 2,140 pixels and 30/255 in any view of the three runs. The tool marks all 24 views untrusted and exits 3, because its older particle-cull arm had no emitter to test in this scene; its repeat control was 0 in every view. In the 8 night views saved as pictures, at most 1,712 of 1,215,200 pixels differ, about 90% of them by 1/255 and at most 4 pixels in a view by 10/255 or more. With today's path given positions in f64, the count at yaw 60 to 135 falls from about 1,000-1,700 to about 250-350, and the largest difference in any view from 20/255 to 13/255: most of the difference is today's rounding.
+- Not tested: the near-origin limit of 2/255. The f64 run stands in for it and does not meet it everywhere (2 views reach 13/255, 1 reaches 5/255); in the saved pictures such peaks are single pixels at the edge of a glow.
 - Layer 4, over A: 2.98 ms saved facing (95% CI 2.74 to 3.21), 0.40 ms facing away (0.25 to 0.55), GPU time +0.16 ms facing. Worst frame after a snap turn 17.7 ms against 20.9 ms.
 
 **Invariants if work is split:** the texel layout, flag bits, shape numbers and generation rule live once, in `GpuRecords.ts`. The shader text imports those constants.
