@@ -15,6 +15,7 @@ import { ParticleEmitterSim, type ParticleState } from '@ac/world-geom/particleK
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { Particles, particleHostOf, INSTANCE_FLOATS, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, type ModelLib } from '../packages/acgl2/src/index.js';
 import * as G from '../packages/acgl2/src/particles/GpuRecords.js';
+import * as S from '../packages/acgl2/src/particles/GpuStore.js';
 import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
@@ -90,30 +91,33 @@ function layout(d: DrawRig, h: number, f: Frame): { data: Float32Array; view: G.
   return { data, view: v };
 }
 
-/** The two stores of one emitter, kept the way the page's store will keep them. */
+/** One emitter's records and header: the store's own per-frame steps (`syncGpuEmitter`), its births written into an array instead of by the scatter pass. */
 class Store {
   readonly recF: Float32Array; readonly recU: Uint32Array;
   readonly headF = new Float32Array(G.HEADER_WORDS); readonly headU = new Uint32Array(this.headF.buffer);
-  readonly frame = G.newGpuFrame();
-  generation = 7;
-  private uploaded = 0;
-  private rewritten = 0;
+  readonly e = new S.GpuEmitter();
+  readonly births = new S.BirthQueue(2);
+  readonly generations = new S.GenerationCounter();
   rebases = 0;
   rewrites = 0;
   constructor(readonly sim: ParticleEmitterSim, readonly plan: G.GpuPlan, private readonly handle = 1) {
-    this.recF = new Float32Array(Math.max(sim.info.maxParticles, 1) * G.RECORD_WORDS);
+    const size = S.blockSize(Math.max(sim.info.maxParticles, 1));
+    this.recF = new Float32Array(size * G.RECORD_WORDS);
     this.recU = new Uint32Array(this.recF.buffer);
-    G.initGpuFrame(this.frame, sim);
+    S.attachGpuEmitter(this.e, sim, 0, size, this.generations);
   }
+  get frame(): Float64Array { return this.e.frame; }
+  get generation(): number { return this.e.generation; }
   upload(): void {
-    const sim = this.sim;
-    if (G.rebaseGpuFrame(this.frame, sim, this.handle)) { this.generation = G.nextGeneration(this.generation); this.uploaded = 0; this.rebases++; }
-    if (sim.rewriteGen !== this.rewritten) { this.rewritten = sim.rewriteGen; this.uploaded = 0; this.rewrites++; }
-    for (let i = sim.particles.length - 1; i >= 0 && sim.particles[i].serial > this.uploaded; i--) {
-      const p = sim.particles[i];
-      G.packRecord(this.recF, this.recU, p.slot * G.RECORD_WORDS, sim, p, this.frame, this.generation);
+    const generation = this.e.generation, rewritten = this.e.rewritten;
+    S.syncGpuEmitter(this.e, this.sim, this.handle, this.births, this.generations);
+    if (this.e.generation !== generation) this.rebases++;
+    if (this.e.rewritten !== rewritten) this.rewrites++;
+    for (let i = 0; i < this.births.count; i++) {
+      const at = i * S.BIRTH_WORDS;
+      this.recU.set(this.births.u32.subarray(at + 1, at + 1 + G.RECORD_WORDS), this.births.u32[at] * G.RECORD_WORDS);
     }
-    this.uploaded = sim.spawned;
+    this.births.count = 0;
   }
   header(view: G.GpuHeaderInput): void { G.packHeader(this.headF, this.headU, 0, this.sim, this.plan, this.frame, view, 0, this.generation); }
   evaluate(slot: number, out: Float64Array, float32 = false, rec = this.recF, head = this.headF): boolean {
@@ -614,23 +618,27 @@ describe('eligibility', () => {
 // ------------------------------------------------------------------------------------------------------------------ allocation
 
 describe('the packing is a frame path', () => {
-  it('packing 60 records, a header and the rebase check allocates nothing', () => {
+  it('the per-frame steps of 60 particles (all queued again) and their header allocate nothing', () => {
     const d = drawRig([{ mode: 2, to: 20 }], [0.4, 0.9, -0.3]);
     const sim = swarm(4);
     const store = new Store(sim, G.eligibility(sim.info, d.chain, d.lib));
     sim.advance(3); sim.burst(); store.upload();
     expect(sim.particles.length).toBe(60);
+    const births = new S.BirthQueue(64);
     const v = new G.GpuHeaderInput();
     v.anchored = true;
+    let queued = 0;
     const step = (): void => {
       v.camX += 0.001; v.decideZ -= 0.001; v.degMul = v.camX > 1 ? 0.5 : -0.5;
-      G.rebaseGpuFrame(store.frame, sim, 1);
-      const ps = sim.particles;
-      for (let i = 0; i < ps.length; i++) G.packRecord(store.recF, store.recU, ps[i].slot * G.RECORD_WORDS, sim, ps[i], store.frame, store.generation);
-      G.packHeader(store.headF, store.headU, 0, sim, store.plan, store.frame, v, 0, store.generation);
+      store.e.uploaded = 0;
+      births.count = 0;
+      S.syncGpuEmitter(store.e, sim, 1, births, store.generations);
+      queued = births.count;
+      G.packHeader(store.headF, store.headU, 0, sim, store.plan, store.e.frame, v, 0, store.e.generation);
     };
     expect(positiveControl({ frames: 500 }).bytesPerFrame).toBeGreaterThan(100);
     const got = allocPerFrame(step, { frames: 500 });
+    expect(queued).toBe(60);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(4); // one boxed double a particle would read 960
   }, 120_000);
 });

@@ -73,6 +73,8 @@ export interface FakeGlOptions {
   completion?: () => boolean;
   /** Bytes readPixels writes (default [255, 255, 255, 255]). */
   readPixelsBytes?: number[];
+  /** MAX_COMBINED_TEXTURE_IMAGE_UNITS answer (default 32, the WebGL2 guarantee). */
+  maxCombinedUnits?: number;
   /** MAX_SAMPLES answer (default 0: a context with no multisampling, so offscreen targets are single-sample). */
   maxSamples?: number;
   /** SAMPLES answer, the sample count of the bound draw framebuffer (default 0: a single-sampled default framebuffer, `antialias: false`). */
@@ -144,7 +146,7 @@ const REAL: Record<string, number> = {
   ARRAY_BUFFER: 0x8892, ELEMENT_ARRAY_BUFFER: 0x8893, UNIFORM_BUFFER: 0x8a11, COPY_READ_BUFFER: 0x8f36, COPY_WRITE_BUFFER: 0x8f37,
   STATIC_DRAW: 0x88e4, DYNAMIC_DRAW: 0x88e8,
   MAX_SAMPLES: 0x8d57, SAMPLES: 0x80a9, SAMPLE_ALPHA_TO_COVERAGE: 0x809e, MAX_TEXTURE_SIZE: 0x0d33, MAX_ARRAY_TEXTURE_LAYERS: 0x88ff, MAX_UNIFORM_BLOCK_SIZE: 0x8a30, MAX_UNIFORM_BUFFER_BINDINGS: 0x8a2f,
-  MAX_VERTEX_TEXTURE_IMAGE_UNITS: 0x8b4c, MAX_TEXTURE_IMAGE_UNITS: 0x8872, UNIFORM_BUFFER_OFFSET_ALIGNMENT: 0x8a34,
+  MAX_VERTEX_TEXTURE_IMAGE_UNITS: 0x8b4c, MAX_TEXTURE_IMAGE_UNITS: 0x8872, UNIFORM_BUFFER_OFFSET_ALIGNMENT: 0x8a34, MAX_COMBINED_TEXTURE_IMAGE_UNITS: 0x8b4d,
   VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82, CURRENT_PROGRAM: 0x8b8d,
   FRAMEBUFFER_COMPLETE: 0x8cd5, INVALID_INDEX: 0xffffffff, VIEWPORT: 0x0ba2, ACTIVE_TEXTURE: 0x84e0, VERTEX_ARRAY_BINDING: 0x85b5,
   DRAW_FRAMEBUFFER_BINDING: 0x8ca6, READ_FRAMEBUFFER_BINDING: 0x8caa, TEXTURE_BINDING_2D: 0x8069,
@@ -260,6 +262,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
         case REAL.MAX_UNIFORM_BUFFER_BINDINGS: return limits.maxUniformBufferBindings;
         case REAL.MAX_VERTEX_TEXTURE_IMAGE_UNITS: return limits.maxVertexTextureImageUnits;
         case REAL.MAX_TEXTURE_IMAGE_UNITS: return limits.maxTextureImageUnits;
+        case REAL.MAX_COMBINED_TEXTURE_IMAGE_UNITS: return opts.maxCombinedUnits ?? 32;
         case REAL.UNIFORM_BUFFER_OFFSET_ALIGNMENT: return limits.uniformBufferOffsetAlignment;
         case REAL.VIEWPORT: return new Int32Array([0, 0, 300, 150]);
         case REAL.ACTIVE_TEXTURE: return activeUnit;

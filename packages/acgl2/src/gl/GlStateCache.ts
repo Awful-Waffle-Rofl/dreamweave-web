@@ -83,6 +83,24 @@ export class GlStateCache {
   private vpW: number | undefined;
   private vpH: number | undefined;
   private drawFb: WebGLFramebuffer | null | undefined;
+  /** What `beginOffscreen` found (undefined: the shadow did not know it). */
+  private offProgram: WebGLProgram | null | undefined;
+  private offVao: WebGLVertexArrayObject | null | undefined;
+  private offFb: WebGLFramebuffer | null = null;
+  private offBlend: boolean | undefined;
+  private offDepthTest: boolean | undefined;
+  private offDepthMask: boolean | undefined;
+  private offCull: boolean | undefined;
+  private offStencil: boolean | undefined;
+  private offScissor: boolean | undefined;
+  private offR: boolean | undefined;
+  private offG: boolean | undefined;
+  private offB: boolean | undefined;
+  private offA: boolean | undefined;
+  private offX: number | undefined;
+  private offY: number | undefined;
+  private offW: number | undefined;
+  private offH: number | undefined;
 
   constructor(readonly gl: WebGL2RenderingContext) {}
 
@@ -100,7 +118,7 @@ export class GlStateCache {
     this.program = undefined;
     this.vao = undefined;
     this.activeUnit = undefined;
-    this.tex2d.length = 0;
+    this.tex2d.fill(undefined); // not `length = 0`: units 16 and 17 (particle records) would grow the backing store again every frame
     this.texArray.length = 0;
     this.texCube.length = 0;
     this.uboBuf.length = 0;
@@ -321,6 +339,44 @@ export class GlStateCache {
     this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, fb);
     this.drawFb = fb;
     this.stats.glCalls++;
+  }
+
+  // ---------------------------------------------------------------------------------------------------- a pass of its own
+
+  /**
+   * Start a pass into a target of its own (`fb`, `w` x `h`): blend, depth test and write, cull, stencil and scissor off, every colour channel written.
+   * `endOffscreen` puts back what the shadow knew. Not re-entrant.
+   */
+  beginOffscreen(fb: WebGLFramebuffer, w: number, h: number): void {
+    this.offProgram = this.program; this.offVao = this.vao;
+    // the framebuffer is restored even when the shadow does not know it: a caller may have bound its target with raw GL (the query returns the object, it allocates nothing)
+    this.offFb = this.drawFb !== undefined ? this.drawFb : (this.gl.getParameter(this.gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null);
+    this.offBlend = this.blend; this.offDepthTest = this.depthTest; this.offDepthMask = this.depthMaskOn; this.offCull = this.cull; this.offStencil = this.stencil; this.offScissor = this.scissor;
+    this.offR = this.cmR; this.offG = this.cmG; this.offB = this.cmB; this.offA = this.cmA;
+    this.offX = this.vpX; this.offY = this.vpY; this.offW = this.vpW; this.offH = this.vpH;
+    this.bindDrawFramebuffer(fb);
+    this.viewport(0, 0, w, h);
+    this.setBlend(false); this.setDepthTest(false); this.depthMask(false); this.setCull(false); this.setStencilTest(false); this.setScissorTest(false);
+    this.colorMask(true, true, true, true);
+  }
+
+  /**
+   * Put back the framebuffer and every other value the shadow knew at `beginOffscreen`. What it did not know stays as the pass set it, and the shadow says so;
+   * an unknown viewport is forgotten, so the next `viewport` call is issued whatever it asks for (every draw that has a target sets it).
+   */
+  endOffscreen(): void {
+    this.bindDrawFramebuffer(this.offFb);
+    if (this.offX !== undefined) this.viewport(this.offX, this.offY!, this.offW!, this.offH!); else this.vpX = this.vpY = this.vpW = this.vpH = undefined;
+    if (this.offProgram !== undefined) this.useProgram(this.offProgram);
+    this.bindVertexArray(this.offVao ?? null); // never leave the pass's own vertex array bound: element-buffer binds would land in it
+    if (this.offBlend !== undefined) this.setBlend(this.offBlend);
+    if (this.offDepthTest !== undefined) this.setDepthTest(this.offDepthTest);
+    if (this.offDepthMask !== undefined) this.depthMask(this.offDepthMask);
+    if (this.offCull !== undefined) this.setCull(this.offCull);
+    if (this.offStencil !== undefined) this.setStencilTest(this.offStencil);
+    if (this.offScissor !== undefined) this.setScissorTest(this.offScissor);
+    if (this.offR !== undefined) this.colorMask(this.offR, this.offG!, this.offB!, this.offA!);
+    this.offProgram = undefined; this.offVao = undefined; this.offFb = null;
   }
 
   // ---------------------------------------------------------------------------------------------------- pixel store
