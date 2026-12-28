@@ -5,13 +5,16 @@
  * encode, clip and alpha passes, land and punch, state three.js leaves behind, growth of the arena / texture array / data textures,
  * and that coalesce and multidraw leave the frame byte-identical.
  *
- * Usage: timeout -k 30 300 npx tsx tools/acgl2-gl-smoke.ts [--browser auto|playwright|windows] [--timeout-ms 120000] [--json]
- * Exit 0 all checks passed; 1 a check failed or the core was unhealthy; 2 no browser or the run failed.
+ * Usage: timeout -k 30 300 npx tsx tools/acgl2-gl-smoke.ts [--browser auto|playwright|windows] [--gpu] [--timeout-ms 120000] [--json]
+ * --gpu runs the Windows browser (headless, muted, WSL interop) on the real graphics card through D3D11 instead of SwiftShader.
+ * Exit 0 all checks passed; 1 a check failed or the core was unhealthy; 2 no browser, the run failed, or --gpu got a software renderer.
  */
 import { existsSync } from 'node:fs';
 import { build } from 'esbuild';
 import { chooseBrowser, type BrowserPreference } from './lib/glsl-check.ts';
 import { isWsl, playwrightExecutable, runPage } from './glsl-compile-check.ts';
+
+const GPU_FLAGS: readonly string[] = ['--headless=new', '--mute-audio', '--use-angle=d3d11', '--ignore-gpu-blocklist'];
 
 interface SmokeSample { name: string; x: number; y: number; got: number[]; want: number[]; ok: boolean }
 interface SmokeResult {
@@ -23,7 +26,8 @@ interface SmokeResult {
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   const val = (flag: string): string | undefined => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
-  const prefer = (val('--browser') ?? 'auto') as BrowserPreference;
+  const gpu = args.includes('--gpu');
+  const prefer = (gpu ? 'windows' : val('--browser') ?? 'auto') as BrowserPreference;
   const timeoutMs = Number(val('--timeout-ms') ?? 120000);
   const bundle = await build({
     entryPoints: ['tools/lib/acgl2-smoke-page.ts'], bundle: true, format: 'iife', platform: 'browser', target: 'es2020', write: false, logLevel: 'error',
@@ -33,10 +37,12 @@ async function main(): Promise<number> {
   const choice = chooseBrowser({ prefer, playwrightExecutable: playwrightExecutable(), exists: existsSync, wsl: isWsl() });
   if (choice.kind === 'none') { console.error('acgl2-smoke: no browser available'); return 2; }
   let res: SmokeResult;
-  try { res = (await runPage(choice, html, timeoutMs)) as unknown as SmokeResult; } catch (e) { console.error(`acgl2-smoke: browser run failed: ${e instanceof Error ? e.message : String(e)}`); return 2; }
+  if (gpu && choice.kind !== 'windows') { console.error('acgl2-smoke: --gpu needs a Windows browser'); return 2; }
+  try { res = (await runPage(choice, html, timeoutMs, gpu ? GPU_FLAGS : undefined)) as unknown as SmokeResult; } catch (e) { console.error(`acgl2-smoke: browser run failed: ${e instanceof Error ? e.message : String(e)}`); return 2; }
   if (args.includes('--json')) { console.log(JSON.stringify(res, null, 2)); return res.allOk ? 0 : 1; }
   if (res.error) { console.error(`acgl2-smoke: page error: ${res.error}`); return 1; }
   console.log(`renderer: ${res.renderer}`);
+  if (gpu && /swiftshader|llvmpipe|basic render/i.test(res.renderer ?? '')) { console.error('acgl2-smoke: --gpu got a software renderer'); return 2; }
   console.log(`health: ${JSON.stringify(res.health)}  raw self-check: ${JSON.stringify(res.rawSelfCheck)}  multiDraw ext: ${res.multiDraw}  parallel compile: ${res.parallelCompile}`);
   if (res.linkFailure) { console.error(`LINK FAILURE: ${res.linkFailure}`); return 1; }
   for (const r of res.results ?? []) {

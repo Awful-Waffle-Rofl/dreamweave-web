@@ -202,6 +202,7 @@ import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHo
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { offCameraParticlesOn, offCameraParticlesOverride, setOffCameraParticlesOverride } from './dreamweave/perf/offCameraParticles.js';
+import { gpuParticlesReport, setGpuParticlesOverride } from './dreamweave/perf/gpuParticles.js';
 import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
 import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -18457,6 +18458,11 @@ async function main() {
       setOffCameraParticles: (on?: boolean | null) => {
         if (on !== undefined) setOffCameraParticlesOverride(on === null ? null : !!on);
         return { on: offCameraParticlesOn(), override: offCameraParticlesOverride(), emitters: spellEffects.activeCount };
+      },
+      /** DreamWeave perf - A/B: particle records on the card (dreamweave/perf/gpuParticles.ts; `?gpuparticles=1` builds it). false = the attribute path, true / null = the store again. Reports why it is not in use. */
+      setGpuParticles: (on?: boolean | null) => {
+        if (on !== undefined) setGpuParticlesOverride(on === null ? null : !!on);
+        return gpuParticlesReport(acgl2Handle?.debugInstance?.());
       },
       /** DreamWeave perf - A/B: what a frozen or finished particle emitter costs per frame (dreamweave/perf/frozenEmitters.ts; `?effectsfrozen=0` is the page switch). true / false force it, null hands it back. Reaped emitters stay out after switching off, so an A/B in one page should start with the switch off, or compare emitter counts. */
       setEffectsFrozenCheap: (on?: boolean | null) => {

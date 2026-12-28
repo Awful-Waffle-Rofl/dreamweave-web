@@ -57,6 +57,10 @@ export interface ParticleState {
   /** The farthest the particle's position gets from its birth origin over its whole life (m), and its largest scale: what `boundInto` is built from. */
   reach: number;
   maxScale: number;
+  /** A permanent index of this pooled state object (its creation order in its emitter): never changed when the state is reused. Not simulation state: a GPU record store keys on it. */
+  slot: number;
+  /** The simulation's `spawned` count at this particle's birth (1 for the first): live particles are oldest first, so their serials rise along `particles`. */
+  serial: number;
 }
 
 /** Particle scale clamp (the MINIMUM_SCALE / MAXIMUM_SCALE globals GetRandom*Scale reads). */
@@ -68,7 +72,7 @@ const v3 = (): ParticleVec3 => ({ x: 0, y: 0, z: 0 });
 export function newParticleState(): ParticleState {
   return {
     birth: 0, lifespan: 0, origin: v3(), quat: { x: 0, y: 0, z: 0, w: 1 }, cell: v3(),
-    startScale: 1, finalScale: 1, startTrans: 0, finalTrans: 0, offset: v3(), a: v3(), b: v3(), c: v3(), degradeLevel: -1, reach: 0, maxScale: 0,
+    startScale: 1, finalScale: 1, startTrans: 0, finalTrans: 0, offset: v3(), a: v3(), b: v3(), c: v3(), degradeLevel: -1, reach: 0, maxScale: 0, slot: 0, serial: 0,
   };
 }
 
@@ -154,6 +158,14 @@ export class ParticleEmitterSim {
   quats: Float32Array;
   /** The outputs are older than the clock: the owner left them to `ensureOutputs` this step. */
   outputsStale = false;
+  /** Particles really made (`totalEmitted` also counts recorded emissions, which make none). */
+  spawned = 0;
+  /** 1 + the highest `slot` of a live particle; 0 when none lives. */
+  liveSlots = 0;
+  /** Bumped when a live particle's birth data changes after its birth: a copy of that data (a GPU record) is then out of date. */
+  rewriteGen = 0;
+  /** State objects made so far: the next one's `slot`. */
+  private states = 0;
   /** No live particle reaches its lifespan before this clock time (Infinity: none lives). */
   private nextExpiry = Infinity;
   /** The live particles' birth origins (a parent-local emitter's: their cells only), AC axes: min x y z, max x y z, then the largest `reach` and `maxScale`. It may lag, only ever too large. */
@@ -262,11 +274,13 @@ export class ParticleEmitterSim {
     if (this.parentGone) {
       for (const p of this.particles) this.pool.push(p);
       this.particles.length = 0;
+      this.liveSlots = 0;
       return;
     }
     if (this.isPersistent) {
       for (const p of this.particles) p.birth += deltaTime;
       this.nextExpiry += deltaTime;
+      if (this.particles.length > 0) this.rewriteGen++;
       return;
     }
     this.killExpired();
@@ -295,14 +309,16 @@ export class ParticleEmitterSim {
   private killExpired(): void {
     if (this.elapsedTime < this.nextExpiry - EXPIRY_EARLY_S) return;
     const ps = this.particles;
-    let w = 0, next = Infinity;
+    let w = 0, next = Infinity, top = 0;
     for (let i = 0; i < ps.length; i++) {
       const p = ps[i];
       if (this.elapsedTime - p.birth >= p.lifespan) { this.pool.push(p); continue; }
       ps[w++] = p;
       const end = p.birth + p.lifespan;
       if (end < next) next = end;
+      if (p.slot >= top) top = p.slot + 1;
     }
+    this.liveSlots = top;
     this.nextExpiry = next;
     this.killedSinceBounds += ps.length - w;
     ps.length = w;
@@ -445,7 +461,10 @@ export class ParticleEmitterSim {
   private spawnParticle(): void {
     const birthTime = this.elapsedTime;
     const info = this.info, rng = this.rng;
-    const p = this.pool.pop() ?? newParticleState();
+    let p = this.pool.pop();
+    if (p === undefined) { p = newParticleState(); p.slot = this.states++; }
+    p.serial = ++this.spawned;
+    if (p.slot >= this.liveSlots) this.liveSlots = p.slot + 1;
     p.degradeLevel = -1; // a recycled particle has no level history
 
     // EmitParticle's draw order: lifespan, final/start trans, final/start scale, C, B, A, offset.

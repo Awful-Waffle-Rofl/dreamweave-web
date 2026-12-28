@@ -50,6 +50,13 @@ export const TEX_UNIT_PART_UV = 14;
  * Bound only on a frame the water program draws; every other program leaves the unit alone.
  */
 export const TEX_UNIT_WATER = 15;
+/**
+ * Particle records on the card (particles/GpuStore.ts): the record and header textures (`usampler2D`, vertex stage of the `particle` program only). Past the 16
+ * fragment units on purpose (not TEX_UNIT_ exports, which the unit guard holds to 0..15): the store asks for MAX_COMBINED_TEXTURE_IMAGE_UNITS >= 18 (WebGL2 guarantees 32).
+ */
+export const PARTICLE_REC_UNIT = 16;
+export const PARTICLE_HEAD_UNIT = 17;
+
 /** The std140 `Water` block (water/contract.ts WATER_BLOCK_OFFSET): the field transform, clock, level and sky colours of the `landWater` program. */
 export const UBO_BINDING_WATER = 2;
 /** The std140 `Grass` block (grass/contract.ts GRASS_BLOCK_FLOATS): the passive grass PoC's terrain window, read by the `grass` program only. */

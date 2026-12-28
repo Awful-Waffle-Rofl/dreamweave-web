@@ -10,7 +10,7 @@ import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { ProgramSource } from '../shaders/index.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../shaders/gradeInline.js';
-import { UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, UBO_BINDING_GRASS, UBO_BINDING_HIGHLIGHT, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
+import { PARTICLE_HEAD_UNIT, PARTICLE_REC_UNIT, UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, UBO_BINDING_GRASS, UBO_BINDING_HIGHLIGHT, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
 import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, SOFT_DEPTH_UNIT, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
 export interface LinkedProgram {
@@ -238,6 +238,13 @@ export class ProgramSet {
    */
   finish(): string | null { return this.resolve('base'); }
 
+  /** One plain program's link answer ahead of `finish` (it waits for that program alone): null = linked, else why not. */
+  linkFailure(name: ProgramSource['name']): string | null {
+    const gl = this.gl, p = this.pending.find((q) => q.src.name === name);
+    if (!p || gl.getProgramParameter(p.program, gl.LINK_STATUS)) return null;
+    return `program ${name} failed to link: ${(gl.getShaderInfoLog(p.vs) ?? '').trim()} ${(gl.getProgramInfoLog(p.program) ?? '').trim()}`.trim();
+  }
+
   /** Query the grade twins' link results (as `finish`); null on success. */
   finishTwins(): string | null { return this.resolve('twin'); }
 
@@ -273,6 +280,7 @@ export class ProgramSet {
       setI('u_hazeCube', TEX_UNIT_HAZE); setI('u_shMap', TEX_UNIT_SHADOW);
       setI('u_skyNoise', TEX_UNIT_SKY_NOISE); setI('u_waField', TEX_UNIT_WATER); setI('u_waSkyCube', WATER_SKY_CUBE_UNIT);
       setI('u_veilCube', TEX_UNIT_SKY_VEIL);
+      if (p.src.vertex.includes('u_particleRec')) { setI('u_particleRec', PARTICLE_REC_UNIT); setI('u_particleHead', PARTICLE_HEAD_UNIT); } // the particle program built with `particleGpu`; no lookup for any other
       setI('u_marker', TEX_UNIT_MARKER); setI('u_partUv', TEX_UNIT_PART_UV); setI('u_softDepth', SOFT_DEPTH_UNIT);
       setI('u_detail', p.src.name.startsWith('cell') ? TEX_UNIT_DETAIL_ENV : TEX_UNIT_DETAIL_BUILDING);
       gl.useProgram(prev);

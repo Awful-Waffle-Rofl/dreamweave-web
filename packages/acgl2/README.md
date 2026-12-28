@@ -418,6 +418,42 @@ Differences from retail that remain (each is a place the shared simulation, pinn
    light pool (A3.4) is not applied, and emitters of the sky pass are not covered.
 7. Faces are culled by the mesh's sidedness (`cullBack`), where three.js draws every particle double sided.
 
+### Particle records on the card
+
+`docs/superpowers/specs/2026-12-28-gpu-particles-design.md`. Off unless the host asks: `Acgl2Init.particleRecords` makes the store, and only when it is usable
+builds the `particle` program with `ShaderParams.particleGpu`. That program can take a particle from a record instead of the instance attributes: `u_draw.x` > 0 is a
+header index + 1 and the slot is the header's base slot + `gl_InstanceID`. `shaders/particleGpu.ts` is `evaluateRecord` in GLSL; change the two together. Without the
+parameter the program text is unchanged. If the record program does not link on a driver (asked at start, before anything else is built on it), the store turns itself
+off with the reason and every program is built plain.
+
+- **Layout**: `particles/GpuRecords.ts` holds every offset, flag, shape number and limit (a record per particle, written at its birth; a header per emitter, written
+  every frame), and says which emitters are eligible. The shader imports them.
+- **Store**: `particles/GpuStore.ts`. Two RGBA32UI textures, records on unit 16 (`u_particleRec`) and headers on unit 17 (`u_particleHead`), read by the vertex
+  stage only. An emitter holds a power-of-two block of slots (at least 8); the record texture grows from 16384 to 131072 slots, past that `write` answers -1 and
+  the emitter stays on the attribute path (`stats.refused`).
+- **Generation rule**: one counter for the whole store. A header and the records it may read carry the same number; a new block, a moved anchor and a moved epoch
+  take a new one, so a slot left over from an earlier owner or an earlier origin draws nothing.
+- **Frame order**: `beginFrame()`, `write()` for each emitter, `flush()` once before any frame target is bound (new records by one scatter draw, headers by one
+  upload), then `bind()` and the draws with `liveSlots` instances. `release()` when an emitter goes, `contextLost()` when the context does. `Acgl2` calls
+  `Particles.flushRecords()` where it binds a target, so the viewport it sets right after is the target's (the scatter pass cannot restore a viewport the state
+  cache never saw). A caller of `Particles.draw` with no flush before it has its viewport read back and put again.
+- **In `Particles`** (the world's layer only; viewport and sky layers never write the store and draw with `u_draw.x` = 0): after the range check and the sort key,
+  an eligible emitter (worked out once) is tested by its simulation's bound and written to the store, with no `updateOutputs` and no walk over its particles,
+  whether or not its owner marked the outputs stale. It keeps the same draw records, pipeline, sort key and place in the alpha list, one a surface batch, with
+  `u_draw.x` = header + 1 and `liveSlots` instances. A refused or ineligible emitter, or a frame with `FrameInput.particleRecords` false, takes the attribute path
+  as before. `remove` / `destroy` / `clear` free the block. The bound is looser than the box round the particles, so a record emitter just outside the view is
+  submitted where the attribute path would have dropped it; the GPU clips it.
+- **Stats**: `gpuEmitters`, `gpuBirths`, `gpuHoles` (slots drawn with no live particle), `mergeableRuns` (record draws that directly follow one of the same mesh,
+  pipeline, texture and pass: what merging could save). `particles` and `emitters` count record emitters; `instances` counts their live particles.
+- **DreamWeave**: the page switch `?gpuparticles=1` (`dreamweave/perf/gpuParticles.ts`, default off) asks for the store; `acDebug.setGpuParticles(false | true | null)`
+  moves every emitter to the attribute path and back without a reload, and reports `usable`, `reason` and the store's counts. `tools/perf-pixel-twin.ts` reports
+  the difference between the two in its `GPU` arm.
+- **Self-check**: at construction the store needs 18 combined and 3 vertex texture units, scatters one record, reads it back through a vertex shader, and on any
+  failure answers `usable = false` with a `reason`; nothing else in acgl2 depends on it.
+- **Parity check**: `timeout -k 30 300 npx tsx tools/acgl2-gl-smoke.ts` (`--gpu` for the Windows browser on the graphics card) compares the two paths by transform
+  feedback (`tools/lib/acgl2-smoke-particle-records.ts`). Near the origin the limit is 0.2 mm, plus twice the driver's measured `sin` / `cos` error in metres for
+  the terms that use them (SwiftShader: 1.9e-4, so 0.58 mm). `tests/verify-acgl2-particle-gpu-records.ts` and `-gpu-store.ts` cover the maths and the GL calls.
+
 ## Sky (A4.5)
 
 `SkyPass` (`src/sky/SkyPass.ts`) draws the retail sky objects through the model library and a `sky` program (`src/shaders/sky.ts`). The per-object state (what draws,

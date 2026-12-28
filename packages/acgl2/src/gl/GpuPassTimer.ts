@@ -193,6 +193,11 @@ export class GpuPassTimer {
     if (this.cpuPass >= 0) this.cpuStart[0] = this.cpuClock!();
   }
 
+  /** Take `ms` just spent out of the open bracket's CPU time (the reader counts it elsewhere): the pass's start moves on by it. Nothing when no pass is open. */
+  cpuExclude(ms: number): void {
+    if (this.cpuPass >= 0) this.cpuStart[0] += ms;
+  }
+
   private cpuEnd(): void {
     if (this.cpuDepth === 0 || --this.cpuDepth > 0) return;
     if (this.cpuPass >= 0) this.cpuMs[this.cpuPass] += this.cpuClock!() - this.cpuStart[0];

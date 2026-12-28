@@ -34,7 +34,7 @@ const twinCompare = new Function(`${COMPARE_JS}; return twinCompare;`)() as (a: 
 }
 
 // ---- the fake page -------------------------------------------------------------------------------------------------------------
-type Bug = 'none' | 'lod-shifts' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset' | 'pcull-hides' | 'pfreeze-hides';
+type Bug = 'none' | 'lod-shifts' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset' | 'pcull-hides' | 'pfreeze-hides' | 'gpu-hides';
 /** A server object as the host holds it (C1b-3f-5): its ObjectRecord, no node. `drawn` is the gate acgl2's object feed reads. */
 interface FakeRec { geometry: boolean; drawn: boolean; pos: Float64Array; quat: Float64Array; objScale: number; partCount: number; partLive: Uint8Array; partFrameSet: Uint8Array; partPos: Float32Array; partQuat: Float32Array }
 interface Creature { guid: number; name: string; itemType: number; record: FakeRec; rect: [number, number, number, number] }
@@ -49,9 +49,9 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   const creatures = [mk(1, 0.5, [20, 8, 36, 24]), mk(2, -1.5, [60, 40, 80, 56]), mk(3, 1.5, [100, 4, 120, 18])];
   creatures[0].record.pos[2] = opts.behind ? 4 : -4;
   const fb = new Uint8Array(W * H * 4);
-  const sw: Record<'lod' | 'pcull' | 'pfrz', boolean | null> = { lod: null, pcull: null, pfrz: null };
+  const sw: Record<'lod' | 'pcull' | 'pfrz' | 'gpu', boolean | null> = { lod: null, pcull: null, pfrz: null, gpu: null };
   const counters = { skipped: 0, evaluated: 0, bounded: 0, frozen: 0 };
-  const on = (k: 'lod' | 'pcull' | 'pfrz'): boolean => sw[k] ?? true;
+  const on = (k: 'lod' | 'pcull' | 'pfrz' | 'gpu'): boolean => sw[k] ?? true;
   const raf: Array<(t: number) => void> = [];
   let drawn = 0;
   let M: Math = Math;
@@ -78,7 +78,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
         const [x0, y0, x1, y1] = c.rect;
         const tint = 0;
         // A wrong particle bound / a wrongly frozen emitter hides creature 2's rectangle (a stand-in for an emitter drawn in view).
-        if ((bug === 'pcull-hides' && on('pcull') || bug === 'pfreeze-hides' && on('pfrz')) && c === creatures[1]) continue;
+        if ((bug === 'pcull-hides' && on('pcull') || bug === 'pfreeze-hides' && on('pfrz') || bug === 'gpu-hides' && on('gpu')) && c === creatures[1]) continue;
         for (let y = y0; y < y1; y++) for (let x = x0 + shift; x < x1 + shift; x++) { const i = (y * W + x) * 4; fb[i] = 40 * c.guid; fb[i + 1] = 90 + tint; fb[i + 2] = 255 - 30 * c.guid; }
       }
     },
@@ -102,6 +102,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     setParticleCull: (v?: boolean | null) => { if (v !== undefined && g.__throwSetOff) throw new Error('setParticleCull threw'); if (v !== undefined) sw.pcull = v; const r = { on: on('pcull'), override: sw.pcull, bounded: counters.bounded, emitters: 5 }; counters.bounded = 0; return r; },
     setParticleViewFreeze: (v?: boolean | null) => { if (v !== undefined) sw.pfrz = v; const r = { on: on('pfrz'), override: sw.pfrz, frozenView: counters.frozen, frozenDistance: 0, updates: 5, emitters: 5 }; counters.frozen = 0; return r; },
     setPlayerYaw: () => 0,
+    setGpuParticles: (v?: boolean | null) => { if (v !== undefined) sw.gpu = v; return { on: on('gpu'), override: sw.gpu, frame: { gpuEmitters: on('gpu') ? 4 : 0 } }; },
   };
   const objects = new Map(creatures.map((c) => [c.guid, c]));
   const realRaf = (cb: (t: number) => void): number => { raf.push(cb); return raf.length; };
@@ -181,6 +182,20 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   check('a particle freeze that hides something in view is caught in pfreezeVsOff and allVsOff only, with its box, and the run exits 4',
     s.cmp.pfreezeVsOff!.n === area && s.cmp.allVsOff!.n === area && JSON.stringify(s.cmp.pfreezeVsOff!.bbox) === JSON.stringify(rect(c2))
       && s.cmp.pcullVsOff!.n === 0 && judgeSample(s).verdict === 'differs' && judgeRun([s]).exitCode === 4, JSON.stringify(s.cmp));
+}
+
+{
+  // The GPU arm (acDebug.setGpuParticles) places particles by its own arithmetic: its difference is reported, never judged; a build without the switch has a GPU arm that is another OFF.
+  const p = installed('gpu-hides');
+  const s = p.run<SampleResult>(task);
+  const c2 = p.creatures[1], area = (c2.rect[2] - c2.rect[0]) * (c2.rect[3] - c2.rect[1]);
+  check('a difference in the GPU arm is reported in gpuVsOff and leaves the sample identical; only that arm has records on',
+    s.cmp.gpuVsOff!.n === area && s.cmp.allVsOff!.n === 0 && judgeSample(s).verdict === 'identical' && judgeRun([s]).exitCode === 0
+      && s.arms.GPU!.gpuOn && s.arms.GPU!.gpuEmitters === 4 && !s.arms.ALL!.gpuOn && !s.arms.OFF!.gpuOn && p.sw.gpu === null && / gpu .*\(4 em\)/.test(formatSampleRow(0, 0, s)), JSON.stringify({ cmp: s.cmp, arms: s.arms, row: formatSampleRow(0, 0, s) }));
+  const q = installed('none');
+  delete (q.g.acDebug as { setGpuParticles?: unknown }).setGpuParticles;
+  const t = q.run<SampleResult>(task);
+  check('without the switch the GPU arm equals OFF and says so', t.ok && t.cmp.gpuVsOff!.n === 0 && !t.arms.GPU!.gpuOn && judgeSample(t).verdict === 'identical' && / gpu .*\(off\)/.test(formatSampleRow(0, 0, t)), JSON.stringify(t.arms));
 }
 
 {

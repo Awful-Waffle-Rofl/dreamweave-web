@@ -20,6 +20,7 @@ import { dungeonCellFloodOn } from './dungeonCellFlood.js';
 import { unreachedEmittersOn } from './unreachedEmitters.js';
 import { effectsFrozenCheapOn } from './frozenEmitters.js';
 import { offCameraParticlesOn } from './offCameraParticles.js';
+import { gpuParticlesOn } from './gpuParticles.js';
 import { crowdShapesOn } from '../world/standingCollision.js';
 
 export const RECORD_SECONDS = 10;
@@ -60,7 +61,7 @@ export function recordedDispatch<E>(next: (e: E) => void): (e: E) => void {
 export function pageSwitches(): Record<string, boolean | number> {
   return {
     crowdshapes: crowdShapesOn(), offcamerapose: offCameraPoseOn(), particlecull: particleDrawCullOn(), particlefreeze: particleViewFreezeOn(),
-    dungeoncellflood: dungeonCellFloodOn(), unreachedemitters: unreachedEmittersOn(), effectsfrozen: effectsFrozenCheapOn(), offcameraparticles: offCameraParticlesOn(), animLodDistanceM: animLodDistance(),
+    dungeoncellflood: dungeonCellFloodOn(), unreachedemitters: unreachedEmittersOn(), effectsfrozen: effectsFrozenCheapOn(), offcameraparticles: offCameraParticlesOn(), gpuparticles: gpuParticlesOn(), animLodDistanceM: animLodDistance(),
   };
 }
 

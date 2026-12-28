@@ -24,7 +24,7 @@
  *     lod state machine's skip cache, the suppression decision and its measure budget) and make every cadenced pass run at least
  *     once inside the arm: the far shadow cascade renders every SH_FAR_EVERY renders, so warm + 1 >= SH_FAR_EVERY guarantees the
  *     captured far map was drawn in this arm (with warm + 1 == SH_FAR_EVERY it is drawn at the same position in every arm).
- * Arms, in order: ALL (all three on), OFF (all off), LOD, PCULL, PFREEZE (each alone), INJ (all off, the nearest on-screen
+ * Arms, in order: ALL (all three on), OFF (all off), LOD, PCULL, PFREEZE (each alone), GPU (all off, particle records on; reported only), INJ (all off, the nearest on-screen
  * creature hidden: the positive control, it MUST differ from OFF), ALL2 (all on again: the repeat control, it MUST equal ALL, or
  * the frame was not still and no comparison of this sample means anything).
  * The particle freeze only differs in a sample where some emitter's land cell is out of the camera frustum: judgeRun counts those samples (`freezeObserved`)
@@ -41,7 +41,7 @@ export const INJ_COUNT = 3;
 export const INJ_MIN_PIXELS = 400;
 
 /** The switch arms (lod, the particle draw cull, the particle in-view freeze), the positive control and the repeat. */
-export const ARMS = ['ALL', 'OFF', 'LOD', 'PCULL', 'PFREEZE', 'INJ', 'ALL2'] as const;
+export const ARMS = ['ALL', 'OFF', 'LOD', 'PCULL', 'PFREEZE', 'GPU', 'INJ', 'ALL2'] as const;
 export type Arm = typeof ARMS[number];
 /** The comparisons each sample makes: [name, first arm, second arm]. */
 export const COMPARISONS = [
@@ -49,14 +49,19 @@ export const COMPARISONS = [
   ['lodVsOff', 'LOD', 'OFF'],
   ['pcullVsOff', 'PCULL', 'OFF'],
   ['pfreezeVsOff', 'PFREEZE', 'OFF'],
+  ['gpuVsOff', 'GPU', 'OFF'],
   ['injVsOff', 'INJ', 'OFF'],
   ['repeat', 'ALL', 'ALL2'],
 ] as const;
 export type ComparisonName = typeof COMPARISONS[number][0];
 /** The comparisons that are the claim (a nonzero one is a difference the switches made). */
 export const SWITCH_COMPARISONS: ComparisonName[] = ['allVsOff', 'lodVsOff', 'pcullVsOff', 'pfreezeVsOff'];
-/** Comparisons that are REPORTED and never judged: not in SWITCH_COMPARISONS. None now (the acgl2 report-only comparison went with the three-or-acgl2 switch). */
-export const REPORT_ONLY_COMPARISONS: ComparisonName[] = [];
+/**
+ * Comparisons that are REPORTED and never judged: not in SWITCH_COMPARISONS. `gpuVsOff` is particle records on the card (`?gpuparticles=1`, acDebug.setGpuParticles) against the
+ * attribute path: the two place a particle by different arithmetic, so the bar is a small difference, not the same bytes (design 2026-12-28-gpu-particles 6.3: at most 2/255 near the
+ * world origin). Every other arm holds the records off. A page built without the switch draws both alike (the arm's `gpuOn` false).
+ */
+export const REPORT_ONLY_COMPARISONS: ComparisonName[] = ['gpuVsOff'];
 
 /** One comparison: differing pixels (any of the four bytes), the largest per-channel delta, the box of the differences (top-left origin, inclusive). */
 export interface PixelDiff { n: number; maxD: number; bbox: [number, number, number, number] | null }
@@ -110,6 +115,8 @@ export interface ArmRecord {
   lodOn: boolean;
   /** The particle switches as the page reported them (acDebug.setParticleCull / setParticleViewFreeze). */
   pcullOn: boolean; pfreezeOn: boolean;
+  /** Particle records on the card in the capture frame (acDebug.setGpuParticles; false on a page without them) and the emitters drawn from them. */
+  gpuOn: boolean; gpuEmitters: number;
   /**
    * Work the switches did in the capture frame: lod parts skipped / evaluated by the fast path.
    */
@@ -170,6 +177,8 @@ export function sampleTwinTask(o: SampleOptions): string {
   // the page's per-report counters (lodfast's skipped / evaluated), as every arm's reading does.
   // It sits before anything is installed (clocks, random, rAF, the render wrapper), so a throw here leaves nothing to undo.
   const prevOv = [dbg.setLodFast().override, dbg.setParticleCull().override, dbg.setParticleViewFreeze().override];
+  const gpu = typeof dbg.setGpuParticles === 'function' ? dbg.setGpuParticles : null; // a build from before the switch: the GPU arm is another OFF
+  const prevGpu = gpu ? gpu().override : null;
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
@@ -262,10 +271,11 @@ export function sampleTwinTask(o: SampleOptions): string {
     const ARMS = [
       ['ALL', true, true, true], ['OFF', false, false, false],
       ['LOD', true, false, false], ['PCULL', false, true, false], ['PFREEZE', false, false, true],
-      ['INJ', false, false, false], ['ALL2', true, true, true],
+      ['GPU', false, false, false], ['INJ', false, false, false], ['ALL2', true, true, true],
     ];
     for (const [name, lf, pc, pf] of ARMS) {
       dbg.setLodFast(lf); dbg.setParticleCull(pc); dbg.setParticleViewFreeze(pf);
+      if (gpu) gpu(name === 'GPU');
       if (armHook) armHook(name);
       if (name === 'INJ') {
         const cs = pickCreature();
@@ -291,6 +301,7 @@ export function sampleTwinTask(o: SampleOptions): string {
         if (fp2) { const d = drift(fpAll, fp2, T.bufs.ALL, buf); if (out.drift) out.drift.repeat = d; else out.drift = { repeat: d }; }
         out.arms[name] = { renders: n, lodOn: !!lf2.on,
           lodSkipped: lf2.skipped | 0, lodEvaluated: lf2.evaluated | 0,
+          gpuOn: gpu ? !!gpu().on : false, gpuEmitters: gpu ? ((gpu().frame || {}).gpuEmitters | 0) : 0,
           pcullOn: !!pcl.on, pfreezeOn: !!pfz.on, pcullBounded: pcl.bounded | 0, pfreezeFrozen: pfz.frozenView | 0, pfreezeEmitters: pfz.emitters | 0 };
       } finally { hidden = []; }
     }
@@ -305,6 +316,7 @@ export function sampleTwinTask(o: SampleOptions): string {
     try { dbg.setLodFast(prevOv[0] ?? null); } catch (e) { /* reported by the next sample's install check */ }
     try { dbg.setParticleCull(prevOv[1] ?? null); } catch (e) { /* as above */ }
     try { dbg.setParticleViewFreeze(prevOv[2] ?? null); } catch (e) { /* as above */ }
+    try { if (gpu) gpu(prevGpu ?? null); } catch (e) { /* as above */ }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     window.requestAnimationFrame = realRaf;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
@@ -367,7 +379,7 @@ export function judgeSample(s: SampleResult, o: JudgeOptions = {}): FrameJudgeme
   const want: Record<Arm, [boolean, boolean, boolean]> = {
     ALL: [true, true, true], OFF: [false, false, false],
     LOD: [true, false, false], PCULL: [false, true, false], PFREEZE: [false, false, true],
-    INJ: [false, false, false], ALL2: [true, true, true],
+    GPU: [false, false, false], INJ: [false, false, false], ALL2: [true, true, true],
   };
   for (const arm of ARMS) {
     const r = s.arms[arm];
@@ -375,6 +387,7 @@ export function judgeSample(s: SampleResult, o: JudgeOptions = {}): FrameJudgeme
     if (r.renders !== 1) reasons.push(`arm ${arm}: the capture frame rendered the world ${r.renders} times (1 expected)`);
     const [lf, pc, pf] = want[arm];
     if (r.lodOn !== lf || r.pcullOn !== pc || r.pfreezeOn !== pf) reasons.push(`arm ${arm}: the switches read lod ${r.lodOn} pcull ${r.pcullOn} pfreeze ${r.pfreezeOn}, the arm asked for ${lf} ${pc} ${pf}`);
+    if (r.gpuOn && arm !== 'GPU') reasons.push(`arm ${arm}: particle records are on; only the GPU arm has them`);
   }
   // A PCULL arm in which no emitter mesh got a draw-time sphere (no emitter drawing, or the page opened with ?particlecull=0) cannot differ.
   if (s.arms.PCULL && s.arms.PCULL.pcullBounded === 0) reasons.push('the PCULL arm bounded no emitter mesh (no emitter drawing in the capture frame, or ?particlecull=0): it cannot differ');
@@ -422,5 +435,5 @@ export function formatSampleRow(i: number, yawDeg: number, s: SampleResult, o: J
   const c = (k: ComparisonName): string => { const d = s.cmp[k]; return d ? (d.n ? `${d.n}px/d${d.maxD}/${d.bbox!.join(',')}` : '0') : '-'; };
   const a = s.arms.ALL;
   const work = (a ? `lod ${a.lodSkipped}/${a.lodEvaluated} pcull ${a.pcullBounded} pfrz ${a.pfreezeFrozen}/${a.pfreezeEmitters}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
-  return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  lod ${c('lodVsOff')}  pcull ${c('pcullVsOff')}  pfrz ${c('pfreezeVsOff')}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
+  return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  lod ${c('lodVsOff')}  pcull ${c('pcullVsOff')}  pfrz ${c('pfreezeVsOff')}  gpu ${c('gpuVsOff')}${s.arms.GPU?.gpuOn ? ` (${s.arms.GPU.gpuEmitters} em)` : ' (off)'}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
 }

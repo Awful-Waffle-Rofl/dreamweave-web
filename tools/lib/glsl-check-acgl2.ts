@@ -3,7 +3,7 @@
  * Variants: the full family with the gl_DrawID programs (WEBGL_multi_draw; the page enables the extension before compiling),
  * and a narrow-device build (16 parts per row, 32 surfaces per row) proving the limits-derived constants still compile.
  */
-import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
+import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../../packages/acgl2/src/shaders/gradeInline.js';
 import { softProgramSources } from '../../packages/acgl2/src/shaders/softDepth.js';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
@@ -12,6 +12,15 @@ const VARIANTS: ReadonlyArray<{ id: string; params: ShaderParams }> = [
   { id: 'full', params: { partsPerRow: 256, surfacesPerRow: 512, multiDraw: true } },
   { id: 'narrow', params: { partsPerRow: 16, surfacesPerRow: 32, multiDraw: false } },
 ];
+
+/** A program and, where it has them, its grade and vivid twins. */
+function pushWithTwins(out: GlslProgram[], name: string, s: ProgramSource): void {
+  out.push({ name, vertex: s.vertex, fragment: s.fragment });
+  if (!hasGradeTwin(s.name)) return;
+  out.push({ name: `${name}+grade`, vertex: s.vertex, fragment: gradeTwinFragment(s.fragment) });
+  const vivid = gradeTwinVivid(s);
+  out.push({ name: `${name}+vivid`, vertex: vivid.vertex, fragment: vivid.fragment });
+}
 
 export function acgl2Programs(): GlslProgram[] {
   const out: GlslProgram[] = [];
@@ -25,19 +34,16 @@ export function acgl2Programs(): GlslProgram[] {
     // the soft glow variants (softGlow, Medium and High) with their grade twins and their VIVID twins (High: vividGrade + softGlow): each is compiled by the core only while the effect is on, and a link failure
     // in a vivid twin latches the vivid grade off for the whole context, so a compile error here would only show as a High frame without vivid
     const soft = softProgramSources([...programSources(v.params), ...swayProgramSources(v.params, { single: true, multi: v.params.multiDraw === true, fadeSingle: false, fadeMulti: false })]);
-    for (const s of soft) {
-      out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
-      if (!hasGradeTwin(s.name)) continue;
-      out.push({ name: `acgl2/${v.id}/${s.name}+grade`, vertex: s.vertex, fragment: gradeTwinFragment(s.fragment) });
-      const vivid = gradeTwinVivid(s);
-      out.push({ name: `acgl2/${v.id}/${s.name}+vivid`, vertex: vivid.vertex, fragment: vivid.fragment });
-    }
+    for (const s of soft) pushWithTwins(out, `acgl2/${v.id}/${s.name}`, s);
+    // the particle programs that also read records on the card (ShaderParams.particleGpu): plain and soft, each with its twins
+    const particle = programSources({ ...v.params, particleGpu: true }).filter((s) => s.name === 'particle');
+    for (const s of [...particle, ...softProgramSources(particle)]) pushWithTwins(out, `acgl2/${v.id}/particleGpu/${s.name}`, s);
   }
   return out;
 }
 
 export const ACGL2_PROVIDER: GlslProgramProvider = {
   id: 'acgl2',
-  description: 'acgl2 raw GL core: land, landWater, landWater2, grass, mesh, punch, cell (+ gl_DrawID variants), full and narrow-device builds',
+  description: 'acgl2 raw GL core: land, landWater, landWater2, grass, mesh, punch, cell (+ gl_DrawID variants), particle with records on the card, full and narrow-device builds',
   programs: acgl2Programs,
 };

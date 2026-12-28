@@ -228,6 +228,8 @@ export interface ShaderParams {
   waterLevel2?: boolean;
   /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
   linearTex?: boolean;
+  /** The `particle` program also reads particle records on the card (shaders/particleGpu.ts): `u_draw.x` > 0 draws from the record store. Absent or false: the program text is exactly today's. */
+  particleGpu?: boolean;
   /** The V4 detail-fade variant of the mesh and cell programs (shaders/index.ts `fadeProgramSources`): masks the surface slot and runs `detailFadeDiscard`. Unset: today's program text, exactly. */
   fade?: boolean;
 }

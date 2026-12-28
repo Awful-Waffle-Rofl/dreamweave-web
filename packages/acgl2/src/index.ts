@@ -38,6 +38,7 @@ import { ServerObjects } from './world/ServerObjects.js';
 import { ViewportSet, type ViewportHost, type ViewportRect } from './world/Viewports.js';
 import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
+import { GpuStore } from './particles/GpuStore.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
 import { ContactShadowPass, type ContactShadowInput } from './world/ContactShadows.js';
@@ -173,6 +174,8 @@ export interface FrameInput {
    * `World.cull` measures every object detail decision from it (the part degrade level and the level that hides a part, the billboard level) with a band: finer exactly where the camera rule turns finer, coarser only a band (max(2 m, 10%)) past it. The camera stays the origin of the frustum, the draw-sort key and the billboard heading. Absent: from the camera, as before.
    */
   anchorChar?: Float64Array;
+  /** Particle records on the card (`Acgl2Init.particleRecords`): false sends every emitter down the attribute path this frame. Absent: the store is used where it was built. */
+  particleRecords?: boolean;
   /**
    * Distance rule (fog): the fog factor of this frame is measured PER PIXEL from the character (`anchorChar`) instead of retail's per-vertex fog from the eye. The host sets it on every Enhanced preset and leaves it
    * off (absent) on Classic, which keeps retail's fog bit for bit. Takes effect only with an anchor `writeAnchorRel` accepts (within ANCHOR_MISMATCH_MAX_M of the camera, its offset's height clamped so it is at most ANCHOR_REL_MAX_M long) and fog on; with no anchor (Map View, before login) the frame fogs
@@ -458,6 +461,11 @@ export interface Acgl2Init {
   animatedStatics?: boolean;
   /** Retail's pacing for those statics, seconds: `MIN_QUANTUM` (1/30) when omitted; 0 steps on every `updateStatics` like the three.js driver. */
   staticMinQuantum?: number;
+  /**
+   * World particle emitters whose blend needs no order are drawn from records on the graphics card (particles/GpuStore.ts; README "Particle records on the card"):
+   * the particle programs are compiled with the record branch and the store is made. A context that fails the store's gate or self-check keeps the attribute path.
+   */
+  particleRecords?: boolean;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -607,6 +615,8 @@ export class Acgl2 {
   private programsDone = false;
   private programFailure: string | null = null;
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
+  /** The particle record store (`Acgl2Init.particleRecords`; `usable` false with a `reason` when this context cannot keep records), or null when not asked for. */
+  readonly particleStore: GpuStore | null = null;
   private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
   /** V4: the fade variants of the mesh / cell programs (plain pair, gl_DrawID pair) are compiled the first time a frame asks for the fade, so Classic never links them. */
@@ -716,9 +726,29 @@ export class Acgl2 {
     this.filterSpace = init.textures?.filterSpace ?? 'gamma';
     // The linearTex key is present only in the measurement mode, so the default params object is exactly what it was.
     this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), ...(this.filterSpace === 'linear' ? { linearTex: true } : {}) };
+    if (init.particleRecords === true) { // before the program family: the particle programs read records only when the store works
+      const store = new GpuStore(gl, this.cache);
+      (this as { particleStore: GpuStore | null }).particleStore = store;
+      if (store.usable) this.shaderParams = { ...this.shaderParams, particleGpu: true };
+      else console.warn(`[acgl2] particle records are off; particles keep the attribute path (${store.reason})`);
+    }
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
-    mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
+    const build = (): ProgramSet => new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
+    mutable.programs = build();
+    // The store's self-check runs small programs of its own; a driver can pass it and still not link the `particle` program that reads records, which would take all of
+    // acgl2 with it. So that one link is asked for here (every link is already issued; `finishPrograms` would wait for it anyway): refused, the family is built plain.
+    if (this.shaderParams.particleGpu === true) {
+      const why = mutable.programs.linkFailure('particle');
+      if (why !== null) {
+        this.particleStore!.turnOff(why);
+        console.warn(`[acgl2] particle records are off; particles keep the attribute path (${why})`);
+        const { particleGpu: _off, ...plain } = this.shaderParams;
+        this.shaderParams = plain;
+        mutable.programs.dispose();
+        mutable.programs = build();
+      }
+    }
     this.multiBuilt = this.wantsMulti(init.executor);
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.textures = new TextureArrays(gl, this.cache, this.caps, init.textures);
@@ -1697,7 +1727,7 @@ export class Acgl2 {
   private skyBeforeOn = false;
   private skyAfterOn = false;
   private submitMs = 0;
-  /** DreamWeave `/perfview record`: while set, `beginFrame` times the world particles' layout and sort into `particlePrepMs`. Null = not timed. */
+  /** DreamWeave `/perfview record`: while set, `beginFrame` times the world particles' layout and sort into `particlePrepMs`, and a record flush adds its time to it. Null = not timed. */
   particleClock: (() => number) | null = null;
   particlePrepMs = 0;
   private lastFrame: FrameInput | null = null;
@@ -2350,6 +2380,14 @@ export class Acgl2 {
   }
 
   private bindTarget(t: DrawTarget): void {
+    // The frame's particle records, before its target is bound: the viewport below is then certainly this target's. Timed into `particlePrepMs` with their layout,
+    // and taken out of the pass bracket that is open here, so the recorder has it once.
+    const ps = this.particles;
+    if (ps !== null && ps.flushDue) {
+      const pc = this.particleClock;
+      if (pc === null) ps.flushRecords();
+      else { const t0 = pc(); ps.flushRecords(); const ms = pc() - t0; this.particlePrepMs += ms; this.gpuTimer.cpuExclude(ms); }
+    }
     this.cache.bindDrawFramebuffer(t.framebuffer);
     this.cache.viewport(0, 0, t.width, t.height);
   }
@@ -2760,6 +2798,7 @@ export class Acgl2 {
     this.terrainArrays?.terr.contextLost(); this.terrainArrays?.alpha.contextLost();
     this.detail?.contextLost();
     this.particles?.contextLost();
+    if (this.particles === null) this.particleStore?.contextLost(); // with no manager yet, nothing else tells it
     this.horizon?.contextLost();
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
@@ -2836,6 +2875,7 @@ export class Acgl2 {
     for (const p of this.skyProbes) p.dispose();
     this.skyProbes.length = 0;
     this.particles?.dispose();
+    this.particleStore?.dispose();
     this.sky?.dispose();
     this.horizon?.dispose();
     this.markers?.dispose();

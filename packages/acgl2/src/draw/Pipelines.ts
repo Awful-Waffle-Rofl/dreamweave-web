@@ -64,6 +64,16 @@ export const SOFT_COLOUR = 2;
 /** A ground decal (a marker item, never a list pipeline): the alpha follows a depth window around the surface (shaders/softDepth.ts softDecal), and the item draws with the depth test off. */
 export const SOFT_DECAL = 3;
 
+/** A fading part (`CMaterial::CheckAlphaValues` @ 005396a0 then SetSurface): an opaque or clip batch becomes SRCALPHA/INVSRCALPHA with the test off and depth writes off. */
+export function fadedPipeline(p: number): number { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP ? PIPE_MESH_ALPHA : p; }
+/** Whether an emitter's particles fade over their life. */
+export function emitterFades(info: { startTrans: number; finalTrans: number; transRand: number }): boolean { return info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0; }
+/** The pipeline a particle batch of pipeline `p` draws through: a fading emitter's opaque batches blend. */
+export function particlePipeline(p: number, fades: boolean): number { return fades ? fadedPipeline(p) : p; }
+export function isOpaquePass(p: number): boolean { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP; }
+/** Additive blends commute: their particles need no depth order. */
+export function commutes(p: number): boolean { return p === PIPE_MESH_ALPHA_ADD || p === PIPE_MESH_ADD_ONE || p === PIPE_MESH_INVALPHA_ADD; }
+
 /** The soft mode a PARTICLE takes on each alpha-list pipeline (every blend a sprite can draw with that the fade can act on): the INV_SRC_ALPHA blends are left alone. */
 export function particleSoftMode(pipeline: number): number {
   return pipeline === PIPE_MESH_ALPHA || pipeline === PIPE_MESH_ALPHA_ADD ? SOFT_ALPHA : pipeline === PIPE_MESH_ADD_ONE ? SOFT_COLOUR : 0;

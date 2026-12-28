@@ -25,6 +25,7 @@ import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/det
 import { cellDelayedObjectLight, cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
 import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
+import { particleRecordCases } from './acgl2-smoke-particle-records.js';
 import { landOverlayUvJs } from '../../packages/acgl2/src/shaders/grassGround.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
@@ -178,7 +179,8 @@ void main() {
 function main(): unknown {
   const gl = context();
   if (!gl) return { error: 'no WebGL2 context' };
-  const out: Record<string, unknown> = { renderer: String(gl.getParameter(gl.RENDERER)) };
+  const debug = gl.getExtension('WEBGL_debug_renderer_info'); // RENDERER alone says "WebKit WebGL": `--gpu` must be able to tell a real card from SwiftShader
+  const out: Record<string, unknown> = { renderer: String(gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) };
   const errors: string[] = [];
   out.errors = errors;
   const results: ScenarioResult[] = [];
@@ -1905,6 +1907,15 @@ function main(): unknown {
       sv.dispose();
     }
     ga.dispose();
+  }
+
+  // ---- particle records on the card: the record path of the particle vertex shader against the attribute path and an f64 reference (acgl2-smoke-particle-records.ts)
+  const rctx = context();
+  if (!rctx) { results.push({ name: 'particle records: a WebGL2 context', samples: [], ok: false }); }
+  else {
+    const re = env(rctx, errors);
+    results.push(...particleRecordCases(rctx, re.a, W));
+    re.a.dispose();
   }
 
   // ---- particles (A4.4): the real instanced draw on a real driver. One Still particle of a one-triangle mesh; the pixel proves the instance attributes (position,

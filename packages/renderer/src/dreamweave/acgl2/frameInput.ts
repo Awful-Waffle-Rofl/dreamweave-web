@@ -88,6 +88,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
    * multiplies its velocity by. Absent: the input carries none (0), and nothing scrolls.
    */
   timeSec?(): number;
+  /** Particle records on the card (perf/gpuParticles.ts): false = the attribute path for every emitter this frame (`FrameInput.particleRecords`). Absent: the input carries none. */
+  particleRecords?(): boolean;
   /** Passive grass (grassHost.ts): this frame's `FrameInput.grass` given the frame clock just read (the sway's `timeSec`), or null. Absent: no grass. */
   grass?(timeSec: number): GrassInput | null;
   /** The sky clock and draw-state switches (A4.5): a reused object, read each frame acgl2 draws the sky objects. Absent: the input carries no sky. */
@@ -251,6 +253,7 @@ export class FrameInputBuilder {
     this.out.farLodScheme = src.farLodScheme ? src.farLodScheme() : 'retail';
     this.out.farShading = this.farShadingRec.on;
     this.out.softGlow = this.softGlowRec.fadeM;
+    this.out.particleRecords = src.particleRecords ? src.particleRecords() : undefined;
     this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
     // The retail Options row (Render.MultiPassAlpha) OR the `multiPassAlpha` effect: either draws the clip list blended (acgl2 draw/Pipelines.ts makeMultiPassAlphaPipelines). `||` short-circuits: no call when the effect is on.
