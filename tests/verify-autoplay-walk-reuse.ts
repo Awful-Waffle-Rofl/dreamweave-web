@@ -10,8 +10,8 @@
  * That the memo changed nothing was proved when it went in (#353), against a trajectory hash pinned from the code before
  * it. Later changes to how the walker turns and plans moved the path, so the hash went stale, unseen (CI has no
  * DATs), and it could not tell a better patrol from a worse one. The replays now check how well the patrol goes: every
- * walk arrives, enough rooms are covered, the body never stands long, and fewer calls reach the collision probe than
- * without the memo. #366 (the retail turn rate) made one of them stand 13.7 s and #769 mended it: that fails here.
+ * walk arrives, enough rooms are covered, the body never stands long, and fewer calls per room reach the collision probe
+ * than without the memo. That the memo changes no answer is the unit tests' part. #366 (the retail turn rate) made one of them stand 13.7 s and #769 mended it: that fails here.
  *
  * PathSearch's budget reads the wall clock, so two replays of the same inputs only agree under a logical clock: every
  * probe call advances `performance.now` by a fixed 1.5 ms, as the diagnosis harness did.
@@ -324,7 +324,7 @@ const START: Record<number, { cell: number; x: number; y: number; z: number }> =
 };
 
 interface Replay {
-  /** Every walk but the one the end of the replay cut short: what each that failed said. */
+  /** What each walk that failed by itself said (the one the end of the replay cuts short is not among them). */
   failed: string[];
   walks: number;
   /** Distinct cells the body stood in. */
@@ -359,6 +359,7 @@ async function replay(nav: DungeonNav, lb: number, speedTag: string, simMs: numb
   const rooms = new Set<number>();
   let last: { x: number; y: number; t: number } | null = null, stand = 0, longestStand = 0;
   const walks: Array<{ ok: boolean; msg: string }> = [];
+  let own: typeof walks = [];
   const realNow = performance.now.bind(performance);
   logical = 0;
   (performance as { now: () => number }).now = () => logical;
@@ -382,6 +383,7 @@ async function replay(nav: DungeonNav, lb: number, speedTag: string, simMs: numb
       api.routine.start(profile, 'player');
       stopAt = resolveDone;
       await done;
+      own = walks.slice(); // before stop() ends the walk in flight
       api.routine.stop();
       return { ok: true, message: 'replay done' };
     }, {
@@ -402,8 +404,8 @@ async function replay(nav: DungeonNav, lb: number, speedTag: string, simMs: numb
     host.dispose();
   }
   return {
-    failed: walks.slice(0, -1).filter((w) => !w.ok).map((w) => w.msg),
-    walks: walks.length,
+    failed: own.filter((w) => !w.ok).map((w) => w.msg),
+    walks: own.length,
     rooms: rooms.size,
     longestStandS: longestStand / 1000,
     probeCalls: host.calls,
@@ -414,15 +416,15 @@ async function replay(nav: DungeonNav, lb: number, speedTag: string, simMs: numb
 const LONGEST_STAND_S = 6;
 
 /**
- * `rooms`: about nine tenths of what the patrol covered on 2026-12-27 (90, 140, 97 and 154). `probes`: midway between the
- * calls that reached the collision probe that day with the memo (1913, 2108, 1982 and 3297) and with it answering nothing
- * (2920, 3583, 2946 and 4762, over the same rooms).
+ * `rooms`: about nine tenths of what the patrol covered on 2026-12-27 (90, 140, 97 and 154). `probesPerRoom`: midway
+ * between the calls that reached the collision probe for each room that day with the memo (21.3, 15.1, 20.4 and 21.4) and
+ * with it answering nothing (32.4, 25.6, 30.4 and 30.9, over the same rooms).
  */
-const PATROLS: Record<string, { lb: number; speed: number; rooms: number; probes: number }> = {
-  '0x00d1 speed 4': { lb: 0x00d1, speed: 4, rooms: 80, probes: 2400 },
-  '0x00d1 speed 6': { lb: 0x00d1, speed: 6, rooms: 125, probes: 2850 },
-  '0x0280 speed 4': { lb: 0x0280, speed: 4, rooms: 87, probes: 2450 },
-  '0x0280 speed 6': { lb: 0x0280, speed: 6, rooms: 138, probes: 4000 },
+const PATROLS: Record<string, { lb: number; speed: number; rooms: number; probesPerRoom: number }> = {
+  '0x00d1 speed 4': { lb: 0x00d1, speed: 4, rooms: 80, probesPerRoom: 27 },
+  '0x00d1 speed 6': { lb: 0x00d1, speed: 6, rooms: 125, probesPerRoom: 20 },
+  '0x0280 speed 4': { lb: 0x0280, speed: 4, rooms: 87, probesPerRoom: 25 },
+  '0x0280 speed 6': { lb: 0x0280, speed: 6, rooms: 138, probesPerRoom: 26 },
 };
 
 describe.skipIf(!haveDat)('the real Patrol keeps moving through its dungeon (DATs needed: skipped without them)', () => {
@@ -442,7 +444,7 @@ describe.skipIf(!haveDat)('the real Patrol keeps moving through its dungeon (DAT
       expect(r.failed).toEqual([]);
       expect(r.longestStandS).toBeLessThan(LONGEST_STAND_S);
       expect(r.rooms).toBeGreaterThanOrEqual(p.rooms);
-      expect(r.probeCalls).toBeLessThan(p.probes);
+      expect(r.probeCalls / r.rooms).toBeLessThan(p.probesPerRoom);
     }, 300_000);
   }
 });
