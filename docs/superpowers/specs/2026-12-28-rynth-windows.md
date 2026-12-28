@@ -48,6 +48,11 @@ An agent test build (`ACJS_AGENT_TEST_BUILD=1`) with `rynthwindows=1` in the add
 1. A Rynth release has RynthCore PR 7 (branch `rynthhost`, 5a5e7b8). Before it, `rynth-host` can stop when a page with
    windows connects again, and drops the link when its font passes 16 MiB.
 2. Run `tools/rynthlink-real.ts --windows` with that release.
-3. Decide what a player with an older `rynth-host` gets: the page cannot tell the version before it offers `ui`.
-4. Set `RYNTH_WINDOWS_RELEASED` to true, and say in `docs/rynthlink.md` what the icon's click and right-click do.
-5. `maxScale` in `windows/rynthPanels.ts` (1.25) can then go up, for sharper text on a sharp display.
+3. See RynthAi's dashboard with its contents, and type into one of its text boxes, on a Windows PC with a player's own
+   Rynth. In the Linux sandbox of 2026-12-28 every window of RynthAi said only "Waiting for RynthAi...", cause unknown, so
+   the live check used windows without contents.
+4. Rynth's bar of window buttons starts at 12, 12, under our own icons at the top left, and rynth-host does not remember
+   where the player puts it (`RemoteWindows.DrawBar`). It needs a place the player can reach.
+5. Decide what a player with an older `rynth-host` gets: the page cannot tell the version before it offers `ui`.
+6. Set `RYNTH_WINDOWS_RELEASED` to true, and say in `docs/rynthlink.md` what the icon's click and right-click do.
+7. `maxScale` in `windows/rynthPanels.ts` (1.25) can then go up, for sharper text on a sharp display.
