@@ -174,8 +174,8 @@ interface Model {
   gfxId: number;
   rec: ObjectRec;
   chain: number;
-  /** The farthest a drawn mesh reaches from a particle's position at scale 1 (centre offset + radius, over the distinct meshes); -1 until the first layout. */
-  reach: number;
+  /** [the farthest a drawn mesh reaches from a particle's position at scale 1] (centre offset + radius, over the distinct meshes); -1 until the first layout. An array: `boundInto` takes it as it is. */
+  reach: Float64Array;
   /** The distinct arena meshes of the chain's levels (INVALID levels left out), and per level the index into that list (-1 = draws nothing). */
   meshes: Int32Array;
   levelSlot: Int32Array;
@@ -479,7 +479,7 @@ export class Particles {
       const d = dg.length > 2 ? dg[dg.length - 2].maxDist : dg[0].maxDist;
       maxDist = d >= FLT_MAX ? Infinity : d;
     }
-    m = { gfxId, rec, chain, reach: -1, meshes: Int32Array.from(distinct), levelSlot, maxDegradeDistance: maxDist, users: 0 };
+    m = { gfxId, rec, chain, reach: Float64Array.of(-1), meshes: Int32Array.from(distinct), levelSlot, maxDegradeDistance: maxDist, users: 0 };
     this.models.set(gfxId, m);
     return m;
   }
@@ -527,7 +527,8 @@ export class Particles {
    * (parent frame, clock, emission and `updateOutputs`, ShouldDrawParticles included), and acgl2 lays the live particles out and draws them, so the particles drawn
    * are the ones the owner's own draw would have drawn. Nothing here steps it: `update` skips an adopted emitter. Returns the handle, or 0 when the emitter cannot be
    * drawn here (no HW GfxObj, no model library): the owner then keeps drawing it. `setAdoptedDrawn` says each frame whether it is drawn at all (hidden, or degraded
-   * out by the owner's own rules); `destroy(h)` releases it (the owner's simulation is not touched).
+   * out by the owner's own rules); `destroy(h)` releases it (the owner's simulation is not touched). An owner may leave `updateOutputs` out and mark `sim.outputsStale`: the
+   * layout then works the outputs out itself, and only for an emitter whose bound (`sim.boundInto`) is in view.
    */
   adopt(info: ParticleEmitterInfo, sim: ParticleEmitterSim, inLandCell: boolean): number {
     if (this.scope !== null) return 0;
@@ -893,6 +894,14 @@ export class Particles {
     if (this.scope === null && !this.inRange(s)) return; // ShouldDrawParticles (always true in a viewport layer)
     if (anc) this.cameraCy(s, emitter); else this.mSort = this.mCy;
     const sortKey = this.mSort;
+    if (sim.outputsStale) { // the owner left the outputs to this layout: an emitter whose bound misses the view costs neither them nor the walk below
+      if (this.frustumKnown) {
+        if (model.reach[0] < 0) model.reach[0] = this.reachOf(model, lib);
+        sim.boundInto(this.cullSphere, model.reach);
+        if (!sphereVisibleIn(this.frustum, this.cullSphere)) { this.stats.culled++; return; }
+      }
+      sim.updateOutputs();
+    }
     const nm = model.meshes.length;
     s.count.fill(0);
     const hasSort = chain.sortX !== 0 || chain.sortY !== 0 || chain.sortZ !== 0;
@@ -959,11 +968,11 @@ export class Particles {
     }
     // Nothing of this emitter is in view: no instance runs, no records (three culls an emitter's meshes the same way). The sphere is the particles' box, padded by the farthest a mesh reaches at the largest scale.
     if (cull && hiX >= loX) {
-      if (model.reach < 0) model.reach = this.reachOf(model, lib);
+      if (model.reach[0] < 0) model.reach[0] = this.reachOf(model, lib);
       const rx = (hiX - loX) * 0.5, ry = (hiY - loY) * 0.5, rz = (hiZ - loZ) * 0.5;
       const cs = this.cullSphere;
       cs[0] = (loX + hiX) * 0.5; cs[1] = (loY + hiY) * 0.5; cs[2] = (loZ + hiZ) * 0.5;
-      cs[3] = Math.sqrt(rx * rx + ry * ry + rz * rz) + maxScale * model.reach;
+      cs[3] = Math.sqrt(rx * rx + ry * ry + rz * rz) + maxScale * model.reach[0];
       if (!sphereVisibleIn(this.frustum, cs)) {
         this.stats.culled++;
         for (let k = 0; k < nm; k++) { s.count[k] = 0; s.fill[k] = 0; s.base[k] = -1; }

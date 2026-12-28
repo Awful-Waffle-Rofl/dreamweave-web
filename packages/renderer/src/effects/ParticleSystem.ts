@@ -2,6 +2,7 @@ import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmit
 import { ParticleEmitterSim } from '@ac/world-geom/particleKinematics.js';
 import { LAND_CELL_SIZE, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom/degrade.js';
 import { FX_GAP_M } from '@ac/world-geom/fxDistance.js';
+import { offCameraParticlesOn } from '../dreamweave/perf/offCameraParticles.js';
 import { particleMaxDegradeDistance, type ParticleGfx } from './ParticleGfx.js';
 import { BLOCK_M, landCellInView, particleCullStats, particleViewFreezeOn } from '../dreamweave/perf/particleCull.js';
 import { effectsFrozenCheapOn } from '../dreamweave/perf/frozenEmitters.js';
@@ -264,6 +265,7 @@ export class ParticleSystem {
 
   /** Live particle `i`'s position (the renderer's Y-up axes; world for a parented emitter, else system-local). */
   positionAt(i: number, out: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 }): { x: number; y: number; z: number } {
+    this.sim.ensureOutputs();
     const a = this.sim.positions, o = i * 3;
     out.x = a[o]; out.y = a[o + 1]; out.z = a[o + 2];
     return out;
@@ -271,16 +273,19 @@ export class ParticleSystem {
 
   /** Live particle `i`'s gfxobj_scale (Particle::Update's lerped scale). */
   scaleAt(i: number): number {
+    this.sim.ensureOutputs();
     return this.sim.scales[i];
   }
 
   /** Live particle `i`'s opacity (1 - translucency). */
   alphaAt(i: number): number {
+    this.sim.ensureOutputs();
     return this.sim.alphas[i];
   }
 
   /** Live particle `i`'s part-frame orientation before calc_draw_frame (x, y, z, w; the renderer's Y-up axes). */
   orientationAt(i: number, out: { x: number; y: number; z: number; w: number } = { x: 0, y: 0, z: 0, w: 1 }): { x: number; y: number; z: number; w: number } {
+    this.sim.ensureOutputs();
     const a = this.sim.quats, o = i * 4;
     out.x = a[o]; out.y = a[o + 1]; out.z = a[o + 2]; out.w = a[o + 3];
     return out;
@@ -354,8 +359,10 @@ export class ParticleSystem {
    * system acgl2 does not take: one with no parent frame (a bare emitter local to its node) and a sky-pass one (the sky objects' own layers draw those).
    */
   get adoptionSource(): { readonly info: ParticleEmitterInfo; readonly sim: ParticleEmitterSim } | null {
-    return this.frameSource !== null && this.skyPass === null ? { info: this.info, sim: this.sim } : null;
+    return this.adoptable ? { info: this.info, sim: this.sim } : null;
   }
+
+  private get adoptable(): boolean { return this.frameSource !== null && this.skyPass === null; }
 
   /** The parent object's cell is an outdoor land cell (ParticleFrameSource.inLandCell): acgl2's draw takes it per frame. */
   get inLandCell(): boolean {
@@ -450,8 +457,10 @@ export class ParticleSystem {
 
     this.degradedOut = false;
     this.sim.stepActive();
-    // Particle::Update for every live particle: position, orientation, scale, translucency (ParticleEmitterSim.updateOutputs).
-    this.sim.updateOutputs();
+    // Particle::Update for every live particle: position, orientation, scale, translucency (ParticleEmitterSim.updateOutputs). DreamWeave perf (`?offcameraparticles=`): an
+    // emitter acgl2 adopts leaves that to acgl2's layout, which asks for it only when the emitter can be in view.
+    if (this.adoptable && offCameraParticlesOn()) this.sim.outputsStale = true;
+    else this.sim.updateOutputs();
   }
 
   /**
