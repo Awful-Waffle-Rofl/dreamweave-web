@@ -72,6 +72,7 @@ class Rig {
   inventoryBusy = false;
   attackCharging = false;
   attackKeyHeld = false;
+  playerActed = false;
   vendorGuid = VENDOR;
   dialog: Dialog | null = null;
   logs: string[] = [];
@@ -129,6 +130,7 @@ class Rig {
       stopSwing: () => { this.call('stopSwing'); },
       place: (item, r) => { this.call('place', item, r); return this.send(r.kind === 'merge' ? 0x0054 : r.kind === 'split' ? 0x0055 : 0x0019); },
       releaseGroundObject: () => { this.call('releaseGroundObject'); this.send(0x0195); },
+      playerActed: () => this.playerActed,
       openVendor: () => this.vendorGuid,
       confirmation: () => this.dialog,
       now: () => this.t,

@@ -298,11 +298,11 @@ function fakeHud() {
   return { host, asked, loggedOut, withdrawn, shows: () => shows, textOf: (el: HTMLElement) => text.get(el)!, up: () => up };
 }
 
-function icon(r: ReturnType<typeof rig>) {
+function icon(r: ReturnType<typeof rig>, windows: Parameters<typeof mountRynthStripIcon>[3] = null) {
   const hud = fakeHud();
   const slot = document.createElement('div');
   document.body.appendChild(slot);
-  mountRynthStripIcon(slot, r.connector, hud.host);
+  mountRynthStripIcon(slot, r.connector, hud.host, windows);
   return { hud, slot, click: () => slot.dispatchEvent(new MouseEvent('click', { bubbles: true })), lines: () => hud.textOf(slot).split('\n'),
     /** `pressed` false: the button went down somewhere else. */
     rightClick: (pressed = true) => {
@@ -312,6 +312,43 @@ function icon(r: ReturnType<typeof rig>) {
       return e;
     } };
 }
+
+describe('with Rynth\'s own windows allowed', () => {
+  afterEach(() => { document.body.replaceChildren(); });
+  const toggle = () => { const w = { wanted: true, setWanted: (on: boolean) => { w.wanted = on; } }; return w; };
+
+  it('linked: a click hides and shows them, a right-click asks to disconnect', async () => {
+    const r = rig();
+    const windows = toggle();
+    const i = icon(r, windows);
+    r.select();
+    await r.open();
+    await r.ack();
+    r.enter();
+    expect(i.lines()).toEqual(['Connected.', 'Click to hide Rynth\'s windows.', 'Right-click to disconnect.', RYNTH_COPY.iconAbout]);
+    i.click();
+    expect(windows.wanted).toBe(false);
+    expect(i.lines()[1]).toBe('Click to show Rynth\'s windows.');
+    expect(i.hud.up()).toBe(i.slot); // the hover stays up and says what the next click does
+    i.click();
+    expect(windows.wanted).toBe(true);
+    expect(i.hud.asked).toEqual([]);
+    i.rightClick();
+    expect(i.hud.asked.map((a) => a.question)).toEqual([RYNTH_COPY.askDisconnect]);
+    expect(windows.wanted).toBe(true);
+  });
+
+  it('not linked: the click is still the link\'s', async () => {
+    const r = rig();
+    const windows = toggle();
+    const i = icon(r, windows);
+    await r.ready();
+    expect(i.lines()).toEqual(icon(r).lines());
+    i.click();
+    expect(i.hud.loggedOut).toEqual([RYNTH_COPY.askLogOut]);
+    expect(windows.wanted).toBe(true);
+  });
+});
 
 describe('the hover text', () => {
   afterEach(() => { document.body.replaceChildren(); });

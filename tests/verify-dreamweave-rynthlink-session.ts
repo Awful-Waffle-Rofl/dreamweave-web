@@ -227,7 +227,7 @@ describe('HELLO and HELLO_ACK', () => {
     r.host.sendAction(0x36, Uint8Array.of(1), 4);
     r.host.frame(0x93);
     r.host.ack();
-    r.host.frame(0xb0);
+    r.host.frame(0xb2);
     expect(r.frames).toEqual([
       { kind: 'print', chatType: 5, text: 'hi' },
       { kind: 'sendAction', id: 4, type: 0x36, payload: Uint8Array.of(1) },

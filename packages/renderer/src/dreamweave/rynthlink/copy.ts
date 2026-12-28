@@ -31,6 +31,10 @@ export const RYNTH_COPY = {
   iconAbout: 'Links the characters you play in this browser to the Rynth program running on this PC. It connects at character select. Any program on that port could take Rynth\'s place, so connect only while you run Rynth.',
   iconLogOut: 'Click to log out to character select and connect.',
   iconDisconnect: 'Click to disconnect.',
+  // Where Rynth's own windows are allowed (edition.ts), the click is theirs.
+  iconHideWindows: 'Click to hide Rynth\'s windows.',
+  iconShowWindows: 'Click to show Rynth\'s windows.',
+  iconDisconnectRight: 'Right-click to disconnect.',
   // While it is on and not connected: the only way to stop the looks and the chat line of each login.
   iconOff: 'Right-click to turn Connect Rynth off.',
   askLogOut: 'Log out to character select to connect Rynth?',

@@ -5,7 +5,7 @@
 export const FRAME = {
   hello: 0x01, serverMessage: 0x02, pose: 0x03, serverTime: 0x04, command: 0x05, ownAction: 0x06, selection: 0x07,
   actionResult: 0x0c, helloAck: 0x81, sendAction: 0x82, print: 0x83, sendActionTracked: 0x84, key: 0x90, autorun: 0x91,
-  stop: 0x92, face: 0x93, jump: 0x94, select: 0xa0,
+  stop: 0x92, face: 0x93, jump: 0x94, select: 0xa0, uiTexture: 0xb0, uiFrame: 0xb1,
 } as const;
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024; // type byte and body
 export const RESULT = { accepted: 0, busy: 1, refused: 2, failed: 3 } as const;
@@ -37,5 +37,7 @@ export type RynthFrame =
   | { kind: 'face'; degrees: number }
   | { kind: 'jump'; extent: number; vx: number; vy: number; vz: number }
   | { kind: 'select'; objectId: number }
+  /** Rynth's own windows, read by windows/rynthPanels.ts. */
+  | { kind: 'ui'; type: number; body: Uint8Array }
   | { kind: 'unknown'; type: number }
   | { kind: 'malformed'; type: number; id: number | null };

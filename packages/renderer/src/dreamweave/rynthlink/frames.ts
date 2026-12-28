@@ -102,6 +102,9 @@ export function decodeRynthFrame(type: number, b: Uint8Array): RynthFrame {
     }
     case FRAME.select:
       return b.length < 4 ? bad : { kind: 'select', objectId: u32(0) };
+    case FRAME.uiTexture:
+    case FRAME.uiFrame:
+      return { kind: 'ui', type, body: b };
     default:
       return { kind: 'unknown', type };
   }

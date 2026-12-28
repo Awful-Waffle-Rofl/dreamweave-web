@@ -125,6 +125,25 @@ const RYNTH_LINK_RELEASED: boolean = true;
 export function rynthLinkAllowed(build: boolean = DW_AGENT_BUILD): boolean { return isDreamWeave() && (RYNTH_LINK_RELEASED || build); }
 
 /**
+ * Rynth's own windows are not released: a rynth-host from before RynthCore PR 7 can stop when a page that shows them
+ * connects again, and no Rynth release has that fix yet (docs/superpowers/specs/2026-12-28-rynth-windows.md).
+ */
+const RYNTH_WINDOWS_RELEASED: boolean = false;
+
+function rynthWindowsAsked(): boolean {
+  return typeof location !== 'undefined' && new URLSearchParams(location.search).get('rynthwindows') === '1';
+}
+
+/**
+ * The switch for Rynth's own windows over the game (dreamweave/rynthlink/windows). Until they are released: the agent
+ * test build alone, and only where the address asks with `rynthwindows=1`, so the other live checks run what players
+ * have. A code constant, never a config value. `asked` is a test seam.
+ */
+export function rynthWindowsAllowed(asked: boolean = DW_AGENT_BUILD && rynthWindowsAsked()): boolean {
+  return rynthLinkAllowed() && (RYNTH_WINDOWS_RELEASED || asked);
+}
+
+/**
  * The sharp-text switch (owner ruling 2026-12-20): in-game UI text drawn from real fonts at devicePixelRatio
  * (dreamweave/ui/vectorText/) instead of the dat's bitmap fonts, which blur under browser zoom. On exactly in
  * the DreamWeave edition; upstream keeps the bitmap text byte for byte. A code constant per edition, never a config value.

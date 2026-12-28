@@ -2,10 +2,15 @@
  * DreamWeave fork, RynthLink: Rynth's icon in the status strip, in the slot retail's mini-game icon has
  * (GameUI.renderIndicatorsStrip). Its look and its words come from the connector; a click asks for what the look offers,
  * a right-click turns the setting off. It is the setting's only control (owner 2026-12-27: no Config row).
+ * While linked, a click shows or hides Rynth's own windows where those are allowed, and else asks to disconnect.
  * The emblem is RynthCore's (MIT; NOTICE.md).
  */
 import type { RynthConnector, RynthLight } from './connector.js';
 import { RYNTH_COPY } from './copy.js';
+import type { RynthWindows } from './windows/rynthWindows.js';
+
+/** The player's show and hide of Rynth's own windows; null while their switch is off. */
+type WindowsToggle = Pick<RynthWindows, 'wanted' | 'setWanted'> | null;
 
 /** What the icon needs of the HUD. */
 export interface RynthStripHost {
@@ -35,17 +40,18 @@ const LOOKS: Readonly<Record<RynthLight, { ground: string; emblem: string }>> = 
 };
 
 /** The status line, what a click does where it does anything, and what this is. */
-export function rynthIconText(connector: RynthConnector): string {
+export function rynthIconText(connector: RynthConnector, windows: WindowsToggle = null): string {
   const refusal = connector.refusal();
   if (!connector.enabled && refusal !== null) return [refusal, RYNTH_COPY.iconOnRefused, RYNTH_COPY.iconAbout].join('\n');
   const light = connector.light();
   const short = connector.shortStatus();
+  const linked = !windows ? RYNTH_COPY.iconDisconnect : windows.wanted ? RYNTH_COPY.iconHideWindows : RYNTH_COPY.iconShowWindows;
   const click = !connector.enabled ? RYNTH_COPY.iconOn
-    : light === 'connected' ? RYNTH_COPY.iconDisconnect
+    : light === 'connected' ? linked
     : light === 'ready' ? RYNTH_COPY.iconLogOut
     : !connector.canLook ? null
     : short === null ? RYNTH_COPY.iconLook : RYNTH_COPY.iconLookAgain;
-  const off = connector.enabled && light !== 'connected' ? RYNTH_COPY.iconOff : null;
+  const off = !connector.enabled ? null : light !== 'connected' ? RYNTH_COPY.iconOff : windows ? RYNTH_COPY.iconDisconnectRight : null;
   return [short ?? connector.status().text, click, off, RYNTH_COPY.iconAbout].filter((line) => line !== null).join('\n');
 }
 
@@ -68,7 +74,7 @@ function withdrawOnChange(connector: RynthConnector, withdraw: (() => void) | nu
   watching.set(connector, stop);
 }
 
-export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector, host: RynthStripHost): void {
+export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector, host: RynthStripHost, windows: WindowsToggle = null): void {
   leaving.get(connector)?.();
   slot.replaceChildren();
   slot.id = 'hud-indicator-rynth';
@@ -91,7 +97,7 @@ export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector
     slot.style.backgroundImage = LOOKS[light].ground;
     emblem.style.filter = LOOKS[light].emblem;
     const up = host.shown(slot);
-    host.tag(slot, rynthIconText(connector));
+    host.tag(slot, rynthIconText(connector, windows));
     if (up && !host.shown(slot)) host.show(slot, at.x, at.y);
   };
 
@@ -103,7 +109,7 @@ export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector
   slot.addEventListener('pointerleave', () => { pressed = false; });
   slot.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
   const show = (): void => {
-    host.tag(slot, rynthIconText(connector));
+    host.tag(slot, rynthIconText(connector, windows));
     host.show(slot, at.x, at.y);
   };
   const askDisconnect = (): void => {
@@ -127,8 +133,11 @@ export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector
     const light = connector.light();
     if (!connector.enabled) connector.setEnabled(true);
     else if (light === 'connected') {
-      askDisconnect();
-      return;
+      if (!windows) {
+        askDisconnect();
+        return;
+      }
+      windows.setWanted(!windows.wanted);
     } else if (light === 'ready') {
       withdrawOnChange(connector, host.logOut(RYNTH_COPY.askLogOut));
       return;

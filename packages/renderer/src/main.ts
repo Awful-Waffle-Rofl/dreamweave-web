@@ -679,7 +679,7 @@ import { logOffCharacter, installUnloadSessionClose, ChatOptionsRepair } from '.
 import { DeferredLogOff, endCharacterSessionConfirmed, isPlayerKiller, requestLogOff, type RequestLogOffDeps } from './session/LogoutFlow.js';
 import { createNetConnection } from './network/NetWorkerClient.js';
 import { autoPlayBlock, createRynthWorld, serverDialog, type RynthWorld } from './dreamweave/rynthlink/controller.js';
-import { rynthConnection, rynthConnector, rynthRuntime, rynthTestConnector } from './dreamweave/rynthlink/runtime.js';
+import { rynthConnection, rynthConnector, rynthRuntime, rynthTestConnector, rynthWindows } from './dreamweave/rynthlink/runtime.js';
 import { createRynthSelection } from './dreamweave/rynthlink/selection.js';
 import { bindRynthChat, rynthChatLine } from './dreamweave/rynthlink/connector.js';
 import { wireRynthPolicy } from './dreamweave/rynthlink/policy.js';
@@ -20722,6 +20722,7 @@ async function main() {
       vendorGuid: () => activeVendorGuid,
       autoPlay: () => autoPlay,
       chatLine: rynthChatLine(rynthConnector(), gameUI), // held for the next chat log while no world is on screen
+      windows: rynthWindows(),
       log: (line) => console.warn(`[AC] ${line}`),
     }));
     rynthRuntime()?.bindWorld(rynthWorld);

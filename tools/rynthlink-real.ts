@@ -17,6 +17,8 @@
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).
  * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: until RynthLink is released it is compiled in only there.
  * `--leftovers <guid,guid>` names items an earlier, cut-short run left in the pack, to be deleted with this run's own.
+ * `--windows` asks the page for Rynth's own windows, which players do not have yet, and runs step U on them; it needs a
+ * rynth-host with RynthCore PR 7.
  * `--only standing` records how RynthAi treats creatures that stood before it started (about 5 minutes).
  * Step W (the server switch) needs an Admin account and a server with `web_rynth_enabled`; it is skipped, and said so,
  * where the server does not answer for it. `--others-ok` runs it with other characters in the world.
@@ -60,6 +62,7 @@ import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.t
 import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, recoverMarker, recoverThenOpen, restoreByRoutes, secondPassword, serialized, startCheck, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
 import { ask, fetchSwitch, pageOps, population, readServer, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
 import { copiedObjects, firstBack, OBJECT_CREATED, OBJECT_DELETED, onSpot, PLAYER_TELEPORT, treeState, AIMED_ACTIONS, jumpsSinceMade, standingAttack, standingVerdict, stoodThroughSwitchVerdict, type Aim, type Copied } from './lib/rynthlink-run-lib.ts';
+import { lookAtWindows, UI, windowsVerdict, type WindowsEar } from './lib/rynthlink-windows-lib.ts';
 import { accountOf } from './lib/account-lock.ts';
 import { queueCharacterName } from './lib/queue-context.ts';
 
@@ -103,6 +106,8 @@ const only = arg('--only')?.split(',');
 const maxMinutes = Number(arg('--max-minutes') ?? 40);
 /** Only remove what earlier runs left (with --leftovers) and their creatures near the field: Rynth is not started. */
 const cleanupOnly = process.argv.includes('--cleanup-only');
+/** Step U: the page shows Rynth's own windows. */
+const withWindows = process.argv.includes('--windows');
 /** W: run although other characters are in the world. */
 const othersOk = process.argv.includes('--others-ok');
 /** A second Admin account: its session puts the switch back if this page cannot, and flips it in W4. */
@@ -117,6 +122,9 @@ let hurriedBy = Infinity;
 const policySeen = { subscribes: 0, zoneAnswers: 0, policyAnswers: 0 };
 /** Every frame of the Rynth link by type, for what went to Rynth before a close. */
 const rynthFrames: Array<{ fromPage: boolean; type: number; act?: number }> = [];
+/** The frames of Rynth's own windows, the textures without their pixels. */
+const windowFrames: WindowsEar[] = [];
+const WINDOW_FRAMES: readonly number[] = Object.values(UI);
 /** The objects the client told Rynth of and took back. */
 const copied: Copied[] = [];
 /** The targets of the swings Rynth asked for, and for each hit the target last asked for. */
@@ -276,6 +284,10 @@ function listen(page: Page): void {
         for (const frame of streams[fromPage ? 1 : 0](Buffer.from(payload))) {
           rynthFramesSeen++;
           framesByDirection[fromPage ? 1 : 0]++;
+          if (WINDOW_FRAMES.includes(frame.type)) windowFrames.push({ fromPage, type: frame.type, body: frame.type === UI.texture ? frame.body.slice(0, 13) : frame.body });
+          // A long run draws thousands of pictures: only the newest keep their bytes.
+          const old = windowFrames.at(-600);
+          if (old?.type === UI.frame) old.body = old.body.slice(0, 0);
           // What Rynth asks the client to do: the action's code, second in a tracked one.
           const actAt = !fromPage && frame.type === 0x82 ? 0 : !fromPage && frame.type === 0x84 ? 4 : -1;
           if (actAt >= 0 && frame.body.length >= actAt + 4) {
@@ -1033,6 +1045,20 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     });
   });
 
+  if (withWindows) {
+    await step(page, 'U', 'Rynth\'s own windows live beside ours', async () => {
+      await goTo(page, FIELD);
+      const { seen, cost } = await lookAtWindows(page, {
+        heard: windowFrames,
+        pageErrors: () => pageErrors,
+        relog: async (atSelect) => { await logOut(page); await atSelect(); await enterAgain(page); await sleep(page, 2000); },
+        screenshot: async (name) => { mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: resolve(OUT, name) }); },
+        log,
+      });
+      record('U', 'Rynth\'s own windows live beside ours', windowsVerdict(seen), { ...seen, cost });
+    });
+  }
+
   await step(page, 'R10', 'five minutes of fighting', async () => {
     const countsFrom = rynthCounts.length;
     const directions = [...framesByDirection];
@@ -1527,7 +1553,7 @@ async function main(): Promise<number> {
   if (!script || !existsSync(script)) { console.error('[rl-real] --real <run-rynth.sh> is required and must exist'); return 2; }
   const commandsFile = arg('--commands');
   const cmds: RynthCommands = commandsFile ? parseCommands(JSON.parse(readFileSync(commandsFile, 'utf8'))) : DEFAULT_COMMANDS;
-  const url = gameUrl({ autoenter: false, params: [['fastboot', '0'], ['diag', '1']] });
+  const url = gameUrl({ autoenter: false, params: [['fastboot', '0'], ['diag', '1'], ...(withWindows ? [['rynthwindows', '1'] as [string, string]] : [])] });
   // Admin commands go to whatever server the URL names, and Rynth plays on it: anything but the local one ends here.
   assertLocalTarget('rl-real', url);
   try { assertLocalCrowdTarget(url); } catch (e) { console.error(`[rl-real] refusing non-local target: ${clean(e)}`); return 2; }
