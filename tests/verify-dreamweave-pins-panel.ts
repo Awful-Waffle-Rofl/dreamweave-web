@@ -5,6 +5,7 @@ import { pinWorld, PIN_COLORS } from '../packages/renderer/src/dreamweave/pins/p
 import {
   PINS_OFF_TEXT, PINS_SELECT_TARGET_TEXT, pinSelectedTarget, pinsPanelRows,
 } from '../packages/renderer/src/dreamweave/pins/pinsPanelModel.js';
+import { pinRowsViewerInDungeon, type PinRadarFeed } from '../packages/renderer/src/dreamweave/pins/pinRadar.js';
 import { pinsHiddenKeybindActions } from '../packages/renderer/src/input/KeybindClientActions.js';
 import { CLIENT_ACTION_INPUT_MAP, CLIENT_KEYBIND_ACTIONS, PIN_TARGET_ACTION, PINS_PANEL_ACTION } from '../packages/renderer/src/input/KeybindClientActions.js';
 import { dispatchGameAction, type ActionHost } from '../packages/renderer/src/input/ActionDispatch.js';
@@ -50,7 +51,7 @@ describe('pinsPanelRows', () => {
     expect(sw[0].where).toBe('283 m SW');
   });
 
-  it('rows_where_viewerIndoors_outdoorPinReadsOutside', () => {
+  it('rows_where_viewerInDungeon_outdoorPinReadsOutside', () => {
     const o = pin({ slot: 1 });
     const i = pin({ slot: 2, flags: PinFlag.Indoor, place: 'Mosswart Hold' });
     const r = pin({ slot: 3, flags: PinFlag.OtherRealm });
@@ -59,6 +60,16 @@ describe('pinsPanelRows', () => {
     expect(rows[1].where).toBe('inside Mosswart Hold');
     expect(rows[2].where).toBe('another realm');
     expect(rows[3].where).toBe('');
+  });
+
+  it('rows_where_viewerInBuilding_keepsTheDistance', () => {
+    const o = pin({ slot: 1 });
+    const feed = (over: Partial<PinRadarFeed>): PinRadarFeed => ({
+      isDreamWeave: true, store: null, viewer: viewerFor(o, 312, 0), playerInDungeon: false, dungeonLandblockId: 0, currentSurfaceCellId: 0, ...over,
+    });
+    const where = (f: PinRadarFeed) => pinsPanelRows([o], true, f.viewer, pinRowsViewerInDungeon(f))[0]!.where;
+    expect(where(feed({ currentSurfaceCellId: 0xa9b40105 }))).toMatch(/^312 m /); // a building's interior cell
+    expect(where(feed({ playerInDungeon: true, dungeonLandblockId: 0x0007ffff }))).toBe('outside');
   });
 
   it('rows_disabled_showsOff', () => {

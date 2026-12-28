@@ -402,6 +402,14 @@ describe('QuestDirections.pinFor: the gold pin targets the current leg', () => {
     expect(q.label).toBe('Take Portal to Holtburg');
     expect(q).not.toBe(p);
   });
+  it('a leg inside a building is a beam, as the server sends its own pin there: it shows from outside', () => {
+    const { d, setNav } = rig();
+    d.toggle('Q', 1);
+    const r = route(0, 2);
+    if (r.kind !== 'route') throw new Error('not a route');
+    setNav({ ...r, steps: r.steps.map((s, i) => (i === 2 ? { ...s, cell: 0xa9b40105 } : s)) });
+    expect(d.pinFor(BASE, 'Q', 1)).toMatchObject({ mode: 'beam', cellId: 0xa9b40105 });
+  });
   it('the same leg returns the SAME object frame after frame (the beam overlay caches by identity)', () => {
     const { d, setNav } = rig();
     d.toggle('Q', 1);

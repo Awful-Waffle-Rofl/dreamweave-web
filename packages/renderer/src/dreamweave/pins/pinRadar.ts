@@ -13,7 +13,8 @@ import { formatDistance } from '../nav/navStepText.js';
 import { NAV_COLOR, grayWaypoint, waypointInRealm } from '../nav/navWaypoint.js';
 
 /**
- * Whether a pin shows on the radar for this viewer cell: not hidden or other-realm, and the pins' indoor rule (server rule Player_Pins).
+ * Whether a pin shows on the radar for this viewer cell: not hidden or other-realm, and the pins' indoor rule (server rule Player_Pins; the
+ * Indoor flag is a dungeon's, a pin inside a building shows like an outdoor one).
  * Shared by the radar dots and the dungeon 3D view so both make the same decision.
  */
 export function pinShowsOnRadar(e: PinEntry, viewerCellId: number): boolean {
@@ -31,8 +32,8 @@ export function navShowsOnRadar(state: NavState, viewerCellId: number, playerRea
   const w = grayWaypoint(state); // a quest route's ring is the gold quest dot, not a gray one
   if (!w || !waypointInRealm(w, playerRealm)) return false;
   const viewerIndoors = (viewerCellId & 0xffff) >= 0x100;
-  if ((w.indoor || viewerIndoors) && (w.cell >>> 16) !== (viewerCellId >>> 16)) return false;
-  if (w.indoor && !viewerIndoors) return false;
+  if ((w.dungeon || viewerIndoors) && (w.cell >>> 16) !== (viewerCellId >>> 16)) return false;
+  if (w.dungeon && !viewerIndoors) return false;
   return true;
 }
 
@@ -112,7 +113,7 @@ let navLabelMetres = -1;
 
 /**
  * Appends the Nav-to next waypoint as a hollow gray ring (edge arrow on the square radar), when it shows: none without a route, for a
- * NoWaypoint step, in another realm than `playerRealm` (null: unknown, not filtered), or under the pins' indoor rule (an indoor waypoint only
+ * NoWaypoint step, in another realm than `playerRealm` (null: unknown, not filtered), or under the pins' indoor rule (a dungeon's waypoint only
  * while the viewer is indoors in the same landblock; no dot when either side is indoors and the landblocks differ). Returns whether it appended.
  */
 export function appendNavRadarDot(
@@ -154,6 +155,14 @@ export interface PinRadarFeed {
 /** The cell id the radar's pin rules judge the viewer by (a dungeon's landblock id form while indoors in one). */
 function feedCell(f: PinRadarFeed): number {
   return (f.playerInDungeon ? f.dungeonLandblockId : f.currentSurfaceCellId) >>> 0;
+}
+
+/**
+ * What the pin rows (the Pins window and the add-pin popover) take as "the viewer is in a dungeon", where an outdoor pin has no honest
+ * distance. Not the radar's indoors test: a viewer inside a building is on the map, so the rows keep their distances.
+ */
+export function pinRowsViewerInDungeon(f: PinRadarFeed): boolean {
+  return f.playerInDungeon;
 }
 
 /** One marker for the dungeon 3D view: landblock-local x east, y north, z up (metres). */

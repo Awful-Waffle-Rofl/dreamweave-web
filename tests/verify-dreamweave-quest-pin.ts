@@ -56,6 +56,13 @@ describe('questPinDecision: pin mode to render decisions', () => {
     expect(questPinDecision(p, true, INDOOR)).toEqual({ beam: false, indoorMarker: false, radar: true, map: 'dot' }); // same landblock, indoors
     expect(questPinDecision(p, true, 0x12340105)).toEqual({ beam: false, indoorMarker: false, radar: false, map: 'dot' }); // indoors elsewhere
   });
+  it('a beam pin inside a building: the beam and radar dot from outside, the ground pool from inside', () => {
+    const p = qpin({ cellId: INDOOR });
+    expect(questPinDecision(p, false, OUTDOOR)).toEqual({ beam: true, indoorMarker: false, radar: true, map: 'dot' });
+    expect(questPinDecision(p, false, 0x12340001)).toEqual({ beam: true, indoorMarker: false, radar: true, map: 'dot' });
+    expect(questPinDecision(p, true, INDOOR)).toEqual({ beam: false, indoorMarker: true, radar: true, map: 'dot' });
+    expect(questPinDecision(p, true, 0x12340105)).toEqual({ beam: false, indoorMarker: false, radar: false, map: 'dot' });
+  });
   it('indoor marker: only while the viewer is indoors in the same landblock', () => {
     const p = qpin({ mode: 'indoor', cellId: INDOOR });
     expect(questPinDecision(p, true, INDOOR)).toMatchObject({ beam: false, indoorMarker: true, radar: true });

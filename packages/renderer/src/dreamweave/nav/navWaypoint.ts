@@ -20,8 +20,13 @@ export interface NavWaypoint {
   readonly x: number;
   readonly y: number;
   readonly z: number;
-  /** In a dungeon or building: the world draws a column and no beam. */
+  /** In a dungeon or a building: from inside the same landblock the world draws a column and no beam. */
   readonly indoor: boolean;
+  /**
+   * In a dungeon (the server's Indoor flag), whose coordinates mean nothing from outside. A building interior is NOT one: it stands on the
+   * map, so its waypoint shows from outside like an outdoor one. Decide "does it show from out here" by this, never by `indoor`.
+   */
+  readonly dungeon: boolean;
 }
 
 /** The marker colour on the beam, ring, radar and map (a light gray, never one of the pin colours). */
@@ -74,6 +79,7 @@ function waypointAt(steps: readonly NavStep[], index: number): NavWaypoint | nul
   return {
     step, index, total: steps.length, cell: step.cell, x: step.x, y: step.y, z: step.z,
     indoor: isIndoorCell(step.cell) || (step.flags & NavStepFlag.Indoor) !== 0,
+    dungeon: (step.flags & NavStepFlag.Indoor) !== 0,
   };
 }
 

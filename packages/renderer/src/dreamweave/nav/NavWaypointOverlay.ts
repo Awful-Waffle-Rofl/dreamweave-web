@@ -3,9 +3,9 @@
  * pin's light beam but thinner, shorter and gray: half the pin beam's width and half its height. Its label reads
  * "2/4 Take Portal to Holtburg 340 m" (step x of n, the server's label, the live distance to the waypoint).
  *
- * Outdoors it is a beam (and a ring within NAV_RING_RANGE metres). Pins' beams do not draw indoors, so a waypoint inside a
- * dungeon or building is a small gray column with the ring and label, shown only while the viewer is indoors in the same
- * landblock. Nothing draws for a NoWaypoint step, for a step in another realm than the player's, or with no route.
+ * Seen from outdoors it is a beam (and a ring within NAV_RING_RANGE metres), over a building when the waypoint is inside one. Beams do
+ * not draw while the viewer is indoors, so there a waypoint inside the same landblock's dungeon or building is a small gray column with
+ * the ring and label. A dungeon's waypoint shows only from inside it. Nothing draws for a NoWaypoint step, for a step in another realm than the player's, or with no route.
  *
  * THREE-FREE: the beam and ring meshes and the label canvas are defined in the marker record (packages/world-geom/src/records/markers.ts); `emit()` writes the frame's items into it.
  * A far beam is flagged `far` on its item (acgl2 draws it at far-plane depth, as the pin beams). The label canvas is redrawn only when its text changes
@@ -97,9 +97,8 @@ export class NavWaypointOverlay {
   ): void {
     const w = grayWaypoint(state); // a quest or kill task route draws nothing here: its own pin carries it
     if (!w || !waypointInRealm(w, playerRealm)) { this.hide(); return; }
-    if (w.indoor) {
-      if (!viewerIndoors || (w.cell >>> 16) !== (viewerCellId >>> 16)) { this.hide(); return; }
-    } else if (viewerIndoors) { this.hide(); return; }
+    const inside = w.indoor && viewerIndoors && (w.cell >>> 16) === (viewerCellId >>> 16);
+    if (!inside && (w.dungeon || viewerIndoors)) { this.hide(); return; }
     if (this.waypoint !== w) {
       this.waypoint = w;
       this.world = pinWorld({ cellId: w.cell, x: w.x, y: w.y, z: w.z });
@@ -110,7 +109,7 @@ export class NavWaypointOverlay {
     const camDist = Math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
     const beam = this.beam, ring = this.ring;
     beam.x = p.x; beam.y = p.y; beam.z = p.z;
-    if (w.indoor) {
+    if (inside) {
       this.mode = 'column';
       beam.far = false;
       beam.sx = beam.sz = NAV_COLUMN_RADIUS; beam.sy = NAV_COLUMN_HEIGHT / PIN_BEAM_HEIGHT;

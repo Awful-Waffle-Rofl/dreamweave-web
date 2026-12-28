@@ -50,6 +50,10 @@ const store = (msg: NavRouteMsg = GOLDEN, current = msg.current): NavStore => {
   return s;
 };
 
+const GOLD_SHOP = 0xa9b40105; // a building's interior cell in the Walk's landblock
+/** A player-pin route whose one leg is a Walk to an NPC inside a building: an interior cell WITHOUT the Indoor flag (the server sets that for a dungeon only). */
+const inBuilding = (): NavRouteMsg => ({ ...GOLDEN, current: 0, steps: [{ ...GOLDEN.steps[2]!, cell: GOLD_SHOP }] });
+
 function setup() {
   const record = new MarkerRecord();
   const drawn: string[] = [];
@@ -179,6 +183,19 @@ describe('NavWaypointOverlay: the world marker', () => {
     expect(overlay.mode).toBe('none');
     expect(items()).toHaveLength(0);
   });
+  it('a waypoint inside a building is a beam from outside, near or far, and a column once the viewer is inside', () => {
+    const { overlay, camera } = setup();
+    const s = store(inBuilding());
+    const v = westOf(GOLD_SHOP, 100.5, 50.25, 12, 100, camera);
+    overlay.update(s.state, v, false, OUTDOOR_VIEW, 1, camera); // outside, same landblock
+    expect(overlay.mode).toBe('beam');
+    overlay.update(s.state, v, false, 0xa8b40001, 1, camera); // outside, the next landblock
+    expect(overlay.mode).toBe('beam');
+    overlay.update(s.state, v, true, 0xa9b40106, 1, camera); // inside
+    expect(overlay.mode).toBe('column');
+    overlay.update(s.state, v, true, 0xa8b40106, 1, camera); // inside another landblock's building
+    expect(overlay.mode).toBe('none');
+  });
   it('an outdoor step draws no beam while the viewer is indoors (beams never draw there)', () => {
     const { overlay, camera } = setup();
     overlay.update(store(GOLDEN, 2).state, westOf(GOLD_OUT, 100.5, 50.25, 12, 100, camera), true, DUNGEON_LB, 1, camera);
@@ -211,7 +228,15 @@ describe('nav waypoint on the radar', () => {
     expect(d.label).toBe('50 m');
     expect(d.name).toBe('Walk to Pin 2');
   });
-  it('shows nothing for a NoWaypoint step, another realm, no route, or an indoor waypoint seen from outdoors', () => {
+  it('a waypoint inside a building has its ring from outside, in its landblock and the next', () => {
+    const v = viewerFor(GOLD_SHOP, 100.5, 50.25, 30, 40);
+    for (const cell of [GOLD_OUT, 0xa8b40001]) {
+      const out: RadarDot[] = [];
+      expect(appendNavRadarDot(out, store(inBuilding()).state, v, cell, 1)).toBe(true);
+      expect(out[0]!.label).toBe('50 m');
+    }
+  });
+  it('shows nothing for a NoWaypoint step, another realm, no route, or a dungeon waypoint seen from outdoors', () => {
     const v = viewerFor(GOLD_OUT, 100.5, 50.25, 30, 40);
     const out: RadarDot[] = [];
     expect(appendNavRadarDot(out, store(GOLDEN, 0).state, v, GOLD_OUT, 1)).toBe(false);
@@ -287,7 +312,14 @@ describe('nav route on the map', () => {
       { kind: 'nav', at: pin, to: undefined },
     ]);
   });
-  it('draws nothing at an indoor place, and nothing for another realm or no route', () => {
+  it('an end inside a building is drawn at the building', () => {
+    const at = cellOf(GOLD_OUT, 100.5, 50.25), start = cellOf(GOLD_OUT, 1, 1);
+    expect(brief(navMapPins(store(inBuilding()).state, start, 1))).toEqual([
+      { kind: 'nav-walk', at: start, to: at },
+      { kind: 'nav', at, to: undefined },
+    ]);
+  });
+  it('draws nothing at a dungeon place, and nothing for another realm or no route', () => {
     const indoorTarget: NavRouteMsg = { ...outdoor, steps: [step({ cell: GOLD_DUNGEON, x: 1, y: 2, flags: NavStepFlag.Indoor })] };
     expect(navMapPins(store(indoorTarget).state, cellOf(S, 1, 1), 1)).toEqual([]);
     expect(navMapPins(store(outdoor).state, null, 2)).toEqual([]);

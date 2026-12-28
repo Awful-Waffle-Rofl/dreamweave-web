@@ -14,8 +14,8 @@ export interface PinSlotView {
 }
 
 /** The five circles in slot order. `armed` only takes effect on a used (non-quest) slot. */
-export function pinPopoverSlots(entries: readonly PinEntry[], armed: number | null, viewer: Vec3, viewerIndoors: boolean): PinSlotView[] {
-  const rows = pinsPanelRows(entries, true, viewer, viewerIndoors);
+export function pinPopoverSlots(entries: readonly PinEntry[], armed: number | null, viewer: Vec3, viewerInDungeon: boolean): PinSlotView[] {
+  const rows = pinsPanelRows(entries, true, viewer, viewerInDungeon);
   const out: PinSlotView[] = [];
   for (let i = 0; i < PIN_SLOTS; i++) {
     const r = rows[i];

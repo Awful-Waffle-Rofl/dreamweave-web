@@ -19,7 +19,7 @@ export function pinWorld(e: Pick<PinEntry, 'cellId' | 'x' | 'y' | 'z'>): Vec3 {
   return { x: w.worldX, y: e.z, z: w.worldZ };
 }
 
-/** True when a beam should be drawn: not hidden, not indoor, not another realm, and the viewer is outdoors. */
+/** True when a beam should be drawn: not hidden, not Indoor (in a dungeon; a pin inside a building has its beam), not another realm, and the viewer is outdoors. */
 export function beamVisible(e: PinEntry, viewerIndoors: boolean): boolean {
   if (viewerIndoors) return false;
   return (e.flags & (PinFlag.Hidden | PinFlag.Indoor | PinFlag.OtherRealm)) === 0;

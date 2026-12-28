@@ -50,7 +50,7 @@ export type QuestPinMapKind = 'dot' | 'x';
 export interface QuestPinDecision {
   /** The tall light beam (outdoors, mode Beam). */
   beam: boolean;
-  /** Ground pool only, no column (mode IndoorMarker, viewer indoors in the pin's landblock). */
+  /** Ground pool only, no column (the pin is in a dungeon or a building, viewer indoors in its landblock). */
   indoorMarker: boolean;
   radar: boolean;
   /** A gold diamond at the pin, an X at an unreachable target, or nothing. */
@@ -73,7 +73,8 @@ const sameLandblock = (a: number, b: number): boolean => (a >>> 16) === (b >>> 1
 /**
  * Where an effective pin shows. `viewerIndoors` and `viewerCellId` are the radar's own (pinViewerIndoors and the dungeon or surface cell id),
  * so the beam, marker and radar agree. Radar rule is the player pins' rule: an indoor pin only while the viewer is indoors in the same
- * landblock, and no dot when either side is indoors and the landblocks differ. Unreachable draws only the map X.
+ * landblock, and no dot when either side is indoors and the landblocks differ. Unreachable draws only the map X. Mode 'indoor' is a
+ * dungeon's: a pin inside a building is mode 'beam', so from outside it has its beam and dot, and from inside the ground pool.
  */
 export function questPinDecision(pin: TrackerPin | null, viewerIndoors: boolean, viewerCellId: number): QuestPinDecision {
   if (!pin) return NONE;
@@ -82,7 +83,7 @@ export function questPinDecision(pin: TrackerPin | null, viewerIndoors: boolean,
   const lbOk = sameLandblock(pin.cellId, viewerCellId);
   return decision(
     pin.mode === 'beam' && !viewerIndoors,
-    pinIndoor && viewerIndoors && lbOk,
+    (pinIndoor || (pin.cellId & 0xffff) >= 0x100) && viewerIndoors && lbOk,
     !((pinIndoor || viewerIndoors) && !lbOk) && !(pinIndoor && !viewerIndoors),
     'dot',
   );
@@ -90,8 +91,8 @@ export function questPinDecision(pin: TrackerPin | null, viewerIndoors: boolean,
 
 /**
  * Whether the screen-space direction marker shows for an effective pin. Not the radar's rule: the marker answers "which way do I go
- * even behind a wall", so it shows for an indoor pin seen from OUTSIDE in the same landblock (an NPC inside a building you stand
- * outside of) and for a beam pin seen from inside a building (not a dungeon) in a different landblock. The one thing that must hold is
+ * even behind a wall", so a beam pin (one inside a building is a beam pin) shows from outdoors and from inside any building, in any
+ * landblock, and a dungeon's ('indoor') pin only in its own landblock. The one thing that must hold is
  * a shared coordinate frame: a dungeon viewer only sees pins in its own landblock, and an indoor pin in another landblock is a
  * dungeon-frame position that means nothing from here. Unreachable pins never show (disabled, hidden and untracked never reach here:
  * effectiveQuestPin returns null; an other-realm target shows only as the current route leg while Directions are on).

@@ -258,8 +258,8 @@ export class PinBeamOverlay {
 
   /**
    * Each frame: the quest pin in its own pooled entry (gold; it never takes a player slot). `pin` is the EFFECTIVE pin (questPin.ts effectiveQuestPin: null when disabled, untracked, hidden by the player; an other-realm target shows only as the current route leg while Directions are on). Mode Beam draws the tall beam
-   * like a player pin (outdoors only); IndoorMarker draws a ground pool (no column, no label) while the viewer is indoors in the
-   * pin's landblock; Unreachable draws nothing in the world. `viewerCellId` is the radar's viewer cell.
+   * like a player pin (viewer outdoors). A pin inside a dungeon (IndoorMarker) or a building draws a ground pool (no column, no label)
+   * while the viewer is indoors in its landblock; Unreachable draws nothing in the world. `viewerCellId` is the radar's viewer cell.
    */
   updateQuest(pin: TrackerPin | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number, camera: CameraLike): void {
     this.updateTarget(this.slots[this.questSlotIndex], pin, viewer, viewerIndoors, viewerCellId, camera);

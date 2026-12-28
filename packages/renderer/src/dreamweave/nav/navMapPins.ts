@@ -9,7 +9,8 @@
  *  - `nav`: a small hollow gray circle at the step's own place (not for a NoWaypoint step);
  *  - `nav-jump`: a dotted arc from the step's place to where a portal, NPC teleport, recall or gem lands.
  *
- * Nothing is drawn at or to a dungeon or building end (an indoor cell, or a jump that lands indoors): the map has no place for it.
+ * Nothing is drawn at or to a dungeon end (the server's Indoor and ToIndoor flags): the map has no place for it. An end inside a building
+ * is drawn at the building's spot.
  * `dots` false (a route with a pin of its own at its waypoint) leaves out the hollow gray circles; the legs and jumps stay.
  * Steps before the current one are done and not drawn. A step in another realm than `playerRealm` (null: unknown) is skipped.
  */
@@ -18,12 +19,11 @@ import { houseToMapHouse } from '../map/mapCells.js';
 import type { MapPin } from '../map/MapView.js';
 import type { Cell } from '../map/mapViewModel.js';
 import type { NavState } from './navStore.js';
-import { NAV_COLOR, hasOwnPin, isIndoorCell } from './navWaypoint.js';
+import { NAV_COLOR, hasOwnPin } from './navWaypoint.js';
 import { NavStepFlag, NavStepKind } from './navWire.js';
 
-/** The view cell of an OUTDOOR cell id at landblock-local (x, y), or null for an indoor cell or an id no landblock owns. */
+/** The view cell under landblock-local (x, y) of a cell that is not in a dungeon (the caller checks the step's flag), or null for an id no landblock owns. */
 function outdoorCell(cellId: number, x: number, y: number): Cell | null {
-  if (isIndoorCell(cellId)) return null;
   const l = getOutsideLcoord({ cell: cellId, x, y });
   return l ? houseToMapHouse(l.x, l.y) : null;
 }
@@ -48,7 +48,7 @@ export function navMapPins(state: NavState, start: Cell | null, playerRealm: num
   for (let i = state.current; i < steps.length; i++) {
     const s = steps[i]!;
     const inRealm = playerRealm === null || s.realm === playerRealm;
-    const at = inRealm ? outdoorCell(s.cell, s.x, s.y) : null;
+    const at = inRealm && (s.flags & NavStepFlag.Indoor) === 0 ? outdoorCell(s.cell, s.x, s.y) : null;
     const noWaypoint = (s.flags & NavStepFlag.NoWaypoint) !== 0;
     if (at && !noWaypoint) {
       if (from) out.push({ cell: from, color: NAV_COLOR, label: '', kind: 'nav-walk', to: at });
