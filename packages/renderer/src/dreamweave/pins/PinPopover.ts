@@ -36,7 +36,7 @@ export interface PinPlace {
 export interface PinPopoverDeps {
   store: PinStore;
   feed: PinFeed;
-  viewer: () => { pos: Vec3; indoors: boolean };
+  viewer: () => { pos: Vec3; inDungeon: boolean };
   root: HTMLElement;
 }
 
@@ -119,7 +119,7 @@ export function openPinPopover(anchor: PinAnchorRect, place: PinPlace): void {
       if (!e || (e.flags & PinFlag.Quest) !== 0) armed = null;
     }
     const v = h.viewer();
-    slots = pinPopoverSlots(entries, armed, v.pos, v.indoors);
+    slots = pinPopoverSlots(entries, armed, v.pos, v.inDungeon);
     el.textContent = '';
     for (const s of slots) {
       const c = doc.createElement('div');

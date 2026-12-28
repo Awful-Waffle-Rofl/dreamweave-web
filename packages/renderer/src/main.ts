@@ -321,7 +321,7 @@ import { docksRevStore, wireWindowSnap, type WindowSnapWiring } from './dreamwea
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
 import { pinWorld } from './dreamweave/pins/pinPlacement.js';
-import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
+import { feedPinRadar, pinRowsViewerInDungeon, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { Dungeon3DController } from './dreamweave/dungeon3d/dungeon3dController.js';
 import { NavWaypointOverlay } from './dreamweave/nav/NavWaypointOverlay.js';
 import { navRouteMapPins, navStartCell } from './dreamweave/nav/navMapPins.js';
@@ -768,7 +768,7 @@ const pinRadarFeed: PinRadarFeed = {
 const pinsPanelBuild = (): { rows: PinsPanelRow[]; enabled: boolean } => {
   const st = pinsSession!.store;
   return {
-    rows: pinsPanelRows(st.entries(), st.enabled, pinRadarFeed.viewer, pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId)),
+    rows: pinsPanelRows(st.entries(), st.enabled, pinRadarFeed.viewer, pinRowsViewerInDungeon(pinRadarFeed)),
     enabled: st.enabled,
   };
 };
@@ -10422,7 +10422,7 @@ async function main() {
     if (session) {
       installPinPopover({
         store: session.store, feed: session.feed, root: document.body,
-        viewer: () => ({ pos: pinRadarFeed.viewer, indoors: pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId) }),
+        viewer: () => ({ pos: pinRadarFeed.viewer, inDungeon: pinRowsViewerInDungeon(pinRadarFeed) }),
       });
       // Chat coordinate links: a click opens the popover at the link, and the hover cursor is the pin while pins are on.
       installChatPinLinks(() => isDreamWeave() && session.store.enabled);

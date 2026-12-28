@@ -87,7 +87,7 @@ describe('PinPopover DOM', () => {
     store.apply({ kind: 'snapshot', serverNowUnix: 0, entries });
     const requests: PinRequestArgs[] = [];
     const feed = { request: (r: PinRequestArgs) => { requests.push(r); } } as unknown as PinFeed;
-    installPinPopover({ store, feed, viewer: () => ({ pos: ORIGIN, indoors: false }), root: doc.body });
+    installPinPopover({ store, feed, viewer: () => ({ pos: ORIGIN, inDungeon: false }), root: doc.body });
     const anchor = { left: 400, top: 300, width: 60, height: 14 };
     const place = { northSouth: 12.3, eastWest: -45.6, label: 'Fiun' };
     const root = () => doc.getElementById(PIN_POPOVER_ROOT_ID);

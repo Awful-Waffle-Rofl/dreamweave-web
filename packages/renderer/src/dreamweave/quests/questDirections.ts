@@ -77,10 +77,10 @@ export function isQuestRoute(state: NavState): boolean {
   return (state.kind === 'pending' || state.kind === 'route') && state.indicator === QUEST_NAV_INDICATOR;
 }
 
-/** A quest or kill task pin standing at a route's leg. */
+/** A quest or kill task pin standing at a route's leg. Mode 'indoor' is a dungeon's, as in the server's own pin: a leg inside a building is a beam. */
 export function legPin(w: NavWaypoint): TrackerPin {
   return {
-    mode: w.indoor ? 'indoor' : 'beam', gated: false, routeWaypoint: true, otherRealm: false,
+    mode: w.dungeon ? 'indoor' : 'beam', gated: false, routeWaypoint: true, otherRealm: false,
     cellId: w.cell >>> 0, x: w.x, y: w.y, z: w.z, realmId: w.step.realm, label: w.step.label, place: '',
   };
 }

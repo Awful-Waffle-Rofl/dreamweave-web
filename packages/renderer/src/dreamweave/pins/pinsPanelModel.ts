@@ -13,32 +13,35 @@ export interface PinsPanelRow {
   slot: number;
   colour: string;
   label: string;
-  /** '1.4 km NE' | '312 m E' | 'inside <place>' | 'another realm' | 'outside' (an outdoor pin seen from indoors) | '' (an empty slot). */
+  /** '1.4 km NE' | '312 m E' | 'inside <place>' | 'another realm' | 'outside' (an outdoor pin seen from a dungeon) | '' (an empty slot). */
   where: string;
   isQuest: boolean;
   hidden: boolean;
   empty: boolean;
 }
 
-/** Always PIN_SLOTS rows, slot order. A disabled store (the server has the feature off) shows every row empty. */
-export function pinsPanelRows(entries: readonly PinEntry[], enabled: boolean, viewer: Vec3, viewerIndoors: boolean): PinsPanelRow[] {
+/**
+ * Always PIN_SLOTS rows, slot order. A disabled store (the server has the feature off) shows every row empty. `viewerInDungeon` is true in a
+ * dungeon only: a viewer (or a pin) inside a building is on the map, so the distance is honest.
+ */
+export function pinsPanelRows(entries: readonly PinEntry[], enabled: boolean, viewer: Vec3, viewerInDungeon: boolean): PinsPanelRow[] {
   const rows: PinsPanelRow[] = [];
   for (let slot = 1; slot <= PIN_SLOTS; slot++) {
     const colour = PIN_COLORS[slot - 1];
     const e = enabled ? entries.find((x) => x.slot === slot) : undefined;
     if (!e) { rows.push({ slot, colour, label: '', where: '', isQuest: false, hidden: false, empty: true }); continue; }
     rows.push({
-      slot, colour, label: e.label, where: pinWhere(e, viewer, viewerIndoors),
+      slot, colour, label: e.label, where: pinWhere(e, viewer, viewerInDungeon),
       isQuest: (e.flags & PinFlag.Quest) !== 0, hidden: (e.flags & PinFlag.Hidden) !== 0, empty: false,
     });
   }
   return rows;
 }
 
-function pinWhere(e: PinEntry, viewer: Vec3, viewerIndoors: boolean): string {
+function pinWhere(e: PinEntry, viewer: Vec3, viewerInDungeon: boolean): string {
   if (e.flags & PinFlag.OtherRealm) return 'another realm';
   if (e.flags & PinFlag.Indoor) return `inside ${e.place || 'a dungeon'}`;
-  if (viewerIndoors) return 'outside'; // dungeon coordinates do not relate to the outdoor map: no honest distance
+  if (viewerInDungeon) return 'outside'; // dungeon coordinates do not relate to the outdoor map: no honest distance
   const p = pinWorld(e);
   const dx = p.x - viewer.x;
   const dz = p.z - viewer.z;
