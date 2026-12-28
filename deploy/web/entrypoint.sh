@@ -18,6 +18,7 @@ ENV_DIR="${ACJS_ENV_DIR:-/etc/acjs/env}"
 SHOW_FRAMERATE=""
 TELEMETRY_ON=""
 SHADOW_INDOOR_SKIP_OFF=""
+SEARCH_INDEXING=""
 EDITION_FILE="${ACJS_EDITION_FILE:-/etc/acjs/edition}"
 env_str() { sed -n "s/^ *\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1; }
 EDITION=""
@@ -47,6 +48,8 @@ if [ -n "${ACJS_ENV:-}" ]; then
   grep -q '^ *"telemetry": *true' "$ENV_FILE" && TELEMETRY_ON=1 || true
   # The indoor sun-shadow skip (packages/renderer/src/dreamweave/acgl2/shadowHost.ts) is on by default; its kill switch is written only from an env file saying `"shadowIndoorSkip": false` (no ACJS_* variable).
   grep -q '^ *"shadowIndoorSkip": *false' "$ENV_FILE" && SHADOW_INDOOR_SKIP_OFF=1 || true
+  # Search engines may index the page only where the env file says `"searchIndexing": true` (prod); no ACJS_* variable.
+  grep -q '^ *"searchIndexing": *true' "$ENV_FILE" && SEARCH_INDEXING=1 || true
 fi
 EDITION="${EDITION:-webac}"
 if [ "$EDITION" = "dreamweave" ]; then
@@ -151,6 +154,21 @@ else
   printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
     "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json
 fi
+
+# DreamWeave fork: search indexing fails closed. The DreamWeave edition is hidden (robots.txt disallows everything and the
+# Caddyfile adds X-Robots-Tag: noindex) unless the env file positively opens it, so stage and any unnamed host stay out.
+# robots.txt is written both ways, so a restarted container can never keep an open one. The upstream edition keeps its own
+# site's robots.txt and gets no header. tools/lib/web-release.mjs dreamweaveRobots writes the same two texts.
+ACJS_INDEXING=open
+if [ "$EDITION" = "dreamweave" ]; then
+  if [ "$SEARCH_INDEXING" = "1" ]; then
+    printf 'User-agent: *\nAllow: /\n\nSitemap: https://www.acdreamweave.com/sitemap.xml\n' > /srv/robots.txt
+  else
+    ACJS_INDEXING=blocked
+    printf 'User-agent: *\nDisallow: /\n' > /srv/robots.txt
+  fi
+fi
+export ACJS_INDEXING
 
 # Update notifier: the build this image carries, plus an optional urgent flag
 # (ACJS_UPDATE_URGENT=1 makes in-world players see a dialog).

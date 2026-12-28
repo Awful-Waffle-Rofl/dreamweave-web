@@ -27,6 +27,8 @@ import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 const ROOT = resolve(__dirname, '..');
 const read = (rel: string) => readFileSync(resolve(ROOT, rel), 'utf8');
 const readJson = (rel: string) => JSON.parse(read(rel));
+const OPEN_ROBOTS = 'User-agent: *\nAllow: /\n\nSitemap: https://www.acdreamweave.com/sitemap.xml\n';
+const BLOCKED_ROBOTS = 'User-agent: *\nDisallow: /\n';
 const DW = { edition: 'dreamweave' as const, features: { automation: false } };
 
 afterEach(() => { resetEdition(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
@@ -216,7 +218,7 @@ describe('5. entrypoint.sh refuses a mistyped or conflicting edition', () => {
 });
 
 describe('6. the DreamWeave image ships no webAC site', () => {
-  it('site-dreamweave holds only robots.txt, disallowing everything; upstream\'s site is untouched in the repo', () => {
+  it('site-dreamweave holds only robots.txt, disallowing everything (the fail-closed default); upstream\'s site is untouched in the repo', () => {
     expect(readdirSync(resolve(ROOT, 'deploy/web/site-dreamweave'))).toEqual(['robots.txt']);
     expect(read('deploy/web/site-dreamweave/robots.txt')).toBe('User-agent: *\nDisallow: /\n');
     expect(existsSync(resolve(ROOT, 'deploy/web/site/og-image.jpg'))).toBe(true);
@@ -288,7 +290,7 @@ describe('6b. the release builder defaults to DreamWeave\'s own site and cache',
       const files = list(out);
       expect(files.filter((f) => /\.webp$|og-image|sitemap|llms|^(about|eras|servers|mac-linux|how-to-play)/.test(f))).toEqual([]);
       expect(files).toContain('robots.txt');
-      expect(readFileSync(join(out, 'robots.txt'), 'utf8')).toBe('User-agent: *\nDisallow: /\n');
+      expect(readFileSync(join(out, 'robots.txt'), 'utf8')).toBe(OPEN_ROBOTS);
       const refused = run(['--site', resolve(ROOT, 'deploy/web/site')], join(tmp, 'out2'));
       expect(refused.status).toBe(2);
       expect(refused.stderr).toMatch(/must not be deploy\/web\/site/);
@@ -318,15 +320,96 @@ describe('6b. the release builder defaults to DreamWeave\'s own site and cache',
   });
 });
 
+describe('6c. search engines: prod is open, stage and anything unnamed are hidden', () => {
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'dw-robots-')); });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** The container's start: the image's /srv robots.txt is the site dir's, then the entrypoint runs. */
+  const start = (env: Record<string, string>, baked = 'dreamweave', srvRobots = BLOCKED_ROBOTS) => {
+    const srv = mkdtempSync(join(dir, 'srv-'));
+    writeFileSync(join(srv, 'robots.txt'), srvRobots);
+    writeFileSync(join(srv, 'edition'), baked);
+    const ep = join(srv, 'ep.sh');
+    writeFileSync(ep, read('deploy/web/entrypoint.sh').replaceAll('/srv/', `${srv}/`).replace(/^exec caddy.*$/m, `printf "%s" "$ACJS_INDEXING" > "${srv}/indexing.txt"`));
+    const r = spawnSync('sh', [ep], { env: { PATH: process.env.PATH ?? '', ACJS_ENV_DIR: resolve(ROOT, 'deploy/web/env'), ACJS_EDITION_FILE: join(srv, 'edition'), ...env }, encoding: 'utf8' });
+    expect(r.status, r.stderr).toBe(0);
+    return { robots: readFileSync(join(srv, 'robots.txt'), 'utf8'), indexing: readFileSync(join(srv, 'indexing.txt'), 'utf8') };
+  };
+
+  it('ACJS_ENV=dreamweave writes the open robots.txt and no noindex', () => {
+    expect(start({ ACJS_ENV: 'dreamweave' })).toEqual({ robots: OPEN_ROBOTS, indexing: 'open' });
+  });
+
+  it('stage is blocked, even over a left-behind open robots.txt', () => {
+    expect(start({ ACJS_ENV: 'dreamweave-stage' }, 'dreamweave', OPEN_ROBOTS)).toEqual({ robots: BLOCKED_ROBOTS, indexing: 'blocked' });
+  });
+
+  it('a host with no env file, or an env file that does not say searchIndexing true, is blocked, whatever the environment says', () => {
+    const bare = { ACJS_BRIDGE_URL: 'wss://play.acdreamweave.com/relay', SEARCH_INDEXING: '1', ACJS_INDEXING: 'open' };
+    expect(start(bare, 'dreamweave', OPEN_ROBOTS)).toEqual({ robots: BLOCKED_ROBOTS, indexing: 'blocked' });
+    const envDir = mkdtempSync(join(dir, 'env-'));
+    const { searchIndexing: _s, ...noKey } = readJson('deploy/web/env/dreamweave.json') as Record<string, unknown>;
+    writeFileSync(join(envDir, 'no-key.json'), JSON.stringify(noKey, null, 2) + '\n');
+    writeFileSync(join(envDir, 'text.json'), JSON.stringify({ ...noKey, searchIndexing: 'true' }, null, 2) + '\n');
+    for (const name of ['no-key', 'text']) expect(start({ ...bare, ACJS_ENV_DIR: envDir, ACJS_ENV: name }), name).toEqual({ robots: BLOCKED_ROBOTS, indexing: 'blocked' });
+  });
+
+  it('the upstream edition keeps its own robots.txt and gets no noindex', () => {
+    expect(start({}, 'webac', 'upstream\n')).toEqual({ robots: 'upstream\n', indexing: 'open' });
+  });
+
+  it('the Caddyfile adds X-Robots-Tag noindex unless the entrypoint says exactly open', () => {
+    const c = read('deploy/web/Caddyfile');
+    expect(c).toContain('@noindex expression `{env.ACJS_INDEXING} != "open"`');
+    expect(c).toContain('header @noindex X-Robots-Tag "noindex"');
+  });
+
+  it('the static release does the same per env file', () => {
+    const tmp = mkdtempSync(join(dir, 'rel-'));
+    const dist = join(tmp, 'dist');
+    mkdirSync(join(dist, 'assets'), { recursive: true });
+    writeFileSync(join(dist, 'index.html'), '<html><head><meta name="acjs-edition" content="dreamweave" /><meta name="acjs-diag" content="off" /><meta name="acjs-agent" content="off" /></head></html>');
+    for (const [envFile, robots, hidden] of [['dreamweave', OPEN_ROBOTS, false], ['dreamweave-stage', BLOCKED_ROBOTS, true]] as const) {
+      const out = join(tmp, `out-${envFile}`);
+      const r = spawnSync('node', [resolve(ROOT, 'tools/build-web-release.mjs'), '--dist', dist, '--out', out, '--build', 'r1', '--env', resolve(ROOT, `deploy/web/env/${envFile}.json`)],
+        { env: { PATH: process.env.PATH ?? '', HOME: tmp }, encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(0);
+      expect(readFileSync(join(out, 'robots.txt'), 'utf8'), envFile).toBe(robots);
+      expect(readFileSync(join(out, '_headers'), 'utf8').includes('X-Robots-Tag: noindex'), envFile).toBe(hidden);
+    }
+    expect(buildHeadersFile('CSP', [])).not.toContain('X-Robots-Tag'); // upstream's headers unchanged
+  });
+});
+
 describe('7. index.html carries no webAC identity in the DreamWeave build', () => {
   const html = read('packages/renderer/index.html');
-  it('the DreamWeave page has the owner copy and no playwebac, jakemmarsh, og, canonical or JSON-LD', () => {
+  it('the DreamWeave page has the owner copy and no playwebac or jakemmarsh', () => {
     const out: string = applyEdition(html, 'dreamweave');
     expect(out).not.toMatch(/playwebac|jakemmarsh|webac/i);
-    expect(out).not.toMatch(/canonical|ld\+json/);
-    expect(out).toContain('<title>DreamWeave</title>');
-    expect(out).toContain('<meta name="description" content="Play DreamWeave, an Asheron\'s Call server, in your web browser." />');
-    expect(out).toContain('DreamWeave needs JavaScript. On your first visit it can download the original game files (about 500 MB) with your permission, or use your own copy.');
+    const description = 'Play Asheron\'s Call in your web browser on DreamWeave, a free community server. Nothing to install: open the page, make a character and start playing.';
+    expect(out).toContain('<title>DreamWeave - Play Asheron\'s Call in Your Browser</title>');
+    expect(out).toContain(`<meta name="description" content="${description}" />`);
+    expect([...out.matchAll(/<link rel="canonical"[^>]*>/g)].map((m) => m[0])).toEqual(['<link rel="canonical" href="https://play.acdreamweave.com/" />']);
+    const blocks = [...out.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+    expect(blocks).toHaveLength(1);
+    expect(JSON.parse(blocks[0][1])).toEqual({
+      '@context': 'https://schema.org', '@type': 'VideoGame', name: 'DreamWeave', alternateName: 'DreamWeave Asheron\'s Call server',
+      url: 'https://play.acdreamweave.com/', description, image: 'https://play.acdreamweave.com/og-image.jpg', genre: 'MMORPG',
+      gamePlatform: 'Web browser', applicationCategory: 'Game', operatingSystem: 'Windows, macOS, Linux',
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    });
+    const noscript = /<noscript>([\s\S]*?)<\/noscript>/.exec(out)![1];
+    expect(noscript).toContain('<h1>Play Asheron\'s Call in your browser</h1>');
+    expect([...noscript.matchAll(/<p>([\s\S]*?)<\/p>/g)].map((m) => m[1].replace(/<[^>]+>/g, ''))).toEqual([
+      'DreamWeave is a free, volunteer-run Asheron\'s Call server. The official servers closed on January 31, 2017. Here you can play in your web browser, with nothing to install.',
+      'This page needs JavaScript and a current version of Chrome, Edge, Firefox or Safari on a desktop or laptop. Your first visit downloads about 500 MB.',
+      'How to play | What is new on DreamWeave | Wiki',
+      'DreamWeave is a fan-run server. It is not affiliated with or endorsed by Warner Bros. Games or any owner of the Asheron\'s Call name.',
+    ]);
+    expect([...noscript.matchAll(/href="([^"]+)"/g)].map((m) => m[1])).toEqual([
+      'https://www.acdreamweave.com/guides/play-asherons-call', 'https://www.acdreamweave.com/guides/whats-new', 'https://wiki.acdreamweave.com/index.php/Main_Page',
+    ]);
     expect(out).toContain('<meta name="acjs-edition" content="dreamweave" />');
     expect(out).toContain('<script type="module" src="./src/main.ts"></script>');
   });
@@ -334,7 +417,7 @@ describe('7. index.html carries no webAC identity in the DreamWeave build', () =
     const out: string = applyEdition(html, 'dreamweave');
     const metas = [...out.matchAll(/<meta (property|name)="((?:og|twitter):[^"]*)" content="([^"]*)" \/>/g)].map((m) => [m[2], m[3]]);
     expect(Object.fromEntries(metas)).toEqual({
-      'og:type': 'website', 'og:site_name': 'DreamWeave', 'og:url': 'https://play.acdreamweave.com/', 'og:title': 'DreamWeave',
+      'og:type': 'website', 'og:site_name': 'DreamWeave', 'og:url': 'https://play.acdreamweave.com/', 'og:title': 'DreamWeave - Play Asheron\'s Call in Your Browser',
       'og:description': DREAMWEAVE_DESCRIPTION, 'og:image': 'https://play.acdreamweave.com/og-image.jpg',
       'og:image:width': '1200', 'og:image:height': '630',
       'og:image:alt': 'A DreamWeave character casting a spell at a monster in a torch-lit dungeon', 'twitter:card': 'summary_large_image',

@@ -14,7 +14,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { buildConfig, buildCsp, buildHeadersFile, buildRedirectsFile, buildVersion } from './lib/web-release.mjs';
+import { buildConfig, buildCsp, buildHeadersFile, buildRedirectsFile, buildVersion, dreamweaveRobots } from './lib/web-release.mjs';
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const arg = (name, dflt) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : dflt; };
@@ -101,8 +101,10 @@ const pageDirs = fs.readdirSync(site, { withFileTypes: true })
   .filter((e) => e.isDirectory() && fs.existsSync(path.join(site, e.name, 'index.html'))).map((e) => e.name).sort();
 fs.writeFileSync(path.join(out, 'config.json'), JSON.stringify(config) + '\n');
 fs.writeFileSync(path.join(out, 'version.json'), JSON.stringify(buildVersion(build, process.argv.includes('--urgent') || env.updateUrgent === true)) + '\n');
+// DreamWeave fork: robots.txt and X-Robots-Tag follow the env file (hidden unless it says searchIndexing true).
+if (dreamweave) fs.writeFileSync(path.join(out, 'robots.txt'), dreamweaveRobots(env));
 const textFiles = fs.readdirSync(out).filter((f) => f.endsWith('.txt') && f !== 'build-id.txt').sort();
-fs.writeFileSync(path.join(out, '_headers'), buildHeadersFile(buildCsp(config), pageDirs, textFiles));
+fs.writeFileSync(path.join(out, '_headers'), buildHeadersFile(buildCsp(config), pageDirs, textFiles, { noindex: dreamweave && env.searchIndexing !== true }));
 fs.writeFileSync(path.join(out, '_redirects'), buildRedirectsFile(pageDirs));
 fs.writeFileSync(path.join(out, 'healthz'), '');
 

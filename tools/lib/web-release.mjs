@@ -60,6 +60,16 @@ function worldMapUrl(v) {
   return v;
 }
 
+/**
+ * DreamWeave fork: the DreamWeave edition's robots.txt, as entrypoint.sh writes it. Open only for an env file saying
+ * `"searchIndexing": true` (prod); anything else is hidden.
+ */
+export function dreamweaveRobots(env) {
+  return env.searchIndexing === true
+    ? 'User-agent: *\nAllow: /\n\nSitemap: https://www.acdreamweave.com/sitemap.xml\n'
+    : 'User-agent: *\nDisallow: /\n';
+}
+
 /** config.json, key for key as entrypoint.sh writes it. */
 export function buildConfig(env) {
   if (env.edition !== undefined && env.edition !== 'webac' && env.edition !== 'dreamweave') throw new Error(`env file: edition must be "webac" or "dreamweave", got ${JSON.stringify(env.edition)}`);
@@ -134,7 +144,7 @@ export function htmlPaths(pageDirs) {
  * _headers: Caddy's security headers on every response, its cache rules per path. HSTS and
  * nosniff come from the zone (Cloudflare's HSTS setting adds both), so they're not repeated.
  */
-export function buildHeadersFile(csp, pageDirs, textFiles = ['robots.txt', 'llms.txt', 'llms-full.txt']) {
+export function buildHeadersFile(csp, pageDirs, textFiles = ['robots.txt', 'llms.txt', 'llms-full.txt'], { noindex = false } = {}) {
   const block = (path, headers) => `${path}\n${Object.entries(headers).map(([k, v]) => `  ${k}: ${v}`).join('\n')}\n`;
   return [
     block('/*', {
@@ -143,6 +153,7 @@ export function buildHeadersFile(csp, pageDirs, textFiles = ['robots.txt', 'llms
       'Referrer-Policy': 'strict-origin-when-cross-origin',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
       'Cross-Origin-Opener-Policy': 'same-origin',
+      ...(noindex ? { 'X-Robots-Tag': 'noindex' } : {}), // DreamWeave fork: a host that search engines must not index
     }),
     block('/assets/*', { 'Cache-Control': 'public, max-age=31536000, immutable' }),
     block('/s/*', { 'Cache-Control': 'public, max-age=31536000, immutable' }),
