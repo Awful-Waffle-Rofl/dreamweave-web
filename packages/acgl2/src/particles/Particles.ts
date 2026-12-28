@@ -45,7 +45,7 @@ import type { FrameUbos } from '../gl/Ubo.js';
 import type { LinkedProgram, ProgramSet } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
-import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPELINE_COUNT, particleSoftMode } from '../draw/Pipelines.js';
+import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPELINE_COUNT, commutes, fadedPipeline, isOpaquePass, particleSoftMode } from '../draw/Pipelines.js';
 import type { ModelLib, ObjectRec } from '../world/ModelLib.js';
 import type { World } from '../world/World.js';
 import { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './ParticleEmitter.js';
@@ -243,12 +243,6 @@ function poseOf(m: ArrayLike<number>, pos: Float64Array, q: { x: number; y: numb
     q.w = (m21 - m12) / s; q.x = (m13 + m31) / s; q.y = (m23 + m32) / s; q.z = 0.25 * s;
   }
 }
-
-/** SetSurface's state for a fading part (`CMaterial::CheckAlphaValues` @ 005396a0): an opaque or clip batch becomes SRCALPHA/INVSRCALPHA with the test off and depth writes off. */
-function fadedPipeline(p: number): number { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP ? PIPE_MESH_ALPHA : p; }
-function isOpaquePass(p: number): boolean { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP; }
-/** Additive blends commute: their particles need no depth order. */
-function commutes(p: number): boolean { return p === PIPE_MESH_ALPHA_ADD || p === PIPE_MESH_ADD_ONE || p === PIPE_MESH_INVALPHA_ADD; }
 
 export class Particles {
   readonly stats: ParticleStats = { emitters: 0, particles: 0, instances: 0, records: 0, degradedOut: 0, waiting: 0, dropped: 0, refused: 0, culled: 0, grown: 0 };
