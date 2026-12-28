@@ -54,6 +54,9 @@ export interface ParticleState {
   c: ParticleVec3;
   /** The degrade level the renderer picked for this particle last frame (-1 = none yet): the character-anchored band holds a finer level until the particle is a gap further (distance rule P7). Not simulation state. */
   degradeLevel: number;
+  /** The farthest the particle's position gets from its birth origin over its whole life (m), and its largest scale: what `boundInto` is built from. */
+  reach: number;
+  maxScale: number;
 }
 
 /** Particle scale clamp (the MINIMUM_SCALE / MAXIMUM_SCALE globals GetRandom*Scale reads). */
@@ -65,7 +68,7 @@ const v3 = (): ParticleVec3 => ({ x: 0, y: 0, z: 0 });
 export function newParticleState(): ParticleState {
   return {
     birth: 0, lifespan: 0, origin: v3(), quat: { x: 0, y: 0, z: 0, w: 1 }, cell: v3(),
-    startScale: 1, finalScale: 1, startTrans: 0, finalTrans: 0, offset: v3(), a: v3(), b: v3(), c: v3(), degradeLevel: -1,
+    startScale: 1, finalScale: 1, startTrans: 0, finalTrans: 0, offset: v3(), a: v3(), b: v3(), c: v3(), degradeLevel: -1, reach: 0, maxScale: 0,
   };
 }
 
@@ -83,6 +86,10 @@ const tmpAxis = v3();
 const tmpQ: ParticleQuat = { x: 0, y: 0, z: 0, w: 1 };
 const IDENTITY: ParticleQuat = { x: 0, y: 0, z: 0, w: 1 };
 const NO_OUTPUT = new Float32Array(0);
+/** Added to `boundInto`'s radius (m): the outputs are 32 bit floats (4 mm steps at the far edge of the world), the bound is not. */
+const BOUND_SLACK_M = 0.05;
+/** The kill scan starts this early (s), so rounding of `birth + lifespan` never skips a scan that would have killed. */
+const EXPIRY_EARLY_S = 1e-6;
 
 /**
  * AFrame::LocalToGlobalVec for an AC-axes vector, in place: rotate by the parent orientation. The quaternion acts on THREE
@@ -116,7 +123,7 @@ function copy3(out: ParticleVec3, v: ParticleVec3): ParticleVec3 { out.x = v.x; 
  * (positions, scales, opacities and part-frame orientations, three.js axes, Float32).
  *
  * The owner drives it: `advance(dt)`, refresh the parent frame (setFrame*), then either `stepActive()` + `updateOutputs()`
- * (the emitter is drawn) or `stepDegradedOut(dt)` (ParticleEmitter::UpdateParticles' degraded_out branch; the outputs are
+ * (the emitter is drawn; an owner whose reader may not look at it marks `outputsStale` instead, and the reader calls `ensureOutputs`) or `stepDegradedOut(dt)` (ParticleEmitter::UpdateParticles' degraded_out branch; the outputs are
  * left as they were). Whether the emitter is degraded out is the owner's call (ShouldDrawParticles needs the viewer).
  */
 export class ParticleEmitterSim {
@@ -145,6 +152,14 @@ export class ParticleEmitterSim {
   scales: Float32Array;
   alphas: Float32Array;
   quats: Float32Array;
+  /** The outputs are older than the clock: the owner left them to `ensureOutputs` this step. */
+  outputsStale = false;
+  /** No live particle reaches its lifespan before this clock time (Infinity: none lives). */
+  private nextExpiry = Infinity;
+  /** The live particles' birth origins (a parent-local emitter's: their cells only), AC axes: min x y z, max x y z, then the largest `reach` and `maxScale`. It may lag, only ever too large. */
+  private readonly bounds = new Float64Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity, 0, 0]);
+  /** Particles killed since `bounds` was last taken afresh. */
+  private killedSinceBounds = 0;
 
   /**
    * @param parentOffset the hook's offset (AC axes, the parent's local frame) when a parent frame rides the emitter, null for
@@ -251,6 +266,7 @@ export class ParticleEmitterSim {
     }
     if (this.isPersistent) {
       for (const p of this.particles) p.birth += deltaTime;
+      this.nextExpiry += deltaTime;
       return;
     }
     this.killExpired();
@@ -275,16 +291,87 @@ export class ParticleEmitterSim {
     this.pool.length = 0;
   }
 
-  /** KillParticle for every live particle: lifetime >= lifespan. One stable compaction pass; dead ones go back to the pool. */
+  /** KillParticle for every live particle: lifetime >= lifespan. One stable compaction pass; dead ones go back to the pool. Nothing to do before `nextExpiry`. */
   private killExpired(): void {
+    if (this.elapsedTime < this.nextExpiry - EXPIRY_EARLY_S) return;
     const ps = this.particles;
-    let w = 0;
+    let w = 0, next = Infinity;
     for (let i = 0; i < ps.length; i++) {
       const p = ps[i];
-      if (this.elapsedTime - p.birth >= p.lifespan) this.pool.push(p);
-      else ps[w++] = p;
+      if (this.elapsedTime - p.birth >= p.lifespan) { this.pool.push(p); continue; }
+      ps[w++] = p;
+      const end = p.birth + p.lifespan;
+      if (end < next) next = end;
     }
+    this.nextExpiry = next;
+    this.killedSinceBounds += ps.length - w;
     ps.length = w;
+    // A trail's old birth origins leave the bound once enough of its particles are gone: the walk is paid for by the kills.
+    if (w === 0 || this.killedSinceBounds > w) this.retakeBounds();
+  }
+
+  private retakeBounds(): void {
+    const b = this.bounds;
+    b[0] = b[1] = b[2] = Infinity; b[3] = b[4] = b[5] = -Infinity; b[6] = b[7] = 0;
+    this.killedSinceBounds = 0;
+    for (let i = 0; i < this.particles.length; i++) this.growBounds(this.particles[i]);
+  }
+
+  private growBounds(p: ParticleState): void {
+    const b = this.bounds, c = p.cell, o = p.origin;
+    let x = c.x, y = c.y, z = c.z;
+    if (!this.info.isParentLocal) { x += o.x; y += o.y; z += o.z; }
+    if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (z < b[2]) b[2] = z;
+    if (x > b[3]) b[3] = x; if (y > b[4]) b[4] = y; if (z > b[5]) b[5] = z;
+    if (p.reach > b[6]) b[6] = p.reach;
+    if (p.maxScale > b[7]) b[7] = p.maxScale;
+  }
+
+  /**
+   * A sphere (x, y, z, radius; three.js axes) that holds every live particle's mesh at the current clock and frame, without a walk over the particles. `reach[0]` is the farthest the
+   * mesh gets from a particle's position at scale 1. Too large rather than too small. Only for an emitter with a live particle. Arrays in and out: allocates nothing.
+   */
+  boundInto(out: Float64Array, reach: ArrayLike<number>): void {
+    const b = this.bounds;
+    const hx = (b[3] - b[0]) * 0.5, hy = (b[4] - b[1]) * 0.5, hz = (b[5] - b[2]) * 0.5;
+    let x = b[0] + hx, y = b[1] + hy, z = b[2] + hz;
+    if (this.hasParent && this.info.isParentLocal) { x += this.frameOrigin.x; y += this.frameOrigin.y; z += this.frameOrigin.z; }
+    out[0] = x; out[1] = z; out[2] = y;
+    out[3] = Math.sqrt(hx * hx + hy * hy + hz * hz) + b[6] + b[7] * reach[0] + BOUND_SLACK_M;
+  }
+
+  /** `reach` and `maxScale` of a particle just made: `positionOf`'s terms, each at its largest over [0, lifespan]. */
+  private measureReach(p: ParticleState): void {
+    const L = p.lifespan, o = p.offset, a = p.a, b = p.b, c = p.c;
+    const A = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z), B = Math.sqrt(b.x * b.x + b.y * b.y + b.z * b.z), C = Math.sqrt(c.x * c.x + c.y * c.y + c.z * c.z);
+    let r = Math.sqrt(o.x * o.x + o.y * o.y + o.z * o.z);
+    switch (this.info.particleType) {
+      case ParticleType.LocalVelocity:
+      case ParticleType.GlobalVelocity:
+        r += A * L;
+        break;
+      case ParticleType.ParabolicLVGA:
+      case ParticleType.ParabolicLVLA:
+      case ParticleType.ParabolicGVGA:
+      case ParticleType.ParabolicLVGAGR:
+      case ParticleType.ParabolicLVLALR:
+      case ParticleType.ParabolicGVGAGR:
+        r += A * L + B * L * L * 0.5;
+        break;
+      case ParticleType.Swarm:
+        r += A * L + C;
+        break;
+      case ParticleType.Explode:
+        r += (C * Math.abs(a.x) + B * L + Math.abs(a.z)) * L;
+        break;
+      case ParticleType.Implode:
+        r += C + B * L * L;
+        break;
+      default: // Still, and positionOf's own default: the offset alone
+        break;
+    }
+    p.reach = r;
+    p.maxScale = p.startScale > p.finalScale ? p.startScale : p.finalScale;
   }
 
   /**
@@ -461,6 +548,10 @@ export class ParticleEmitterSim {
     p.birth = birthTime;
     p.lifespan = Math.max(lifespan, 0.01);
     this.particles.push(p);
+    this.measureReach(p);
+    this.growBounds(p);
+    const end = p.birth + p.lifespan;
+    if (end < this.nextExpiry) this.nextExpiry = end;
     this.totalEmitted++;
     this.lastEmitTime = birthTime;
   }
@@ -551,6 +642,9 @@ export class ParticleEmitterSim {
     return out;
   }
 
+  /** The outputs at the current clock and frame, worked out now if the owner's last step left them (`outputsStale`). */
+  ensureOutputs(): void { if (this.outputsStale) this.updateOutputs(); }
+
   /**
    * Particle::Update for every live particle: position, orientation, scale, translucency, into the output arrays (three.js
    * axes). A parent-local particle rides the parent's CURRENT origin; any other keeps its StartFrame origin (it stays where it
@@ -559,6 +653,7 @@ export class ParticleEmitterSim {
    * the swap to three.js (y up) happens only on the way out.
    */
   updateOutputs(): void {
+    this.outputsStale = false;
     const info = this.info;
     const v = tmpV;
     const q = tmpQ;

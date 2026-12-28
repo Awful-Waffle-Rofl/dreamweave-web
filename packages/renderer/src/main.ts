@@ -201,6 +201,7 @@ import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { offCameraParticlesOn, offCameraParticlesOverride, setOffCameraParticlesOverride } from './dreamweave/perf/offCameraParticles.js';
 import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
 import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -18451,6 +18452,11 @@ async function main() {
         const { skipped, posed, fixtures } = offCameraPoseStats;
         offCameraPoseStats.skipped = 0; offCameraPoseStats.posed = 0; offCameraPoseStats.fixtures = 0;
         return { on: offCameraPoseOn(), override: offCameraPoseOverride(), skipped, posed, fixtures };
+      },
+      /** DreamWeave perf - A/B: particles worked out only for emitters in view (dreamweave/perf/offCameraParticles.ts). true / false force it, null = the page switch. */
+      setOffCameraParticles: (on?: boolean | null) => {
+        if (on !== undefined) setOffCameraParticlesOverride(on === null ? null : !!on);
+        return { on: offCameraParticlesOn(), override: offCameraParticlesOverride(), emitters: spellEffects.activeCount };
       },
       /** DreamWeave perf - A/B: what a frozen or finished particle emitter costs per frame (dreamweave/perf/frozenEmitters.ts; `?effectsfrozen=0` is the page switch). true / false force it, null hands it back. Reaped emitters stay out after switching off, so an A/B in one page should start with the switch off, or compare emitter counts. */
       setEffectsFrozenCheap: (on?: boolean | null) => {
