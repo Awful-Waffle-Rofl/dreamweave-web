@@ -19,6 +19,8 @@ export function setGpuParticlesOverride(on: boolean | null): void { override = o
 export function gpuParticlesOverride(): boolean | null { return override; }
 /** Whether this frame's eligible emitters draw from records (`FrameInput.particleRecords`). */
 export function gpuParticlesOn(): boolean { return gpuParticlesPage() && override !== false; }
+/** What the acgl2 init gets from the page switch (dreamweave/acgl2/install.ts): nothing at all when it is off. */
+export function gpuParticlesInit(): { particleRecords?: true } { return gpuParticlesPage() ? { particleRecords: true } : {}; }
 
 /** What `acDebug.setGpuParticles` reads of an acgl2 instance (`Acgl2.particleStore`, `Acgl2.particles`). */
 interface GpuParticlesSource {

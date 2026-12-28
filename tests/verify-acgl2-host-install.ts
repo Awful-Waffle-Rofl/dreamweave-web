@@ -350,8 +350,8 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
 function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown; godRaysAtActive?: unknown; strengthAtActive?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number }; grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; recv?: boolean; groundCells?: number; loadedCells?: number; groundArmed?: boolean } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
-  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
-    calls, feedCalls, seenSky: [],
+  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[]; seenRecords: unknown[] } = {
+    calls, feedCalls, seenSky: [], seenRecords: [],
     health: opts.health ?? { ok: true },
     programsReady: () => true,
     finishPrograms: () => opts.linkFail ?? null,
@@ -359,7 +359,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     profile: false,
     dispose: () => { calls.push('dispose'); },
     invalidateGlState: () => { calls.push('invalidate'); if (opts.throwIn === 'invalidateGlState') throw new Error('gl state broke'); },
-    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); },
+    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); a.seenRecords.push(f.particleRecords); },
     drawSky: (_t, pass) => { calls.push(`sky${pass}`); return 0; },
     drawOpaque: () => { calls.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('not implemented'); },
     drawAlpha: () => { calls.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('alpha broke'); },
@@ -460,6 +460,9 @@ describe('acgl2 install / switch', () => {
     expect(r.host.worldDrawHook).not.toBeNull();
     r.frame();
     expect(r.a.calls).toEqual(['attachDats', 'focus ffff', 'gl:clear', 'invalidate', 'begin', 'opaque', 'alpha']);
+    // particle records (`?gpuparticles=`, off by default): the init does not name them, and each frame says the switch stands off
+    expect('particleRecords' in r.loads.inits[0]).toBe(false);
+    expect(r.a.seenRecords).toEqual([false]);
     expect(r.inst.handle.frameMs).toBe(0.5); // one timed span (beginFrame through drawAlpha): two reads of the 0.5 ms fake clock
     expect(r.inst.handle.stats).toEqual(STATS);
     expect(r.inst.handle.stats).not.toBe(STATS); // a copy: the page holds this object

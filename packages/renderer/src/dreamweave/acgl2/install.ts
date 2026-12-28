@@ -28,7 +28,7 @@ import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike, 
 import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
 import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
 import { doorwayQueryForced } from '../perf/perfSwitch.js';
-import { gpuParticlesOn, gpuParticlesPage } from '../perf/gpuParticles.js';
+import { gpuParticlesInit, gpuParticlesOn } from '../perf/gpuParticles.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import { gateQueryStats } from '@ac/world-geom';
 import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle, type DoorwayQueryHandle } from './switch.js';
@@ -543,7 +543,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         gl: renderer.getContext() as WebGL2RenderingContext, textures: { filterSpace: acgl2FilterSpace(deps.search), ...texBudget },
         ...(deps.objects ? { dynamicParts: ACGL2_DYNAMIC_PARTS } : {}),
         animatedStatics: deps.statics === true,
-        ...(gpuParticlesPage() ? { particleRecords: true } : {}),
+        ...gpuParticlesInit(),
         executor: acgl2ExecFromSearch(deps.search),
       });
     } catch (err) {

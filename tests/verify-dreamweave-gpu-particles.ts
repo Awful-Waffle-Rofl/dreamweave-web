@@ -16,7 +16,7 @@ import type { ParticleSystem } from '../packages/renderer/src/effects/ParticleSy
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { WorldParticleAdopter } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.js';
 import { setOffCameraParticlesOverride } from '../packages/renderer/src/dreamweave/perf/offCameraParticles.js';
-import { GPU_PARTICLES_DREAMWEAVE_DEFAULT, gpuParticlesOn, gpuParticlesPage, gpuParticlesReport, setGpuParticlesOverride } from '../packages/renderer/src/dreamweave/perf/gpuParticles.js';
+import { GPU_PARTICLES_DREAMWEAVE_DEFAULT, gpuParticlesInit, gpuParticlesOn, gpuParticlesPage, gpuParticlesReport, setGpuParticlesOverride } from '../packages/renderer/src/dreamweave/perf/gpuParticles.js';
 import { pageSwitches } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
 import { Particles, particleHostOf, INSTANCE_FLOATS, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, type ModelLib } from '../packages/acgl2/src/index.js';
 import * as G from '../packages/acgl2/src/particles/GpuRecords.js';
@@ -207,6 +207,21 @@ describe('the switch', () => {
     expect(gpuParticlesReport(w.r.a)).toMatchObject({ usable: true, reason: '', store: { refused: 0 } });
   });
 
+  it('a page opened with the switch asks acgl2 for the store, and the live override stands the frames down and back', async () => {
+    vi.resetModules();
+    vi.stubGlobal('location', { search: '?gpuparticles=1' });
+    try {
+      const m = await import('../packages/renderer/src/dreamweave/perf/gpuParticles.js');
+      expect([m.gpuParticlesPage(), m.gpuParticlesInit(), m.gpuParticlesOn()]).toEqual([true, { particleRecords: true }, true]);
+      m.setGpuParticlesOverride(false);
+      expect([m.gpuParticlesOn(), m.gpuParticlesOverride(), m.gpuParticlesInit()]).toEqual([false, false, { particleRecords: true }]);
+      m.setGpuParticlesOverride(null);
+      expect(m.gpuParticlesOn()).toBe(true);
+      expect(m.gpuParticlesReport({}).reason).toBe('no acgl2 instance');
+    } finally { vi.unstubAllGlobals(); vi.resetModules(); }
+    expect(gpuParticlesInit()).toEqual({});
+  });
+
   it('without the option there is no store and no record program', () => {
     const r = rig();
     expect(r.a.particleStore).toBeNull();
@@ -280,6 +295,7 @@ describe('the picture does not change', () => {
       // the attribute world skips the same frames; after `release` both adopt again on the next drawn frame
       if (name.startsWith('the adopter') && !drawn) off.adopter.release();
       off.step(k, drawn); on.step(k, drawn);
+      if (drawn && !on.input.particleRecords) expect(on.particles.stats.gpuEmitters, `frame ${k}: the switch is off`).toBe(0);
       if (drawn) compare(off, on, k, t);
     }
     passes(t, name);
