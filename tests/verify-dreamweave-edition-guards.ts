@@ -12,9 +12,9 @@ import { join, resolve } from 'node:path';
 // @ts-expect-error -- plain .mjs tools without type declarations
 import { buildConfig, buildCsp, buildHeadersFile } from '../tools/lib/web-release.mjs';
 // @ts-expect-error -- a plain .mjs tool without type declarations
-import { applyEdition, editionEmittedFiles, DREAMWEAVE_DESCRIPTION, DREAMWEAVE_OG_IMAGE_ALT, DREAMWEAVE_OG_IMAGE_URL, DREAMWEAVE_URL } from '../tools/lib/edition-html.mjs';
+import { applyEdition, editionEmittedFiles, DREAMWEAVE_DESCRIPTION, DREAMWEAVE_OG_IMAGE_ALT, DREAMWEAVE_OG_IMAGE_URL, DREAMWEAVE_URL, attrValue, jsonLdScript, editionAssetMiddleware } from '../tools/lib/edition-html.mjs';
 import { resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
-import { automationAllowed, brandText, buildEdition, resetEdition, setEdition, telemetryAllowed } from '../packages/renderer/src/dreamweave/edition.js';
+import { automationAllowed, brandText, buildEdition, resetEdition, setEdition, showInWorldTitle, telemetryAllowed } from '../packages/renderer/src/dreamweave/edition.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from '../packages/renderer/src/dreamweave/automationEntry.js';
 import { updateNoticeText } from '../packages/renderer/src/update/UpdateWatcher.js';
 import { RELOAD_FOR_LATEST_TEXT, PROXY_REFUSED_HINT, ADDRESS_LIMIT_HINT, DAT_MISMATCH_HINT } from '../packages/renderer/src/session/AccountBoot.js';
@@ -326,43 +326,52 @@ describe('6c. search engines: prod is open, stage and anything unnamed are hidde
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   /** The container's start: the image's /srv robots.txt is the site dir's, then the entrypoint runs. */
-  const start = (env: Record<string, string>, baked = 'dreamweave', srvRobots = BLOCKED_ROBOTS) => {
+  const start = (env: Record<string, string>, baked = 'dreamweave', srvRobots: string | null = BLOCKED_ROBOTS) => {
     const srv = mkdtempSync(join(dir, 'srv-'));
-    writeFileSync(join(srv, 'robots.txt'), srvRobots);
+    // null: robots.txt cannot be written (a directory is in its place).
+    if (srvRobots === null) mkdirSync(join(srv, 'robots.txt')); else writeFileSync(join(srv, 'robots.txt'), srvRobots);
     writeFileSync(join(srv, 'edition'), baked);
     const ep = join(srv, 'ep.sh');
     writeFileSync(ep, read('deploy/web/entrypoint.sh').replaceAll('/srv/', `${srv}/`).replace(/^exec caddy.*$/m, `printf "%s" "$ACJS_INDEXING" > "${srv}/indexing.txt"`));
     const r = spawnSync('sh', [ep], { env: { PATH: process.env.PATH ?? '', ACJS_ENV_DIR: resolve(ROOT, 'deploy/web/env'), ACJS_EDITION_FILE: join(srv, 'edition'), ...env }, encoding: 'utf8' });
     expect(r.status, r.stderr).toBe(0);
-    return { robots: readFileSync(join(srv, 'robots.txt'), 'utf8'), indexing: readFileSync(join(srv, 'indexing.txt'), 'utf8') };
+    return { stderr: r.stderr, robots: srvRobots === null ? null : readFileSync(join(srv, 'robots.txt'), 'utf8'), indexing: readFileSync(join(srv, 'indexing.txt'), 'utf8') };
   };
 
   it('ACJS_ENV=dreamweave writes the open robots.txt and no noindex', () => {
-    expect(start({ ACJS_ENV: 'dreamweave' })).toEqual({ robots: OPEN_ROBOTS, indexing: 'open' });
+    expect(start({ ACJS_ENV: 'dreamweave' })).toMatchObject({ robots: OPEN_ROBOTS, indexing: 'open' });
   });
 
   it('stage is blocked, even over a left-behind open robots.txt', () => {
-    expect(start({ ACJS_ENV: 'dreamweave-stage' }, 'dreamweave', OPEN_ROBOTS)).toEqual({ robots: BLOCKED_ROBOTS, indexing: 'blocked' });
+    expect(start({ ACJS_ENV: 'dreamweave-stage' }, 'dreamweave', OPEN_ROBOTS)).toMatchObject({ robots: BLOCKED_ROBOTS, indexing: 'blocked' });
   });
 
   it('a host with no env file, or an env file that does not say searchIndexing true, is blocked, whatever the environment says', () => {
     const bare = { ACJS_BRIDGE_URL: 'wss://play.acdreamweave.com/relay', SEARCH_INDEXING: '1', ACJS_INDEXING: 'open' };
-    expect(start(bare, 'dreamweave', OPEN_ROBOTS)).toEqual({ robots: BLOCKED_ROBOTS, indexing: 'blocked' });
+    expect(start(bare, 'dreamweave', OPEN_ROBOTS)).toMatchObject({ robots: BLOCKED_ROBOTS, indexing: 'blocked' });
     const envDir = mkdtempSync(join(dir, 'env-'));
     const { searchIndexing: _s, ...noKey } = readJson('deploy/web/env/dreamweave.json') as Record<string, unknown>;
     writeFileSync(join(envDir, 'no-key.json'), JSON.stringify(noKey, null, 2) + '\n');
     writeFileSync(join(envDir, 'text.json'), JSON.stringify({ ...noKey, searchIndexing: 'true' }, null, 2) + '\n');
-    for (const name of ['no-key', 'text']) expect(start({ ...bare, ACJS_ENV_DIR: envDir, ACJS_ENV: name }), name).toEqual({ robots: BLOCKED_ROBOTS, indexing: 'blocked' });
+    for (const name of ['no-key', 'text']) expect(start({ ...bare, ACJS_ENV_DIR: envDir, ACJS_ENV: name }), name).toMatchObject({ robots: BLOCKED_ROBOTS, indexing: 'blocked' });
   });
 
   it('the upstream edition keeps its own robots.txt and gets no noindex', () => {
-    expect(start({}, 'webac', 'upstream\n')).toEqual({ robots: 'upstream\n', indexing: 'open' });
+    expect(start({}, 'webac', 'upstream\n')).toMatchObject({ robots: 'upstream\n', indexing: 'open' });
   });
 
   it('the Caddyfile adds X-Robots-Tag noindex unless the entrypoint says exactly open', () => {
     const c = read('deploy/web/Caddyfile');
-    expect(c).toContain('@noindex expression `{env.ACJS_INDEXING} != "open"`');
-    expect(c).toContain('header @noindex X-Robots-Tag "noindex"');
+    expect(c).toMatch(/^[ \t]*@noindex expression `\{env\.ACJS_INDEXING\} != "open"`$/m);
+    expect(c).toMatch(/^[ \t]*header @noindex X-Robots-Tag "noindex"$/m);
+  });
+
+  it('a robots.txt that cannot be written warns and never stops the client; stage stays noindex', () => {
+    for (const [name, indexing] of [['dreamweave-stage', 'blocked'], ['dreamweave', 'open']] as const) {
+      const r = start({ ACJS_ENV: name }, 'dreamweave', null); // start() itself asserts exit 0
+      expect(r.indexing, name).toBe(indexing);
+      expect(r.stderr, name).toContain('warning: could not write /');
+    }
   });
 
   it('the static release does the same per env file', () => {
@@ -403,7 +412,7 @@ describe('7. index.html carries no webAC identity in the DreamWeave build', () =
     expect(noscript).toContain('<h1>Play Asheron\'s Call in your browser</h1>');
     expect([...noscript.matchAll(/<p>([\s\S]*?)<\/p>/g)].map((m) => m[1].replace(/<[^>]+>/g, ''))).toEqual([
       'DreamWeave is a free, volunteer-run Asheron\'s Call server. The official servers closed on January 31, 2017. Here you can play in your web browser, with nothing to install.',
-      'This page needs JavaScript and a current version of Chrome, Edge, Firefox or Safari on a desktop or laptop. Your first visit downloads about 500 MB.',
+      'This page needs JavaScript and a current version of Chrome, Edge, Firefox or Safari on a desktop or laptop. The first visit includes a one-time setup download that takes a few minutes. It asks before it starts.',
       'How to play | What is new on DreamWeave | Wiki',
       'DreamWeave is a fan-run server. It is not affiliated with or endorsed by Warner Bros. Games or any owner of the Asheron\'s Call name.',
     ]);
@@ -431,7 +440,11 @@ describe('7. index.html carries no webAC identity in the DreamWeave build', () =
     expect(editionEmittedFiles('webac', ROOT)).toEqual([]);
     expect(editionEmittedFiles(null, ROOT)).toEqual([]);
     const files = editionEmittedFiles('dreamweave', ROOT) as { fileName: string; source: Buffer }[];
-    expect(files.map((f) => f.fileName)).toEqual(['og-image.jpg']);
+    expect(files.map((f) => f.fileName)).toEqual(['og-image.jpg', 'favicon-48.png', 'favicon-180.png']);
+    for (const [i, side] of [[1, 48], [2, 180]] as const) {
+      expect(files[i].source.subarray(1, 4).toString()).toBe('PNG');
+      expect([files[i].source.readUInt32BE(16), files[i].source.readUInt32BE(20)]).toEqual([side, side]);
+    }
     const b = files[0].source;
     expect([b[0], b[1]]).toEqual([0xff, 0xd8]);
     // Walk to the SOF0/SOF2 marker for the dimensions.
@@ -442,6 +455,53 @@ describe('7. index.html carries no webAC identity in the DreamWeave build', () =
       i += 2 + len;
     }
     expect([w, h]).toEqual([1200, 630]);
+  });
+  it('the DreamWeave page has its own icons, upstream keeps the empty one, and the image ships them', () => {
+    const out: string = applyEdition(html, 'dreamweave');
+    expect([...out.matchAll(/<link rel="(?:icon|apple-touch-icon)"[^>]*>/g)].map((m) => m[0])).toEqual([
+      '<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png" />',
+      '<link rel="apple-touch-icon" sizes="180x180" href="/favicon-180.png" />',
+    ]);
+    expect(applyEdition(html, 'webac')).toContain('<link rel="icon" href="data:," />');
+    const d = read('deploy/web/Dockerfile');
+    expect(d).toMatch(/^COPY deploy\/web\/dreamweave\/favicon-48\.png deploy\/web\/dreamweave\/favicon-180\.png \.\/deploy\/web\/dreamweave\/$/m);
+    expect(d).toContain('[ -s dist/web/favicon-48.png ] && [ -s dist/web/favicon-180.png ]');
+    expect(/img-src ([^;]+);/.exec(buildCsp(buildConfig(readJson('deploy/web/env/dreamweave.json'))))![1].split(' ')).toContain("'self'");
+  });
+  it('the dev server serves the same files, and passes every other path on', () => {
+    const ask = (edition: string | null, url: string) => {
+      const got: { type?: string; body?: Buffer; passed: boolean } = { passed: false };
+      editionAssetMiddleware(edition, ROOT)({ url }, { setHeader: (_: string, v: string) => { got.type = v; }, end: (b: Buffer) => { got.body = b; } }, () => { got.passed = true; });
+      return got;
+    };
+    expect(ask('dreamweave', '/favicon-48.png?v=1')).toMatchObject({ type: 'image/png', passed: false });
+    expect(ask('dreamweave', '/favicon-48.png').body!.readUInt32BE(16)).toBe(48);
+    expect(ask('dreamweave', '/og-image.jpg').type).toBe('image/jpeg');
+    expect(ask('dreamweave', '/index.html').passed).toBe(true);
+    expect(ask('webac', '/favicon-48.png').passed).toBe(true);
+    expect(read('vite.config.ts')).toContain('editionAssets(edition), editionDevAssets(edition), ');
+  });
+  it('no page text or metadata names a download size or game files', () => {
+    expect(applyEdition(html, 'dreamweave')).not.toMatch(/game files|\d\s?[MG]B\b/i);
+  });
+  it('the attribute escaper and the JSON-LD block survive a hostile value', () => {
+    const hostile = 'a "quote" & <b> </script><script>alert(1)</script>';
+    const escaped: string = attrValue(hostile);
+    expect(escaped).toBe('a &quot;quote&quot; &amp; &lt;b&gt; &lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;');
+    const block: string = jsonLdScript({ name: hostile });
+    expect(block.match(/<\/script>/g)).toHaveLength(1);
+    const body = /^\s*<script type="application\/ld\+json">\n([\s\S]*)\n\s*<\/script>$/.exec(block)![1];
+    expect(body).not.toContain('<');
+    expect(JSON.parse(body)).toEqual({ name: hostile });
+  });
+  it('the in-world tab title is the plain name for DreamWeave only', () => {
+    const doc = { title: 'long search title' };
+    setEdition({ edition: 'webac', features: { automation: true } });
+    showInWorldTitle(doc);
+    expect(doc.title).toBe('long search title');
+    setEdition(DW);
+    showInWorldTitle(doc);
+    expect(doc.title).toBe('DreamWeave');
   });
   it('upstream: unset is the page unchanged; webac adds only the edition marker', () => {
     expect(applyEdition(html, null)).toBe(html);

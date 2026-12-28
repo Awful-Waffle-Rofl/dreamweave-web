@@ -6,7 +6,7 @@ import { noReloadClientPlugin, noReloadServerOptions } from './tools/lib/vite-no
 import { diagBuild, diagBuildConfig, diagHtml } from './tools/lib/diag-build';
 import { agentBuild, agentBuildConfig, agentHtml } from './tools/lib/agent-build';
 // @ts-expect-error -- a plain .mjs tool without type declarations
-import { applyEdition, editionEmittedFiles } from './tools/lib/edition-html.mjs';
+import { applyEdition, editionAssetMiddleware, editionEmittedFiles } from './tools/lib/edition-html.mjs';
 
 /**
  * The build id the update notifier compares against /version.json
@@ -65,6 +65,11 @@ function editionAssets(edition: 'webac' | 'dreamweave' | null): Plugin {
   };
 }
 
+/** DreamWeave fork: those files on the dev server too. */
+function editionDevAssets(edition: 'webac' | 'dreamweave' | null): Plugin {
+  return { name: 'acjs-edition-assets-dev', apply: 'serve', configureServer(server) { server.middlewares.use(editionAssetMiddleware(edition, __dirname)); } };
+}
+
 export default defineConfig(({ command }) => {
   const buildId = resolveBuildId(command);
   const edition = resolveEdition();
@@ -86,7 +91,7 @@ export default defineConfig(({ command }) => {
   // reading all 926 MB through sirv (OPS.vite-head-dat-stall).
   // noReloadClientPlugin: under ACJS_VITE_NO_RELOAD=1, /@vite/client is an inert stand-in with no socket
   // (tools/lib/vite-no-reload.ts), so a no-reload page logs no failed-WebSocket errors.
-  plugins: [emitBuildId(buildId), editionHtml(edition), editionAssets(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null,
+  plugins: [emitBuildId(buildId), editionHtml(edition), editionAssets(edition), editionDevAssets(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null,
     // DreamWeave fork: index.html says whether this bundle kept diagnostics (tools/lib/diag-build.ts diagHtml).
     { name: 'acjs-diag-html', apply: 'build', transformIndexHtml: (html: string) => diagHtml(html, edition, keepDiag) } as Plugin,
     // DreamWeave fork: index.html says whether this bundle may expose the agent API (tools/lib/agent-build.ts agentHtml), serve and build.

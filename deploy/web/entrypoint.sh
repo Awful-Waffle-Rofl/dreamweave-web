@@ -162,10 +162,10 @@ fi
 ACJS_INDEXING=open
 if [ "$EDITION" = "dreamweave" ]; then
   if [ "$SEARCH_INDEXING" = "1" ]; then
-    printf 'User-agent: *\nAllow: /\n\nSitemap: https://www.acdreamweave.com/sitemap.xml\n' > /srv/robots.txt
+    printf 'User-agent: *\nAllow: /\n\nSitemap: https://www.acdreamweave.com/sitemap.xml\n' > /srv/robots.txt || echo "warning: could not write /srv/robots.txt" >&2
   else
     ACJS_INDEXING=blocked
-    printf 'User-agent: *\nDisallow: /\n' > /srv/robots.txt
+    printf 'User-agent: *\nDisallow: /\n' > /srv/robots.txt || echo "warning: could not write /srv/robots.txt" >&2
   fi
 fi
 export ACJS_INDEXING
