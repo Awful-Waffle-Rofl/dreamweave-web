@@ -222,6 +222,11 @@ export class LinkSession {
   selection(objectId: number): boolean { return this.emit(FRAME.selection, encodeSelection(objectId)); }
   ownAction(type: number, payload: Uint8Array): boolean { return this.emit(FRAME.ownAction, encodeOwnAction(type, payload)); }
   actionResult(id: number, o: ActionOutcome): boolean { return this.emit(FRAME.actionResult, encodeActionResult(id, o)); }
+  /**
+   * A frame of Rynth's windows: their size, or the player's input in them. Also after the game connection has ended: it
+   * says nothing of any account, and the windows are taken down then.
+   */
+  ui(type: number, body: Uint8Array): boolean { return this.current === 'linked' && this.send(type, body); }
 
   tick(): void {
     if (this.current !== 'waiting' && this.current !== 'handshake') return;

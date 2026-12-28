@@ -36,6 +36,7 @@ function addresses and describes behaviour in prose.
 | [GoArrow](https://github.com/Xanius/GoArrow-VVSEdition) (Ben Howell 2007, Xanius 2018) | MIT | Its arrow images, close box and toolbar glyph (`packages/renderer/src/ui/goarrow/arrows/`, LICENSE.txt there); its behaviour rebuilt in TypeScript, facts only (docs/plugin-specs/goarrow.md). Its bundled location database is not used: ours is generated from each era's world data (`tools/build-goarrow-locations.ts`) |
 | [Mag-Tools](https://github.com/Mag-nus/Mag-Plugins) | LGPL-2.1 | Behaviour, option names and output text only, rebuilt in our own TypeScript (`packages/shared/src/magtools/`; docs/plugin-specs/magtools.md); no code or images |
 | Virindi Chat System 5 | closed | Behaviour from its wiki only, no code or art: its chat routing rebuilt in our own TypeScript (`packages/shared/src/vcs5/`, `packages/renderer/src/ui/automation/VcsWindow.ts`; docs/plugin-specs/vcs5.md) |
+| [RynthLink](https://github.com/tombohar/RynthLink) (Copyright (c) 2026 Tom Bohar) | MIT | Its browser module that draws Rynth's own windows, with our changes marked in it (`packages/renderer/src/dreamweave/rynthlink/windows/rynthPanels.ts`, from its `clients/web/rynth_panels.ts` at 5d9fc92); licence text below |
 | RynthCore (Copyright (c) 2026 Tom Bohar) | MIT | Its emblem, on the Connect Rynth status strip icon (`packages/renderer/src/dreamweave/rynthlink/art/rynth-emblem-80.png`); licence text below |
 | [three.js](https://threejs.org/) | MIT | 3D rendering |
 | [ws](https://github.com/websockets/ws) | MIT | WebSocket server in the bridge |
@@ -95,10 +96,11 @@ for the miss labels (Inter 800).
 The woff2 is the Latin 700 subset published in the `@fontsource/space-grotesk` 5.3.1 package (fetched once with `npm pack`;
 not an npm dependency of this repository).
 
-## RynthCore emblem
+## RynthCore emblem and RynthLink module
 
 The emblem on the Connect Rynth icon (`packages/renderer/src/dreamweave/rynthlink/art/rynth-emblem-80.png`) is
-RynthCore's logo with its dark background removed, used under the MIT License:
+RynthCore's logo with its dark background removed, and the module that draws Rynth's own windows
+(`packages/renderer/src/dreamweave/rynthlink/windows/rynthPanels.ts`) is RynthLink's. Both are used under the MIT License:
 
 ```
 MIT License

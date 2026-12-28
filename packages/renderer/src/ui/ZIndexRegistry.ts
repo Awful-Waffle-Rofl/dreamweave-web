@@ -112,6 +112,12 @@ export const ZLayer = {
    */
   PORTAL_TUNNEL: 450,
 
+  /**
+   * DreamWeave RynthLink: Rynth's own windows (dreamweave/rynthlink/windows). One see-through canvas for all of them, so
+   * they are over the world and its overlays as one layer, and every HUD window (HUD_CONTENT) paints over them.
+   */
+  RYNTH_WINDOWS: 480,
+
   /** HUD content (vitals, radar, chat) */
   HUD_CONTENT: 500,
 

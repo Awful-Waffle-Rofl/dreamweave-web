@@ -20,7 +20,7 @@ describe('contracts', () => {
     expect(FRAME).toEqual({
       hello: 0x01, serverMessage: 0x02, pose: 0x03, serverTime: 0x04, command: 0x05, ownAction: 0x06, selection: 0x07,
       actionResult: 0x0c, helloAck: 0x81, sendAction: 0x82, print: 0x83, sendActionTracked: 0x84, key: 0x90, autorun: 0x91,
-      stop: 0x92, face: 0x93, jump: 0x94, select: 0xa0,
+      stop: 0x92, face: 0x93, jump: 0x94, select: 0xa0, uiTexture: 0xb0, uiFrame: 0xb1,
     });
     expect(RESULT).toEqual({ accepted: 0, busy: 1, refused: 2, failed: 3 });
     expect(MAX_FRAME_BYTES).toBe(16777216);
@@ -154,8 +154,12 @@ describe('decodeRynthFrame', () => {
     expect(dec(0xa0, bytes('01 00 00'))).toEqual(bad(0xa0));
   });
 
+  it('the pictures and textures of its own windows, passed on unread', () => {
+    for (const t of [0xb0, 0xb1]) expect(dec(t, bytes('01 02'))).toEqual({ kind: 'ui', type: t, body: Uint8Array.of(1, 2) });
+  });
+
   it('a type it does not know, client-to-Rynth types included', () => {
-    for (const t of [0x00, 0x02, 0xb0, 0xb1, 0xc0, 0xff]) expect(dec(t, bytes('01'))).toEqual({ kind: 'unknown', type: t });
+    for (const t of [0x00, 0x02, 0xb2, 0xc0, 0xff]) expect(dec(t, bytes('01'))).toEqual({ kind: 'unknown', type: t });
   });
 
   it('a frame at the size limit decodes and one past it is malformed', () => {

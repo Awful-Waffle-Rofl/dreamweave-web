@@ -10,7 +10,7 @@
  */
 import type { NetConnection } from '@ac/network';
 import { DW_AGENT_BUILD } from '../agentBuild.js';
-import { rynthLinkAllowed } from '../edition.js';
+import { rynthLinkAllowed, rynthWindowsAllowed } from '../edition.js';
 import { createRynthConnector, createRynthSetting, type RynthConnector } from './connector.js';
 import { ERR_TOO_BUSY, RESULT, type RynthTap } from './contracts.js';
 import type { RynthLinkPort, RynthWorld } from './controller.js';
@@ -18,9 +18,12 @@ import { accountFromCharacterList, LinkSession, type CloseReason, type LinkState
 import { rynthTap, tapConnection } from './tap.js';
 import type { LinkTransport } from './transport.js';
 import { openWebSocketTransport } from './webSocketTransport.js';
+import { createRynthWindows, type RynthWindows } from './windows/rynthWindows.js';
 
 export const CLIENT_NAME = 'DreamWeave Web';
 export const CAPABILITIES: readonly string[] = ['move', 'jump', 'select', 'own_actions', 'action_results'];
+/** Offered as well where Rynth's own windows are allowed (edition.ts rynthWindowsAllowed). */
+const WINDOWS_CAPABILITY = 'ui';
 /** How often a link being opened is checked against its time limit: there is no frame loop at the front door. */
 export const TICK_MS = 1000;
 const PLAYER_CREATE = 0xf746;
@@ -34,6 +37,8 @@ export interface RuntimeDeps {
   /** Runs `fn` every `ms` until the returned function is called. */
   every(fn: () => void, ms: number): () => void;
   log(line: string): void;
+  /** Rynth's own windows; without them their capability is not offered and their frames are dropped. */
+  windows?: Pick<RynthWindows, 'connected' | 'receive' | 'disconnected'> | null;
 }
 
 /** Told what the session has just handled. */
@@ -60,6 +65,7 @@ const isMessage = (b: Uint8Array, opcode: number): boolean =>
   b.length >= 4 && new DataView(b.buffer, b.byteOffset, 4).getUint32(0, true) === opcode;
 
 export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
+  const windows = deps.windows ?? null;
   let world: RynthWorld | null = null;
   let stopTick: (() => void) | null = null;
   const observers: RynthObserver[] = [];
@@ -77,19 +83,28 @@ export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
     try { call(world); } catch (err) { deps.log(`rynthlink: the world threw: ${err instanceof Error ? err.name : typeof err}`); }
   };
 
+  /** Nor may one in the windows. */
+  const toWindows = (call: (w: NonNullable<typeof windows>) => void): void => {
+    if (!windows) return;
+    try { call(windows); } catch (err) { deps.log(`rynthlink: the windows threw: ${err instanceof Error ? err.name : typeof err}`); }
+  };
+
   const session: LinkSession = new LinkSession({
     now: () => deps.now(),
     client: CLIENT_NAME,
-    capabilities: CAPABILITIES,
+    capabilities: windows ? [...CAPABILITIES, WINDOWS_CAPABILITY] : CAPABILITIES,
     accountOf: accountFromCharacterList,
     log: (line) => deps.log(line),
     onFrame: (f) => {
-      if (world) toWorld((w) => w.linkFrame(f));
+      if (f.kind === 'ui') toWindows((w) => w.receive(f.type, f.body));
+      else if (world) toWorld((w) => w.linkFrame(f));
       else if (f.kind === 'sendAction' && f.id !== null) session.actionResult(f.id, { status: RESULT.busy, code: ERR_TOO_BUSY });
     },
     onState: (state, why) => {
       if (state === 'waiting' || state === 'handshake') stopTick ??= deps.every(() => session.tick(), TICK_MS);
       else { stopTick?.(); stopTick = null; }
+      if (state === 'linked') toWindows((w) => w.connected((type, body) => { session.ui(type, body); }));
+      else if (state === 'idle') toWindows((w) => w.disconnected());
       toWorld((w) => w.linkState(state, why));
       tell((o) => o.linkState(state, why));
     },
@@ -196,12 +211,20 @@ export function rynthTestConnector(runtime: Pick<RynthRuntime, 'open' | 'state'>
 
 let page: RynthRuntime | null = null;
 let connector: RynthConnector | null = null;
+let windows: RynthWindows | null = null;
 
 /** The page's one runtime; null while the switch is off or before a connection is made. */
 export function rynthRuntime(): RynthRuntime | null { return page; }
 
 /** The page's one connector, made with the runtime. */
 export function rynthConnector(): RynthConnector | null { return connector; }
+
+/** Rynth's own windows, made with the runtime; null while their switch is off. */
+export function rynthWindows(): RynthWindows | null { return windows; }
+
+function pageStorage(): Storage | null {
+  try { return localStorage; } catch { return null; }
+}
 
 /**
  * A game connection just made, before any other listener: tapped (tap.ts) with the page's runtime listening, or `c` itself
@@ -210,7 +233,18 @@ export function rynthConnector(): RynthConnector | null { return connector; }
 export function rynthConnection(c: NetConnection, build?: boolean): NetConnection {
   if (!rynthLinkAllowed(build)) return c;
   if (!page) {
+    if (rynthWindowsAllowed()) {
+      windows = createRynthWindows({
+        doc: document,
+        gameCanvas: () => document.getElementById('game-canvas'),
+        storage: pageStorage(),
+        now: () => performance.now(),
+        nextFrame: (fn) => { requestAnimationFrame(fn); },
+        log: (line) => console.warn(`[AC] ${line}`),
+      });
+    }
     page = createRynthRuntime({
+      windows,
       tap: rynthTap,
       now: () => performance.now(),
       every: (fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); },

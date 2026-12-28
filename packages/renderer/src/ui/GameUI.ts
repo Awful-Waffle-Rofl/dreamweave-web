@@ -67,7 +67,7 @@ import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, ryn
 import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
 import { syncChildren } from '../dreamweave/ui/syncChildren.js';
-import { rynthConnector } from '../dreamweave/rynthlink/runtime.js';
+import { rynthConnector, rynthWindows } from '../dreamweave/rynthlink/runtime.js';
 import { mountRynthStripIcon } from '../dreamweave/rynthlink/stripIcon.js';
 import { portalFastExitOn } from '../dreamweave/perf/perfSwitch.js';
 import { textModeStore } from '../dreamweave/ui/vectorText/textMode.js';
@@ -12975,7 +12975,7 @@ export class GameUI {
           show: (el, x, y) => this.startHudTooltipAtMouse(el, x, y),
           logOut: (question) => this.askIfFree(() => { this.requestEndCharacterSession(question); }),
           confirm: (question, answer) => this.askIfFree(() => this.showConfirmationDialog(question, answer)),
-        });
+        }, rynthWindows());
         continue;
       }
       // Retail authors no tooltip on any indicator (no tooltip attribute in

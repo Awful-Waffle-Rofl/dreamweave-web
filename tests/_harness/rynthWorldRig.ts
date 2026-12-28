@@ -17,6 +17,7 @@ import { autoPlayBlock, createRynthWorld, serverDialog, type RynthWorld } from '
 import { createRynthRuntime, type RynthRuntime } from '../../packages/renderer/src/dreamweave/rynthlink/runtime.js';
 import { createRynthSelection } from '../../packages/renderer/src/dreamweave/rynthlink/selection.js';
 import { createRynthHub } from '../../packages/renderer/src/dreamweave/rynthlink/tap.js';
+import type { RynthWindows } from '../../packages/renderer/src/dreamweave/rynthlink/windows/rynthWindows.js';
 import type { ChatSender } from '../../packages/renderer/src/dreamweave/ui/chatTextLayer.js';
 import { bindHeldInputRelease } from '../../packages/renderer/src/input/HeldInputRelease.js';
 import type { PlacementResult } from '../../packages/renderer/src/inventory/ItemHolderPlacement.js';
@@ -63,8 +64,10 @@ export function charList(account: string): Uint8Array {
 
 export interface ChatLine { text: string; color: string; type: number; sender: ChatSender | null }
 
-export function rynthWorldRig() {
+/** `windows`: Rynth's own windows, given the rig's clock; none, as with their switch off, when not given. */
+export function rynthWorldRig(makeWindows?: (now: () => number) => RynthWindows) {
   const at = { t: 1000 };
+  const windows = makeWindows?.(() => at.t) ?? null;
   const state = {
     inWorld: false, teleporting: false, zone: 'outside' as 'unknown' | 'outside' | 'inside', dead: false, selected: 0,
     vendorOpen: false, hostBuilds: 0, poseX: 10,
@@ -101,6 +104,7 @@ export function rynthWorldRig() {
     now: () => at.t,
     every: (fn) => { intervals.add(fn); return () => { intervals.delete(fn); }; },
     log: (l) => logs.push(l),
+    windows,
   });
   hub.connect(connection, true);
 
@@ -229,6 +233,7 @@ export function rynthWorldRig() {
       if (state.chatThrows) throw new TypeError('secret game text');
       chat.push({ text, color, type, sender });
     },
+    windows,
     log: (l) => logs.push(l),
   });
   world = builtWorld;

@@ -28,6 +28,7 @@ import { controllerMoving, createMovement } from './movement.js';
 import { createPoseFeed, type PoseDeps, type PoseFeed } from './pose.js';
 import { createRateWindow } from './rate.js';
 import type { CloseReason, LinkSession, LinkState } from './session.js';
+import type { RynthWindows } from './windows/rynthWindows.js';
 
 /** The longest PRINT line shown. */
 export const PRINT_MAX = 2000;
@@ -100,6 +101,8 @@ export interface RynthWorldDeps {
    * dropped if `still` is false (connector.ts).
    */
   chatLine(text: string, color: string, type: number, sender: ChatSender | null, still?: () => boolean): void;
+  /** Rynth's own windows; null while their switch is off. */
+  windows?: Pick<RynthWindows, 'world' | 'bindPress' | 'playerActed'> | null;
   log(line: string): void;
 }
 
@@ -309,6 +312,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     return g;
   };
   let gate = newGate();
+  // A button of Rynth's is the player's command as much as a typed one: after a Thread it lets Rynth act again.
+  d.windows?.bindPress(() => { if (linked()) gate.playerCommand(); });
 
   const newPose = (p: RynthLinkPort): PoseFeed => createPoseFeed({
     frame: () => d.poseFrame(),
@@ -339,6 +344,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     },
     place: (itemId, r) => d.place(itemId, r),
     releaseGroundObject: () => d.releaseGroundObject(),
+    playerActed: () => !!d.windows?.playerActed,
     openVendor: () => (d.vendorOpen() ? d.vendorGuid() >>> 0 : 0),
     confirmation: () => {
       const open = dialog;
@@ -394,6 +400,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     frame(nowMs) {
       const p = linked();
       if (!p) return;
+      d.windows?.world(d.inWorld());
       gate.tick();
       const dead = d.dead();
       if (dead && !wasDead) release();
@@ -429,6 +436,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     abandonHeldAttack() { if (linked()) d.attackRequest()?.abandonHeld(); },
 
     worldEnded() {
+      d.windows?.world(false);
       release();
       dialog = null;
       threadNoted = false;
@@ -444,6 +452,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
     attach(next) {
       if (port && !next) {
+        d.windows?.world(false);
         release();
         pose = null;
       }

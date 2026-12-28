@@ -81,8 +81,9 @@ export function findMissingWorkers(root, assetsDir, workers = DREAMWEAVE_WORKERS
  * `dwAgentAutoplay` is the same for Auto Fight's agent bridge (`__acAgent.autoplay`, dreamweave/autoplay/agentAutoplay.ts).
  * `dwAgentRoute` is the agent walker's planned-route overlay's state stamp (main.ts, set inside the DW_AGENT_BUILD branch; dreamweave/autoplay/AgentRouteOverlay.ts): a marker in a player bundle means the overlay was wired outside that branch.
  * `__acRynth` is the RynthLink test peer (dreamweave/rynthlink/runtime.ts): a script that plays Rynth, so it must never reach a player.
+ * `rynthwindows` is the address parameter that shows Rynth's own windows before their release (dreamweave/edition.ts).
  */
-export const AGENT_MARKERS = ['__acAgent', 'dwAgentApi', 'norender', 'dwAgentTravel', 'dwDialogPolicy', 'dwAgentAutoplay', 'dwAgentRoute', '__acRynth'];
+export const AGENT_MARKERS = ['__acAgent', 'dwAgentApi', 'norender', 'dwAgentTravel', 'dwDialogPolicy', 'dwAgentAutoplay', 'dwAgentRoute', '__acRynth', 'rynthwindows'];
 
 /**
  * The page agent API check of a BUILT bundle (scans output, never source). Reads <outDir>/index.html: a page stamped

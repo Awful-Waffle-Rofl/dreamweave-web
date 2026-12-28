@@ -48,6 +48,8 @@ export interface ActionDeps {
   /** main.ts runPlacement. */
   place(itemId: number, r: PlacementResult): boolean;
   releaseGroundObject(): void;
+  /** The player has just pressed a button in one of Rynth's own windows (windows/rynthWindows.ts). */
+  playerActed(): boolean;
   /** The guid of the open vendor window, 0 for none. */
   openVendor(): number;
   /** The server's yes / no dialog now open. `answer` must send before it returns. */
@@ -320,6 +322,14 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
           },
         };
       }
+      // Experience and skill credits, and nothing gives them back: only from the player's own click in Rynth's windows.
+      case GameActionType.RaiseVital:
+      case GameActionType.RaiseAttribute:
+      case GameActionType.RaiseSkill:
+      case GameActionType.TrainSkill:
+        r.u32();
+        r.u32();
+        return deps.playerActed() ? raw(type, payload) : null;
       case GameActionType.OpenTradeNegotiations: {
         const partner = r.u32();
         return {
