@@ -254,6 +254,71 @@ describe('growth, release, a lost context', () => {
   });
 });
 
+describe('the upload keeps to what it needs', () => {
+  it('more headers than the first texture holds: a taller one is made before the upload', () => {
+    const r = rigStore();
+    const perRow = G.HEADERS_PER_ROW, rows = Math.ceil(700 / perRow);
+    expect(rows).toBeGreaterThan(4); // the first texture's height
+    const list = Array.from({ length: 700 }, (_, i) => [new S.GpuEmitter(), makeSim(8, 1, i + 1)] as [S.GpuEmitter, ParticleEmitterSim]);
+    const got = frame(r, list);
+    expect(got.headers.filter((h) => h < 0)).toEqual([]);
+    const made = got.calls.findIndex((c) => c.name === 'texStorage2D' && c.args[2] === r.gl.RGBA32UI && c.args[3] === G.HEADER_ROW_TEXELS);
+    const sent = got.calls.findIndex((c) => c.name === 'texSubImage2D');
+    expect(made).toBeGreaterThanOrEqual(0);
+    expect(made).toBeLessThan(sent);
+    expect(got.calls[made].args[4]).toBeGreaterThanOrEqual(rows);
+    expect(got.calls[sent].args[5]).toBe(rows);
+  });
+
+  it('a left-over unpack state is put back before the header upload, and the upload goes to the header unit', () => {
+    const r = rigStore();
+    const e = new S.GpuEmitter(), sim = makeSim(8);
+    frame(r, [[e, sim]]);
+    r.gl.pixelStorei(r.gl.UNPACK_FLIP_Y_WEBGL, true);
+    r.cache.invalidate();
+    frame(r, [[e, sim]]); // the header texture is on its unit again
+    r.gl.pixelStorei(r.gl.UNPACK_FLIP_Y_WEBGL, true);
+    r.cache.invalidate();
+    r.cache.bindTexture2D(PARTICLE_HEAD_UNIT, null);
+    const second = frame(r, [[e, sim]]);
+    const at = second.calls.findIndex((c) => c.name === 'texSubImage2D');
+    const before = second.calls.slice(0, at);
+    expect(before.filter((c) => c.name === 'pixelStorei' && c.args[0] === r.gl.UNPACK_FLIP_Y_WEBGL).map((c) => c.args[1])).toEqual([false]);
+    // another pass leaves another unit active while the header texture stays bound on its own
+    r.cache.activeTexture(0);
+    const third = frame(r, [[e, sim]]);
+    const upload = third.calls.findIndex((c) => c.name === 'texSubImage2D');
+    const units = third.calls.slice(0, upload).filter((c) => c.name === 'activeTexture').map((c) => (c.args[0] as number) - r.gl.TEXTURE0);
+    expect(units[units.length - 1]).toBe(PARTICLE_HEAD_UNIT);
+  });
+
+  it('the first write leaves no vertex array bound', () => {
+    const r = rigStore();
+    r.store.contextLost(); // so the first write makes the objects again, its vertex array too
+    r.store.beginFrame();
+    r.store.write(new S.GpuEmitter(), makeSim(8), 1, PLAN, r.view);
+    expect(r.gl.getParameter(r.gl.VERTEX_ARRAY_BINDING)).toBe(null);
+  });
+
+  it('an emitter released in the middle of a frame is not sent again by a growth after it', () => {
+    const r = rigStore({ slots: 16, maxSlots: 64 });
+    const gone = new S.GpuEmitter(), goneSim = makeSim(8, 8, 1);
+    r.store.beginFrame();
+    r.store.write(gone, goneSim, 1, PLAN, r.view);
+    r.store.release(gone);
+    const from = r.fake.log.length;
+    r.store.write(new S.GpuEmitter(), makeSim(16, 10, 2), 2, PLAN, r.view);
+    r.store.write(new S.GpuEmitter(), makeSim(16, 10, 3), 3, PLAN, r.view); // does not fit: grows
+    r.store.flush();
+    expect(r.store.stats.grown).toBeGreaterThan(0);
+    const calls = r.fake.since(from);
+    const upload = named(calls, 'bufferSubData')[0];
+    const n = (upload.args[4] as number) / S.BIRTH_WORDS;
+    const slots = Array.from({ length: n }, (_, i) => (upload.args[2] as Uint32Array)[i * S.BIRTH_WORDS]);
+    expect(Math.max(...slots)).toBeLessThan(r.store.stats.capacity);
+  });
+});
+
 describe('allocation', () => {
   it('a warm frame of 20 emitters, births and headers included, allocates nothing', () => {
     const r = rigStore();

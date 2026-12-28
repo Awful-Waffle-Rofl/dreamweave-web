@@ -479,6 +479,21 @@ describe('the lifecycle of a record emitter', () => {
     expect(s.r.fake.since(from).filter((c) => c.name === 'createProgram')).toHaveLength(1);
     expect([store.usable, s.p.recordHead(1, 0), s.p.instanceCount]).toEqual([false, 0, 8]);
   });
+
+  it('while the context is still lost the store is tried once a frame, not once an emitter, and keeps its verdict open', () => {
+    const s = small();
+    s.start(-5); s.start(-6);
+    s.tick();
+    s.p.contextLost();
+    s.r.fake.setOptions({ failLinkContaining: 'i_slot', contextLost: true });
+    const from = s.r.fake.log.length;
+    s.tick(); s.tick();
+    expect(s.r.fake.since(from).filter((c) => c.name === 'createProgram')).toHaveLength(2);
+    expect([s.r.a.particleStore!.usable, s.p.instanceCount]).toEqual([true, 8]);
+    s.r.fake.setOptions({ failLinkContaining: undefined, contextLost: false });
+    expect(s.tick()).toMatchObject({ births: 8, headers: 1 });
+    expect(s.p.stats.gpuEmitters).toBe(2);
+  });
 });
 
 describe('the wiring', () => {

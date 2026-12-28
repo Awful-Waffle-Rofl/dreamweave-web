@@ -115,10 +115,13 @@ function live(p: Pair, at: Vec3): void {
   });
 }
 
+/** The frame's distance settings: the 2-D particle distance squared (default: so far that every particle takes its own) and Render.DegradeDistance. */
+interface Lay { pd2?: number; dd?: number }
+
 /** Lay one side out as the page does, and take the header inputs from the same measurement. */
-function layout(side: Pair['real'], cam: Vec3, anchor: Vec3 | null): { data: Float32Array; view: G.GpuHeaderInput } {
+function layout(side: Pair['real'], cam: Vec3, anchor: Vec3 | null, lay: Lay = {}): { data: Float32Array; view: G.GpuHeaderInput } {
   side.sim.updateOutputs();
-  side.parts.beginFrame({ cameraPos: new Float64Array(cam), degMul: 0, degradeDistance: 0, particleDistance2dSq: 1e12, ...(anchor ? { anchorChar: new Float64Array(anchor) } : {}) });
+  side.parts.beginFrame({ cameraPos: new Float64Array(cam), degMul: 0, degradeDistance: lay.dd ?? 0, particleDistance2dSq: lay.pd2 ?? 1e12, ...(anchor ? { anchorChar: new Float64Array(anchor) } : {}) });
   const data = side.parts.instanceData.slice(0, side.parts.instanceCount * INSTANCE_FLOATS);
   const p = side.parts as unknown as {
     byHandle: Map<number, unknown>; measure(s: unknown, e: unknown): void; emitterPositionOf(s: unknown, out: { x: number; y: number; z: number }): { x: number; y: number; z: number };
@@ -131,7 +134,7 @@ function layout(side: Pair['real'], cam: Vec3, anchor: Vec3 | null): { data: Flo
   view.decideX = p.dview.x; view.decideY = p.dview.y; view.decideZ = p.dview.z;
   view.shared = p.mShared; view.sharedDist = p.mSharedDist; view.cap = p.mCap;
   view.headingX = p.headingSrc.x; view.headingY = p.headingSrc.y; view.headingZ = p.headingSrc.z;
-  view.degradeDistance = 0; view.degMul = 0; view.anchored = anchor !== null;
+  view.degradeDistance = lay.dd ?? 0; view.degMul = 0; view.anchored = anchor !== null;
   return { data, view };
 }
 
@@ -264,15 +267,15 @@ const gone = (rec: Float32Array, at: number): boolean => [0, 1, 2].every((k) => 
 interface Run { r: Rig; gl: WebGL2RenderingContext; a: Acgl2; store: S.GpuStore; attr: Program; record: Program }
 
 /** One frame of one pair through both paths, added into `into`. `instances` draws that many slots (default: the emitter's live ones). */
-function compare(run: Run, p: Pair, e: S.GpuEmitter, cam: Vec3, into: Errors, opts: { anchor?: Vec3; instances?: number; before?: () => void } = {}): void {
+function compare(run: Run, p: Pair, e: S.GpuEmitter, cam: Vec3, into: Errors, opts: { anchor?: Vec3; instances?: number; lay?: Lay; after?: () => void } = {}): void {
   const { r, store } = run;
   const anchor = opts.anchor ?? null;
-  const { data, view } = layout(p.real, cam, anchor);
-  const ref = layout(p.ref, cam, anchor).data;
+  const { data, view } = layout(p.real, cam, anchor, opts.lay);
+  const ref = layout(p.ref, cam, anchor, opts.lay).data;
   r.frame([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   store.beginFrame();
-  opts.before?.();
   const head = store.write(e, p.real.sim, 1, p.plan, view);
+  opts.after?.(); // another emitter written after this one, in the same frame
   store.flush();
   if (head < 0) { into.broken.push(`write refused (${store.reason || p.plan.reason})`); return; }
   store.bind();
@@ -435,15 +438,20 @@ function slotCases(run: Run): ScenarioResult[] {
     run.store.release(f);
     first.dispose(); second.dispose();
   }
-  for (const c of [{ name: 're-anchor', move: 1100, wait: 5 }, { name: 're-epoch', move: 0, wait: G.EPOCH_LIMIT_S + 100 }]) {
-    const p = fresh({}, 8), into = noErrors();
+  // Particles uploaded before the rebase are still alive across it: only a second upload of them can draw them afterwards.
+  for (const c of [{ name: 're-anchor', move: 1100, wait: 0 }, { name: 're-epoch', move: 0, wait: G.EPOCH_LIMIT_S }]) {
+    const p = fresh({ initialParticles: 2 }, 8), into = noErrors();
     live(p, at);
     compare(run, p, e, cam, noErrors());
-    const generation = e.generation, anchor = [e.frame[0], e.frame[1], e.frame[2], e.frame[G.FRAME_EPOCH]];
-    p.both((s) => { s.advance(c.wait); s.stepActive(); place(s, add(at, c.move, 0, 0), [0, 0, 0, 1]); s.burst(); s.advance(0.6); s.updateOutputs(); });
+    // to just before the epoch limit with a new burst (for the re-anchor: no wait, the first two waves are still alive)
+    if (c.wait > 0) p.both((s) => { s.advance(c.wait); s.stepActive(); s.burst(); s.updateOutputs(); });
+    compare(run, p, e, cam, noErrors());
+    const generation = e.generation, uploaded = e.uploaded, anchor = [e.frame[0], e.frame[G.FRAME_EPOCH]];
+    p.both((s) => { s.advance(c.wait > 0 ? 1.5 : 0.5); s.stepActive(); place(s, add(at, c.move, 0, 0), [0, 0, 0, 1]); s.burst(); s.advance(0.1); s.updateOutputs(); });
     compare(run, p, e, add(cam, c.move, 0, 0), into);
-    const moved = c.move !== 0 ? e.frame[0] !== anchor[0] : e.frame[G.FRAME_EPOCH] !== anchor[3];
-    line(`after a ${c.name} every live record is sent again under a new generation`, within(into, false) && moved && e.generation !== generation, `generation ${generation} -> ${e.generation}; ${say(into)}`);
+    const moved = c.move !== 0 ? e.frame[0] !== anchor[0] : e.frame[G.FRAME_EPOCH] !== anchor[1];
+    const kept = p.real.sim.particles.filter((q) => q.serial <= uploaded).length;
+    line(`after a ${c.name} every live record is sent again under a new generation`, within(into, false) && moved && kept > 0 && e.generation !== generation, `generation ${generation} -> ${e.generation}, ${kept} particles alive across it; ${say(into)}`);
     run.store.release(e);
     p.dispose();
   }
@@ -456,7 +464,7 @@ function slotCases(run: Run): ScenarioResult[] {
     compare(small, p, g, cam, noErrors());
     const before = store.stats.capacity;
     const view = layout(q.real, cam, null).view;
-    compare(small, p, g, cam, into, { before: () => void store.write(h, q.real.sim, 2, q.plan, view) });
+    compare(small, p, g, cam, into, { after: () => void store.write(h, q.real.sim, 2, q.plan, view) }); // g is written, then h grows the store
     const second = noErrors();
     compare(small, q, h, cam, second);
     line('a grown store draws the same, the emitter written before the growth and the one that caused it', store.stats.capacity === 32 && before === 16 && within(into, false) && within(second, false), `capacity ${before} -> ${store.stats.capacity}; first: ${say(into)}; second: ${say(second)}`);
@@ -474,6 +482,104 @@ function slotCases(run: Run): ScenarioResult[] {
     p.dispose();
   }
   return results;
+}
+
+/** The distance rules a near, per-particle frame never runs: the shared points (the emitter's, the land cell's), a degrade distance and the cap. Each case says it has its setting. */
+function distanceCases(run: Run): ScenarioResult[] {
+  const results: ScenarioResult[] = [];
+  const line = (name: string, ok: boolean, note: string): void => { results.push({ name: `particle records: ${name}`, samples: [], ok, note }); };
+  const at: Vec3 = [10, 20, 0];
+  const e = new S.GpuEmitter();
+  const made = (cut: number, mode = 1): { p: Pair; origin: Vec3 } => {
+    const p = pair(run.a, { particleType: 2 }, mode, cut, 21);
+    live(p, at);
+    const o = p.real.sim.frameOrigin;
+    return { p, origin: [o.x, o.z, o.y] }; // render axes
+  };
+  // billboards for the shared cases: the shared point is also what a particle faces
+  const one = (name: string, cut: number, offset: Vec3, lay: Lay, has: (view: G.GpuHeaderInput, p: Pair, cam: Vec3) => string, mode = 2): void => {
+    const { p, origin } = made(cut, mode), into = noErrors();
+    const cam = add(origin, ...offset);
+    const view = layout(p.real, cam, null, lay).view;
+    const missing = has(view, p, cam);
+    compare(run, p, e, cam, into, { lay });
+    line(name, missing === '' && within(into, false, NEAR_M), `${missing ? `the case lacks its setting: ${missing}; ` : ''}${say(into)}`);
+    run.store.release(e);
+    p.dispose();
+  };
+  one('the emitter\'s shared distance and heading', 100, [6, 3, 4], { pd2: 1 }, (v) => (v.shared === 1 ? '' : `shared ${v.shared}`));
+  one('the land cell\'s shared distance and heading', 200, [80, 5, 0], {}, (v) => (v.shared === 2 ? '' : `shared ${v.shared}`));
+  one('a degrade distance moves the cut', 6, [6, 3, 4], { dd: 4 }, (v, p, cam) => {
+    const plain = layout(p.real, cam, null).data.length, moved = layout(p.real, cam, null, { dd: 4 }).data.length;
+    return v.degradeDistance === 4 && plain !== moved ? '' : `degradeDistance ${v.degradeDistance}, today's path draws ${moved / INSTANCE_FLOATS} with it and ${plain / INSTANCE_FLOATS} without`;
+  }, 1);
+
+  { // the cap: an anchored frame just past the particle distance, the emitter not yet switched to the shared one, so a particle farther than it is judged at the emitter's distance
+    const off: Vec3 = [-8, 1, 0], pd2 = 100, lay = { pd2 };
+    const inside: Vec3 = [-3, 1, 0], edge: Vec3 = [-10.5, 1, 0]; // behind the particles: they fly towards +x
+    const probe = made(1000);
+    layout(probe.p.real, add(probe.origin, ...off), add(probe.origin, ...inside), lay);
+    const capDist = layout(probe.p.real, add(probe.origin, ...off), add(probe.origin, ...edge), lay).view.cap;
+    probe.p.dispose();
+    let done = false, note = `no cut made the cap bind (the emitter's distance ${capDist})`;
+    for (let cut = 0.5; cut < 30 && !done && capDist < 1e9; cut += 0.1) {
+      const { p, origin } = made(cut), into = noErrors();
+      const cam = add(origin, ...off), anchor = add(origin, ...edge);
+      layout(p.real, cam, add(origin, ...inside), lay); layout(p.ref, cam, add(origin, ...inside), lay);
+      const view = layout(p.real, cam, anchor, lay).view;
+      compare(run, p, e, cam, into, { anchor, lay });
+      // the same words with and without the cap: it binds when they give another set of particles
+      const size = e.size, recF = new Float32Array(size * G.RECORD_WORDS), recU = new Uint32Array(recF.buffer), births = new S.BirthQueue(size);
+      const shadow = new S.GpuEmitter();
+      S.attachGpuEmitter(shadow, p.real.sim, 0, size, new S.GenerationCounter());
+      shadow.frame.set(e.frame);
+      S.syncGpuEmitter(shadow, p.real.sim, 1, births, new S.GenerationCounter());
+      for (let i = 0; i < births.count; i++) recU.set(births.u32.subarray(i * S.BIRTH_WORDS + 1, (i + 1) * S.BIRTH_WORDS), births.u32[i * S.BIRTH_WORDS] * G.RECORD_WORDS);
+      const headF = new Float32Array(G.HEADER_WORDS), headU = new Uint32Array(headF.buffer), out = new Float64Array(G.EV_WORDS);
+      const shown = (cap: number): string => {
+        const was = view.cap;
+        view.cap = cap;
+        G.packHeader(headF, headU, 0, p.real.sim, p.plan, shadow.frame, view, 0, shadow.generation);
+        view.cap = was;
+        return p.real.sim.particles.map((q) => (G.evaluateRecord(recF, recU, q.slot * G.RECORD_WORDS, headF, headU, 0, out) ? '1' : '0')).join('');
+      };
+      note = `no cut made the cap bind (the emitter's distance ${capDist}; shared ${view.shared}, cap ${view.cap}, at cut ${cut.toFixed(1)}: ${shown(view.cap)} against ${shown(1e30)})`;
+      if (view.shared === 0 && view.anchored && shown(view.cap) !== shown(1e30)) {
+        done = into.broken.length === 0 && into.recRef <= NEAR_M && into.light <= LIGHT_TOL;
+        note = `cap ${view.cap.toFixed(3)} m, with it ${shown(view.cap)}, without ${shown(1e30)}; ${say(into)}`;
+      }
+      run.store.release(e);
+      p.dispose();
+    }
+    line('a binding cap: the card judges a far particle at the emitter\'s distance', done, note);
+  }
+  return results;
+}
+
+/**
+ * The record program's own attribute path (`u_draw.x` = 0), which every emitter that is not on records is drawn with once the store is on: what today's program gives,
+ * with the record textures' units (16 and 17) empty.
+ */
+function attributeCase(run: Run): ScenarioResult[] {
+  const { gl, r, a } = run;
+  for (const unit of [PARTICLE_REC_UNIT, PARTICLE_HEAD_UNIT]) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, null); }
+  a.invalidateGlState();
+  const at: Vec3 = [10, 20, 0], cam: Vec3 = [13, 16, 2];
+  let worst = 0, drawn = 0, turned = 0;
+  for (const type of [2, 5, 4]) {
+    const p = pair(a, { particleType: type }, 1, 1000, 31);
+    live(p, at);
+    const data = layout(p.real, cam, null).data, count = data.length / INSTANCE_FLOATS;
+    r.frame([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    r.attributes(data);
+    const want = r.capture(run.attr, r.attrVao, 0, count), got = r.capture(run.record, r.attrVao, 0, count);
+    for (let i = 0; i < want.length; i++) worst = Math.max(worst, Math.abs(want[i] - got[i]));
+    for (let i = 0; i < count; i++) if (Math.abs(data[i * INSTANCE_FLOATS + 7]) < 0.999) turned++;
+    drawn += count;
+    p.dispose();
+  }
+  const error = gl.getError();
+  return [{ name: 'particle records: with u_draw.x = 0 the record program gives what today\'s program gives, its record units empty', samples: [], ok: drawn > 0 && turned > 0 && worst <= 1e-6 && error === 0, note: `${drawn} instances (${turned} turned), largest difference ${worst}, GL error 0x${error.toString(16)}` }];
 }
 
 /** One additive emitter drawn both ways with the real fragment shader: the same picture. */
@@ -542,7 +648,7 @@ export function particleRecordCases(gl: WebGL2RenderingContext, a: Acgl2, size: 
   const attr = build(gl, particleVertex(PARAMS), CAPTURE_FRAGMENT, true);
   const run: Run = { r, gl, a, store, attr, record: build(gl, gpu, CAPTURE_FRAGMENT, true) };
   const sincos = trig(run);
-  results.push(sincos.result, ...parity(run, sincos.error), ...slotCases(run), ...pixelCase(run, size));
+  results.push(sincos.result, ...attributeCase(run), ...parity(run, sincos.error), ...distanceCases(run), ...slotCases(run), ...pixelCase(run, size));
 
   // one wrong term per motion shape: the same comparison must fail, so a check that compared nothing cannot pass
   for (const shape of SHAPES) {
