@@ -2380,12 +2380,13 @@ export class Acgl2 {
   }
 
   private bindTarget(t: DrawTarget): void {
-    // The frame's particle records, before its target is bound: the viewport below is then certainly this target's. Timed into `particlePrepMs` with their layout.
+    // The frame's particle records, before its target is bound: the viewport below is then certainly this target's. Timed into `particlePrepMs` with their layout,
+    // and taken out of the pass bracket that is open here, so the recorder has it once.
     const ps = this.particles;
     if (ps !== null && ps.flushDue) {
       const pc = this.particleClock;
       if (pc === null) ps.flushRecords();
-      else { const t0 = pc(); ps.flushRecords(); this.particlePrepMs += pc() - t0; }
+      else { const t0 = pc(); ps.flushRecords(); const ms = pc() - t0; this.particlePrepMs += ms; this.gpuTimer.cpuExclude(ms); }
     }
     this.cache.bindDrawFramebuffer(t.framebuffer);
     this.cache.viewport(0, 0, t.width, t.height);

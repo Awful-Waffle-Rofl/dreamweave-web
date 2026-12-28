@@ -678,6 +678,18 @@ describe('the wiring', () => {
     const texts = r.fake.log.filter((c) => c.name === 'shaderSource' && attached.has(c.args[0])).map((c) => String(c.args[1]));
     expect(texts).toHaveLength(2);
     expect(texts.some((t) => t.includes('u_particleRec'))).toBe(!refuses);
+    // the refused program set was thrown away: as many live programs as an acgl2 never asked for records has
+    const live = (x: Rig): number => x.fake.created('program').length - x.fake.deleted('program').length;
+    if (refuses) expect(live(rig({}))).toBe(live(rig({ particleRecords: true }, { failLinkContaining: 'u_draw.x > 0 && !particleRecord(' })));
+    // and what is built later (a restored context, then soft glow's variants on the first frame that asks) stays as the start decided
+    const restored = r.fake.log.length;
+    r.a.restoreContext();
+    expect(r.a.finishPrograms()).toBeNull();
+    for (let k = 0; k < 3; k++) { r.a.beginFrame({ ...frameInput([96, 3, 60]), softGlow: 2 }); r.a.drawOpaque(target); r.a.drawAlpha(target); }
+    const later = r.fake.log.slice(restored).filter((c) => c.name === 'shaderSource').map((c) => String(c.args[1]));
+    expect(later.some((t) => t.includes('u_softMode')), 'a soft variant was compiled').toBe(true);
+    expect(later.some((t) => t.includes('u_particleRec'))).toBe(!refuses);
+    expect(r.a.health.ok).toBe(true);
   });
 
   it('the recorder\'s particle time takes in the record flush, which runs where the target is bound', () => {
@@ -687,11 +699,15 @@ describe('the wiring', () => {
     p.start(randomInfo(seeded(3), 0, { initialParticles: 3, hwGfxObjId: HW[0], lifespan: 50 }), { matrix: matrix(96, 0, 70) }, -1, { x: 0, y: 0, z: 0 }, { rng: seeded(1), inLandCell: true });
     // a clock that moves only when the scatter draw runs: the layout takes no time on it
     r.a.particleClock = () => 7 * r.fake.log.filter((c) => c.name === 'drawArraysInstanced').length;
+    r.a.gpuTimer.setCpuClock(r.a.particleClock); // as `/perfview record` sets both: the flush runs inside a pass's bracket
+    r.a.gpuTimer.cpuExclude(1000); // no pass open: nothing
     r.a.beginFrame(frameInput([96, 3, 60]));
     expect(r.a.particlePrepMs).toBe(0);
     r.a.drawOpaque(target);
     r.a.drawAlpha(target);
+    const passes = Array.from(r.a.gpuTimer.cpuMs);
     expect(r.a.particlePrepMs).toBe(7);
+    expect(passes, 'no pass holds the flush a second time').toEqual(passes.map(() => 0));
   });
 
   it('a caller of `draw` with no flush before it keeps its viewport', () => {

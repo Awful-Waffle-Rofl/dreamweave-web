@@ -421,9 +421,10 @@ Differences from retail that remain (each is a place the shared simulation, pinn
 ### Particle records on the card
 
 `docs/superpowers/specs/2026-12-28-gpu-particles-design.md`. Off unless the host asks: `Acgl2Init.particleRecords` makes the store, and only when it is usable
-builds the `particle` program with `ShaderParams.particleGpu`. If that `particle` program does not link on a driver
-(asked at start, before anything else is built on it), the store turns itself off with the reason and every program is built plain. That program can take a particle from a record instead of the instance attributes: `u_draw.x` > 0 is a header index + 1 and the slot is the
-header's base slot + `gl_InstanceID`. `shaders/particleGpu.ts` is `evaluateRecord` in GLSL; change the two together. Without the parameter the program text is unchanged.
+builds the `particle` program with `ShaderParams.particleGpu`. That program can take a particle from a record instead of the instance attributes: `u_draw.x` > 0 is a
+header index + 1 and the slot is the header's base slot + `gl_InstanceID`. `shaders/particleGpu.ts` is `evaluateRecord` in GLSL; change the two together. Without the
+parameter the program text is unchanged. If the record program does not link on a driver (asked at start, before anything else is built on it), the store turns itself
+off with the reason and every program is built plain.
 
 - **Layout**: `particles/GpuRecords.ts` holds every offset, flag, shape number and limit (a record per particle, written at its birth; a header per emitter, written
   every frame), and says which emitters are eligible. The shader imports them.
