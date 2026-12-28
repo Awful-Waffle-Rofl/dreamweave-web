@@ -504,6 +504,8 @@ describe('a click in Rynth\'s window is the player\'s command', () => {
     const r = afterThread();
     click(canvas, ON_WORLD);
     click(hud, ON_RYNTH);
+    reaches(canvas, 'pointerdown', { ...ON_RYNTH, button: 2, buttons: 2 }); // not the left button
+    release(canvas, ON_RYNTH, 2);
     expect(r.ask(0x0036, words(RAT))?.status).toBe(REFUSED);
     r.state.zone = 'inside';
     r.frame();
