@@ -7,8 +7,10 @@
  *
  * The picture does not change: a position is a closed form of the particle's age, so an emitter that turns into view is laid out at exactly the place it would have had, on
  * that same frame (the layout runs with the camera it draws with: no margin for a turn). The sphere is never too small (positionOf's terms, each at its largest over the
- * particle's life). Two differences nobody can see: an emitter whose old sphere touched the view while no particle of it did is left out, and a particle's memory of its last
- * degrade level (the character-anchored band, distance rule P7) is not refreshed off camera, so inside that band it can come back one level coarser or finer than before.
+ * particle's life). Two differences: an emitter whose old sphere touched the view while no particle of it did is left out (nothing to see), and a particle's memory of its last
+ * degrade level (the character-anchored band, distance rule P7) is not refreshed off camera. A particle that turns into view within that band (FX_GAP_M, 5 m, past a boundary
+ * of its detail chain) can therefore show at another level than before, up to being drawn where it would have been past its last level, or the reverse, until it leaves the band
+ * or dies. Keeping the memory would need the per-particle walk this switch removes.
  *
  * Emitters acgl2 does not adopt (sky passes, a bare emitter) and the viewport layers are worked out in full as before. Everything that reads a particle's place goes through
  * `ParticleSystem.positionAt` and its siblings, which work a stale emitter out on the spot.
