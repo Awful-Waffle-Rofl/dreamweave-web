@@ -1048,6 +1048,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
   if (withWindows) {
     await step(page, 'U', 'Rynth\'s own windows live beside ours', async () => {
       await goTo(page, FIELD);
+      // Ordinary windows of RynthAi: its dashboard may have nothing to show, and Rynth's bar starts under our own icons.
+      await typeAll(page, ['/ra timed show', '/ra mstats show']);
       const { seen, cost } = await lookAtWindows(page, {
         heard: windowFrames,
         pageErrors: () => pageErrors,

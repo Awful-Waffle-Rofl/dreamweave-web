@@ -30,7 +30,7 @@ const ON_RYNTH = { clientX: 50, clientY: 40 };
 const ON_WORLD = { clientX: 500, clientY: 400 };
 
 /** A UI_FRAME of one list: `repeat` commands, each drawing the window's two triangles from the same six indices. */
-function picture(o: { flags?: number; seq?: number; repeat?: number } = {}): Uint8Array {
+function picture(o: { flags?: number; seq?: number; repeat?: number; texture?: bigint; clipLeft?: number } = {}): Uint8Array {
   const corners = [[10, 20], [110, 20], [110, 70], [10, 70]];
   const repeat = o.repeat ?? 1;
   const out = new Uint8Array(9 + 12 + 4 * 20 + 6 * 2 + repeat * 36);
@@ -43,11 +43,19 @@ function picture(o: { flags?: number; seq?: number; repeat?: number } = {}): Uin
   for (const [x, y] of corners) { v.setFloat32(at, x, true); v.setFloat32(at + 4, y, true); v.setUint32(at + 16, 0xffffffff, true); at += 20; }
   for (const i of [0, 1, 2, 0, 2, 3]) { v.setUint16(at, i, true); at += 2; }
   for (let c = 0; c < repeat; c++, at += 36) {
-    v.setFloat32(at + 8, 800, true); v.setFloat32(at + 12, 600, true); // the clip's far corner
-    v.setBigUint64(at + 16, 1n, true);
+    v.setFloat32(at, o.clipLeft ?? 0, true); v.setFloat32(at + 8, 800, true); v.setFloat32(at + 12, 600, true);
+    v.setBigUint64(at + 16, o.texture ?? 1n, true);
     v.setUint32(at + 32, 6, true);
   }
   return out;
+}
+
+/** A UI_TEXTURE of `size` x `size`. */
+function texture(id: bigint, size = 1): Uint8Array {
+  const b = new Uint8Array(13 + size * size * 4);
+  const v = new DataView(b.buffer);
+  v.setBigUint64(0, id, true); v.setUint8(8, 1); v.setUint16(9, size, true); v.setUint16(11, size, true);
+  return b;
 }
 
 type InputEvent = { kind: 'move'; x: number; y: number } | { kind: 'button'; button: number; down: boolean } | { kind: 'key'; vk: number; down: boolean } | { kind: 'char'; code: number } | { kind: 'other' };
@@ -67,6 +75,8 @@ function inputEvents(b: Uint8Array): InputEvent[] {
   }
   return out;
 }
+
+const CLICK_AWAY: InputEvent[] = [{ kind: 'move', x: -1, y: -1 }, { kind: 'button', button: 0, down: true }, { kind: 'button', button: 0, down: false }];
 
 let canvas: HTMLCanvasElement;
 let hud: HTMLElement;
@@ -144,6 +154,7 @@ function nextFrame(): void { for (const fn of frames.splice(0)) fn(); }
 function shown(flags = 0) {
   const r = rig();
   r.start();
+  r.rynth.frame(UI_TEXTURE, texture(1n));
   r.picture(flags);
   r.heard();
   return r;
@@ -164,8 +175,9 @@ function reaches(target: EventTarget, kind: string, init: Record<string, unknown
 const press = (target: EventTarget, at: object, button = 0): boolean => reaches(target, 'pointerdown', { ...at, button, buttons: 1 });
 const release = (target: EventTarget, at: object, button = 0): boolean => reaches(target, 'pointerup', { ...at, button, buttons: 0 });
 const move = (target: EventTarget, at: object, buttons = 0): boolean => reaches(target, 'pointermove', { ...at, button: -1, buttons });
-const key = (target: EventTarget, code: string, keyCode: number, char: string): boolean =>
-  reaches(target, 'keydown', { code, keyCode, key: char, repeat: false, getModifierState: () => false });
+const key = (target: EventTarget, code: string, keyCode: number, char: string, repeat = false): boolean =>
+  reaches(target, 'keydown', { code, keyCode, key: char, repeat, getModifierState: () => false });
+const keyUp = (target: EventTarget, code: string, keyCode: number): boolean => reaches(target, 'keyup', { code, keyCode, key: '' });
 const click = (target: EventTarget, at: object): void => { press(target, at); release(target, at); };
 
 describe('the switch', () => {
@@ -289,12 +301,33 @@ describe('whose click it is', () => {
   });
 
   it('ours where a window of ours lies over Rynth\'s', () => {
-    const r = shown(WANT_MOUSE);
+    const r = shown();
     expect(press(hud, ON_RYNTH)).toBe(true);
     expect(release(hud, ON_RYNTH)).toBe(true);
     expect(reaches(hud, 'wheel', { ...ON_RYNTH, deltaX: 0, deltaY: 100, deltaMode: 0 })).toBe(true);
     expect(move(hud, ON_RYNTH)).toBe(true);
     expect(r.heard()).toEqual([]);
+  });
+
+  it('the world\'s where Rynth claims the mouse but shows nothing; Rynth hears a click outside its area', () => {
+    const r = shown(WANT_MOUSE);
+    move(canvas, ON_WORLD);
+    r.wait(200); // Rynth has had its time to answer, and still wants it
+    r.heard();
+    expect(reaches(canvas, 'wheel', { ...ON_WORLD, deltaX: 0, deltaY: 100, deltaMode: 0 })).toBe(true);
+    expect(press(canvas, ON_WORLD)).toBe(true);
+    expect(release(canvas, ON_WORLD)).toBe(true);
+    expect(r.heard()).toEqual(CLICK_AWAY);
+    expect(press(canvas, ON_WORLD)).toBe(true);
+    expect(r.heard()).toEqual([]); // once, until Rynth says again that it wants the mouse
+  });
+
+  it('nothing of Rynth\'s stays lit under a window of ours', () => {
+    const r = shown();
+    move(canvas, ON_RYNTH);
+    move(hud, ON_RYNTH);
+    move(hud, ON_WORLD);
+    expect(r.heard()).toEqual([{ kind: 'move', x: 50, y: 40 }, { kind: 'move', x: -1, y: -1 }]);
   });
 
   it('Rynth\'s to the end of a drag, over a window of ours too', () => {
@@ -308,6 +341,74 @@ describe('whose click it is', () => {
   });
 });
 
+describe('the rest of the mouse', () => {
+  it('what the browser sends after a press stays with the press', () => {
+    const r = shown();
+    const after = (kind: string, button = 0): boolean => reaches(canvas, kind, { ...ON_RYNTH, button, isTrusted: true });
+    press(canvas, ON_RYNTH);
+    expect(after('mousedown')).toBe(false); // the camera and the world's own clicks listen to these
+    release(canvas, ON_RYNTH);
+    for (const kind of ['mouseup', 'click']) expect([kind, after(kind)]).toEqual([kind, false]);
+    r.wait(51);
+    press(canvas, ON_WORLD);
+    for (const kind of ['mousedown', 'mouseup', 'click', 'contextmenu']) expect([kind, after(kind)]).toEqual([kind, true]);
+  });
+
+  it('the wheel and the other buttons over a Rynth window are Rynth\'s', () => {
+    const r = shown();
+    expect(reaches(canvas, 'wheel', { ...ON_RYNTH, deltaX: 0, deltaY: 100, deltaMode: 0 })).toBe(false);
+    expect(reaches(canvas, 'wheel', { ...ON_WORLD, deltaX: 0, deltaY: 100, deltaMode: 0 })).toBe(true);
+    r.heard();
+    for (const [button, buttons] of [[2, 2], [1, 4]]) {
+      expect(reaches(canvas, 'pointerdown', { ...ON_RYNTH, button, buttons })).toBe(false);
+      expect(release(canvas, ON_RYNTH, button)).toBe(false);
+    }
+    expect(r.heard().filter((e) => e.kind === 'button').map((e) => (e as { button: number }).button)).toEqual([1, 1, 2, 2]); // ImGui's right, then middle
+  });
+
+  it('a release the browser never told is noticed at the next move, and nothing of ours is pressed for Rynth', () => {
+    const r = shown();
+    press(canvas, ON_RYNTH);
+    r.heard();
+    expect(move(hud, ON_WORLD, 0)).toBe(true);
+    expect(r.heard().filter((e) => e.kind === 'button')).toEqual([{ kind: 'button', button: 0, down: false }]);
+    expect(press(hud, ON_WORLD)).toBe(true);
+    press(canvas, ON_RYNTH);
+    r.heard();
+    expect(press(hud, ON_WORLD)).toBe(true); // no move came between
+    expect(r.heard().filter((e) => e.kind === 'button')).toEqual([{ kind: 'button', button: 0, down: false }]);
+  });
+
+  it.each([['the page loses the focus', 'blur'], ['the browser takes the pointer', 'pointercancel']])('%s: nothing stays held', (_what, kind) => {
+    const r = shown();
+    press(canvas, ON_RYNTH);
+    r.heard();
+    const e = new Event(kind);
+    if (kind === 'blur') Object.defineProperty(e, 'target', { value: window }); // happy-dom's own window is another object
+    window.dispatchEvent(e);
+    expect(r.heard()).toEqual([{ kind: 'other' }]); // FOCUS_LOST
+    expect(release(canvas, ON_RYNTH)).toBe(true);
+    expect(press(hud, ON_WORLD)).toBe(true);
+  });
+
+  it.each([['a texture that is not here', { texture: 9n }], ['a clip that is no number', { clipLeft: NaN }]])('%s: the world keeps the click', (_what, o) => {
+    const r = shown();
+    r.rynth.frame(UI_FRAME, picture(o));
+    nextFrame();
+    expect(press(canvas, ON_RYNTH)).toBe(true);
+  });
+
+  it('with the drawing taken away by the browser the world keeps its clicks and keys', () => {
+    const r = shown(WANT_KEYS);
+    const drawnOn = r.layer()!.querySelector('canvas')!;
+    drawnOn.dispatchEvent(new Event('webglcontextlost'));
+    expect(press(canvas, ON_RYNTH)).toBe(true);
+    expect(key(document.body, 'KeyA', 65, 'a')).toBe(true);
+    drawnOn.dispatchEvent(new Event('webglcontextrestored'));
+    expect(press(canvas, ON_RYNTH)).toBe(false);
+  });
+});
+
 describe('whose key it is', () => {
   it('Rynth\'s while its text box has the keyboard, a field of ours first', () => {
     const r = shown(WANT_KEYS);
@@ -315,6 +416,38 @@ describe('whose key it is', () => {
     expect(r.heard()).toEqual([{ kind: 'key', vk: 87, down: true }, { kind: 'char', code: 119 }]);
     field.focus();
     expect(key(field, 'KeyA', 65, 'a')).toBe(true);
+    expect(r.heard()).toEqual([]);
+  });
+
+  it('a held key stays with the side that had its press, to the release', () => {
+    const r = shown();
+    expect(key(document.body, 'KeyW', 87, 'w')).toBe(true); // running
+    r.picture(WANT_KEYS);
+    expect(key(document.body, 'KeyW', 87, 'w', true)).toBe(true);
+    expect(keyUp(document.body, 'KeyW', 87)).toBe(true); // or the character runs on
+    expect(r.heard()).toEqual([]);
+    expect(key(document.body, 'Enter', 13, 'Enter')).toBe(false);
+    r.picture(0, 2); // the text box is done
+    expect(key(document.body, 'Enter', 13, 'Enter', true)).toBe(false); // or our chat opens
+    expect(keyUp(document.body, 'Enter', 13)).toBe(false);
+    expect(r.heard()).toEqual([{ kind: 'key', vk: 13, down: true }, { kind: 'key', vk: 13, down: false }]);
+  });
+
+  it('Rynth hears a modifier go up wherever the focus is by then', () => {
+    const r = shown();
+    expect(key(document.body, 'ShiftLeft', 16, 'Shift')).toBe(true); // both sides hear it
+    field.focus();
+    expect(keyUp(field, 'ShiftLeft', 16)).toBe(true);
+    expect(key(field, 'ControlLeft', 17, 'Control')).toBe(true);
+    expect(keyUp(field, 'ControlLeft', 17)).toBe(true);
+    expect(r.heard()).toEqual([{ kind: 'key', vk: 0xa0, down: true }, { kind: 'key', vk: 0xa0, down: false }]);
+  });
+
+  it('what an input method composes at a Rynth text box does not move the character', () => {
+    const r = shown(WANT_KEYS);
+    expect(key(document.body, 'KeyW', 229, 'Process')).toBe(false);
+    r.picture(0, 2);
+    expect(key(document.body, 'KeyW', 229, 'Process')).toBe(true);
     expect(r.heard()).toEqual([]);
   });
 
@@ -333,11 +466,17 @@ describe('whose key it is', () => {
     const r = shown(WANT_KEYS);
     expect(press(hud, ON_RYNTH)).toBe(true);
     // Heard outside its area, where no window of Rynth's can be: at its own place it would press the one below ours.
-    expect(r.heard()).toEqual([{ kind: 'move', x: -1, y: -1 }, { kind: 'button', button: 0, down: true }, { kind: 'button', button: 0, down: false }]);
+    expect(r.heard()).toEqual(CLICK_AWAY);
     expect(key(document.body, 'KeyW', 87, 'w')).toBe(true);
     expect(press(hud, ON_RYNTH)).toBe(true);
     expect(r.heard()).toEqual([]); // once
-    // The pointer is told again where it was before.
+  });
+
+  it('after that press the pointer is told again, even where it was before', () => {
+    const r = shown(WANT_KEYS);
+    move(canvas, ON_WORLD);
+    press(hud, ON_WORLD);
+    r.heard();
     move(canvas, ON_WORLD);
     expect(r.heard()).toEqual([{ kind: 'move', x: 500, y: 400 }]);
   });
@@ -394,6 +533,17 @@ describe('a click in Rynth\'s window is the player\'s command', () => {
     expect(r.sent.filter((t) => t === type)).toHaveLength(2);
   });
 
+  it('only a left click, and only on something drawn', () => {
+    const r = shown();
+    reaches(canvas, 'pointerdown', { ...ON_RYNTH, button: 2, buttons: 2 });
+    release(canvas, ON_RYNTH, 2);
+    r.picture(WANT_MOUSE, 2);
+    move(canvas, ON_WORLD);
+    r.wait(200);
+    click(canvas, ON_WORLD);
+    expect(r.ask(RAISE_SKILL, words(6, 110))?.status).toBe(REFUSED);
+  });
+
   it('raising is refused in a Thread, and without the windows', () => {
     const r = shown();
     r.state.zone = 'inside';
@@ -411,6 +561,15 @@ describe('a click in Rynth\'s window is the player\'s command', () => {
     expect(r.windows.playerActed).toBe(true);
     r.rynth.close();
     expect(r.windows.playerActed).toBe(false);
+  });
+});
+
+describe('the world unbound', () => {
+  it('takes the windows down', () => {
+    const r = shown();
+    r.runtime.bindWorld(null);
+    expect(r.drawn()).toBe(false);
+    expect(press(canvas, ON_RYNTH)).toBe(true);
   });
 });
 
@@ -449,6 +608,32 @@ describe('what Rynth sends', () => {
   it('a small one whose commands draw the same indices over and over is refused: checking it could hold up the page', () => {
     expect(parseUiFrame(picture())).not.toBeNull();
     expect(parseUiFrame(picture({ repeat: 2 }))).toBeNull();
+  });
+
+  it('no more parts and textures than Rynth could need', () => {
+    const lists = (n: number): Uint8Array => { const b = new Uint8Array(9 + n * 12); new DataView(b.buffer).setUint32(5, n, true); return b; };
+    expect(parseUiFrame(lists(256))!.lists).toHaveLength(256);
+    expect(parseUiFrame(lists(257))).toBeNull();
+    const draws = (n: number): Uint8Array => { const b = new Uint8Array(9 + 12 + n * 36); const v = new DataView(b.buffer); v.setUint32(5, 1, true); v.setUint32(17, n, true); return b; };
+    expect(parseUiFrame(draws(8192))!.lists[0].commands).toHaveLength(8192);
+    expect(parseUiFrame(draws(8193))).toBeNull();
+
+    const covered = (id: bigint, fill: (r: ReturnType<typeof shown>) => void): boolean => {
+      const r = shown();
+      fill(r);
+      r.rynth.frame(UI_FRAME, picture({ texture: id }));
+      nextFrame();
+      const taken = !press(canvas, ON_RYNTH);
+      r.rynth.close();
+      return taken;
+    };
+    const many = (n: number) => (r: ReturnType<typeof shown>): void => { for (let i = 2; i <= n; i++) r.rynth.frame(UI_TEXTURE, texture(BigInt(i))); };
+    expect(covered(1024n, many(1024))).toBe(true);
+    expect(covered(1025n, many(1025))).toBe(false);
+    // 128 MiB: eight of just under 16 MiB fit beside the first small one, a ninth does not.
+    const heavy = (n: number) => (r: ReturnType<typeof shown>): void => { for (let i = 2; i < 2 + n; i++) r.rynth.frame(UI_TEXTURE, texture(BigInt(i), 2047)); };
+    expect(covered(9n, heavy(8))).toBe(true);
+    expect(covered(10n, heavy(9))).toBe(false);
   });
 
   it('nonsense does not break the link or the game', () => {

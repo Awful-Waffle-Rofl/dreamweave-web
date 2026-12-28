@@ -14,7 +14,7 @@ import { RynthPanels, UiFrameType } from './rynthPanels.js';
 
 export const RYNTH_WINDOWS_KEY = 'dw.rynthWindows';
 export const RYNTH_WINDOWS_ID = 'rynth-windows';
-/** How long after a press or release in one of Rynth's windows an action of Rynth's still counts as the player's own click. */
+/** How long after a click in one of Rynth's windows an action of Rynth's still counts as the player's own click. */
 export const PRESS_COUNTS_MS = 3000;
 /** The largest picture read: far more than RynthAi's windows take. Reading one of the protocol's 16 MiB holds up the page. */
 export const MAX_PICTURE_BYTES = 4 * 1024 * 1024;
@@ -27,9 +27,9 @@ export interface RynthWindows {
   disconnected(): void;
   /** The world (controller.ts): whether the character is in it. */
   world(on: boolean): void;
-  /** Called at each button the player presses in one of Rynth's windows. */
+  /** Called at each click of the player on something Rynth has drawn. */
   bindPress(fn: () => void): void;
-  /** The player is pressing a button in one of Rynth's windows, or did a moment ago. */
+  /** The player is clicking on something Rynth has drawn, or did a moment ago. */
   readonly playerActed: boolean;
   /** The strip icon: whether the player wants the windows, kept for the next visit. */
   readonly wanted: boolean;
@@ -57,6 +57,7 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
   try { wanted = d.storage?.getItem(RYNTH_WINDOWS_KEY) !== '0'; } catch { /* unreadable: shown */ }
   let onPress: (() => void) | null = null;
   let actedAt = -Infinity;
+  let held = false;
   /** A picture has been read since the last frame was drawn; the newest one after it waits for the next. */
   let read = false;
   let waiting: Uint8Array | null = null;
@@ -79,12 +80,12 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
     const made = new RynthPanels({
       parent: layer,
       accepts,
-      onPress: (down) => {
-        actedAt = d.now();
+      onPress: (down, drawn) => {
+        if (drawn) { held = down; actedAt = d.now(); }
         if (!down) return;
         const field = d.doc.activeElement;
         if (isKeyboardField(field)) (field as HTMLElement).blur();
-        onPress?.();
+        if (drawn) onPress?.();
       },
     });
     if (send) made.connected(send);
@@ -143,7 +144,7 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
       refresh();
     },
     bindPress(fn) { onPress = fn; },
-    get playerActed() { return !!panels?.holding || d.now() - actedAt <= PRESS_COUNTS_MS; },
+    get playerActed() { return (held && !!panels?.holding) || d.now() - actedAt <= PRESS_COUNTS_MS; },
     get wanted() { return wanted; },
     setWanted(on) {
       wanted = on;

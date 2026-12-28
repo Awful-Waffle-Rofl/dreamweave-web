@@ -16,10 +16,16 @@ export const UiFrameType = { View: 0x08, Input: 0x09, Texture: 0xb0, Frame: 0xb1
 
 const VERTEX_BYTES = 20;
 const COMMAND_BYTES = 36;
-/** How long Rynth gets to say whether it wants the pointer: a few of its frames (33 ms each) and the way here. */
+/** How long Rynth gets to hear of a click: a few of its frames (33 ms each) and the way here. */
 const ANSWER_MS = 120;
 /** What one Rynth may keep in textures here; more is refused, so a bad peer can't eat the page's memory. */
 const MAX_TEXTURE_BYTES = 128 * 1024 * 1024;
+/** DreamWeave: counts, far above what Rynth draws. Small empty parts would otherwise cost far more time than their bytes say. */
+const MAX_TEXTURES = 1024;
+const MAX_LISTS = 256;
+const MAX_COMMANDS = 8192;
+/** DreamWeave: Rynth was last told the pointer is outside its area. */
+const AWAY = '-1 -1';
 
 export interface UiCommand {
   clip: [number, number, number, number];
@@ -37,12 +43,14 @@ export function parseUiFrame(body: Uint8Array): UiPicture | null {
   if (body.length < 9) return null;
   const flags = body[4]!;
   const listCount = v.getUint32(5, true);
+  if (listCount > MAX_LISTS) return null;
   const lists: UiList[] = [];
-  let at = 9;
+  let at = 9, commandsLeft = MAX_COMMANDS;
   for (let n = 0; n < listCount; n++) {
     if (body.length - at < 12) return null;
     const vertexCount = v.getUint32(at, true), indexCount = v.getUint32(at + 4, true), commandCount = v.getUint32(at + 8, true);
     at += 12;
+    if ((commandsLeft -= commandCount) < 0) return null;
     if (body.length - at < vertexCount * VERTEX_BYTES + indexCount * 2 + commandCount * COMMAND_BYTES) return null;
     const vertices = body.slice(at, at + vertexCount * VERTEX_BYTES);
     at += vertices.length;
@@ -69,12 +77,15 @@ export function parseUiFrame(body: Uint8Array): UiPicture | null {
   return { seq: v.getUint32(0, true), wantMouse: (flags & 1) !== 0, wantKeyboard: (flags & 2) !== 0, wantText: (flags & 4) !== 0, lists };
 }
 
-/** Whether anything Rynth drew covers this point (area pixels). */
-export function pictureCovers(picture: UiPicture, x: number, y: number): boolean {
+/**
+ * Whether anything Rynth drew covers this point (area pixels). DreamWeave: `has` tells whether a texture is here; what
+ * draw() leaves out for want of one covers nothing.
+ */
+export function pictureCovers(picture: UiPicture, x: number, y: number, has: (texture: bigint) => boolean = () => true): boolean {
   for (const list of picture.lists) {
     const v = new DataView(list.vertices.buffer, list.vertices.byteOffset, list.vertices.byteLength);
     for (const c of list.commands) {
-      if (x < c.clip[0] || y < c.clip[1] || x >= c.clip[2] || y >= c.clip[3]) continue;
+      if (!(x >= c.clip[0] && y >= c.clip[1] && x < c.clip[2] && y < c.clip[3]) || !has(c.texture)) continue;
       for (let i = c.indexOffset; i + 2 < c.indexOffset + c.count; i += 3) {
         const p = [0, 1, 2].map((k) => {
           const o = (c.vertexOffset + list.indices[i + k]!) * VERTEX_BYTES;
@@ -160,8 +171,11 @@ export interface RynthPanelsOptions {
   maxScale?: number;
   /** Return false to leave an event to the page, e.g. while one of the page's own dialogs is open over the game. */
   accepts?(event: Event): boolean;
-  /** DreamWeave: the player has pressed a button on one of Rynth's windows, or let one go. */
-  onPress?(down: boolean): void;
+  /**
+   * DreamWeave: Rynth has taken a press, or its release. `drawn`: of the left button, on something Rynth has on the
+   * screen. False when it only joins a drag.
+   */
+  onPress?(down: boolean, drawn: boolean): void;
 }
 
 interface Texture { width: number; height: number; pixels: Uint8Array; gl: WebGLTexture | null }
@@ -192,10 +206,15 @@ export class RynthPanels {
   private on = false;
   private viewSent = '';
   private drawDue = 0;
-  private lastMoveAt = 0;
+  /** DreamWeave: the browser took the WebGL context, so nothing is on the screen. */
+  private lost = false;
   private lastPoint = '';
   private readonly takenButtons = new Set<number>();
   private readonly takenKeys = new Set<number>();
+  /** DreamWeave: modifiers Rynth was told are down: it hears their release even if the page has the keys by then. */
+  private readonly toldModifiers = new Set<number>();
+  /** DreamWeave: the left button's press was on something drawn (`onPress`). */
+  private pressDrawn = false;
   /** A press Rynth took is followed by the browser's own mouse and click events; those are swallowed too, per button. */
   private readonly swallowUntil = new Map<number, number>();
   /** After a press on the game, pictures Rynth drew before it heard of the press don't take the keyboard back. */
@@ -208,8 +227,8 @@ export class RynthPanels {
     // pointer-events none: the game keeps its cursor, hover and hit-testing. Input is taken on window instead.
     canvas.style.cssText = `position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;display:none;z-index:${o.zIndex ?? 1000}`;
     this.parent.appendChild(canvas);
-    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.g = null; });
-    canvas.addEventListener('webglcontextrestored', () => { for (const t of this.textures.values()) t.gl = null; this.redraw(); });
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.g = null; this.lost = true; });
+    canvas.addEventListener('webglcontextrestored', () => { this.lost = false; for (const t of this.textures.values()) t.gl = null; this.redraw(); });
 
     const resized = new ResizeObserver(() => this.updateView());
     resized.observe(this.parent);
@@ -233,7 +252,7 @@ export class RynthPanels {
   /** Turn the windows on or off. May be called before the link is up. While off, Rynth draws and sends nothing. */
   show(on: boolean): void {
     if (on === this.on) return;
-    if (!on) this.focusLost();
+    if (!on) { this.focusLost(); this.wipe(); }
     this.on = on;
     this.canvas.style.display = on ? 'block' : 'none';
     this.picture = null;   // Rynth sends a whole new one when the windows come back
@@ -289,6 +308,7 @@ export class RynthPanels {
     this.lastPoint = '';
     this.takenButtons.clear();
     this.takenKeys.clear();
+    this.toldModifiers.clear();
   }
 
   /** Tells Rynth the size of the area when it has changed, and fits the canvas to it. */
@@ -320,7 +340,7 @@ export class RynthPanels {
       if (body.length < 13) return;
       const width = v.getUint16(9, true), height = v.getUint16(11, true), bytes = width * height * 4;
       if (bytes === 0 || body.length < 13 + bytes) return;
-      if (this.textureBytes - (old?.pixels.length ?? 0) + bytes > MAX_TEXTURE_BYTES) return;
+      if (this.textureBytes - (old?.pixels.length ?? 0) + bytes > MAX_TEXTURE_BYTES || (!old && this.textures.size >= MAX_TEXTURES)) return;
       this.drop(id, old);
       // The pixels are kept: a lost WebGL context has to be filled again, and Rynth sends each texture once.
       this.textures.set(id, { width, height, pixels: body.slice(13, 13 + bytes), gl: null });
@@ -333,6 +353,15 @@ export class RynthPanels {
     if (t.gl) this.g?.gl.deleteTexture(t.gl);
     this.textureBytes -= t.pixels.length;
     this.textures.delete(id);
+  }
+
+  /** DreamWeave: an empty canvas, or the next show would begin with the picture this one ended with. */
+  private wipe(): void {
+    const gl = this.g?.gl;
+    if (!gl || gl.isContextLost()) return;
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
   }
 
   private redraw(): void {
@@ -436,7 +465,9 @@ export class RynthPanels {
   }
 
   private live(e: Event): boolean {
-    return this.on && this.send !== null && this.picture !== null && !document.pointerLockElement && (this.o.accepts?.(e) ?? true);
+    // DreamWeave: windows that cannot be drawn take nothing.
+    return this.on && this.send !== null && this.picture !== null && !this.problem && !this.lost
+      && !document.pointerLockElement && (this.o.accepts?.(e) ?? true);
   }
 
   private input(...events: number[][]): void {
@@ -449,24 +480,32 @@ export class RynthPanels {
   }
 
   /**
-   * Whether Rynth wants a press here. Its own answer (wantMouse) is about where the pointer last was, and takes a
-   * moment to come. For a press just after a move, or somewhere Rynth never saw the pointer (a finger doesn't hover
-   * first), what is drawn at that point decides instead.
+   * DreamWeave: whether a press here is Rynth's: where the player sees something of it, never by its wantMouse. A window
+   * of Rynth's with no background and nothing in it yet claims its whole area, and the world there would seem dead.
    */
-  private wants(p: Point): boolean {
-    if (!this.picture) return false;
-    if (`${p.x} ${p.y}` === this.lastPoint && performance.now() - this.lastMoveAt >= ANSWER_MS) return this.picture.wantMouse;
-    return pictureCovers(this.picture, p.x, p.y);
+  private covers(p: Point): boolean {
+    return !!this.picture && pictureCovers(this.picture, p.x, p.y, (id) => this.textures.has(id));
+  }
+
+  /** DreamWeave: a button that is not in `held` (the bits of `buttons`) is up, though the browser never told its release. */
+  private releaseLost(held: number, e: PointerEvent): void {
+    for (const button of [...this.takenButtons]) if ((held & (1 << button)) === 0) this.letGo(button, this.point(e));
+  }
+
+  private letGo(button: number, p: Point): void {
+    this.takenButtons.delete(button);
+    this.input(uiEvent.mouse(p.x, p.y), uiEvent.button(button, false));
+    this.o.onPress?.(false, button === 0 && this.pressDrawn);
   }
 
   private pointerMove(e: PointerEvent): void {
-    if (!this.live(e)) return;
+    if (e.button < 0) this.releaseLost(e.buttons, e);
+    if (!this.live(e)) { this.pointerAway(); return; }
     const p = this.point(e), key = `${p.x} ${p.y}`;
     // Pressing a second button while one is held arrives as a pointermove with a button.
     if (e.button >= 0) { if ((e.buttons & BUTTON_BIT[e.button]!) !== 0) this.pointerDown(e); else this.pointerUp(e); return; }
     if (key !== this.lastPoint) {
       this.lastPoint = key;
-      this.lastMoveAt = performance.now();
       this.input(uiEvent.mouse(p.x, p.y));
     }
     if (this.takenButtons.size) stop(e);   // dragging a Rynth window doesn't turn the camera
@@ -475,42 +514,52 @@ export class RynthPanels {
   private pointerDown(e: PointerEvent): void {
     const button = IMGUI_BUTTON[e.button];
     if (button === undefined) return;
+    // A pointerdown is the first button of its pointer: one more while it is held comes as a pointermove.
+    if (e.type === 'pointerdown' && e.isPrimary !== false) this.releaseLost(0, e);
     if (!this.live(e)) {
-      // DreamWeave: a press on one of the page's own windows takes the keyboard from a Rynth text box too. Rynth hears it
-      // outside its area: at its own place it could press a Rynth window that lies under the page's.
-      if (this.on && this.send && this.picture && !document.pointerLockElement) this.takeKeyboardBack({ x: -1, y: -1 });
+      // DreamWeave: a press on one of the page's own windows is one beside Rynth's too.
+      if (this.picture && !document.pointerLockElement) this.clickAway();
       return;
     }
     const p = this.point(e);
-    if (this.wants(p) || this.takenButtons.size) {
+    if (this.covers(p) || this.takenButtons.size) {
       this.takenButtons.add(button);
       this.gameKeysUntil = 0;
       this.input(uiEvent.mouse(p.x, p.y), uiEvent.button(button, true));
       stop(e);
-      this.o.onPress?.(true);
-    } else this.takeKeyboardBack(p);
+      if (button === 0) this.pressDrawn = this.covers(p);
+      this.o.onPress?.(true, button === 0 && this.pressDrawn);
+    } else this.clickAway();
   }
 
   /**
    * A press that is not Rynth's while a Rynth text box has the keyboard. ImGui lets go of it only when it sees a
-   * click on nothing, so it gets that click too; the game has the press and, from now on, the keys.
+   * click on nothing, so it gets that click too; the game has the press and, from now on, the keys. DreamWeave: so does
+   * an open menu close. Rynth hears the click outside its area: at its own place it could press a window of Rynth's
+   * that lies under one of the page's.
    */
-  private takeKeyboardBack(p: Point): void {
-    if (!this.picture!.wantKeyboard && !this.picture!.wantText) return;
-    this.input(uiEvent.mouse(p.x, p.y), uiEvent.button(0, true), uiEvent.button(0, false));
-    this.lastPoint = '';   // DreamWeave: the pointer is told again at its next move, wherever that is
-    this.picture!.wantKeyboard = this.picture!.wantText = false;
+  private clickAway(): void {
+    const { wantMouse, wantKeyboard, wantText } = this.picture!;
+    if (!this.on || !this.send || !(wantMouse || wantKeyboard || wantText)) return;
+    this.lastPoint = AWAY;
+    this.input(uiEvent.mouse(-1, -1), uiEvent.button(0, true), uiEvent.button(0, false));
+    this.picture!.wantMouse = this.picture!.wantKeyboard = this.picture!.wantText = false;
     this.gameKeysUntil = performance.now() + ANSWER_MS;
+  }
+
+  /** DreamWeave: the pointer is over the page's own windows: nothing of Rynth's stays lit under it. */
+  private pointerAway(): void {
+    if (!this.on || !this.send || !this.lastPoint || this.lastPoint === AWAY) return;
+    this.lastPoint = AWAY;
+    this.input(uiEvent.mouse(-1, -1));
   }
 
   private pointerUp(e: PointerEvent): void {
     const button = IMGUI_BUTTON[e.button];
-    if (button === undefined || !this.takenButtons.delete(button)) return;
-    const p = this.point(e);
-    this.input(uiEvent.mouse(p.x, p.y), uiEvent.button(button, false));
+    if (button === undefined || !this.takenButtons.has(button)) return;
     this.swallowUntil.set(e.button, performance.now() + 50);
     stop(e);
-    this.o.onPress?.(false);
+    this.letGo(button, this.point(e));
   }
 
   private mouseAfter(e: MouseEvent): void {
@@ -524,7 +573,7 @@ export class RynthPanels {
   }
 
   private wheel(e: WheelEvent): void {
-    if (!this.live(e) || !this.wants(this.point(e))) return;
+    if (!this.live(e) || !this.covers(this.point(e))) return;
     const unit = e.deltaMode === 1 ? 3 : e.deltaMode === 2 ? 1 : 100;   // lines, pages or pixels, to notches
     this.input(uiEvent.wheel(-e.deltaX / unit, -e.deltaY / unit));
     stop(e);
@@ -532,9 +581,14 @@ export class RynthPanels {
 
   private keyDown(e: KeyboardEvent): void {
     const vk = virtualKey(e);
-    if (!vk || !this.live(e)) return;
-    if (isModifier(vk)) { if (!e.repeat) this.input(uiEvent.key(vk, true)); return; }
-    if ((!this.picture!.wantKeyboard && !this.picture!.wantText) || performance.now() < this.gameKeysUntil) return;
+    if (!this.live(e)) return;
+    const wants = (this.picture!.wantKeyboard || this.picture!.wantText) && performance.now() >= this.gameKeysUntil;
+    // DreamWeave: text an input method composes is not Rynth's, but typed at its text box it is not the game's either.
+    if (!vk) { if (wants) stop(e); return; }
+    if (isModifier(vk)) { if (!e.repeat) { this.toldModifiers.add(vk); this.input(uiEvent.key(vk, true)); } return; }
+    // DreamWeave: a held key stays with the side that had its press, which must hear the release: a character would run on.
+    if (e.repeat && !this.takenKeys.has(vk)) return;
+    if (!wants) { if (e.repeat) stop(e); return; }
     this.takenKeys.add(vk);
     const typed = this.picture!.wantText ? typedCharacter(e) : 0;
     this.input(uiEvent.key(vk, true), typed ? uiEvent.char(typed) : []);
@@ -544,7 +598,7 @@ export class RynthPanels {
   private keyUp(e: KeyboardEvent): void {
     const vk = virtualKey(e);
     if (!vk) return;
-    if (isModifier(vk)) { if (this.live(e)) this.input(uiEvent.key(vk, false)); return; }
+    if (isModifier(vk)) { if (this.toldModifiers.delete(vk)) this.input(uiEvent.key(vk, false)); return; }
     if (!this.takenKeys.delete(vk)) return;
     this.input(uiEvent.key(vk, false));
     stop(e);
@@ -553,6 +607,7 @@ export class RynthPanels {
   private focusLost(): void {
     this.takenButtons.clear();
     this.takenKeys.clear();
+    this.toldModifiers.clear();
     if (this.on && this.send && this.viewSent) this.input(uiEvent.focusLost());
   }
 }

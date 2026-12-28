@@ -29,11 +29,16 @@ export function pictureRects(body: Uint8Array): Rect[] {
   return out;
 }
 
-/** The mouse buttons in a UI_INPUT body, down and up. */
+/** The mouse buttons in a UI_INPUT body, down and up, but for those outside Rynth's area: they say "clicked elsewhere". */
 export function buttonsIn(body: Uint8Array): number {
   const size: Record<number, number> = { 1: 9, 2: 3, 3: 9, 4: 4, 5: 5, 6: 1 };
+  const v = new DataView(body.buffer, body.byteOffset, body.byteLength);
   let n = 0;
-  for (let at = 0; at < body.length; at += size[body[at]] ?? body.length) if (body[at] === 2) n++;
+  let inside = true;
+  for (let at = 0; at < body.length; at += size[body[at]] ?? body.length) {
+    if (body[at] === 1) inside = v.getFloat32(at + 1, true) >= 0;
+    if (body[at] === 2 && inside) n++;
+  }
   return n;
 }
 
@@ -45,7 +50,8 @@ export interface WindowsSeen {
   underOurs: { gamePresses: number; rynthButtons: number };
   hidden: { drawn: boolean; pictures: number; gamePresses: number; rynthButtons: number };
   shownAgain: { drawn: boolean; pictures: number };
-  atSelect: { drawn: boolean; status: string };
+  /** Read once character select is on the screen. */
+  atSelect: { reached: boolean; drawn: boolean };
   nextLogin: { drawn: boolean; pictures: number; status: string };
   pageErrors: number;
 }
@@ -59,7 +65,7 @@ export function windowsVerdict(s: WindowsSeen): StepResult['verdict'] {
     && s.underOurs.gamePresses === 0 && s.underOurs.rynthButtons === 0
     && !s.hidden.drawn && s.hidden.pictures === 0 && s.hidden.gamePresses === 1 && s.hidden.rynthButtons === 0
     && s.shownAgain.drawn && s.shownAgain.pictures > 0
-    && !s.atSelect.drawn && s.nextLogin.drawn && s.nextLogin.pictures > 0 && s.nextLogin.status === 'Connected.'
+    && s.atSelect.reached && !s.atSelect.drawn && s.nextLogin.drawn && s.nextLogin.pictures > 0 && s.nextLogin.status === 'Connected.'
     && s.pageErrors === 0);
 }
 
@@ -118,21 +124,32 @@ export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen
     return { gamePresses: (await presses(page)) - before, rynthButtons: buttons(from) };
   };
 
-  if (!(await until(page, async () => (await windows()).length > 0, 15_000))) throw new Error('Rynth drew no window');
+  if (!(await until(page, async () => (await windows()).length > 0, 15_000))) {
+    await rig.screenshot('windows-0-none.png');
+    const kinds = Object.entries(UI).map(([name, type]) => `${name} ${rig.heard.filter((f) => f.type === type).length}`).join(', ');
+    const pictures = rig.heard.filter((f) => f.type === UI.frame && f.body.length >= 9);
+    const views = rig.heard.filter((f) => f.type === UI.view).slice(-3).map((f) => { const v = new DataView(f.body.buffer, f.body.byteOffset); return `${v.getFloat32(0, true)}x${v.getFloat32(4, true)}@${v.getFloat32(8, true)} ${f.body[12]}`; });
+    throw new Error(`Rynth drew no window; heard ${kinds}; views ${views.join(' | ')}; drawn ${await drawn(page)}; lists ${pictures.slice(-3).map((f) => pictureRects(f.body).map((x) => `${Math.round(x.w)}x${Math.round(x.h)}`).join(',') || 'none').join(' | ')}`);
+  }
   await sleep(page, 1500);
   const first = await windows();
   await rig.screenshot('windows-1.png');
   // The one whose title bar is free of our own windows.
-  let used = -1;
-  for (const [i, r] of first.entries()) if (used < 0 && await topIsWorld(page, r.x + r.w / 2, r.y + 10)) used = i;
-  if (used < 0) throw new Error('no window of Rynth has a free title bar');
+  let before: Rect | null = null;
+  for (const r of first) if (!before && await topIsWorld(page, r.x + r.w / 2, r.y + 10)) before = r;
+  if (!before) throw new Error('no window of Rynth has a free title bar');
   const grip = (r: Rect): { x: number; y: number } => ({ x: r.x + r.w / 2, y: r.y + 10 });
-  const before = first[used];
+  /** The same window now: a pressed window moves to the end of the picture, so it is known by its size. */
+  const now = async (): Promise<Rect> => {
+    const same = (await windows()).filter((r) => Math.abs(r.w - before!.w) <= 4 && Math.abs(r.h - before!.h) <= 4);
+    if (same.length !== 1) throw new Error(`${same.length} windows have the size of the one used`);
+    return same[0];
+  };
   rig.log(`Rynth's windows: ${first.map((r) => [r.x, r.y, r.w, r.h].map(Math.round).join(',')).join(' | ')}`);
 
   let [from, pressesFrom] = [mark(), await presses(page)];
   await drag(grip(before), DRAG);
-  const after = (await windows())[used];
+  const after = await now();
   const dragged = { movedX: round(after.x - before.x, 1), movedY: round(after.y - before.y, 1), gamePresses: (await presses(page)) - pressesFrom, rynthButtons: buttons(from) };
 
   // Beside: a free spot of the world outside every window of Rynth's.
@@ -150,7 +167,7 @@ export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen
   // Under ours: the window is pulled down until it lies under the chat window, then pressed where both are.
   const chat = await ev<Rect>(page, `(() => { const r = document.getElementById('hud-chat').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
   await drag(grip(after), { x: chat.x + chat.w / 2 - grip(after).x, y: chat.y - 40 - grip(after).y });
-  const low = (await windows())[used];
+  const low = await now();
   const both = { x: Math.max(low.x, chat.x) + 40, y: chat.y + 30 };
   if (!(both.x < low.x + low.w && both.y < low.y + low.h) || await topIsWorld(page, both.x, both.y)) throw new Error('the window did not come to lie under the chat');
   await rig.screenshot('windows-2-under-chat.png');
@@ -161,7 +178,7 @@ export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen
   const cost = await costOf(page, rig);
 
   const icon = rynthIcon(page);
-  const spot = grip((await windows())[used]);
+  const spot = grip(await now());
   await icon.click();
   await sleep(page, 500);
   from = mark();
@@ -173,11 +190,17 @@ export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen
   await until(page, () => since(from, UI.frame).length > 0, 5000);
   const shownAgain = { drawn: await drawn(page), pictures: since(from, UI.frame).length };
 
-  let atSelect = { drawn: true, status: '' };
-  await rig.relog(async () => { atSelect = { drawn: await drawn(page), status: 'at character select' }; from = mark(); });
+  let atSelect: WindowsSeen['atSelect'] = { reached: false, drawn: true };
+  await rig.relog(async () => {
+    // The logout plays for some seconds in the world first.
+    const reached = await until(page, () => ev<boolean>(page, "window.__ac.gameUI.uiManager.currentScreen === 'character-select'"), 30_000);
+    atSelect = { reached, drawn: await drawn(page) };
+    await rig.screenshot('windows-3-character-select.png');
+    from = mark();
+  });
   await until(page, () => since(from, UI.frame).length > 0, 10_000);
   const nextLogin = { drawn: await drawn(page), pictures: since(from, UI.frame).length, status: await iconStatus(page) };
-  await rig.screenshot('windows-3-next-login.png');
+  await rig.screenshot('windows-4-next-login.png');
 
   return {
     seen: { windows: first.length, dragged, beside, underOurs, hidden, shownAgain, atSelect, nextLogin, pageErrors: rig.pageErrors() - errorsFrom },

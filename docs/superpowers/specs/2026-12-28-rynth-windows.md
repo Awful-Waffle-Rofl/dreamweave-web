@@ -22,16 +22,21 @@ and sends the player's mouse and keys back. Rynth's code does not run in the pag
 - **One layer.** All of Rynth's windows are one picture, so they cannot be mixed with ours. They are over the world and under
   every window of ours (`ZLayer.RYNTH_WINDOWS`).
 - **Clicks.** The mouse is Rynth's only where the world would have had it. What lies on top of Rynth's windows keeps its
-  clicks. A drag that began in a Rynth window is Rynth's to its end.
+  clicks. There it takes them where the player sees something of Rynth's, and nowhere else: Rynth's own claim on the mouse
+  also covers windows with nothing in them. Rynth hears of any other click as one outside its area, so its menus close. A
+  drag that began in a Rynth window is Rynth's to its end.
 - **Keys.** A Rynth text box takes the keys while it has the keyboard, but never from a focused field of ours. A press in a
-  Rynth window takes the focus from our field; a press on a window of ours takes the keyboard from Rynth.
+  Rynth window takes the focus from our field; a press on a window of ours takes the keyboard from Rynth. A held key
+  stays with the side that had its press, so that side hears the release.
 - **World only.** The link outlives the world, and the sign-in has a password field. Outside the world there are no windows
   and, before the first time, no canvas and no listener.
-- **Threads.** A press in a Rynth window counts as a typed Rynth command: after a Thread it lets Rynth act again. Inside one
-  it changes nothing.
-- **Raising and training** (`0x0044` to `0x0047`) is accepted only while the player presses a button in a Rynth window or for
-  3 seconds after. It cannot be undone, and only Rynth's own windows send it.
-- **Limits.** One picture is read per drawn frame, 4 MiB at most. Textures are kept up to 128 MiB in all.
+- **Threads.** A left click on something Rynth has drawn counts as a typed Rynth command: after a Thread it lets Rynth act
+  again. Inside one it changes nothing.
+- **Raising and training** (`0x0044` to `0x0047`) is accepted only during such a click or for 3 seconds after. It cannot be
+  undone, and only Rynth's own windows send it. This stops Rynth from raising by itself. It cannot stop a program that
+  draws a button and then does something else with the click; the player runs that program and trusts it with the character.
+- **Limits.** One picture is read per drawn frame: 4 MiB, 256 lists and 8192 draws at most. Textures are kept up to 1024 and
+  128 MiB in all.
 
 ## Trying it before the release
 
