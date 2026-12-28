@@ -7,10 +7,11 @@
  * walked the identical `here -> aim` again in the same tick: 91% of planLegs' probes were repeats of a probe made earlier
  * in the same tick. The walk is now answered from a tick-scoped memo (StraightWalkMemo); nothing about the walk may change.
  *
- * The expected values below were captured from the code BEFORE the change (origin/main 26b33406) and are pinned as
- * numbers: the body's trajectory (an FNV hash of its position every sim step), the walks' outcomes, and the number of
- * calls that reached the collision probe. The trajectory and the outcomes must be identical; the probe-call count must be
- * lower by what the memo answered. Never compare the new code with itself here: a function against itself cannot fail.
+ * That the memo changed nothing was proved when it went in (#353), against a trajectory hash pinned from the code before
+ * it. Later changes to how the walker turns and plans moved the path, so the hash went stale, unseen (CI has no
+ * DATs), and it could not tell a better patrol from a worse one. The replays now check how well the patrol goes: every
+ * walk arrives, enough rooms are covered, the body never stands long, and fewer calls reach the collision probe than
+ * without the memo. #366 (the retail turn rate) made one of them stand 13.7 s and #769 mended it: that fails here.
  *
  * PathSearch's budget reads the wall clock, so two replays of the same inputs only agree under a logical clock: every
  * probe call advances `performance.now` by a fixed 1.5 ms, as the diagnosis harness did.
@@ -323,15 +324,14 @@ const START: Record<number, { cell: number; x: number; y: number; z: number }> =
 };
 
 interface Replay {
-  hash: number;
+  /** Every walk but the one the end of the replay cut short: what each that failed said. */
+  failed: string[];
   walks: number;
-  walksOk: number;
-  walkHash: number;
+  /** Distinct cells the body stood in. */
+  rooms: number;
+  longestStandS: number;
   probeCalls: number;
 }
-
-const fnv = (arr: number[]): number => { let h = 2166136261; for (const v of arr) { h ^= v & 0xffffffff; h = Math.imul(h, 16777619) >>> 0; } return h >>> 0; };
-const strHash = (s: string): number => fnv([...s].map((c) => c.charCodeAt(0)));
 
 /** Counts the calls that reach the collision probe, and advances the logical clock on each. */
 class CountingHost extends DungeonHost {
@@ -356,8 +356,9 @@ async function replay(nav: DungeonNav, lb: number, speedTag: string, simMs: numb
   if ('refused' in plan) throw new Error(`tour refused (${speedTag}): ${plan.refused}`);
   const host = new CountingHost(nav, { portal, cell }, lbId, { rooms: true });
   const profile = buildAutoProfile({ items: [{ name: 'Yaoji', id: 0x50000301 }], consumables: [], unexamined: [] } as never, plan.route);
-  const traj: number[] = [];
-  const walks: Array<{ ok: boolean; msg: string; start: number; end: number }> = [];
+  const rooms = new Set<number>();
+  let last: { x: number; y: number; t: number } | null = null, stand = 0, longestStand = 0;
+  const walks: Array<{ ok: boolean; msg: string }> = [];
   const realNow = performance.now.bind(performance);
   logical = 0;
   (performance as { now: () => number }).now = () => logical;
@@ -371,9 +372,8 @@ async function replay(nav: DungeonNav, lb: number, speedTag: string, simMs: numb
       const real = api.walkTo.bind(api);
       vi.spyOn(api, 'walkTo').mockImplementation(async (t, o) => {
         void parseMapCoords(String(t));
-        const start = host.t;
         const r = await real(t, o);
-        walks.push({ ok: r.ok, msg: r.message.split('\n')[0].slice(0, 90), start, end: host.t });
+        walks.push({ ok: r.ok, msg: r.message.split('\n')[0].slice(0, 90) });
         return r;
       });
       installRealHostPosition(host);
@@ -387,7 +387,11 @@ async function replay(nav: DungeonNav, lb: number, speedTag: string, simMs: numb
     }, {
       maxMs: simMs + 5000,
       each: () => {
-        traj.push(Math.round(host.me.x * 1e4), Math.round(host.me.y * 1e4), Math.round(host.me.z * 1e4), host.keys.has('KeyW') ? 1 : 0);
+        const { x, y } = host.me;
+        rooms.add(host.me.cell >>> 0);
+        stand = last && Math.hypot(x - last.x, y - last.y) < 0.001 ? stand + host.t - last.t : 0;
+        longestStand = Math.max(longestStand, stand);
+        last = { x, y, t: host.t };
         if (host.t >= simMs && stopAt) { const f = stopAt; stopAt = null; f(); }
       },
     });
@@ -398,41 +402,47 @@ async function replay(nav: DungeonNav, lb: number, speedTag: string, simMs: numb
     host.dispose();
   }
   return {
-    hash: fnv(traj),
+    failed: walks.slice(0, -1).filter((w) => !w.ok).map((w) => w.msg),
     walks: walks.length,
-    walksOk: walks.filter((w) => w.ok).length,
-    walkHash: strHash(walks.map((w) => `${w.ok ? 1 : 0}|${w.msg}|${w.start}|${w.end}`).join('\n')),
+    rooms: rooms.size,
+    longestStandS: longestStand / 1000,
     probeCalls: host.calls,
   };
 }
 
+/** A turn or a search pauses the body; one standing longer than this is stuck (3.6 s at most on 2026-12-27). */
+const LONGEST_STAND_S = 6;
+
 /**
- * Golden values from origin/main 26b33406 (the walk run twice per doorway advance): hash, walks and walkHash are the
- * old code's; `oldProbeCalls` is what the old code sent to the collision probe, `probeCalls` what the memo leaves.
+ * `rooms`: about nine tenths of what the patrol covered on 2026-12-27 (90, 140, 97 and 154). `probes`: midway between the
+ * calls that reached the collision probe that day with the memo (1913, 2108, 1982 and 3297) and with it answering nothing
+ * (2920, 3583, 2946 and 4762, over the same rooms).
  */
-const GOLDEN: Record<string, { lb: number; speed: number; hash: number; walks: number; walksOk: number; walkHash: number; oldProbeCalls: number; probeCalls: number }> = {
-  '0x0280 speed 6': { lb: 0x0280, speed: 6, hash: 2686882469, walks: 17, walksOk: 16, walkHash: 3537872845, oldProbeCalls: 4616, probeCalls: 3517 },
-  '0x00d1 speed 6': { lb: 0x00d1, speed: 6, hash: 3356928194, walks: 21, walksOk: 20, walkHash: 3341353670, oldProbeCalls: 3558, probeCalls: 2130 },
-  '0x0280 speed 4': { lb: 0x0280, speed: 4, hash: 4285602506, walks: 11, walksOk: 10, walkHash: 2010255451, oldProbeCalls: 3239, probeCalls: 2277 },
-  '0x00d1 speed 4': { lb: 0x00d1, speed: 4, hash: 3801056134, walks: 14, walksOk: 13, walkHash: 2166527359, oldProbeCalls: 2690, probeCalls: 1709 },
+const PATROLS: Record<string, { lb: number; speed: number; rooms: number; probes: number }> = {
+  '0x00d1 speed 4': { lb: 0x00d1, speed: 4, rooms: 80, probes: 2400 },
+  '0x00d1 speed 6': { lb: 0x00d1, speed: 6, rooms: 125, probes: 2850 },
+  '0x0280 speed 4': { lb: 0x0280, speed: 4, rooms: 87, probes: 2450 },
+  '0x0280 speed 6': { lb: 0x0280, speed: 6, rooms: 138, probes: 4000 },
 };
 
-describe.skipIf(!haveDat)('the real Patrol walks the same road with fewer probes (DATs needed: skipped without them)', () => {
+describe.skipIf(!haveDat)('the real Patrol keeps moving through its dungeon (DATs needed: skipped without them)', () => {
   const navs = new Map<string, DungeonNav>();
   beforeAll(async () => {
-    for (const [name, gold] of Object.entries(GOLDEN)) {
-      navs.set(name, await dungeonNav(((gold.lb << 16) | 0xffff) >>> 0, { statics: true, bodySpeed: gold.speed }));
+    for (const [name, p] of Object.entries(PATROLS)) {
+      navs.set(name, await dungeonNav(((p.lb << 16) | 0xffff) >>> 0, { statics: true, bodySpeed: p.speed }));
     }
   }, 300_000);
   afterAll(() => { navs.clear(); });
 
-  for (const [name, gold] of Object.entries(GOLDEN)) {
-    it(`${name}: 120 s of Patrol, same trajectory, same walks, fewer probes`, async () => {
-      const r = await replay(navs.get(name)!, gold.lb, name, 120_000);
+  for (const [name, p] of Object.entries(PATROLS)) {
+    it(`${name}: 120 s of Patrol, every walk arrives, enough rooms, no long stand, fewer probes`, async () => {
+      const r = await replay(navs.get(name)!, p.lb, name, 120_000);
       if (process.env.WALKFIX_CAPTURE) console.info(`CAPTURE ${name} ${JSON.stringify(r)}`);
-      expect({ hash: r.hash, walks: r.walks, walksOk: r.walksOk, walkHash: r.walkHash }).toEqual({ hash: gold.hash, walks: gold.walks, walksOk: gold.walksOk, walkHash: gold.walkHash });
-      expect(r.probeCalls).toBe(gold.probeCalls);
-      expect(r.probeCalls).toBeLessThan(gold.oldProbeCalls);
+      expect(r.walks).toBeGreaterThan(5);
+      expect(r.failed).toEqual([]);
+      expect(r.longestStandS).toBeLessThan(LONGEST_STAND_S);
+      expect(r.rooms).toBeGreaterThanOrEqual(p.rooms);
+      expect(r.probeCalls).toBeLessThan(p.probes);
     }, 300_000);
   }
 });
