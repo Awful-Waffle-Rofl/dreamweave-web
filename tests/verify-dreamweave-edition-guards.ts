@@ -412,7 +412,7 @@ describe('7. index.html carries no webAC identity in the DreamWeave build', () =
     expect(noscript).toContain('<h1>Play Asheron\'s Call in your browser</h1>');
     expect([...noscript.matchAll(/<p>([\s\S]*?)<\/p>/g)].map((m) => m[1].replace(/<[^>]+>/g, ''))).toEqual([
       'DreamWeave is a free, volunteer-run Asheron\'s Call server. The official servers closed on January 31, 2017. Here you can play in your web browser, with nothing to install.',
-      'This page needs JavaScript and a current version of Chrome, Edge, Firefox or Safari on a desktop or laptop. The first visit includes a one-time setup download that takes a few minutes. It asks before it starts.',
+      'This page needs JavaScript and a current version of Chrome, Edge, Firefox or Safari on a desktop or laptop. The first visit includes a one-time setup download that takes a few minutes. It starts when you sign in, unless you untick it first.',
       'How to play | What is new on DreamWeave | Wiki',
       'DreamWeave is a fan-run server. It is not affiliated with or endorsed by Warner Bros. Games or any owner of the Asheron\'s Call name.',
     ]);
@@ -465,7 +465,7 @@ describe('7. index.html carries no webAC identity in the DreamWeave build', () =
     expect(applyEdition(html, 'webac')).toContain('<link rel="icon" href="data:," />');
     const d = read('deploy/web/Dockerfile');
     expect(d).toMatch(/^COPY deploy\/web\/dreamweave\/favicon-48\.png deploy\/web\/dreamweave\/favicon-180\.png \.\/deploy\/web\/dreamweave\/$/m);
-    expect(d).toContain('[ -s dist/web/favicon-48.png ] && [ -s dist/web/favicon-180.png ]');
+    expect(d).toMatch(/^RUN if .*\[ -s dist\/web\/favicon-48\.png \] && \[ -s dist\/web\/favicon-180\.png \]/m);
     expect(/img-src ([^;]+);/.exec(buildCsp(buildConfig(readJson('deploy/web/env/dreamweave.json'))))![1].split(' ')).toContain("'self'");
   });
   it('the dev server serves the same files, and passes every other path on', () => {

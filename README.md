@@ -1,6 +1,6 @@
 > **This is DreamWeave Web, the browser client for [DreamWeave](https://www.acdreamweave.com), a free Asheron's Call server.**
-> Play at https://play.acdreamweave.com. New here? Read
-> [How to play Asheron's Call](https://www.acdreamweave.com/guides/play-asherons-call).
+> Play at https://play.acdreamweave.com. New here? Read the
+> [beginner guide](https://www.acdreamweave.com/guides/start).
 >
 > DreamWeave Web is a fork of [webAC](https://github.com/jakemmarsh/webac) (AGPL-3.0-or-later), changed
 > to serve one server. Everything below the line is webAC's own README and describes webAC, not

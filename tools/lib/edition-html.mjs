@@ -21,7 +21,7 @@ export const DREAMWEAVE_DESCRIPTION = 'Play Asheron\'s Call in your web browser 
 export const DREAMWEAVE_NOSCRIPT = [
   '<h1>Play Asheron\'s Call in your browser</h1>',
   '<p>DreamWeave is a free, volunteer-run Asheron\'s Call server. The official servers closed on January 31, 2017. Here you can play in your web browser, with nothing to install.</p>',
-  '<p>This page needs JavaScript and a current version of Chrome, Edge, Firefox or Safari on a desktop or laptop. The first visit includes a one-time setup download that takes a few minutes. It asks before it starts.</p>',
+  '<p>This page needs JavaScript and a current version of Chrome, Edge, Firefox or Safari on a desktop or laptop. The first visit includes a one-time setup download that takes a few minutes. It starts when you sign in, unless you untick it first.</p>',
   '<p><a style="color: #9cf;" href="https://www.acdreamweave.com/guides/play-asherons-call">How to play</a> | <a style="color: #9cf;" href="https://www.acdreamweave.com/guides/whats-new">What is new on DreamWeave</a> | <a style="color: #9cf;" href="https://wiki.acdreamweave.com/index.php/Main_Page">Wiki</a></p>',
   '<p>DreamWeave is a fan-run server. It is not affiliated with or endorsed by Warner Bros. Games or any owner of the Asheron\'s Call name.</p>',
 ];
