@@ -5,6 +5,8 @@ import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRa
 import { DynamicResolution } from './DynamicResolution.js';
 import { AdaptiveGate } from '@ac/world-geom/adaptiveGate.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
+import { isDreamWeave } from '../dreamweave/edition.js';
+import { sampleLumaAsync } from '../dreamweave/perf/asyncLuma.js';
 import type { LumaSample } from '../telemetry/WorldReporter.js';
 import { skyFog as sharedFog, setFogColorHex, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
 
@@ -297,6 +299,8 @@ export class SceneManager {
     const done = this.pendingLuma;
     this.pendingLuma = null;
     if (!done) return;
+    // DreamWeave (PERF.async-luma-check): the same sample with no wait for the card; `done` comes a few frames later.
+    if (isDreamWeave() && this.renderer) { sampleLumaAsync(this.renderer, done); return; }
     let sample: LumaSample | null = null;
     if (typeof document !== 'undefined') {
       this.lumaScratch ??= document.createElement('canvas');

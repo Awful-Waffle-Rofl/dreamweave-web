@@ -1800,8 +1800,10 @@ export class Acgl2 {
 
   /** Soft glow edges: the soft variants of the mesh, cell, particle and marker programs (shaders/softDepth.ts), a ProgramSet of their own compiled the first frame the effect is on (V4 / V5 pattern). */
   private softSet: ProgramSet | null = null;
-  /** What `softSet` was compiled for: bit 0 the gl_DrawID forms, bit 1 the sway forms (-1 = never built). */
+  /** The forms `softSet` was last brought in line with: bit 0 the gl_DrawID forms, bit 1 the sway forms (-1 = never built). */
   private softKey = -1;
+  /** The programs compiled into `softSet` (linked or still linking). A source named here is never compiled again while the set lives, so the set only grows. */
+  private readonly softNames = new Set<string>();
   private softPending = false;
   private softFailure: string | null = null;
   /** The soft variants are linked and the pipeline table and the marker and particle programs use them. */
@@ -1809,7 +1811,12 @@ export class Acgl2 {
 
   /**
    * Bring the soft variants in line with the frame: compile them the first frame the effect is on (that frame is drawn without it), bind them once linked, unbind them (and free the depth snapshot) when
-   * the effect goes off. The set is kept while it is off, so a toggle back on binds at once. A change of the multidraw or sway form rebuilds the set the same way.
+   * the effect goes off. The set is kept while it is off, so a toggle back on binds at once.
+   *
+   * A multidraw or sway form that needs programs the set does not have compiles ONLY those into it, and the whole set is unbound until they have linked: the table looks the soft variant up by the
+   * name the current form needs (`makeStandardPipelines`), so a bound set that lacked one would draw that pipeline hard-edged beside soft particles. For the same reason a failed link in an added
+   * program drops the whole set. A form that goes away compiles and unbinds nothing: the table never asks for a sway name while the sway is off, and the Executor reads `programMulti` only while
+   * multidraw is on. An extension already linking is still waited for, even if its form has gone in the meantime.
    */
   private applySoft(want: boolean): void {
     if (!want || this.softFailure !== null || !this.programs || !this.programsDone || !this.healthState.ok) {
@@ -1819,15 +1826,7 @@ export class Acgl2 {
     }
     const multi = this.wantsMulti(this.executor.options);
     const key = (multi ? 1 : 0) | (this.swayKey !== 0 && this.swayResolved ? 2 : 0);
-    if (this.softKey !== key) {
-      if (this.softBound) { this.softBound = false; this.rebuildTable(); }
-      this.softSet?.dispose();
-      const src = softProgramSources(programSources({ ...this.shaderParams, multiDraw: multi }));
-      if ((key & 2) !== 0) src.push(...softProgramSources(swayProgramSources(this.shaderParams, { single: true, multi, fadeSingle: false, fadeMulti: false })));
-      this.softSet = this.newSet(src);
-      this.softKey = key; this.softPending = true;
-      return;
-    }
+    if ((this.softKey !== key || this.softSet === null) && this.extendSoft(key, multi)) return;
     if (this.softPending) {
       if (!this.setReady(this.softSet!)) return;
       this.softPending = false;
@@ -1839,6 +1838,24 @@ export class Acgl2 {
       }
     }
     if (!this.softBound && !this.softPending && this.softSet !== null) { this.softBound = true; this.rebuildTable(); }
+  }
+
+  /**
+   * The soft set's compile step: what the form `key` needs and the set does not have. True when it started any (the set is then unbound until they link). A method of its own because of the closure:
+   * one in `applySoft`, which runs every frame, would allocate a context on every call, whether or not this branch ran.
+   */
+  private extendSoft(key: number, multi: boolean): boolean {
+    if (this.softSet === null) this.softNames.clear(); // never built, or the set was dropped (context restore, a new attachDats): everything the form needs is missing
+    const src = softProgramSources(programSources({ ...this.shaderParams, multiDraw: multi }));
+    if ((key & 2) !== 0) src.push(...softProgramSources(swayProgramSources(this.shaderParams, { single: true, multi, fadeSingle: false, fadeMulti: false })));
+    const missing = src.filter((s) => !this.softNames.has(s.name));
+    this.softKey = key;
+    if (missing.length === 0) return false;
+    if (this.softBound) { this.softBound = false; this.rebuildTable(); }
+    for (const s of missing) this.softNames.add(s.name);
+    if (this.softSet === null) this.softSet = this.newSet(missing); else this.softSet.compile(missing); // `compile` starts the added programs' grade and vivid twins too
+    this.softPending = true;
+    return true;
   }
 
   /** The program sets the pipeline table is built from: V4's fade variants once linked, V5's sway variants while the switch is on and they are linked, the soft glow variants while the effect is on and they are linked. */
@@ -1960,8 +1977,8 @@ export class Acgl2 {
     this.waterFrame(f);
     // The water land programs draw the terrain while the water is on: they are receivers of the sun shadow like `land` (a set still compiling, failed or released has none).
     // Only while the water is in use: a High to Classic switch releases the field (`waterRelease`) but keeps the level 1 program linked, and an unused program must cost the receiver writes nothing.
-    const waterInUse = this.waterSys !== null && this.waterProgState === 'ready';
-    this.shadowPass?.setWaterPrograms(waterInUse ? this.waterProgs : null, waterInUse && this.water2State === 'ready' ? this.water2Progs : null);
+    const l1InUse = this.waterSys !== null && this.waterProgState === 'ready';
+    this.shadowPass?.setWaterPrograms(l1InUse ? this.waterProgs : null, this.water2Drawing ? this.water2Progs : null);
     this.prepareCells(f);
     // V4: a frame asks for the detail fade only once its program variants are linked (the first such frame compiles them and is drawn without the fade); a coded record never meets a plain program.
     const fadeWanted = f.detailFade === true;
@@ -2168,7 +2185,8 @@ export class Acgl2 {
 
   /**
    * Enhanced water, per frame: follow `f.water`. Off (omitted, level 0, or the program failed to link): release everything. On: make the field and the program on the first frame, drain
-   * the field within its budget, upload what it wrote and write the Water block. Until the water program has linked the frame draws the plain `land` program (no stall on a link).
+   * the field within its budget, upload what it wrote and write the Water block. Until a water program has linked the frame draws the plain `land` program (no stall on a link).
+   * Only the level the frame will draw is compiled: a level 2 frame compiles `landWater2` alone, and `landWater` is compiled once a frame asks for level 1 or level 2 has failed.
    */
   private waterFrame(f: FrameInput): void {
     const wf = f.water, w = this.world;
@@ -2186,7 +2204,7 @@ export class Acgl2 {
       // the sky reflection's weight: the probe's cube once all six faces exist, and not while a server environs override owns the sky (the old build faded it out then)
       sys.skyOn = this.waterProbe !== null && this.waterProbe.ready && !(f.sky?.fogOverrideActive === true) ? 1 : 0;
       sys.beginFrame(wf, f.cameraPos, f.anchorChar); // the ripple and foam fades measure from the character when the frame has an anchor
-      if (this.waterProgState === 'none') {
+      if (this.waterProgState === 'none' && (wf.level < WATER_LEVEL2 || this.water2State === 'failed')) { // the state is read after `water2Frame`: a level 2 that fails there starts level 1 in this frame
         this.waterProgs = this.newSet(waterProgramSources(this.shaderParams));
         this.waterProgState = 'compiling';
       } else if (this.waterProgState === 'compiling' && this.waterProgs && this.setReady(this.waterProgs)) {
@@ -2198,7 +2216,7 @@ export class Acgl2 {
 
   /**
    * Level 2 (E12), per frame while the frame asks for it: make the sky probe (128 px, refreshed on F2's schedule, stepped by `drawSky`) and compile `landWater2` in its own set. Until the program has linked
-   * the frame draws the level 1 water (`waterSwapIn` picks the program). A failure here (a link failure, a throw) drops the level 2 look for good and keeps the level 1 water.
+   * the frame draws the level 1 water if that is already linked, else the plain `land` program (`waterSwapIn` picks). A failure here (a link failure, a throw) drops the level 2 look for good and falls back to the level 1 water.
    */
   private water2Frame(f: FrameInput): void {
     try {
@@ -2213,7 +2231,7 @@ export class Acgl2 {
     } catch (e) { this.water2Fail(`water level 2 frame threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
 
-  /** Level 2 has failed: the level 1 water goes on, the probe and the program are freed, and the level 2 look stays off until a context restore. Nothing here may throw. */
+  /** Level 2 has failed: the level 1 water takes over (`waterFrame` compiles it if it has not been), the probe and the program are freed, and the level 2 look stays off until a context restore. Nothing here may throw. */
   private water2Fail(why: string): void {
     this.water2Failure = why;
     this.water2State = 'failed';
@@ -2230,8 +2248,8 @@ export class Acgl2 {
     if (progs) progs.dispose();
   }
 
-  /** Whether the level 2 program (`landWater2`) is the one drawing the terrain: the level 1 water draws, the level 2 program has linked, and the frame asked for level 2. */
-  get water2Drawing(): boolean { return this.waterDrawing && this.water2State === 'ready' && this.waterSys !== null && this.waterSys.level2; }
+  /** Whether the level 2 program (`landWater2`) is the one drawing the terrain: the field exists, the level 2 program has linked, and the frame asked for level 2. */
+  get water2Drawing(): boolean { return this.waterSys !== null && this.waterSys.level2 && this.water2State === 'ready'; }
   /** Why level 2 was turned off (a link failure or a throw), or null. */
   get water2ProgramFailure(): string | null { return this.water2Failure; }
   /** The sky probe the level 2 reflection reads, or null while level 2 is not asked for. */
@@ -2254,8 +2272,8 @@ export class Acgl2 {
     this.waterSys = null;
   }
 
-  /** Whether the `landWater` program draws the terrain this frame (the field exists and the program linked). */
-  get waterDrawing(): boolean { return this.waterSys !== null && this.waterProgState === 'ready'; }
+  /** Whether a water program (`landWater` or `landWater2`) draws the terrain this frame (the field exists and the program linked). */
+  get waterDrawing(): boolean { return this.waterSys !== null && (this.waterProgState === 'ready' || this.water2Drawing); }
   /** The water field's counters, or null while no frame asks for water. */
   get waterStats(): Readonly<WaterStats> | null { return this.waterSys?.stats ?? null; }
   /** Why the water program was refused (a link failure), or null. */
@@ -2265,14 +2283,15 @@ export class Acgl2 {
 
   /** Swap the water land pipeline into the table for one world list (when the water draws), and put the plain one back after. */
   private waterSwapIn(pl: readonly ExecPipeline[]): void {
-    if (!this.waterDrawing || !this.waterProgs) return;
+    const l2 = this.water2Drawing;
+    const set = l2 ? this.water2Progs : this.waterProgs;
+    if (!this.waterDrawing || !set) return;
     const table = pl as ExecPipeline[];
     this.waterSwapped = table[PIPE_LAND];
     // one scratch pipeline for the life of the instance, refreshed from the plain one each list (Object.assign into existing slots: no allocation per frame)
     const wp = (this.waterPipe ??= { ...this.waterSwapped });
     Object.assign(wp, this.waterSwapped);
-    const l2 = this.water2Drawing && this.water2Progs !== null;
-    wp.program = l2 ? this.water2Progs!.get('landWater2') : this.waterProgs.get('landWater');
+    wp.program = set.get(l2 ? 'landWater2' : 'landWater');
     table[PIPE_LAND] = wp;
     try { this.waterSys!.bind(); if (l2 && this.waterProbe !== null) this.waterProbe.bind(WATER_SKY_CUBE_UNIT); } catch (e) { table[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; this.waterFail(`water bind threw: ${e instanceof Error ? e.message : String(e)}`); }
   }

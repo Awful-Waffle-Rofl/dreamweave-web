@@ -279,7 +279,8 @@ export interface FirstMinuteEvent {
    * ~475 draw calls a frame, no errors, while the player saw a black world). What the world canvas showed: the
    * latest of the samples taken right after a world draw (1 s after the first one, then every 10 s): the mean
    * luma (0..255) of a LUMA_SAMPLE_W × LUMA_SAMPLE_H downscale of the canvas, the share of those samples darker
-   * than LUMA_DARK (percent), and when it was taken (ms since enter_ok). Null when none was taken.
+   * than LUMA_DARK (percent), and when it was taken (ms since enter_ok). Null when none was taken. The DreamWeave edition
+   * reads LUMA_SAMPLE_H full rows of the canvas instead of the downscale, a few frames later (dreamweave/perf/asyncLuma.ts).
    */
   lumaMean?: number | null;
   lumaDarkPct?: number | null;
