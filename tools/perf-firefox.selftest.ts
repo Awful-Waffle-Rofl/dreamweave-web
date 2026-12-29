@@ -41,11 +41,11 @@ check('winToWsl', winToWsl('C:\\Users\\jdoe\\x') === '/mnt/c/Users/jdoe/x');
 check('encodePs is UTF-16LE base64', Buffer.from(encodePs('echo 1')[3]!, 'base64').toString('utf16le') === 'echo 1');
 const prefs = firefoxPrefs(downloadsWinPath(HOME));
 const byName = Object.fromEntries(prefs.map((p) => [p.name, p.value]));
-check('pref list is exactly the confirmed five', prefs.length === 5 && byName['privacy.reduceTimerPrecision'] === false && byName['media.volume_scale'] === '0.0' && byName['webgl.sanitize-unmasked-renderer'] === false && byName['browser.download.folderList'] === 2 && byName['browser.download.dir'] === 'C:\\Users\\jdoe\\perf-lab-ff\\downloads', JSON.stringify(byName));
+check('pref list is exactly the confirmed seven', prefs.length === 7 && byName['ui.primaryPointerCapabilities'] === 6 && byName['ui.allPointerCapabilities'] === 6 && byName['privacy.reduceTimerPrecision'] === false && byName['media.volume_scale'] === '0.0' && byName['webgl.sanitize-unmasked-renderer'] === false && byName['browser.download.folderList'] === 2 && byName['browser.download.dir'] === 'C:\\Users\\jdoe\\perf-lab-ff\\downloads', JSON.stringify(byName));
 check('no autoplay and no app-update pref (autoplay stays blocked; update prefs unverified)', !prefs.some((p) => /autoplay|app\.update/.test(p.name)));
 const js = renderUserJs(prefs);
 check('user.js: volume_scale is a string, booleans bare, path escaped', js.includes('user_pref("media.volume_scale", "0.0");') && js.includes('user_pref("privacy.reduceTimerPrecision", false);') && js.includes('user_pref("browser.download.folderList", 2);') && js.includes('"C:\\\\Users\\\\jdoe\\\\perf-lab-ff\\\\downloads"'), js);
-check('user.js: one line per pref', js.trimEnd().split('\n').length === 5);
+check('user.js: one line per pref', js.trimEnd().split('\n').length === 7);
 
 // --- record read/write (real deps over a temp dir)
 const tmp = mkdtempSync(join(tmpdir(), 'perf-firefox-selftest-'));

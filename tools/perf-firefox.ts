@@ -55,6 +55,8 @@ export function firefoxPrefs(downloadDirWin: string): FirefoxPref[] {
     { name: 'webgl.sanitize-unmasked-renderer', value: false, why: 'the unmasked WebGL renderer names the real GPU and driver' },
     { name: 'browser.download.folderList', value: 2, why: 'moz:profiler.stop writes to the pref download dir' },
     { name: 'browser.download.dir', value: downloadDirWin, why: 'the lab downloads folder, not the owner Downloads' },
+    { name: 'ui.primaryPointerCapabilities', value: 6, why: 'fine + hover: a PC with no mouse attached (SSH session) otherwise gets the client phone/tablet notice and never boots' },
+    { name: 'ui.allPointerCapabilities', value: 6, why: 'as above, for (any-pointer: fine); the Edge lane does this with --blink-settings' },
   ];
 }
 
