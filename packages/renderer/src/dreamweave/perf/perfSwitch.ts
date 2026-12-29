@@ -67,6 +67,10 @@ export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 /** `?drainslice=`: the session gate's backlog drains in budgeted frame slices (dreamweave/perf/DrainSlice.ts). */
 export const drainSliceOn: () => boolean = pagePerfSwitch('drainslice', DRAIN_SLICE_DREAMWEAVE_DEFAULT);
 
+/** The create waiting line (dreamweave/net/createLane.ts): on in DreamWeave; `?createlane=0` creates every object in its message's own task, as before. */
+export const CREATE_LANE_DREAMWEAVE_DEFAULT = true;
+export const createLaneOn: () => boolean = pagePerfSwitch('createlane', CREATE_LANE_DREAMWEAVE_DEFAULT);
+
 /**
  * Perf-lab candidate (elideparts, models/ElidedParts.ts): a server object's never-drawn placeholder parts (a human's 17 parts of GfxObj 0x010001EC)
  * are not live slots of the object's record (acgl2 never files them) unless something needs the part (a particle emitter on it). Pixels are unchanged: those parts

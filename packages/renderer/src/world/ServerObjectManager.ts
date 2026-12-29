@@ -1253,8 +1253,13 @@ export class ServerObjectManager {
     out.length = n;
   }
 
+  /** DreamWeave create waiting line (dreamweave/net/createLane.ts): creates a waiting object now; true when it did. Null: no line. */
+  createWaiting: ((guid: number) => boolean) | null = null;
+
   getObject(guid: number): ServerObject | undefined {
-    return this.objects.get(guid);
+    const obj = this.objects.get(guid);
+    if (obj !== undefined || this.createWaiting === null) return obj;
+    return this.createWaiting(guid) ? this.objects.get(guid) : undefined;
   }
 
   /**
