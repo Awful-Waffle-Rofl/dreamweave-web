@@ -5,6 +5,8 @@
  * framebuffer check, a readPixels) waits for the WHOLE queue. So the queue keeps one link in flight at a time (cheap programs may go out as one small group): link,
  * `fenceSync`, `flush`, then poll `clientWaitSync(sync, 0, 0)` from a short timer, never a blocking call. Only when the fence has signalled does the job read its results, and
  * only then is the next link issued. THE RULE for everything else on the context: while `linkInFlight(gl)`, ask the graphics side nothing.
+ * The one exception is the queue's own `stir`, which must put state back: the clear colour, the colour mask, the draw framebuffer binding and the scissor and
+ * rasterizer-discard switches. Those are values the page itself set, which the browser keeps a record of and answers from without waiting.
  *
  * `submit` never links synchronously, so whatever runs in the same task after it (building the rest of an instance) still has nothing in flight. Nothing depends on
  * requestAnimationFrame: a hidden tab only throttles the timer.
@@ -16,6 +18,10 @@
 
 /** Ms between two looks at the fence of the link in flight (a browser clamps a nested timer to 4 ms anyway). */
 export const LINK_POLL_MS = 4;
+/** The least time between two clears of an unseen canvas while a link is waited for (`stir`). */
+export const LINK_STIR_MS = 32;
+/** The two blue values `stir` alternates: a clear to the colour already there may be dropped. Alpha stays 0. */
+export const LINK_STIR_TINT = 0.01;
 /** A program whose measured cost is under this may share a fence with other cheap ones ... */
 export const LINK_GROUP_UNDER_MS = 15;
 /** ... up to this much measured cost in one group: still far less than one long program. */
@@ -88,6 +94,16 @@ export const PAGE_TIMERS: LinkTimers = {
   clear: (handle) => { clearTimeout(handle as ReturnType<typeof setTimeout>); },
 };
 
+/**
+ * Nobody can see this canvas: it is not in the page, or the page hides it (itself or through a parent, `visibility` or `display`). An OffscreenCanvas cannot
+ * say (one handed over from a canvas of the page is on screen, and nothing on it tells), so it counts as seen, as does anything else that does not know.
+ */
+function unseen(canvas: Partial<HTMLCanvasElement> | undefined): boolean {
+  if (!canvas || canvas.isConnected === undefined) return false;
+  if (!canvas.isConnected || canvas.style?.visibility === 'hidden') return true;
+  return canvas.checkVisibility?.({ visibilityProperty: true, checkVisibilityCSS: true } as CheckVisibilityOptions) === false;
+}
+
 export interface LinkQueueOptions {
   /** The context has KHR_parallel_shader_compile. Omitted: the queue asks the context (a queue made before anything was linked). */
   parallel?: boolean;
@@ -115,6 +131,9 @@ export class LinkQueue {
   hold: (() => boolean) | null = null;
   /** Fences made, for tests and reports. */
   groups = 0;
+  private stirredAt = 0;
+  /** The blue the last stir left in the canvas's own buffer (0: nothing of ours is there). */
+  private tint = 0;
 
   constructor(private readonly gl: WebGL2RenderingContext, options: LinkQueueOptions = {}) {
     this.parallel = options.parallel ?? gl.getExtension('KHR_parallel_shader_compile') != null;
@@ -182,7 +201,7 @@ export class LinkQueue {
     if (this.timer !== null) { this.timers.clear(this.timer); this.timer = null; }
     for (const j of this.waiting) j.state = 'cancelled';
     for (const j of this.flight) j.state = 'cancelled';
-    this.waiting = []; this.flight = []; this.quiet = []; this.sync = null; this.flightCost = 0; this.missedPending = false;
+    this.waiting = []; this.flight = []; this.quiet = []; this.sync = null; this.flightCost = 0; this.missedPending = false; this.tint = 0;
     this.unclaimed.clear();
   }
 
@@ -191,6 +210,49 @@ export class LinkQueue {
     for (const job of [...this.unclaimed]) {
       if (job.state === 'done') { job.state = 'cancelled'; job.request.abandon(); this.unclaimed.delete(job); } else this.cancel(job);
     }
+  }
+
+  /**
+   * Give the context something to do while a link is waited for, on a canvas nobody sees.
+   *
+   * Measured in Firefox (2026-12-29, at the front door): with nothing new drawn on the page, a finished fence was reported about 1.1 s late, after every link.
+   * A flush, the flush bit, more fences, polling from requestAnimationFrame and a CSS animation did not change that. A clear of the waiting context with a
+   * colour other than the one before, at most every 32 ms, removed the delay without blocking when its canvas was unseen; on a visible canvas it stalled frames
+   * behind a long link (and would wipe the picture). Why it helps is not known.
+   */
+  private stir(): void {
+    const now = this.timers.now();
+    if (now - this.stirredAt < LINK_STIR_MS || !unseen(this.gl.canvas as Partial<HTMLCanvasElement> | undefined)) return;
+    this.stirredAt = now;
+    this.clearCanvas(this.tint === 0 ? LINK_STIR_TINT : 0);
+  }
+
+  /** Nothing is waited for: leave the buffer as an untouched one is, so that no tint is there when the canvas is shown. */
+  private unstir(): void {
+    if (this.tint === 0) return;
+    if (unseen(this.gl.canvas as Partial<HTMLCanvasElement> | undefined)) this.clearCanvas(0);
+    this.tint = 0; // a canvas shown meanwhile draws over it
+  }
+
+  /** Clear the canvas's own buffer whatever state was left set, and put all of it back. */
+  private clearCanvas(blue: number): void {
+    const gl = this.gl;
+    const target = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+    const colour = gl.getParameter(gl.COLOR_CLEAR_VALUE) as Float32Array;
+    const mask = gl.getParameter(gl.COLOR_WRITEMASK) as boolean[];
+    const scissor = gl.isEnabled(gl.SCISSOR_TEST), discard = gl.isEnabled(gl.RASTERIZER_DISCARD);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    if (scissor) gl.disable(gl.SCISSOR_TEST);
+    if (discard) gl.disable(gl.RASTERIZER_DISCARD);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(0, 0, blue, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clearColor(colour[0]!, colour[1]!, colour[2]!, colour[3]!);
+    gl.colorMask(mask[0]!, mask[1]!, mask[2]!, mask[3]!);
+    if (discard) gl.enable(gl.RASTERIZER_DISCARD);
+    if (scissor) gl.enable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target);
+    this.tint = blue;
   }
 
   private schedule(ms: number): void {
@@ -202,6 +264,7 @@ export class LinkQueue {
     const gl = this.gl;
     if (gl.isContextLost?.()) { this.reset(); return; }
     if (this.flight.length > 0) {
+      this.stir();
       const sync = this.sync!;
       if (gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED && this.timers.now() - this.since < LINK_STUCK_MS) { this.schedule(LINK_POLL_MS); return; }
       gl.deleteSync(sync);
@@ -223,6 +286,7 @@ export class LinkQueue {
       for (const fn of quiet) { try { fn(); } catch (e) { console.warn('[acgl2] a link-queue callback threw', e); } }
     }
     this.dispatch();
+    if (this.flight.length === 0) this.unstir();
   };
 
   private dispatch(): void {
