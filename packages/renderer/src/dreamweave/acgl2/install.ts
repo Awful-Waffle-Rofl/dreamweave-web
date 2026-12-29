@@ -1,6 +1,7 @@
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, PostDebugMode, PostFrameApi, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
+import { CoverLoad, type CoverLoadTarget } from './coverLoad.js';
 import { grassHost } from './grassHost.js';
 import { makeGpuPassHandle, type GpuPassTimerLike } from './gpuPassHandle.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
@@ -86,6 +87,12 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
   readiness?(): WorldReadiness;
   settleUploads?(): number;
+  /** Covered loading (coverLoad.ts; optional: an older core lacks them and everything loads at once, as before). */
+  setDeferredBuilds?(on: boolean): void;
+  stepBuild?(maxRing?: number): boolean;
+  queuedBuilds?(maxRing?: number): number;
+  owedBlocks?(maxRing?: number): number;
+  readonly freeBlockSlots?: number;
   readonly stats: FrameStats;
   /** Time the cull and the submission into `stats.cullMs` / `stats.submitMs`. */
   profile: boolean;
@@ -315,6 +322,8 @@ export interface Acgl2Installation {
   drewFrame(): boolean;
   /** C0w: the portal tunnel's world-ready source (worldReady.ts): readiness is null whenever acgl2 is not drawing. */
   readonly worldReady: WorldReadySource;
+  /** Feeds the destination to acgl2 while the tunnel covers the world (coverLoad.ts): main.ts steps it once per frame. */
+  readonly coverLoad: CoverLoad;
   /** The switch: true builds acgl2 on first use and starts drawing; false removes the hook (a blank world). Returns whether it is on afterwards. */
   setEnabled(on: boolean): boolean;
   /** Debug report (`acDebug.acgl2Info()`). */
@@ -323,6 +332,8 @@ export interface Acgl2Installation {
 }
 
 export interface Acgl2Info {
+  /** Covered loading's books (coverLoad.ts). */
+  coverLoad: CoverLoad['readings'] & { pacing: boolean; budgetMs: number };
   enabled: boolean;
   wanted: boolean;
   moduleLoaded: boolean;
@@ -467,6 +478,26 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     log,
   });
 
+  const coverSettle = (): void => { const r = worldReady.readiness(); if (r && r.uploadDebt > 0) worldReady.settle(); };
+  const coverLoad = new CoverLoad({
+    hub,
+    target: () => (instance && handle.enabled && feedState === 'attached' && instance.stepBuild ? (instance as unknown as CoverLoadTarget) : null),
+    cells: () => (cellState === 'attached' && deps.cells ? { hub: deps.cells.hub, sources: deps.cells.sources } : null),
+    focus: () => { const e = host.cameraRecord.pos; return { bx: Math.floor(e[0] / 192) & 0xff, by: Math.floor(e[2] / 192) & 0xff }; },
+    settle: coverSettle,
+    clock: now,
+    onError: (where, err) => log(`[acgl2] covered load ${where} failed`, err),
+  });
+  const worldReady: WorldReadySource = {
+    readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
+    settle: () => {
+      const a = instance;
+      if (!a || !handle.enabled || contextLost || !a.settleUploads) return;
+      try { a.invalidateGlState(); a.settleUploads(); } catch (err) { log('[acgl2] settleUploads threw', err); }
+    },
+    owed: () => coverLoad.owed(),
+  };
+
   // The cell feed goes away: the instance forgets its last cell frame and viewer light (it would draw them again if it were ever asked to), and the hub stops feeding.
   const detachCells = (): void => {
     try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); }
@@ -518,6 +549,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     releaseShadowTakeover();
     // A failed instance must not keep receiving the feed or holding GPU memory ('failure' is sticky: it is never retried).
     hub.detach();
+    coverLoad.stop(); // nothing queued for a dead instance
     detachCells();
     detachObjects();
     views.closeAll(false); // their viewports die with the instance
@@ -792,6 +824,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (disposed) return false;
     drewLastFrame = false; // the switch flipped either way: the next drawn frame sets it again
     if (!on) {
+      coverLoad.stop(); // while it still has its instance: nothing stays queued or half built
       wanted = false;
       handle.enabled = false;
       handle.frameMs = 0;
@@ -860,18 +893,13 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     sceneViews,
     portalTunnel: tunnel,
     drewFrame: () => drewLastFrame,
-    worldReady: {
-      readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
-      settle: () => {
-        const a = instance;
-        if (!a || !handle.enabled || contextLost || !a.settleUploads) return;
-        try { a.invalidateGlState(); a.settleUploads(); } catch (err) { log('[acgl2] settleUploads threw', err); }
-      },
-    },
+    worldReady,
+    coverLoad,
     setEnabled,
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
       healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, cellFeed: cellState, objectFeed: objectState, objects: deps.objects ? deps.objects.feed.counts : null, contextLost, feed: hub.counts,
+      coverLoad: { ...coverLoad.readings, pacing: coverLoad.pacing, budgetMs: coverLoad.budgetMs },
       world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
       models: instance?.lib ? { ...instance.lib.stats, degraded: instance.lib.degradedList() } : null,
       textureArrays: instance?.textures ? instance.textures.summary() : null,

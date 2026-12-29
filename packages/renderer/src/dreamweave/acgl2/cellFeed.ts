@@ -168,6 +168,8 @@ export class Acgl2CellFeedHub {
   /** Refusals so far of each refused cell (its backoff step). Reset to 1 when a streamed file arrives or a cell unloads (room may have been freed): the retry is then due again in 30 frames. */
   private readonly refusedTries = new Map<number, number>();
   private resetBackoff = false;
+  /** On while the world is covered (coverLoad.ts): `update` asks for no new cell, `syncPaced` does, a few per frame. */
+  deferLoads = false;
   private offArrival: (() => void) | null = null;
   private gen = 0;
   private tick = 0;
@@ -253,6 +255,26 @@ export class Acgl2CellFeedHub {
 
   // ---- load / unload -------------------------------------------------------------------------------------------------------------
 
+  /**
+   * The covered frame's cell work: unload the cells that went away, then load new ones, those in a block `near` answers true for first,
+   * while `more()` says there is time (it answers for every load, the first included). Returns how many are still to load, `near` of them.
+   */
+  syncPaced(sources: CellFrameSources, near: (cellId: number) => boolean, more: () => boolean): { left: number; near: number } {
+    const out = { left: 0, near: 0 };
+    if (!this.target) return out;
+    const was = this.deferLoads;
+    this.deferLoads = true;
+    this.tick++;
+    try { this.sync(sources); } catch (err) { this.onError('sync', err); } finally { this.deferLoads = was; }
+    for (let pass = 0; pass < 2; pass++) {
+      for (const id of this.seen.keys()) {
+        if (this.told.has(id) || this.refused.has(id) || near(id) !== (pass === 0)) continue;
+        if (more()) this.request(id); else { out.left++; if (pass === 0) out.near++; }
+      }
+    }
+    return out;
+  }
+
   private sync(sources: CellFrameSources): void {
     this.curGen = ++this.gen;
     sources.surface().forEach(this.visitBlock);
@@ -284,7 +306,7 @@ export class Acgl2CellFeedHub {
   /** A host cell exists this generation: new to the target -> load it. */
   private note(id: number): void {
     this.seen.set(id, this.curGen);
-    if (this.told.has(id) || this.refused.has(id)) return;
+    if (this.deferLoads || this.told.has(id) || this.refused.has(id)) return;
     this.request(id);
   }
 

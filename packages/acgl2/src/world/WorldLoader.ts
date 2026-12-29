@@ -32,6 +32,16 @@ import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 
 interface V3 { x: number; y: number; z: number }
 
+/** A block's object build, resumable: `steps` yields after about one model; `waits` / `missed` collect the streamed files the steps so far could not read. */
+interface BuildJob {
+  readonly id: number;
+  readonly steps: Generator<void, void>;
+  readonly waits: Map<number, object>;
+  missed: boolean;
+  /** What a rebuild of the block was waiting on, to tell progress. */
+  readonly prev?: { waits: MissRecord; progressAt: number };
+}
+
 /** The DAT access the loader needs. */
 export interface LoaderSources {
   cell: { getFileData(id: number): ArrayBuffer | null };
@@ -154,6 +164,98 @@ export class WorldLoader {
    */
   get waitingBlocks(): number { return this.pendingBlocks.size + this.incompleteBlocks.size; }
 
+  // -------------------------------------------------------------------------------------------------------- deferred builds
+  // A host whose world is covered (a portal-space tunnel) turns these on: a block's terrain is then loaded at once and its objects become a
+  // job that `stepBuild` advances by about one model at a time. One code path builds both ways (`buildObjects`), so the world is the same.
+  /** Block id -> its unfinished object build. A block has at most one; unloading the block or its objects drops it. */
+  private readonly jobs = new Map<number, BuildJob>();
+  private defer = false;
+  /** The job `stepBuild` is on (still the nearest until it ends or the focus moves). */
+  private current: BuildJob | null = null;
+
+  /** On: `loadBlock` queues a block's objects instead of building them. Off (the default): everything queued is finished now, so nothing stays half built. */
+  setDeferredBuilds(on: boolean): void {
+    this.defer = on;
+    if (on) return;
+    for (const job of [...this.jobs.values()]) this.finishJob(job);
+  }
+
+  /** Chebyshev blocks from the focus (0 without a focus: every block counts as near). */
+  private ringOf(id: number): number {
+    let fx = this.focusX, fy = this.focusY;
+    if (fx < 0) { const v = this.world.viewerBlock; fx = v.x; fy = v.y; }
+    if (fx < 0) return 0;
+    return Math.max(Math.abs(((id >>> 24) & 0xff) - fx), Math.abs(((id >>> 16) & 0xff) - fy));
+  }
+
+  /**
+   * One step of the queued build nearest the focus (the block under it, then its neighbours, then outward), if it is within `maxRing`
+   * blocks of it. False when there is none. A build that throws is dropped and the error reaches the caller.
+   */
+  stepBuild(maxRing = Infinity): boolean {
+    if (this.jobs.size === 0) return false;
+    let job = this.current;
+    if (job === null || this.jobs.get(job.id) !== job) {
+      let best = Infinity;
+      job = null;
+      for (const j of this.jobs.values()) {
+        const d = this.focusDistance((j.id >>> 24) & 0xff, (j.id >>> 16) & 0xff);
+        if (job === null || d < best) { best = d; job = j; }
+      }
+      this.current = job;
+    }
+    if (job === null || this.ringOf(job.id) > maxRing) return false;
+    this.advance(job);
+    return true;
+  }
+
+  /** Queued builds within `maxRing` blocks of the focus. */
+  queuedBuilds(maxRing = Infinity): number {
+    if (maxRing === Infinity) return this.jobs.size;
+    let n = 0;
+    for (const id of this.jobs.keys()) if (this.ringOf(id) <= maxRing) n++;
+    return n;
+  }
+
+  /** Blocks within `maxRing` of the focus the world does not hold whole yet: a queued build, or a file still on its way. */
+  owedBlocks(maxRing = Infinity): number {
+    let n = this.queuedBuilds(maxRing);
+    for (const id of this.pendingBlocks.keys()) if (this.ringOf(id) <= maxRing) n++;
+    for (const id of this.incompleteBlocks.keys()) if (this.ringOf(id) <= maxRing) n++;
+    return n;
+  }
+
+  private newJob(id: number, prev?: { waits: MissRecord; progressAt: number }): BuildJob {
+    return { id, steps: this.buildObjects(id), waits: new Map(), missed: false, prev };
+  }
+
+  /** Run one step of a job; true when it ended (finished, or threw: it is then dropped). */
+  private advance(job: BuildJob): boolean {
+    const missed = structuralMisses();
+    startMissRecord();
+    let done = true;
+    try { done = job.steps.next().done === true; } finally {
+      for (const [fileId, src] of takeMissRecord()) job.waits.set(fileId, src);
+      if (structuralMisses() !== missed) job.missed = true;
+      if (done) this.endJob(job);
+    }
+    return done;
+  }
+
+  private finishJob(job: BuildJob): void {
+    while (!this.advance(job)) { /* the next step */ }
+  }
+
+  private endJob(job: BuildJob): void {
+    if (this.jobs.get(job.id) === job) this.jobs.delete(job.id);
+    const { id, prev, waits } = job;
+    if (job.missed) {
+      let progressAt = prev?.progressAt ?? missNow();
+      if (prev) for (const w of prev.waits.keys()) if (!waits.has(w)) { progressAt = missNow(); break; } // a file it waited on has arrived
+      this.incompleteBlocks.set(id, { waits, progressAt });
+    } else this.incompleteBlocks.delete(id);
+  }
+
   /** Block slots the world holds (MAX_BLOCKS). */
   readonly capacity = MAX_BLOCKS;
   /** Block requests refused because every slot was taken and the block was no nearer the focus than every loaded one (cumulative). */
@@ -215,7 +317,7 @@ export class WorldLoader {
   loadBlock(landblockId: number, objects: boolean, retry = false): LoadedBlockInfo | null {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
     const have = this.loaded.get(id);
-    if (have) { if (objects && have.parts === 0 && have.statics + have.buildings + have.scenery === 0) this.loadObjects(id); return have; }
+    if (have) { if (objects && (this.jobs.has(id) || (have.parts === 0 && have.statics + have.buildings + have.scenery === 0))) this.loadObjects(id); return have; }
     const missed = structuralMisses();
     const data = readStruct(this.src.cell, id);
     if (!data) {
@@ -233,6 +335,8 @@ export class WorldLoader {
     const info: LoadedBlockInfo = { landblockId: id, slot, statics: 0, buildings: 0, scenery: 0, parts: 0 };
     this.loaded.set(id, info);
     this.world.finishBlock(slot);
+    // Covered host: the terrain mesh is built here, with the block, instead of every block's at once on the first frame drawn.
+    if (this.defer && this.focusX >= 0) this.world.prebuildTerrain(slot, this.focusX, this.focusY);
     if (objects) this.loadObjects(id);
     return info;
   }
@@ -247,6 +351,7 @@ export class WorldLoader {
   }
 
   private clearBlockObjects(uid: number): void {
+    this.jobs.delete(uid);
     const info = this.loaded.get(uid);
     if (!info) return;
     this.statics?.removeSlot(info.slot);
@@ -259,6 +364,7 @@ export class WorldLoader {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
     this.pendingBlocks.delete(id);
     this.incompleteBlocks.delete(id);
+    this.jobs.delete(id);
     if (!this.loaded.has(id)) return;
     const gone = this.loaded.get(id)!;
     this.statics?.removeSlot(gone.slot);
@@ -294,20 +400,20 @@ export class WorldLoader {
     return n;
   }
 
-  /** Load the objects of an already loaded block (idempotent only if `unloadObjects` ran first). `prev` = what a rebuild of the block was waiting on, to tell progress. */
+  /**
+   * Load the objects of an already loaded block (idempotent only if `unloadObjects` ran first): at once, or queued while builds are deferred
+   * (`setDeferredBuilds`). A build already queued is never queued twice; asked again with builds not deferred, it is finished now.
+   * `prev` = what a rebuild of the block was waiting on, to tell progress.
+   */
   loadObjects(landblockId: number, prev?: { waits: MissRecord; progressAt: number }): void {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
     if (!this.loaded.has(id)) return;
-    const missed = structuralMisses();
-    startMissRecord();
-    try { this.buildObjects(id); } finally {
-      const waits = takeMissRecord();
-      if (structuralMisses() !== missed) {
-        let progressAt = prev?.progressAt ?? missNow();
-        if (prev) for (const w of prev.waits.keys()) if (!waits.has(w)) { progressAt = missNow(); break; } // a file it waited on has arrived
-        this.incompleteBlocks.set(id, { waits, progressAt });
-      } else this.incompleteBlocks.delete(id);
-    }
+    const queued = this.jobs.get(id);
+    if (queued) { if (!this.defer) this.finishJob(queued); return; }
+    const job = this.newJob(id, prev);
+    if (!this.defer) { this.finishJob(job); return; }
+    this.incompleteBlocks.delete(id); // the job reports what is still on its way when it ends
+    this.jobs.set(id, job);
   }
 
   /** True when one of the files a block missed is resident now, or the dat cannot say (a source with no peek: the rebuild finds out). */
@@ -317,7 +423,8 @@ export class WorldLoader {
     return false;
   }
 
-  private buildObjects(id: number): void {
+  /** The object build of a loaded block, one step per yield (about one model). Nothing between two yields may hold a record the library could evict. */
+  private *buildObjects(id: number): Generator<void, void> {
     const info = this.loaded.get(id);
     if (!info) return;
     this.lib.beginLoad();
@@ -353,9 +460,11 @@ export class WorldLoader {
     };
     const glowOut: number[] = [];
     const glowSeen = new Set<string>(); // the pre-acgl2 dedupe: a stab listed twice (same Setup, same place to the centimetre) lights once and takes one pick slot
+    yield;
     if (li) {
       for (const stab of li.objects) {
         if (!stab.id) continue;
+        yield;
         if (placeFrame(stab.id, stab.frame, 0, false, [])) info.statics++;
         // The static's Setup lights, whether or not it drew anything (a static with no geometry can still carry a light).
         const gl = this.glow ? this.glowOf(stab.id) : null;
@@ -375,6 +484,7 @@ export class WorldLoader {
       for (let bi = 0; bi < li.buildings.length; bi++) {
         const b = li.buildings[bi];
         if (!b.modelId) continue;
+        yield;
         // The hidden-doorway rule's key (world-geom gateQuery.ts): the host builds the same key for the gate of this building's portal (LandblockObjectStreamer, same list order).
         world.gateBase = gateKeyOfLandblockId(id, bi, 0);
         try {
@@ -395,14 +505,14 @@ export class WorldLoader {
       if (structuralMisses() === m) this.sceneCache.set(sceneId, sc); // a Scene still on its way is not cached as absent
       return sc;
     };
-    const placements = generateScenery(id, lb, this.src.region, loadScene, sampler, {
-      excludeCells: exclude,
-      withinBlock: (objId, origin, quat) => {
-        const m = this.physicsOf(objId);
-        return !m || objWithinBlock(m, origin, quat);
-      },
-    });
+    yield;
+    // The `obj_within_block` rule (retail destroys scenery whose footprint crosses the edge) is applied per placement below, not inside
+    // `generateScenery`: it reads each object's physics models, which belongs in that object's step. Nothing else there depends on it.
+    const placements = generateScenery(id, lb, this.src.region, loadScene, sampler, { excludeCells: exclude });
     for (const p of placements) {
+      yield;
+      const phys = this.physicsOf(p.objId);
+      if (phys && !objWithinBlock(phys, { x: p.x, y: p.y, z: p.z }, p.quat!)) continue;
       const rec: ObjectRec | null = this.lib.objectFor(p.objId, false);
       if (!rec) continue;
       sceneryPlacementMatrix(entry, p, ox, oz);

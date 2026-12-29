@@ -3517,6 +3517,7 @@ async function main() {
   const holdsOwnItem = (guid: number): boolean => !serverObjectManager?.getObject(guid) && objectRecords.self.held.some((r) => r.heldGuid === guid);
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
+  let acgl2CoverLoad: { step(covered: boolean): void } | null = null; // dreamweave/acgl2/coverLoad.ts
   let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // the portal tunnel acgl2 draws on its canvas (C9); declared here because frameStep reads it from the first animate()
   let tunnelShowedCanvas = false; // C9: the tunnel un-hid the pre-play canvas (see frameStep)
   const acgl2WorldReady = createWorldReadyGate(() => acgl2WorldReadySource);
@@ -24007,6 +24008,8 @@ async function main() {
     // async compile + a 1x1 geometry-upload draw.
     framePhases.mark(PHASE.lod);
     // C0w: under the cover nothing draws, so acgl2's pending uploads are issued here (worldReady.ts); not while the tunnel is up but not yet on screen.
+    // The destination is fed to acgl2 under the same cover, a few ms a frame (coverLoad.ts), before the gate looks at what is left.
+    if (!gameUI.portalTunnelRevealPending) acgl2CoverLoad?.step(gameUI.portalSpaceCovering);
     if (gameUI.portalSpaceCovering && !gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
     framePhases.mark(PHASE.warmup);
 
@@ -24493,6 +24496,7 @@ async function main() {
     acgl2SceneViews = acgl2Install.sceneViews;
     acgl2PortalTunnel = acgl2Install.portalTunnel;
     acgl2WorldReadySource = acgl2Install.worldReady;
+    acgl2CoverLoad = acgl2Install.coverLoad;
     acgl2DrewFrame = () => acgl2Install.drewFrame();
     acgl2Handle = acgl2Install.handle;
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
