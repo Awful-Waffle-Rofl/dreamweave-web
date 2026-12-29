@@ -52,6 +52,11 @@ if [ ! -x node_modules/.bin/vitest ]; then
 fi
 
 if [ "$mode" = tsc ]; then
+  # Node's default heap is too small for this tree on some machines (exit 134), so ask for the size tools/sim-tsc.sh uses. A caller's own size wins.
+  case "${NODE_OPTIONS:-}" in
+    *max-old-space-size*|*max_old_space_size*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=${SIM_TSC_HEAP_MB:-6144}" ;;
+  esac
   npx tsc -p . --noEmit "$@"
   rc=$?
   echo "TSC_EXIT=$rc"
