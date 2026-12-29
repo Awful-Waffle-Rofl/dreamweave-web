@@ -12,7 +12,7 @@
  * (the arena's winding is already acgl2's CCW-front: see the winding contract in the README); `land` too.
  */
 import { PORTAL_PUNCH_STENCIL_BIT } from '@ac/world-geom';
-import type { ProgramSet } from '../gl/ProgramSet.js';
+import type { LinkedProgram, ProgramSet } from '../gl/ProgramSet.js';
 import type { ExecPipeline } from './Executor.js';
 import { PASS_ALPHA, PASS_CLIP_A2C } from '../shaders/common.js';
 
@@ -103,6 +103,45 @@ export interface PipelineOptions {
   swayPrograms?: ProgramSet | null;
 }
 
+/** Retail's Z compare is DEPTHTEST_LESS ("zfuncVal" in SetSurface @ 0059c4d0 is .data 0x820e1c = 2 = LESS, never written; MaterialFactory.surfaceMaterialState reads it the same way). The punch is the one ALWAYS pass. */
+function baseState(gl: WebGL2RenderingContext) {
+  return { depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: true, colorWrite: true, blend: null } as const;
+}
+
+/** The programs the mesh rows are made of. Only `mesh` is required: the others are variants the full renderer links beside it. */
+export interface MeshPrograms {
+  mesh: LinkedProgram;
+  meshMulti?: LinkedProgram;
+  meshFade?: LinkedProgram;
+  meshMultiFade?: LinkedProgram;
+  softMesh?: LinkedProgram;
+  softMeshMulti?: LinkedProgram;
+}
+
+/**
+ * The mesh pipeline rows (opaque, clip and the five alpha-list blends), at their `PIPE_*` indices in an otherwise EMPTY table: everything a second viewport's
+ * models draw with (`ModelLib` gives a surface no other pipeline). `makeStandardPipelines` builds its table on these, and the tunnel's own core (`world/TunnelCore.ts`)
+ * uses them alone, so the two cannot differ.
+ */
+export function makeMeshPipelines(gl: WebGL2RenderingContext, p: MeshPrograms): ExecPipeline[] {
+  const { mesh, meshMulti, meshFade, meshMultiFade, softMesh, softMeshMulti } = p;
+  const base = baseState(gl);
+  const variants = { program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade } as const;
+  const out: ExecPipeline[] = [];
+  out[PIPE_MESH_OPAQUE] = { ...base, ...variants, pass: 0 };
+  out[PIPE_MESH_CLIP] = { ...base, ...variants, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } };
+  out[PIPE_MESH_ALPHA] = { ...base, ...variants, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } };
+  const alphaBase = { ...base, ...variants, pass: 2, depthWrite: false } as const;
+  // Soft glow edges (shaders/softDepth.ts): the additive blends of a dat surface fade where they sink into the opaque world (alpha for SRC_ALPHA / ONE, the colour for ONE / ONE). Dormant until SoftDepth has a snapshot live.
+  // The soft variants replace `program` and `programMulti` (the fade variants stay: a record with a fade code is drawn by them, far from the camera). A pipeline whose variant is missing keeps the plain program and mode 0.
+  const softOf = (mode: number): Partial<ExecPipeline> => (softMesh ? { program: softMesh, programMulti: softMeshMulti ?? meshMulti, soft: mode } : {});
+  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE }, ...softOf(SOFT_ALPHA) };
+  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE }, ...softOf(SOFT_COLOUR) };
+  out[PIPE_MESH_INVALPHA] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.SRC_ALPHA } };
+  out[PIPE_MESH_INVALPHA_ADD] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.ONE } };
+  return out;
+}
+
 export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, opts: PipelineOptions = {}): ExecPipeline[] {
   const fadePrograms = opts.fadePrograms ?? null, sway = opts.swayPrograms ?? null, softSet = opts.softPrograms ?? null;
   const mesh = sway?.programs.get('meshSway') ?? programs.get('mesh');
@@ -115,13 +154,11 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   // V4's fade variants (their own program set, absent until the first fade frame asks for them and they link, see Acgl2.fadeProgramsReady): the Executor binds them for records with a fade code.
   const meshFade = sway?.programs.get('meshFadeSway') ?? fadePrograms?.programs.get('meshFade'), meshMultiFade = sway?.programs.get('meshMultiFadeSway') ?? fadePrograms?.programs.get('meshMultiFade');
   const cellFade = fadePrograms?.programs.get('cellFade'), cellMultiFade = fadePrograms?.programs.get('cellMultiFade');
-  // Retail's Z compare is DEPTHTEST_LESS ("zfuncVal" in SetSurface @ 0059c4d0 is .data 0x820e1c = 2 = LESS, never written;
-  // MaterialFactory.surfaceMaterialState reads it the same way). The punch is the one ALWAYS pass (below).
-  const base = { depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: true, colorWrite: true, blend: null } as const;
-  const out: ExecPipeline[] = [];
-  out[PIPE_MESH_OPAQUE] = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 0 };
-  out[PIPE_MESH_CLIP] = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } };
-  out[PIPE_MESH_ALPHA] = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } };
+  const base = baseState(gl);
+  const out = makeMeshPipelines(gl, {
+    mesh, meshMulti, meshFade, meshMultiFade,
+    softMesh: softSet?.programs.get(sway ? 'meshSwaySoft' : 'meshSoft'), softMeshMulti: softSet?.programs.get(sway ? 'meshMultiSwaySoft' : 'meshMultiSoft'),
+  });
   // Retail's portal punch (DrawPortalPolyInternal @ 0059bc90): DEPTHTEST_ALWAYS with depth write on, and the program puts every vertex at the far plane (shaders/punch.ts): the terrain's depth is erased inside the doorway.
   // Retail runs the erase alone (its per-land-cell order lets nearer terrain draw over a doorway behind it); acgl2 draws all terrain first, so the erase is held to the pixels the mark pass set,
   // the way the pre-acgl2 build's two-pass punch was (world/PortalPunch.ts at fdf0e334): a doorway the terrain hides erases nothing. Without a stencil buffer (an offscreen target) the test passes everywhere: the single pass.
@@ -132,15 +169,6 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   out[PIPE_LAND] = { ...base, program: programs.get('land'), pass: 0 };
   out[PIPE_SHADOW] = { ...base, program: shadow, pass: 0, colorWrite: false, cullBack: false };
   out[PIPE_SHADOW_CLIP] = { ...base, program: shadow, pass: 1, colorWrite: false, cullBack: false };
-  const alphaBase = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 2, depthWrite: false } as const;
-  // Soft glow edges (shaders/softDepth.ts): the additive blends of a dat surface fade where they sink into the opaque world (alpha for SRC_ALPHA / ONE, the colour for ONE / ONE). Dormant until SoftDepth has a snapshot live.
-  // The soft variants replace `program` and `programMulti` (the fade variants stay: a record with a fade code is drawn by them, far from the camera). A pipeline whose variant is missing keeps the plain program and mode 0.
-  const softMesh = softSet?.programs.get(sway ? 'meshSwaySoft' : 'meshSoft'), softMeshMulti = softSet?.programs.get(sway ? 'meshMultiSwaySoft' : 'meshMultiSoft');
-  const softOf = (mode: number): Partial<ExecPipeline> => (softMesh ? { program: softMesh, programMulti: softMeshMulti ?? meshMulti, soft: mode } : {});
-  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE }, ...softOf(SOFT_ALPHA) };
-  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE }, ...softOf(SOFT_COLOUR) };
-  out[PIPE_MESH_INVALPHA] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.SRC_ALPHA } };
-  out[PIPE_MESH_INVALPHA_ADD] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.ONE } };
   // The cell program's variants: the same state as the mesh pipeline of the same blend, with the cell program.
   const softCell = softSet?.programs.get('cellSoft'), softCellMulti = softSet?.programs.get('cellMultiSoft');
   const cellOf = (meshPipe: number): ExecPipeline => {
