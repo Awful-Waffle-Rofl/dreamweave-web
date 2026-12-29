@@ -1275,6 +1275,11 @@ export class CameraController {
     }
   }
 
+  /** Whether the (canonical) key is down now, pressed by the player or the agent. */
+  isKeyHeld(code: string): boolean {
+    return this.keys.has(code);
+  }
+
   /**
    * Simulate key press (for testing).
    */

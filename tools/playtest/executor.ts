@@ -291,6 +291,12 @@ class GuideFailure extends Error {
 
 class StuckWalking extends Error {}
 
+/** The server's own refusal of a weapon for this character: the only failed equip that brings out the fallback weapon. */
+const EQUIP_REFUSED = /not skilled enough|not powerful enough|not experienced enough|another race|cannot wield|can't be wielded/i;
+/** Another move still out: the client says the item can't be wielded then too, and it is no refusal of the weapon. */
+const EQUIP_BUSY = /only move or use one item at a time|too busy/i;
+const EQUIP_RETRY_WAIT_MS = 2000;
+
 const GUIDE_DATA_REASONS: ReadonlySet<string> = new Set(['noplacement', 'unknownstep', 'unknownguide', 'unknownset', 'noweenie', 'badtype', 'badindex']);
 
 /**
@@ -1476,22 +1482,29 @@ class Attempt implements AttemptApi {
 
   /** Wield or wear the kit (agent actions, so the strict gate allows them): Auto Fight uses what is in the main hand when it starts. A refusal is a setup failure. */
   private async equipKit(rec: StepRecord): Promise<void> {
-    const wear = async (items: readonly KitItem[]): Promise<string | null> => {
+    // Refused is the server's word on the weapon. Anything else (no answer yet, the last wield still out) is asked once more, and never a reason for the fallback weapon.
+    const isRefusal = (text: string): boolean => EQUIP_REFUSED.test(text) && !EQUIP_BUSY.test(text);
+    const wear = async (items: readonly KitItem[]): Promise<{ why: string; refused: boolean } | null> => {
       for (const k of items) {
         const name = this.names.get(String(k.wcid)) ?? k.name;
-        const r = await this.agentCall(() => this.ports.agent.equip(name, k.slot));
-        this.note(rec, `equip ${name}${k.slot !== undefined ? ` (${k.slot})` : ''} => ${r.ok ? 'ok' : 'failed'}: ${r.text.slice(0, 160)}`);
-        if (!r.ok) return `equip ${name}: ${r.text.slice(0, 300)}`;
+        const ask = async (): Promise<{ ok: boolean; text: string }> => {
+          const r = await this.agentCall(() => this.ports.agent.equip(name, k.slot));
+          this.note(rec, `equip ${name}${k.slot !== undefined ? ` (${k.slot})` : ''} => ${r.ok ? 'ok' : 'failed'}: ${r.text.slice(0, 160)}`);
+          return r;
+        };
+        let r = await ask();
+        if (!r.ok && !isRefusal(r.text)) { await this.sleep(EQUIP_RETRY_WAIT_MS); r = await ask(); }
+        if (!r.ok) return { why: `equip ${name}: ${r.text.slice(0, 300)}`, refused: isRefusal(r.text) };
       }
       return null;
     };
-    let refused = await wear(this.o.kitEquip ?? []);
-    if (refused !== null && this.o.kitFallback !== undefined) {
-      this.note(rec, `the kit weapon was refused (${refused.slice(0, 160)}): equipping the fallback weapon`);
-      this.log(`WARNING: ${refused.slice(0, 200)}; equipping the fallback weapon`);
-      refused = await wear(this.o.kitFallback);
+    let failed = await wear(this.o.kitEquip ?? []);
+    if (failed?.refused && this.o.kitFallback !== undefined) {
+      this.note(rec, `the kit weapon was refused (${failed.why.slice(0, 160)}): equipping the fallback weapon`);
+      this.log(`WARNING: ${failed.why.slice(0, 200)}; equipping the fallback weapon`);
+      failed = await wear(this.o.kitFallback);
     }
-    if (refused !== null) throw new GuideFailure('setup', 'setup', refused);
+    if (failed !== null) throw new GuideFailure('setup', 'setup', failed.why);
   }
 
   private weenieNameOf(wcid: number, preferServer: boolean, label: string, what: string): string {

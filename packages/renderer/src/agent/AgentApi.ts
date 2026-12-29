@@ -488,6 +488,8 @@ export interface AgentHost {
   /** Whether the client itself handles "/word" (a retail chat command); one it doesn't goes to the server as text. */
   clientCommand?(word: string): boolean;
   key(code: string, down: boolean): void;
+  /** DreamWeave fork: whether the key is down now, whoever pressed it; absent when the host can't say. */
+  keyHeld?(code: string): boolean;
   setYaw(yaw: number): void;
   /**
    * DreamWeave fork (auto-play steering): turn the body toward `yaw` (the setYaw's radians) at `rateRadS`, on the host's own
@@ -4787,10 +4789,14 @@ export class AgentApi {
   /** A use the unlock gave up on as never answered, and the client still waits for it: the next loot says so instead of waiting out its time. */
   private useUnanswered = false;
 
-  /** A step back, a key held a moment: a movement ends a walk or turn the server left hanging for a use it never answered. */
+  /**
+   * A tap of the step-back key: the press and release are each sent as a movement, which ends a walk or turn the server left hanging for a use it never answered,
+   * and no frame passes between them, so the body does not move (no ledge or monster to judge). With the key already held, nothing: its release would be ours.
+   */
   private shortStep(): void {
+    if (this.host.keyHeld?.('KeyS')) return;
     this.key('KeyS', true);
-    setTimeout(() => this.key('KeyS', false), 300);
+    this.key('KeyS', false);
   }
   /** Which side of door `g` (its heading, AgentHostObject.facing) point `p` (global) is on; null when the host can't say. */
   private doorSide(g: number, p: { x: number; y: number }): 'front' | 'back' | null {
@@ -14300,8 +14306,15 @@ export class AgentApi {
           }
           // Nothing opened it: said once, the door is a wall for the rest of this walk and the walk ends at once if it was the only way.
           ladderEnded.set(u.guid, st);
-          if (st.kind === 'failed' && st.unanswered) this.useUnanswered = true;
           keysTried.add(u.guid);
+          if (st.kind === 'failed' && st.unanswered) {
+            // Nothing is known about the lock (the key may have worked and only its answer been lost): one ordinary Use of the door, judged as any other.
+            this.useUnanswered = true;
+            this.trace(`walk: ${st.message}; trying the door once`);
+            doorUses.delete(u.guid);
+            useDoor(u.guid, now);
+            return null;
+          }
           this.trace(`walk: ${st.message}`);
         }
         const lockedSaid = this.eventsSince(doorUsedSeq).some((e) => e.type === 'chat' && !AgentApi.spokenEvent(e) && /is locked/i.test(e.text));
@@ -18052,7 +18065,7 @@ export class AgentApi {
           if (!this.host.busy()) this.useUnanswered = false;
           else {
             if (stuckStepAt === null) { stuckStepAt = now; this.shortStep(); }
-            return now - stuckStepAt < UNLOCK_STEP_SETTLE_MS ? null : { ok: false, ...structure([]), message: `${name}: ${USE_NEVER_ANSWERED}` };
+            return now - stuckStepAt < UNLOCK_STEP_SETTLE_MS ? null : { ok: false, unanswered: true, ...structure([]), message: `${name}: ${USE_NEVER_ANSWERED}` };
           }
         }
         // `unlock`: ask for the chest's appraisal now, so it is there by the time peace is reached (a host that does not look in the background, the AC1999 server, asks nothing and nothing is waited for).
@@ -18189,7 +18202,7 @@ export class AgentApi {
         if (ladder!.lockTakesNoKey) this.doorTakesNoKey.add(guid);
         if (st.kind === 'failed') {
           if (st.unanswered) this.useUnanswered = true;
-          return { ok: false, locked: true, message: `${name} won't open: ${st.message}` };
+          return { ok: false, locked: true, ...(st.unanswered ? { unanswered: true } : {}), message: `${name} won't open: ${st.message}` };
         }
         // Unlocked (or found unlocked or open): one more Use opens it.
         if (st.by !== null && !st.by.pick) this.doorKeys.set(guid, st.by.guid);
@@ -18713,6 +18726,8 @@ export class AgentApi {
   }
 
   private tickBody(marks?: AgentTickMarks): void {
+    // A use answered late: the client is free again, so nothing is left to remember about it.
+    if (this.useUnanswered && !this.host.busy()) this.useUnanswered = false;
     const on = this.agentRunning();
     if (on !== this.running) {
       this.running = on;

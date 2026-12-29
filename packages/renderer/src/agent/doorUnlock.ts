@@ -194,7 +194,8 @@ export class DoorUnlocker {
     }
     if (now - p.steppedAt < UNLOCK_STEP_SETTLE_MS) return { kind: 'waiting' };
     // The client may refuse a use while the first still waits for its UseDone: that ends it too.
-    if (!this.env.useWithTarget(p.item.guid, this.door.guid)) return this.unanswered(p);
+    // A pick is not sent again: the first may have run and failed with only its answer lost, and a second would cost another use.
+    if (p.pick || !this.env.useWithTarget(p.item.guid, this.door.guid)) return this.unanswered(p);
     // The first send's event number is kept, so a late answer to it still counts.
     this.pending = { item: p.item, pick: p.pick, at: now, seq: p.seq, retried: true };
     return { kind: 'waiting' };

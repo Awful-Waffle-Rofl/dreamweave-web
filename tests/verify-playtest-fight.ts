@@ -679,11 +679,34 @@ describe('the kit', () => {
     expect(bad.agent.autoplays).toEqual([]);
   });
 
+  it('an equip asked while the last is still out is asked again and never brings out the starter weapon', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1, drops: true }];
+    const real = ports.agent.equip.bind(ports.agent);
+    const asked: string[] = [];
+    ports.agent.equip = async (item: string, slot?: string) => {
+      asked.push(item);
+      return asked.length === 1 ? { ok: false, text: `not equipped: ${item}: You can only move or use one item at a time!; The ${item} can't be wielded` } : real(item, slot);
+    };
+    const kit = kitOptions(pickKit(['Missile Weapons'])!);
+    expect((await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, ...kit })).result).toBe('pass');
+    expect(asked).toEqual(['Renegade Bow', 'Renegade Bow', 'Deadly Armor Piercing Arrow']);
+  });
+
+  it('an equip never answered is a setup failure, not the starter weapon', async () => {
+    const { ports } = rig();
+    const asked: string[] = [];
+    ports.agent.equip = async (item: string) => { asked.push(item); return { ok: false, text: `not equipped: ${item} yet: the client shows it, but the server has not confirmed it in 4 s` }; };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, ...kitOptions(pickKit(['Missile Weapons'])!) });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'setup' });
+    expect(asked).toEqual(['Renegade Bow', 'Renegade Bow']);
+  });
+
   it('a strong weapon the character cannot wield gives way to the starter weapon, and the fight goes on', async () => {
     const { agent, ports } = rig();
     agent.kills = [{ at: 4000, guid: 1, drops: true }];
     const equip = agent.equip.bind(agent);
-    agent.equip = async (item: string, slot?: string) => { const r = await equip(item, slot); return item === 'Renegade Bow' ? { ok: false, text: 'your Missile Weapons skill is too low' } : r; };
+    agent.equip = async (item: string, slot?: string) => { const r = await equip(item, slot); return item === 'Renegade Bow' ? { ok: false, text: 'not equipped: Renegade Bow: You are not skilled enough to use that!' } : r; };
     const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, ...kitOptions(pickKit(['Missile Weapons'])!) });
     expect(rec.result).toBe('pass');
     expect(agent.equips).toEqual([{ item: 'Renegade Bow' }, { item: 'Shortbow' }, { item: 'Arrow', slot: 'ammo' }]);

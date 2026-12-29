@@ -176,6 +176,15 @@ export async function prepareRunSetup<E>(
 }
 
 /** Whether this run sets the page's dialog policy and sweeps popups after each action: `--dialog-rules` was given, or the run is `--strict` (a strict run answers every popup). */
+/** What a run does when its own time limit passes: the records of the attempts in flight are written first, then it says where the report is. */
+export function onRunDeadline(flushAll: (tagged: string, why: string) => void, runMs: number, runDir: string, error: (line: string) => void): () => number {
+  return () => {
+    flushAll('time limit', 'the run reached its time limit (--run-timeout-s)');
+    error(`the run did not finish within ${Math.round(runMs / 1000)} s (--run-timeout-s); the report so far is in ${runDir}`);
+    return EXIT.SETUP;
+  };
+}
+
 /** How long run start waits for one session's character sheet before it goes on without it. */
 export const SHEET_READ_MS = 15_000;
 
@@ -602,7 +611,7 @@ async function main(): Promise<number> {
     process.once('SIGTERM', onTerm);
     try {
       return await withDeadline(runMs, (signal) => inner(signal).catch((e) => { console.error(mask(`run failed: ${(e as Error).stack ?? e}`)); return EXIT.SETUP; }),
-        () => { flushAll('time limit', 'the run reached its time limit (--run-timeout-s)'); console.error(`the run did not finish within ${Math.round(runMs / 1000)} s (--run-timeout-s); the report so far is in ${runDir}`); return EXIT.SETUP; }, 135_000);
+        onRunDeadline(flushAll, runMs, runDir, (l) => console.error(l)), 135_000);
     } finally {
       process.off('SIGINT', onInt);
       process.off('SIGTERM', onTerm);

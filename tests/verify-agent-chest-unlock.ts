@@ -264,7 +264,7 @@ describe('loot of a locked chest', () => {
       const p = api.loot('Chest', '^Cell Key$', undefined, { unlock: true });
       run(api, host, 60_000);
       const r = await p;
-      expect(r).toMatchObject({ ok: false });
+      expect(r).toMatchObject({ ok: false, unanswered: true });
       expect(r.message).toMatch(/a use was never answered/);
       expect(r.message).not.toMatch(/unlocked/);
       expect(keyUses()).toBe(2);
@@ -275,7 +275,7 @@ describe('loot of a locked chest', () => {
       host.sent.length = 0;
       const again = api.loot('Chest', '^Cell Key$', undefined, { unlock: true });
       run(api, host, 3_000);
-      expect((await again).message).toMatch(/a use was never answered/);
+      expect(await again).toMatchObject({ ok: false, unanswered: true, message: expect.stringMatching(/a use was never answered/) });
       expect(host.sent).toEqual([]);
     });
 
@@ -290,6 +290,40 @@ describe('loot of a locked chest', () => {
       await loot();
       busy = false; locked = false;
       expect(await loot()).toMatchObject({ ok: true, taken: [ITEM] });
+    });
+
+    it('an answer that comes late leaves nothing behind: a later loot begun in an ordinary busy spell waits, and loots', async () => {
+      await loot();
+      busy = false; locked = false; run(api, host, 1_000);
+      busy = true; setTimeout(() => { busy = false; }, 3_000);
+      const keys = vi.spyOn(host, 'key');
+      expect(await loot()).toMatchObject({ ok: true, taken: [ITEM] });
+      expect(keys.mock.calls).toEqual([]);
+    });
+
+    it('the step back is a tap: the key is up again with no time passed, so the body does not move', async () => {
+      const at: Array<[boolean, number]> = [];
+      vi.spyOn(host, 'key').mockImplementation((code: string, down: boolean) => { if (code === 'KeyS') at.push([down, Date.now()]); });
+      await loot();
+      expect(at.slice(0, 2).map((x) => x[0])).toEqual([true, false]);
+      expect(at[1][1]).toBe(at[0][1]);
+    });
+
+    it('a player holding the step-back key keeps it: nothing is pressed or released', async () => {
+      Object.assign(host, { keyHeld: (code: string) => code === 'KeyS' });
+      const keys = vi.spyOn(host, 'key');
+      expect(await loot()).toMatchObject({ ok: false, unanswered: true });
+      expect(keys.mock.calls.filter((c) => c[0] === 'KeyS')).toEqual([]);
+      expect(keyUses()).toBe(2);
+    });
+
+    it('a lockpick whose answer is lost gets the step back and is not used a second time', async () => {
+      host.inv.splice(host.inv.findIndex((i) => i.guid === KEY), 1);
+      pick();
+      const keys = vi.spyOn(host, 'key');
+      expect(await loot()).toMatchObject({ ok: false, unanswered: true });
+      expect(keys.mock.calls).toContainEqual(['KeyS', true]);
+      expect(keyUses()).toBe(1);
     });
   });
 });
