@@ -11,6 +11,7 @@
  */
 import { CreatureViewsHost, type Acgl2ViewportSetLike, type CreatureView, type ViewParticlesLike } from '../../acgl2/creatureViews.js';
 import type { FeedAppearance } from '../../acgl2/objectFeed.js';
+import { dollProgramsOn } from '../../perf/perfSwitch.js';
 
 /** What the kit needs of the stage. */
 export interface PreviewStage {
@@ -27,6 +28,8 @@ export interface StageHooks {
   onLost(): void;
   /** The device is back and the instance rebuilt (the kit redraws). */
   onRestored(): void;
+  /** Aborted when the kit is disposed: a stage still waiting for its programs gives up (the factory rejects). */
+  signal?: AbortSignal;
 }
 
 /** The dat reads the stage's instance makes: the preview's resident DAT. */
@@ -47,6 +50,10 @@ interface Acgl2Like {
   readonly viewports?: Acgl2ViewportSetLike | null;
   readonly appearance?: { set(h: number, input: FeedAppearance | null): boolean; complete?(h: number): boolean } | null;
   readonly particles?: ViewParticlesLike | null;
+  /** Queue mode: the constructor did not wait for the links; `onCoreReady` says when they are read. */
+  readonly linksAsync?: boolean;
+  onCoreReady?(fn: (failure: string | null) => void): void;
+  programsReady?(): boolean;
   finishPrograms(): string | null;
   attachDats(dats: unknown): unknown;
   restoreContext(): void;
@@ -86,26 +93,63 @@ export function createStageCanvas(doc: Pick<Document, 'createElement'>, warn: (m
 /** The stage over an injected document and core loader (tests pass fakes; `createStandaloneStage` passes the page's and the lazy import). */
 export async function buildStage(
   doc: Pick<Document, 'createElement'>,
-  loadCore: () => Promise<{ Acgl2: new (o: { gl: WebGL2RenderingContext; dynamicParts: unknown }) => unknown; RECOMMENDED_DYNAMIC_PARTS: unknown }>,
+  loadCore: () => Promise<{ Acgl2: new (o: { gl: WebGL2RenderingContext; dynamicParts: unknown; family?: 'viewport'; linkQueue?: boolean }) => unknown; RECOMMENDED_DYNAMIC_PARTS: unknown }>,
   dats: StageDats,
   hooks: StageHooks,
   warn?: (msg: string) => void,
+  /** Build the viewport programs only and wait for them without blocking (`?dollprograms`); false: the whole family, waited for in place. */
+  viewportOnly: boolean = dollProgramsOn(),
 ): Promise<PreviewStage> {
   const { canvas, gl, present } = createStageCanvas(doc, warn);
   const m = await loadCore();
-  let a: Acgl2Like;
+  let a: Acgl2Like | undefined;
   try {
-    a = new m.Acgl2({ gl, dynamicParts: m.RECOMMENDED_DYNAMIC_PARTS }) as unknown as Acgl2Like;
+    if (hooks.signal?.aborted) throw new Error(CLOSED_WHILE_BUILDING);
+    a = new m.Acgl2({ gl, dynamicParts: m.RECOMMENDED_DYNAMIC_PARTS, ...(viewportOnly ? { family: 'viewport' as const, linkQueue: true } : {}) }) as unknown as Acgl2Like;
     if (!a.health.ok) throw new Error(a.health.reason ?? 'unhealthy GL core');
+    if (viewportOnly) await programsLinked(a, gl, canvas, hooks.signal);
     const link = a.finishPrograms();
     if (link || !a.health.ok) throw new Error(`program link failed: ${link ?? a.health.reason ?? 'unknown'}`);
     a.attachDats({ portal: dats, cell: NO_CELLS, region: STUB_REGION });
     if (!a.viewports) throw new Error('the acgl2 core has no viewports');
   } catch (e) {
     loseContext(gl);
+    try { a?.dispose(); } catch { /* tearing down: a lost context answers nothing, and the links still queued are dropped */ }
     throw e;
   }
   return wrapInstance(a, gl, canvas, hooks, present);
+}
+
+const CLOSED_WHILE_BUILDING = 'the preview was closed while the stage was being built';
+/** Ms between two looks at a parallel compile (a context without the extension tells us through `onCoreReady` instead). */
+const PARALLEL_POLL_MS = 4;
+
+/**
+ * Wait, with the page running, for the instance's program links to finish (well or badly: `finishPrograms` then answers without blocking). Rejects when the context
+ * is lost or the preview is closed meanwhile: the link queue of a lost context drops its jobs and calls nobody.
+ */
+function programsLinked(a: Acgl2Like, gl: WebGL2RenderingContext, events: EventTarget, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let over = false;
+    const end = (why?: string): void => {
+      if (over) return;
+      over = true;
+      if (timer !== undefined) clearTimeout(timer);
+      events.removeEventListener('webglcontextlost', onLost);
+      signal?.removeEventListener('abort', onAbort);
+      if (why === undefined) resolve(); else reject(new Error(why));
+    };
+    const onLost = (): void => end('the GL context was lost while the programs were linking');
+    const onAbort = (): void => end(CLOSED_WHILE_BUILDING);
+    events.addEventListener('webglcontextlost', onLost);
+    signal?.addEventListener('abort', onAbort);
+    if (gl.isContextLost()) { onLost(); return; }
+    if (signal?.aborted) { onAbort(); return; }
+    if (a.linksAsync) { a.onCoreReady!(() => end()); return; }
+    const poll = (): void => { if (a.programsReady!()) end(); else timer = setTimeout(poll, PARALLEL_POLL_MS); };
+    poll();
+  });
 }
 
 /** The default stage: a hidden canvas with its own WebGL2 context, an `Acgl2` on it, the dats attached. Throws (a reason the kit reports) when it cannot be built. */
@@ -130,34 +174,43 @@ export function wrapInstance(
   let instance: Acgl2Like | null = a;
   let dead = false;
   let disposed = false;
+  /** A restored context whose programs are still linking (queue mode): treated as lost until they are read. */
+  let relinking = false;
   const views = new CreatureViewsHost({
     instance: () => instance as never,
     wanted: () => !dead,
-    contextLost: () => gl.isContextLost(),
+    contextLost: () => relinking || gl.isContextLost(),
     presentCanvas: present ? (w, h) => { if (present.width !== w) present.width = w; if (present.height !== h) present.height = h; return present; } : undefined,
     log: (msg, err) => { console.warn(msg, err); },
   });
   const onLost = (e: Event): void => { e.preventDefault(); hooks.onLost(); };
+  const failRestore = (err: unknown): void => {
+    console.warn('[frontdoor preview] acgl2 could not restore its context; the doll stays empty', err);
+    dead = true; // every view now answers false: the doll is absent
+    views.closeAll(false);
+    instance = null;
+  };
+  const restored = (inst: Acgl2Like): void => {
+    relinking = false;
+    try {
+      const link = inst.finishPrograms();
+      if (link) throw new Error(`program link failed after restore: ${link}`);
+    } catch (err) { failRestore(err); }
+    hooks.onRestored();
+  };
   const onRestored = (): void => {
     const inst = instance;
     if (!inst) return;
-    try {
-      inst.restoreContext();
-      const link = inst.finishPrograms();
-      if (link) throw new Error(`program link failed after restore: ${link}`);
-    } catch (err) {
-      console.warn('[frontdoor preview] acgl2 could not restore its context; the doll stays empty', err);
-      dead = true; // every view now answers false: the doll is absent
-      views.closeAll(false);
-      instance = null;
-    }
-    hooks.onRestored();
+    try { inst.restoreContext(); } catch (err) { failRestore(err); hooks.onRestored(); return; }
+    if (!inst.linksAsync) { restored(inst); return; }
+    relinking = true;
+    inst.onCoreReady!(() => { if (!disposed) restored(inst); });
   };
   events.addEventListener('webglcontextlost', onLost);
   events.addEventListener('webglcontextrestored', onRestored);
   return {
     open: () => views.open('chargen'),
-    get lost() { return gl.isContextLost(); },
+    get lost() { return relinking || gl.isContextLost(); },
     dispose() {
       if (disposed) return;
       disposed = true;

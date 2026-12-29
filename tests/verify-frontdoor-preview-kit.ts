@@ -261,6 +261,22 @@ describe('front door preview kit lifecycle', () => {
     expect(stage.st.disposed).toBe(1);
   });
 
+  it('dispose() tells a stage still being built to give up, and its refusal is then nobody\'s status', async () => {
+    const canvas = new FakeCanvas();
+    let signal: AbortSignal | undefined;
+    let refuse!: (e: Error) => void;
+    const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
+      fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null,
+      createStage: (_dats, hooks) => { signal = hooks.signal; return new Promise<PreviewStage>((_r, reject) => { refuse = reject; }); },
+    });
+    expect(signal?.aborted).toBe(false);
+    kit.dispose();
+    expect(signal?.aborted).toBe(true);
+    refuse(new Error('closed'));
+    await kit.debug.ready;
+    expect(kit.debug.stage()).toBeNull();
+  });
+
   it('the look entry has the same lifecycle', async () => {
     const canvas = new FakeCanvas();
     const stage = fakeStage();

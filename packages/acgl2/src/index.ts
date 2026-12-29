@@ -20,7 +20,7 @@ import { FramePacer, deferredLinks, linkHoldsUploads, linkInFlight, linkQueueFor
 import { primeOffscreenLimits } from './world/ViewportOffscreen.js';
 import type { ProgramSource } from './shaders/index.js';
 import { softProgramSources } from './shaders/softDepth.js';
-import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
+import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, viewportProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
@@ -489,6 +489,11 @@ export interface Acgl2Init {
    * the extension everything links as without this. Either way `prepare` may start the feature programs ahead of the first frame and `readiness` then covers them.
    */
   linkQueue?: boolean;
+  /**
+   * Which programs the instance builds. 'world' (default): the whole base family. 'viewport': only what a creature viewport draws (`viewportProgramSources`), for a
+   * host that never draws a world frame (the front door's preview): `beginFrame` throws, `prepare` does nothing and there is no gl_DrawID form.
+   */
+  family?: 'world' | 'viewport';
 }
 
 /** What the graphics settings will draw with, for `Acgl2.prepare`: each field asks for the program set the first such frame would compile. */
@@ -766,12 +771,15 @@ export class Acgl2 {
   private linkWait: boolean = false;
   /** Queue mode's mesh-only table, for the portal tunnel while the base set is still linking. */
   private tunnelPipelines: ExecPipeline[] | null = null;
+  /** `Acgl2Init.family` 'viewport'. */
+  private viewportOnly: boolean = false;
   private readonly tunnelPacer = new FramePacer();
   private coreListener: ((failure: string | null) => void) | null = null;
 
   constructor(init: Acgl2Init) {
     this.initOpts = init;
     this.linkWait = init.linkQueue === true;
+    this.viewportOnly = init.family === 'viewport';
     this.oneCopy = init.oneCopy !== false;
     const gl = init.gl;
     this.gl = gl;
@@ -970,7 +978,8 @@ export class Acgl2 {
   private buildBase(multiDraw: boolean): ProgramSet {
     const options = this.setOptions();
     if (this.links !== null) options.onLinked = this.baseLinked;
-    return new ProgramSet(this.gl, this.caps, programSources({ ...this.shaderParams, multiDraw }), options);
+    const params = { ...this.shaderParams, multiDraw };
+    return new ProgramSet(this.gl, this.caps, this.viewportOnly ? viewportProgramSources(params) : programSources(params), options);
   }
 
   /**
@@ -1119,7 +1128,12 @@ export class Acgl2 {
   /** The standard table holds program handles: rebuild it over what is bound now (before the programs finish, `finishPrograms` builds it). */
   private rebuildTable(): void {
     this.a2cTable = null; this.mpaTable = null;
-    this.pipelines = this.programs && this.programsDone && this.healthState.ok ? makeStandardPipelines(this.gl, this.programs, this.pipelineOptions()) : null;
+    this.pipelines = this.programs && this.programsDone && this.healthState.ok ? this.makeTable(this.programs) : null;
+  }
+
+  /** The standard table over `programs`. A viewport-only family has no other row than the mesh ones. */
+  private makeTable(programs: ProgramSet): ExecPipeline[] {
+    return this.viewportOnly ? makeMeshPipelines(this.gl, { mesh: programs.get('mesh') }) : makeStandardPipelines(this.gl, programs, this.pipelineOptions());
   }
 
   private setOptions(): ProgramSetOptions {
@@ -1171,7 +1185,7 @@ export class Acgl2 {
    * without `Acgl2Init.linkQueue`.
    */
   prepare(plan: ProgramPlan): void {
-    if (!this.linkWait || !this.healthState.ok || !this.programs) return;
+    if (!this.linkWait || this.viewportOnly || !this.healthState.ok || !this.programs) return;
     this.post.warm(plan.godRays);
     const multi = this.wantsMulti(this.executor.options);
     const sway = plan.sway && this.swayFailure === null;
@@ -1221,7 +1235,7 @@ export class Acgl2 {
     if (this.links !== null && this.programs.compiling) return null; // a colour copy failed and the look below is linking: not done yet
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
-    this.pipelines = makeStandardPipelines(this.gl, this.programs, this.pipelineOptions());
+    this.pipelines = this.makeTable(this.programs);
     this.shadowPass?.dispose();
     this.shadowPass = new ShadowPass(this.gl, this.cache, this.programs);
     if (this.fadeResolved) this.shadowPass.setFadePrograms(this.fadeSet);
@@ -1297,7 +1311,7 @@ export class Acgl2 {
   setShadowReceiver(r: ShadowReceiverInput | null): void { this.shadowPass?.setReceiver(r, this.frameCamera); }
 
   private wantsMulti(o?: Partial<ExecOptions>): boolean {
-    return !!(o?.multidraw && this.caps.multiDraw);
+    return !!(o?.multidraw && this.caps.multiDraw) && !this.viewportOnly;
   }
 
   /**
@@ -2094,6 +2108,7 @@ export class Acgl2 {
   /** Cull, pick levels and fill the lists, then upload the uniforms. CPU work plus the uniform upload. */
   beginFrame(f: FrameInput): void {
     const w = this.world;
+    if (this.viewportOnly) throw new Error('acgl2: built for creature viewports only (Acgl2Init.family), it draws no world frame');
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.gpuTimer.beginFrame(); // the per-pass GPU timer's frame (a no-op, no GL call, while it is off)
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).

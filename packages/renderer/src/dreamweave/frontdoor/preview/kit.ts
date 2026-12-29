@@ -192,6 +192,8 @@ class PreviewView {
   private readonly cleanups: Array<() => void> = [];
   /** The acgl2 stage and the doll's view on it (null until the stage is up, or for good when it could not start). */
   private stage: PreviewStage | null = null;
+  /** Tells a stage that is still being built to give up (`dispose`). */
+  private readonly stageAbort = new AbortController();
   private view: CreatureView | null = null;
   /** Whether a figure is on the view (the loop draws only then). */
   private hasFigure = false;
@@ -235,6 +237,7 @@ class PreviewView {
     const hooks = {
       onLost: () => { this.lost = true; this.stopLoop(); },
       onRestored: () => { this.lost = false; this.dirty = true; this.resize(); this.wake(); },
+      signal: this.stageAbort.signal,
     };
     this.ready = (opts.createStage ?? createStandaloneStage)(this.figures.db, hooks).then(
       (st) => {
@@ -242,7 +245,7 @@ class PreviewView {
         this.stage = st;
         this.wake();
       },
-      (e: unknown) => { this.fail(`WebGL is not available (${e instanceof Error ? e.message : String(e)})`); },
+      (e: unknown) => { if (!this.disposed) this.fail(`WebGL is not available (${e instanceof Error ? e.message : String(e)})`); },
     );
   }
 
@@ -287,6 +290,7 @@ class PreviewView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stageAbort.abort();
     this.stopLoop();
     this.controller.dispose();
     this.subs.clear();

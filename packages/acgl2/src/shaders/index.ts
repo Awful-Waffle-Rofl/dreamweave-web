@@ -49,6 +49,12 @@ export function programSources(p: ShaderParams): ProgramSource[] {
   return out;
 }
 
+/** What a creature viewport draws with (`Acgl2Init.family` 'viewport'): its models (`mesh`), its particle layer (`particle`) and its own marker pass (`marker`). */
+const VIEWPORT_PROGRAMS: ReadonlySet<ProgramName> = new Set<ProgramName>(['mesh', 'particle', 'marker']);
+export function viewportProgramSources(p: ShaderParams): ProgramSource[] {
+  return programSources({ ...p, multiDraw: false }).filter((s) => VIEWPORT_PROGRAMS.has(s.name));
+}
+
 /** Just the gl_DrawID variants (compiled lazily by Acgl2 when multidraw is switched on). */
 export function multiProgramSources(p: ShaderParams): ProgramSource[] {
   const m: ShaderParams = { ...p, multiDraw: true };
