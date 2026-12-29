@@ -170,12 +170,16 @@ function viewportFamilyCases(errors: string[]): ScenarioResult[] {
   };
   const full = picture('world'), small = picture('viewport');
   if (!full || !small) return [{ name: 'viewport family: a WebGL2 context', samples: [], ok: false }];
-  let differ = 0, covered = 0;
+  let differ = 0, covered = 0, largest = 0;
   for (let i = 0; i < full.buf.length; i += 4) {
     if (full.buf[i + 3] !== 0) covered++;
-    if (full.buf[i] !== small.buf[i] || full.buf[i + 1] !== small.buf[i + 1] || full.buf[i + 2] !== small.buf[i + 2] || full.buf[i + 3] !== small.buf[i + 3]) differ++;
+    let d = 0;
+    for (let k = 0; k < 4; k++) d = Math.max(d, Math.abs(full.buf[i + k] - small.buf[i + k]));
+    if (d !== 0) differ++;
+    largest = Math.max(largest, d);
   }
-  return [{ name: 'viewport family: a viewport-only instance draws the same picture as the whole family (opaque, alpha, particle)', samples: [], ok: differ === 0 && covered > 200, note: `${differ} pixels differ, ${covered} covered; viewport: ${small.programs}; full: ${full.programs}` }];
+  const at = (b: Uint8Array): string => [[32, 24], [20, 20]].map(([x, y]) => Array.from(b.slice((y * W + x) * 4, (y * W + x) * 4 + 4)).join('.')).join(' '); // for the note of a failure
+  return [{ name: 'viewport family: a viewport-only instance draws the same picture as the whole family (opaque, alpha, particle)', samples: [], ok: differ === 0 && covered > 200, note: `${differ} pixels differ (largest channel difference ${largest}), ${covered} covered; full ${at(full.buf)}, viewport ${at(small.buf)}; viewport: ${small.programs}; full: ${full.programs}` }];
 }
 
 /**
