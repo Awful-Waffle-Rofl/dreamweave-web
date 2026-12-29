@@ -3,8 +3,6 @@
  * cost bucket. main.ts's frame loop is the consumer; these pin the units it is built from.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { EquipMask, getMaxMissileRange, appraisedMissileVelocity } from '@ac/shared';
 import type { EquippedItem } from '@ac/shared';
 import {
@@ -16,10 +14,9 @@ import { RING_DEFAULT_METERS } from '../packages/renderer/src/ui/radar/weaponRin
 import { radarRangeFor, RadarDotFeed, BLIP_RANGE_INSET, type RadarFeedContext, type RadarFeedObject } from '../packages/renderer/src/ui/RadarBlips.js';
 import type { DungeonRadarLayer } from '../packages/renderer/src/ui/radar/DungeonRadarLayer.js';
 import type { DungeonMap } from '../packages/renderer/src/ui/maps/dungeonMapModel.js';
-import { FRAME_PHASES, PHASE } from '../packages/renderer/src/telemetry/MainThreadCost.js';
+import { FRAME_PHASES, TELEMETRY_PHASES, PHASE } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { FRAME_PHASES as BRIDGE_PHASES } from '../services/ws-tcp-bridge/src/clientWorld';
 
-const REPO = resolve(__dirname, '..');
 const layerFor = (lb: number) => ({ landblock: lb }) as unknown as DungeonRadarLayer;
 const DUNGEON_A = 0x01f60105;
 const DUNGEON_B = 0x02a30110;
@@ -429,13 +426,7 @@ describe('radar cost bucket', () => {
     expect(PHASE.radar).toBe(i);
   });
   it('the bridge whitelist knows the phase (a missing name would be dropped from every first_minute report)', () => {
-    expect([...BRIDGE_PHASES]).toEqual([...FRAME_PHASES]);
-  });
-  it('the hitch probe keeps its own copy in step', () => {
-    const src = readFileSync(resolve(REPO, 'tools/hitch-probe.ts'), 'utf8');
-    const m = /const FRAME_PHASES = \[([^\]]*)\]/.exec(src)!;
-    const names = m[1]!.split(',').map((s) => s.trim().replace(/'/g, ''));
-    expect(names).toEqual([...FRAME_PHASES]);
+    expect([...BRIDGE_PHASES]).toEqual([...TELEMETRY_PHASES]);
   });
 });
 

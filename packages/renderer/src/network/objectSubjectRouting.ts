@@ -92,6 +92,11 @@ export class PendingContainIds {
     return this.containerOf.size;
   }
 
+  /** True while a container is remembered for this item. */
+  has(itemGuid: number): boolean {
+    return this.containerOf.has(itemGuid);
+  }
+
   /**
    * The CreateObject subject as retail sees it: a remembered container fills
    * in a wire record that names no container or wielder of its own (its

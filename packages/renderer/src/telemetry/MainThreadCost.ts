@@ -16,7 +16,9 @@
  *    not in its time (they show in the long tasks).
  */
 
-/** frameStep's phases, in the order they run (main.ts). A phase may be marked more than once a frame. */
+/** frameStep's phases, in the order they run (main.ts), except 'creates': it runs first and is listed last, because tools read
+ *  frameMs by position and may serve an older build. Marks are by index, so list order is not run order. A new phase goes at the end.
+ *  A phase may be marked more than once a frame. */
 export const FRAME_PHASES = [
   // The frame's top was one 'tags' phase until 2026-10-21 (PERF.agent-tick-cost: 56 and 86 ms of "tags" on two routine
   // users' machines). Split so a report names the subsystem; the page sends only its ten largest phases.
@@ -38,8 +40,11 @@ export const FRAME_PHASES = [
   'lod',      // degrade levels, pool LOD, the DAT light budget
   'warmup',   // RendererWarmup: texture uploads, compileAsync
   'render',   // the indoor view + renderer.render
+  'creates',  // FIRST in the frame: its share of the waiting CreateObjects (dreamweave/net/createLane.ts); not in first_minute (TELEMETRY_PHASES)
 ] as const;
 export type FramePhase = typeof FRAME_PHASES[number];
+/** The phases first_minute's phaseMs carries. A deployed relay keeps only the names it knows, so a new one would take a slot among the ten and be dropped. */
+export const TELEMETRY_PHASES: readonly FramePhase[] = FRAME_PHASES.filter((p) => p !== 'creates');
 export const PHASE: { readonly [K in FramePhase]: number } = Object.fromEntries(FRAME_PHASES.map((p, i) => [p, i])) as { [K in FramePhase]: number };
 
 /**
