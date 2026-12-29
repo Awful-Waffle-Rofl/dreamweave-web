@@ -169,7 +169,11 @@ interface Hop {
 }
 
 /** One `--door` page load. */
-type DoorRow = { arm: string; page: number; dwellMs: number; attempts: number; tunnelMs: number | null; tunnelFreezeMs: number } & import('./lib/portal-tunnel-door.ts').DoorFacts;
+type DoorRow = {
+  arm: string; page: number; dwellMs: number; attempts: number; tunnelMs: number | null; tunnelFreezeMs: number;
+  /** Trusted inputs sent while the door was up (`--door-inputs`). */
+  inputs?: { typed: number; cards: number; took: number; samples: import('./lib/portal-tunnel-door.ts').InputSample[]; keyMaxMs: number; keyMedianMs: number; clickMaxMs: number; clickMedianMs: number };
+} & import('./lib/portal-tunnel-door.ts').DoorFacts & Partial<import('./lib/portal-tunnel-door.ts').DoorMore>;
 
 /** The distinct pictures: the first appearance of each run of identical ones. */
 export function distinctPictures<T extends { t: number; hash: string }>(pictures: readonly T[]): T[] {
@@ -261,7 +265,7 @@ function compare(a: Buffer, b: Buffer, outDiff: string): { pixels: number; diffe
 }
 
 /** Every option this tool reads. */
-const FLAGS = ['--out', '--label', '--rounds', '--measure', '--arms', '--throttle', '--home', '--browser', '--logins', '--profile', '--go-home', '--towns', '--door', '--character'];
+const FLAGS = ['--out', '--label', '--rounds', '--measure', '--arms', '--throttle', '--home', '--browser', '--logins', '--profile', '--go-home', '--towns', '--door', '--character', '--door-inputs', '--still'];
 
 async function run(): Promise<number> {
   const unknown = unknownFlags(argv, FLAGS);
@@ -545,10 +549,12 @@ async function run(): Promise<number> {
       log(`case logoff-${arm}: ${JSON.stringify(result.cases[`logoff-${arm}`])}`);
       save();
     };
+    let input: import('./lib/portal-tunnel-door.ts').TrustedInput | null = null;
+    const stilled = new Set<string>();
     /** `--door`: one page load by the front door, measured from Play. */
     const doorLogin = async (name: string, params: Array<[string, string]>, pageNo: number, dwellMs: number): Promise<DoorRow> => {
       const session = await import('./lib/game-session.ts');
-      const { doorCredentials, doorFacts, doorPage, DOOR_PROBE } = await import('./lib/portal-tunnel-door.ts');
+      const { bidiInput, clickProbe, doorCredentials, doorFacts, doorMore, doorPage, typingProbe, DOOR_PROBE } = await import('./lib/portal-tunnel-door.ts');
       const loginUrl = await urlOf(arms.find((a) => a.name === 'default')!);
       const { account, password } = doorCredentials(loginUrl, process.env);
       const bare = session.doorUrl({ door: true, cb: 'portaltunneldoor', params: [] });
@@ -561,18 +567,54 @@ async function run(): Promise<number> {
         const client = (fox.page as unknown as { client: { send(m: string, p: object, t?: number): Promise<unknown> } }).client;
         await client.send('script.addPreloadScript', { functionDeclaration: `() => { ${DOOR_PROBE}; ${HOOKS} }` });
         cast = profilerCast((m, p, t) => client.send(m, p, t));
+        const { context } = fox.page as unknown as { context: string };
+        input = bidiInput((m, p) => client.send(m, p), context);
       } else {
+        // Edge keeps one page: it is still in the world of the last load (or of the first URL login).
         if (!preloaded) await page.addInitScript(`${DOOR_PROBE};\n${HOOKS}`);
         preloaded = true;
         await cdp?.detach().catch(() => undefined);
         cdp = await page.context().newCDPSession(page);
         cast = await screencast(cdp);
+        const edgePage = page;
+        input = { key: (ch) => edgePage.keyboard.press(ch), click: (x, y) => edgePage.mouse.click(x, y) };
       }
+      // Out of the world first: ACE keeps the URL login's session for a moment, and a refused sign-in would give the door arm time a player does not have.
+      const went = await gotoScenarioTask(page, home);
+      if (!went.arrived) note(`${name}: not home before the door: ${JSON.stringify(went).slice(0, 200)}`);
+      await page.waitForTimeout(3000);
+      await page.goto('about:blank', { waitUntil: 'load' });
+      await page.waitForTimeout(6000);
+      // The recording covers the door and the arrival, in both arms alike.
+      await cast.start();
       await page.goto(url, { waitUntil: 'domcontentloaded' });
-      const driver = (firefox ? doorPage({ evaluate: (js) => ev(js), waitForTimeout: (ms) => page.waitForTimeout(ms) }) : page) as unknown as Page;
-      let playAt = 0;
-      // The recording starts right before Play: the profiler would be in the door's own numbers.
-      const drive = await session.driveDoor(driver, { account, password, character: arg('--character', session.PERF_CHARACTER), selectDwellMs: dwellMs, beforePlay: async () => { await cast!.start(); playAt = await ev<number>('performance.timeOrigin + performance.now()'); }, log });
+      const plain = { evaluate: (js: string) => ev(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
+      const base = (firefox ? doorPage(plain) : page) as unknown as Page;
+      const probing = argv.includes('--door-inputs');
+      let typing: Awaited<ReturnType<typeof typingProbe>> | null = null, clicks: Awaited<ReturnType<typeof clickProbe>> | null = null;
+      const driver = {
+        evaluate: (js: string) => base.evaluate(js),
+        waitForTimeout: (ms: number) => base.waitForTimeout(ms),
+        click: (selector: string) => base.click(selector),
+        fill: async (selector: string, value: string) => {
+          if (probing && !typing && selector === session.DOOR_SELECTORS.account) typing = await typingProbe(plain, input!, selector);
+          // the browser tool's own error text quotes the value it was filling in: never let the password out in one
+          await base.fill(selector, value).catch(() => { throw new Error(`could not fill ${selector}`); });
+        },
+        waitForFunction: (js: string, a?: unknown, o?: { timeout?: number; polling?: number }) => base.waitForFunction(js, a, o),
+      } as unknown as Page;
+      let playAt = 0, selectEnd = 0;
+      const beforePlay = async (): Promise<void> => {
+        if (probing) clicks = await clickProbe(plain, input!, session.DOOR_SELECTORS.card);
+        // the wait counts from the first card, as a player's does
+        const left = await ev<number>(`(window.__tpd.cardsAt ?? (performance.timeOrigin + performance.now())) + ${dwellMs} - (performance.timeOrigin + performance.now())`);
+        if (left > 0) await page.waitForTimeout(left);
+        // `--still`: also the select screen of each arm's first door login, after its numbers end (`selectEnd`).
+        selectEnd = await ev<number>('performance.timeOrigin + performance.now()');
+        if (arg('--still', '') && !stilled.has(name)) writeFileSync(join(out, `select-${name}.png`), await page.screenshot());
+        playAt = await ev<number>('performance.timeOrigin + performance.now()');
+      };
+      const drive = await session.driveDoor(driver, { account, password, character: arg('--character', session.PERF_CHARACTER), selectDwellMs: 0, beforePlay, log });
       if (!firefox && !(await waitForWorld(page, { timeoutMs: 240_000, log }))) throw new Error(`door arm ${name}: not in the world after Play`);
       for (let i = 0; i < 960 && !(await ev<boolean>('!!window.__tp && window.__tp.upAt !== null && window.__ac.gameUI.portalSpaceState === 0')); i++) await page.waitForTimeout(250);
       await page.waitForTimeout(5000);
@@ -584,21 +626,42 @@ async function run(): Promise<number> {
       result.hops.push(h);
       const probe = await ev<Parameters<typeof doorFacts>[0]>('window.__tpd');
       const facts = doorFacts(probe, playAt, dwellMs, r.trans.at(-1)?.[0] ?? playAt);
+      const more = doorMore(probe, distinctPictures(pictures), playAt, r.trans, selectEnd || playAt);
       const tunnelFreezeMs = Math.max(0, ...Object.entries(h.states).filter(([s]) => Number(s) >= 2 && Number(s) <= 5).map(([, v]) => v.freeze));
-      return { arm: name, page: pageNo, dwellMs, attempts: drive.attempts, tunnelMs: h.tunnelMs, tunnelFreezeMs, ...facts };
+      const out_: DoorRow = { arm: name, page: pageNo, dwellMs, attempts: drive.attempts, tunnelMs: h.tunnelMs, tunnelFreezeMs, ...facts, ...more };
+      const typed = typing as Awaited<ReturnType<typeof typingProbe>> | null, clicked = clicks as Awaited<ReturnType<typeof clickProbe>> | null;
+      if (typed && clicked) {
+        const of = (xs: typeof typed.samples): [number, number] => { const v = xs.map((s) => s.frameMs).sort((a, b) => a - b); return [v.at(-1) ?? 0, v[Math.floor(v.length / 2)] ?? 0]; };
+        const [keyMaxMs, keyMedianMs] = of(typed.samples), [clickMaxMs, clickMedianMs] = of(clicked.samples);
+        out_.inputs = { typed: typed.typed, cards: clicked.cards, took: clicked.took, samples: [...typed.samples, ...clicked.samples], keyMaxMs, keyMedianMs, clickMaxMs, clickMedianMs };
+      }
+      // `--still <scenario>`: one still of the world for each arm's first door login, by day (the scenario pins the time).
+      const still = arg('--still', '');
+      if (still && !stilled.has(name)) {
+        stilled.add(name);
+        const went = await gotoScenarioTask(page, loadScenario(still));
+        if (!went.arrived) note(`${name}: not at ${still} for the still: ${JSON.stringify(went).slice(0, 200)}`);
+        await page.waitForTimeout(15_000);
+        writeFileSync(join(out, `still-${name}-${still}.png`), await page.screenshot());
+      }
+      return out_;
     };
     if (doorSeconds !== null) {
       const { doorControlHolds } = await import('./lib/portal-tunnel-door.ts');
       const pair: Array<[string, Array<[string, string]>]> = [['early', []], ['early-off', [['earlyprograms', '0']]]];
       const each = Math.max(1, logins);
-      for (let n = 0; n < each * 2; n++) {
-        const [name, params] = pair[(n + (n >> 1)) % 2]!;
+      // `--arms early` or `--arms early-off`: that arm alone (one freshly started browser per login), and no control check.
+      const chosen = argv.includes('--arms') ? pair.filter(([name]) => only.includes(name)) : pair;
+      if (!chosen.length) { note('--arms names no door arm (early, early-off)'); return 2; }
+      for (let n = 0; n < each * chosen.length; n++) {
+        const [name, params] = chosen[(n + (n >> 1)) % chosen.length]!;
         const r = await doorLogin(name, params, n, doorSeconds * 1000);
         (result.door ??= []).push(r);
         log(`door ${JSON.stringify(r)}`);
         save();
       }
       const first = (name: string): DoorRow => result.door!.find((r) => r.arm === name)!;
+      if (chosen.length === 1) return 0;
       if (doorControlHolds(first('early'), first('early-off'))) return 0;
       note('the ?earlyprograms=0 control linked no differently from the default arm');
       return 1;
@@ -689,7 +752,7 @@ function casesOf(seen: readonly Seen[]): CaseResult[] {
 }
 
 function summarize(out: string, redact: (s: string) => string): void {
-  const r = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')) as { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; painted: Record<string, number>; cover: Array<{ arm: string; readings: unknown }>; stills?: unknown; errors: string[] };
+  const r = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')) as { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; painted: Record<string, number>; cover: Array<{ arm: string; readings: unknown }>; stills?: unknown; door?: DoorRow[]; errors: string[] };
   const range = (xs: number[]): string => (xs.length ? `${[...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]} (${Math.min(...xs)}-${Math.max(...xs)})` : '-');
   console.log(`\nrenderer ${JSON.stringify(r.gpu)}`);
   console.log('arm | hops | tunnel ms median (range) | freeze s3 | freeze s4 | freeze s5 | freeze s6 | block s5 | s4 ms');
@@ -723,6 +786,14 @@ function summarize(out: string, redact: (s: string) => string): void {
   console.log('\nmagenta (the worker canvas painted at each tunnel end): arm | case | magenta pictures | overlay canvas holds (rgba) after the case');
   for (const s of r.seen.filter((q) => q.arm !== 'off')) console.log(`  ${s.arm} | ${s.case} | ${s.magenta} | ${String(s.holds)}`);
   for (const line of proofVerdict(casesOf(r.seen), r.painted).lines) console.log(`  HAND-OVER CHECK ${line}`);
+  if (r.door?.length) {
+    for (const d of r.door) console.log(`  calls of 25 ms or more, ${d.arm} login ${d.page}: before Play ${JSON.stringify(d.slow ?? {})}; after Play ${JSON.stringify(d.slowAfterPlay ?? {})}`);
+    console.log('\ndoor: field | arm median (range)');
+    const rows = r.door.map((d) => ({ ...d, ...(d.inputs ? { keyMaxMs: d.inputs.keyMaxMs, keyMedianMs: d.inputs.keyMedianMs, clickMaxMs: d.inputs.clickMaxMs, clickMedianMs: d.inputs.clickMedianMs, typed: d.inputs.typed, cards: d.inputs.cards, took: d.inputs.took } : {}) }) as unknown as Record<string, unknown>);
+    for (const key of Object.keys(rows[0]!).filter((k) => !['arm', 'page', 'inputs'].includes(k))) {
+      console.log(`  ${key} | ${['early', 'early-off'].map((a) => `${a} ${range(rows.filter((q) => q.arm === a).map((q) => q[key]).filter((v): v is number => typeof v === 'number'))}`).join(' | ')}`);
+    }
+  }
   console.log(`\ncases ${JSON.stringify(r.cases)}`);
   console.log(`\nstills ${JSON.stringify(r.stills ?? null)}`);
   console.log(redact(`errors ${JSON.stringify(r.errors.slice(0, 8))}`));
