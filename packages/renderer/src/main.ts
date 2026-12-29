@@ -4903,6 +4903,7 @@ async function main() {
 
   function selectGuid(guid: number): void {
     const held = heldItemById(guid);
+    createLane?.need(guid); // a waiting object is selectable
     const obj = held ? undefined : serverObjectManager?.getObject(guid);
     if (held) gameUI.selectInventoryItem(held);
     else if (obj) selectTarget(obj);
@@ -19666,7 +19667,7 @@ async function main() {
         objects: function* () { for (const o of serverObjectManager?.getAllObjects().values() ?? []) if (!o.outOfWorld && !((o.physicsState ?? 0) & AcePhysicsState.Missile)) yield hostObject(o); },
         // What creatures hold (out of the world, so not in objects()): a monster's bow or javelins says it shoots.
         wielded: function* () { for (const o of serverObjectManager?.getAllObjects().values() ?? []) if (o.wielderId) yield hostObject(o); },
-        object: (guid) => { const o = serverObjectManager?.getObject(guid); return o ? hostObject(o) : null; },
+        object: (guid) => { createLane?.need(guid); const o = serverObjectManager?.getObject(guid); return o ? hostObject(o) : null; },
         // The attributes each vital's maximum draws from (the era DAT's SecondaryAttributeTable formulas), for a raise
         // that named a vital as an attribute or the other way round.
         vitalAttributes: () => {

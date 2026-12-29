@@ -211,15 +211,16 @@ describe('create line: order', () => {
 });
 
 describe('create line: lookups, lifecycle, errors', () => {
-  it('a lookup by id creates a waiting object; an enumeration does not list it', () => {
+  it('need() creates a waiting object; reading the table does not', () => {
     const c = burst(1, 10);
     c.receive(wire.create(creature(A)));
     c.receive(wire.create(creature(B)));
     expect(present(c)).not.toContain(A);
+    expect(c.som.getObject(A)).toBeUndefined();
+    expect(c.lane!.need(A)).toBe(true);
     expect(c.som.getObject(A)?.guid).toBe(A);
-    expect(present(c)).toContain(A);
     expect(c.lane!.isWaiting(B)).toBe(true);
-    expect(c.som.getObject(0x8000ffff)).toBeUndefined();
+    expect(c.lane!.need(A)).toBe(false);
   });
 
   it('a teleport creates everything that arrived before it', () => {
@@ -290,10 +291,9 @@ describe('create line: lookups, lifecycle, errors', () => {
 });
 
 describe('create line: switch', () => {
-  it('?createlane=0 leaves no line and no lookup hook', () => {
+  it('?createlane=0 leaves no line', () => {
     const c = createClient({ lane: false, cost: () => 50 });
     expect(c.lane).toBeNull();
-    expect(c.som.createWaiting).toBeNull();
     for (const g of [A, B, C]) c.receive(wire.create(creature(g)));
     expect(c.created).toEqual([A, B, C]);
   });

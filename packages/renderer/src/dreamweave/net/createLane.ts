@@ -12,14 +12,16 @@
  * Network order: nothing else is delayed. Before a server message is handled, every waiting object it names is created
  * (beforeEvent). "Names" is decided on the raw payload, not per parsed message: the waiting ids are searched for at every byte offset. That
  * covers every opcode, including the ones the side feeds (quest status, combat overlay, nav, pins...) parse for themselves before
- * ServerMessageHandler does, and ids behind a one-byte sequence. A chance match only creates an object early. The two creates are the
- * exception and use their parsed or leading id: a CreateObject or UpdateObject counts its own id only (a held item names its holder in the
- * payload, and matching that would undo the spreading). On top of that, a holder comes before its held item, and a rebuild of a holder
- * comes after the items waiting on it.
+ * ServerMessageHandler does, and ids behind a one-byte sequence. A chance match only creates an object early. CreateObject is the one
+ * exception and uses its parsed ids: its own only (a held item names its holder in the payload, and matching that would undo the
+ * spreading), with a holder before its held item, and a repeated create of a holder after the items waiting on it (a rebuild lets go
+ * of held items).
  *
- * Local code that looks an id up without a message goes through ServerObjectManager.getObject, which asks need(): a waiting object is
- * created on the spot, never reported as absent. Enumerations (getAllObjects) do not list it until it is created, the same as a create
- * that has not arrived yet.
+ * Local code: a lookup for an id the client has not listed yet (selection, the agent host that auto-play and RynthLink act through)
+ * asks need() first, so a waiting object is created on the spot. RynthLink hears a create off the socket before the line runs it, so
+ * without that its action would be refused. Everything else sees the object table only, where a waiting object is the same as a create
+ * that has not arrived yet: nothing has held it, so nothing reads it as gone. ServerObjectManager.getObject is left alone, so a probe
+ * or a panel that polls it does not drain the line.
  */
 import { GameMessageOpcode, type CreateObjectData } from '@ac/network';
 import { PhysicsState } from '@ac/shared';
@@ -56,7 +58,6 @@ export interface CreateLaneDeps {
 /** The slice of ServerObjectManager the line uses. */
 export interface CreateLaneObjects {
   getAllObjects(): { has(guid: number): boolean };
-  createWaiting: ((guid: number) => boolean) | null;
 }
 
 /** Whether this CreateObject may wait in the line. */
@@ -147,18 +148,13 @@ export class CreateLane {
     if (msg.type === 'direct') {
       // create() handles a CreateObject's own id and holder.
       if (msg.opcode === GameMessageOpcode.ObjectCreate) return;
-      // UpdateObject rebuilds its subject: its own waiting create first, and any item waiting on it (a rebuild lets go of held items).
-      if (msg.opcode === GameMessageOpcode.UpdateObject) {
-        if (b.length >= 4) this.runNamed(u32At(b, 0));
-        return;
-      }
       // A teleport: everything that arrived before it is created before it, as without the line.
       if (msg.opcode === GameMessageOpcode.PlayerTeleport) { this.flush(); return; }
     }
     this.createNamed(b);
   }
 
-  /** A by-id lookup missed (ServerObjectManager.getObject): create the object now if it waits. */
+  /** Local code is about to look this id up: create the object now if it waits. */
   need(guid: number): boolean {
     const e = this.byGuid.get(guid >>> 0);
     if (!e) return false;
@@ -274,18 +270,11 @@ export class CreateLane {
   }
 }
 
-function u32At(b: Uint8Array, i: number): number {
-  return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
-}
-
-/** Build the line over the world's object table and hook its by-id lookups; null with the switch off. */
+/** Build the line over the world's object table; null with the switch off. */
 export function installCreateLane(
   objects: CreateLaneObjects,
   deps: CreateLaneDeps,
   enabled: boolean = createLaneOn(),
 ): CreateLane | null {
-  if (!enabled) return null;
-  const lane = new CreateLane(deps, objects);
-  objects.createWaiting = (guid) => lane.need(guid);
-  return lane;
+  return enabled ? new CreateLane(deps, objects) : null;
 }
