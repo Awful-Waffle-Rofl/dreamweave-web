@@ -192,11 +192,15 @@ class PreviewView {
   private readonly cleanups: Array<() => void> = [];
   /** The acgl2 stage and the doll's view on it (null until the stage is up, or for good when it could not start). */
   private stage: PreviewStage | null = null;
+  /** Tells a stage that is still being built to give up (`dispose`). */
+  private readonly stageAbort = new AbortController();
   private view: CreatureView | null = null;
   /** Whether a figure is on the view (the loop draws only then). */
   private hasFigure = false;
   /** The last figure handed to the view (a reopened view shows it again). */
   private shownFigure: ShownFigure | null = null;
+  /** A figure asked for while the context was lost (or its programs were relinking): shown by `onRestored`. */
+  private heldFigure: ShownFigure | null = null;
   /** Settles once the stage is up or has failed. */
   readonly ready: Promise<void>;
   /** Set when there is no WebGL (or the stage died): the kit is inert and reports 'unavailable'. */
@@ -234,7 +238,15 @@ class PreviewView {
     // The stage comes up asynchronously (the acgl2 module loads on demand); a request made meanwhile waits for it (`ready`).
     const hooks = {
       onLost: () => { this.lost = true; this.stopLoop(); },
-      onRestored: () => { this.lost = false; this.dirty = true; this.resize(); this.wake(); },
+      onRestored: () => {
+        this.lost = false;
+        const held = this.heldFigure;
+        this.heldFigure = null;
+        // Refused with no view at all: the stage did not come back, and the request was already answered as taken.
+        if (held && !this.showFigure(held).ok && !this.currentView()) this.viewStopped();
+        this.dirty = true; this.resize(); this.wake();
+      },
+      signal: this.stageAbort.signal,
     };
     this.ready = (opts.createStage ?? createStandaloneStage)(this.figures.db, hooks).then(
       (st) => {
@@ -242,7 +254,7 @@ class PreviewView {
         this.stage = st;
         this.wake();
       },
-      (e: unknown) => { this.fail(`WebGL is not available (${e instanceof Error ? e.message : String(e)})`); },
+      (e: unknown) => { if (!this.disposed) this.fail(`WebGL is not available (${e instanceof Error ? e.message : String(e)})`); },
     );
   }
 
@@ -280,6 +292,7 @@ class PreviewView {
   /** The figure's current heading in degrees (positive = clockwise seen from above). */
   headingDegrees(): number { return this.heading; }
 
+  get isDisposed(): boolean { return this.disposed; }
   currentStage(): PreviewStage | null { return this.stage; }
   currentView(): CreatureView | null { return this.view !== null && !this.view.closed ? this.view : null; }
   effectsStarted(): readonly EmitterStart[] { return this.effects.started(); }
@@ -287,6 +300,7 @@ class PreviewView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stageAbort.abort();
     this.stopLoop();
     this.controller.dispose();
     this.subs.clear();
@@ -318,6 +332,7 @@ class PreviewView {
 
   private showFigure(f: ShownFigure): ShowResult {
     if (this.disposed) return { ok: false, misses: [] };
+    if (this.lost) { this.heldFigure = f; return { ok: true, misses: [] }; }
     const view = this.ensureView();
     if (!view) return { ok: false, misses: [] };
     this.resident.takeMisses();
@@ -536,7 +551,7 @@ export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewO
     prefetchIntent: (d) => { if (!v.fatal) v.controller.prefetchIntent(d); },
     swatchColors: async (h, g, refs) => {
       await v.ready;
-      if (v.fatal) return refs.map(() => null); // no WebGL: the set is never fetched, so every colour is simply absent
+      if (v.fatal || v.isDisposed) return refs.map(() => null); // no WebGL, or closed: the set is not fetched, so every colour is simply absent
       await v.fetcher.pack(h, g); // a failed fetch rejects: the caller may ask again later
       return resolveSwatches(figureSwatchData(v.figures, h, g), refs);
     },

@@ -72,6 +72,13 @@ export const oneCopyOn: () => boolean = pagePerfSwitch('onecopy', ONE_COPY_DREAM
 export const LINK_QUEUE_DREAMWEAVE_DEFAULT = true;
 export const linkQueueOn: () => boolean = pagePerfSwitch('linkqueue', LINK_QUEUE_DREAMWEAVE_DEFAULT);
 
+/**
+ * The front door preview's acgl2 instance builds only the programs a creature viewport draws (`Acgl2Init.family` 'viewport') and waits for their links without
+ * stopping the page (dreamweave/frontdoor/preview/stage.ts). `?dollprograms=0` brings back the whole family and the blocking wait.
+ */
+export const DOLL_PROGRAMS_DREAMWEAVE_DEFAULT = true;
+export const dollProgramsOn: () => boolean = pagePerfSwitch('dollprograms', DOLL_PROGRAMS_DREAMWEAVE_DEFAULT);
+
 /** Candidate 1 (budgeted backlog drain after a gate release): the DreamWeave default, off until measured. */
 export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 
