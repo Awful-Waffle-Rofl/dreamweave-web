@@ -112,7 +112,11 @@ export interface LinkModel {
   ms?(sources: readonly string[]): number;
   /** A link the caller waits for on purpose (the driver self-checks): it is not counted as unfinished. */
   exempt?(sources: readonly string[]): boolean;
+  /** One driver behind two contexts: the fakes given the same object wait for each other's links. */
+  share?: LinkShare;
 }
+
+export interface LinkShare { unfinished: Set<unknown>; end: number }
 
 const ASKS = new Set([
   'getProgramParameter', 'getShaderParameter', 'getProgramInfoLog', 'getShaderInfoLog', 'getUniformLocation', 'getUniformBlockIndex', 'getAttribLocation', 'getIndexedParameter',
@@ -278,15 +282,15 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
   };
 
   // The link model: links not yet fenced as done, and the queue's end time (a fence signals when everything issued before it has run).
-  const unfinished = new Set<FakeObject>();
+  const share: LinkShare = opts.linkModel?.share ?? { unfinished: new Set(), end: 0 };
+  const unfinished = share.unfinished as Set<FakeObject>;
   const violations: string[] = [];
-  let queueEnd = 0;
   const sourcesOf = (prog: FakeObject): string[] => (programShaders.get(prog) ?? []).map((sh) => shaderSrc.get(sh) ?? '');
   const linkIssued = (prog: FakeObject): void => {
     const m = opts.linkModel;
     if (!m || m.exempt?.(sourcesOf(prog))) return;
     unfinished.add(prog);
-    queueEnd = Math.max(queueEnd, m.now()) + (m.ms?.(sourcesOf(prog)) ?? 50);
+    share.end = Math.max(share.end, m.now()) + (m.ms?.(sourcesOf(prog)) ?? 50);
   };
   const askCheck = (name: string, args: unknown[]): void => {
     if (!opts.linkModel || unfinished.size === 0) return;
@@ -300,7 +304,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
 
   const methods: Record<string, (...a: unknown[]) => unknown> = {
     linkProgram: (p) => { linkIssued(p as FakeObject); },
-    fenceSync: () => ({ kind: 'sync', at: Math.max(queueEnd, opts.linkModel?.now() ?? 0), programs: [...unfinished] }),
+    fenceSync: () => ({ kind: 'sync', at: Math.max(share.end, opts.linkModel?.now() ?? 0), programs: [...unfinished] }),
     clientWaitSync: (sync) => {
       const s = sync as { at: number; programs: FakeObject[] };
       if (opts.linkModel && opts.linkModel.now() < s.at) return (proxy as Record<string, unknown>).TIMEOUT_EXPIRED;
@@ -520,7 +524,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     linkStatusReads: () => linkChecks,
     violations,
     linksInFlight: () => unfinished.size,
-    loseLinks: () => { unfinished.clear(); queueEnd = 0; },
+    loseLinks: () => { unfinished.clear(); share.end = 0; },
     created: (kind) => createdObjs.get(kind) ?? [],
     deleted: (kind) => deletedObjs.get(kind) ?? [],
     drawFramebuffers: () => drawFbs,

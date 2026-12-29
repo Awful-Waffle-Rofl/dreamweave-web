@@ -29,6 +29,7 @@ import { createPreviewEffects, type EmitterStart, type PreviewEffects } from './
 import { figureSwatchData, resolveSwatches, type SwatchRef } from './swatches.js';
 import { PreviewController, type AppearanceDelta, type ControllerEnv, type LookOptions, type PreviewStatus, type ShowResult, type ShownFigure, type StatusListener } from './controller.js';
 import type { LocalPortalLike } from './localPortal.js';
+import { doorLinks, type DoorLease, type DoorLinks } from '../doorLinks.js';
 import { createStandaloneStage, type PreviewStage, type StageFactory } from './stage.js';
 
 /** The effects-only frame cap: ~30 fps (two 60 Hz frames, with slack for frame timing jitter). */
@@ -85,6 +86,8 @@ export interface PreviewOptions {
   createEffects?: (figures: PreviewFigures) => PreviewEffects;
   /** The controller (default PreviewController); `show` is how a built figure reaches the view. */
   createController?: (figures: PreviewFigures, show: (f: ShownFigure) => ShowResult | void, env?: ControllerEnv) => PreviewController;
+  /** The turn-taking with the world's early shader links (default: the page's). */
+  links?: DoorLinks;
 }
 
 interface PreviewBase {
@@ -156,6 +159,10 @@ function entrySize(e: ResizeObserverEntry | undefined): { w: number; h: number }
   return null;
 }
 
+/** How often the preview looks whether the early links are done, and the fewest looks the text stays for. */
+export const ASSETS_LOOK_MS = 100;
+export const ASSETS_MIN_LOOKS = 3;
+
 class PreviewView {
   readonly fetcher: ChargenSetFetcher;
   readonly figures: PreviewFigures;
@@ -182,6 +189,12 @@ class PreviewView {
   /** Whether the effects were live last frame (their end needs one more draw). */
   private effectsLive = false;
   private lost = false;
+  private readonly links: DoorLinks;
+  private readonly leases = new Set<DoorLease>();
+  private readonly says = new Set<() => void>();
+  private assets = false;
+  private assetsTimer: unknown = null;
+  private cancelDraw: (() => void) | null = null;
   private disposed = false;
   private frameCount = 0;
   /** The canvas size the kit last set (an observed CSS size equal to it is the canvas echoing its attributes). */
@@ -216,7 +229,8 @@ class PreviewView {
     const show = (f: ShownFigure): ShowResult => this.showFigure(f);
     this.controller = opts.createController
       ? opts.createController(this.figures, show, opts.env)
-      : new PreviewController(this.figures, show, opts.env);
+      : new PreviewController(this.figures, show, opts.env, () => this.turn());
+    this.links = opts.links ?? doorLinks;
     this.animator = opts.createAnimator ? opts.createAnimator(this.figures) : new ChargenViewAnimator(this.figures.db);
     this.timers = opts.env ?? { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     this.zoomT = this.zoomTarget = opts.zoomedIn ? 1 : 0;
@@ -247,16 +261,59 @@ class PreviewView {
         this.dirty = true; this.resize(); this.wake();
       },
       signal: this.stageAbort.signal,
+      turn: () => this.turn(),
     };
-    this.ready = (opts.createStage ?? createStandaloneStage)(this.figures.db, hooks).then(
+    if (this.links.remaining()) this.showAssets();
+    // The stage asks its context from the first call on: it is built under one lease, given back once its programs are linked and read, or it failed.
+    const lease = this.turn();
+    const build = (): Promise<PreviewStage> => (this.disposed ? Promise.reject(new Error('closed')) : (opts.createStage ?? createStandaloneStage)(this.figures.db, hooks));
+    this.ready = (lease.now ? build() : lease.granted.then(build)).then(
       (st) => {
+        lease.release();
         if (this.disposed) { st.dispose(); return; }
         this.stage = st;
         this.wake();
       },
-      (e: unknown) => { if (!this.disposed) this.fail(`WebGL is not available (${e instanceof Error ? e.message : String(e)})`); },
+      (e: unknown) => {
+        lease.release();
+        if (!this.disposed) this.fail(`WebGL is not available (${e instanceof Error ? e.message : String(e)})`);
+      },
     );
   }
+
+  // -- taking turns with the world's early links (doorLinks.ts) ------------
+
+  /** A lease that ends with the preview at the latest. */
+  private turn(): DoorLease {
+    const lease = this.links.lease();
+    this.leases.add(lease);
+    return { now: lease.now, granted: lease.granted, release: () => { this.leases.delete(lease); lease.release(); } };
+  }
+
+  /** While the stage waits for its turn behind the world's links, the figure's files are fetched already (the fetcher gives the later ask the same one). */
+  fetchAhead(heritage: number, gender: number): void {
+    if (this.links.remaining()) void this.fetcher.pack(heritage, gender).catch(() => undefined); // the request that follows reports it
+  }
+
+  /** "Loading game assets" from now until the links are done, and for no less than a few looks. */
+  private showAssets(): void {
+    this.assets = true;
+    let looks = 0;
+    const look = (): void => {
+      this.assetsTimer = null;
+      if (this.disposed) return;
+      looks++;
+      if (!this.links.remaining()) {
+        this.dirty = true;
+        this.wake(); // the idle animation starts
+        if (looks >= ASSETS_MIN_LOOKS) { this.assets = false; this.tellAll(); return; }
+      }
+      this.assetsTimer = this.timers.setTimer(look, ASSETS_LOOK_MS);
+    };
+    this.assetsTimer = this.timers.setTimer(look, ASSETS_LOOK_MS);
+  }
+
+  private tellAll(): void { for (const say of [...this.says]) { try { say(); } catch { /* a listener's failure is its own */ } } }
 
   /** The stage can not start or has died: the kit is inert from now on and every subscriber hears it once. */
   private fail(reason: string): void {
@@ -282,9 +339,16 @@ class PreviewView {
 
   onStatus(cb: StatusListener): () => void {
     if (this.fatal) { cb({ state: 'unavailable', reason: this.fatal }); return () => undefined; }
-    const off = this.controller.onStatus(cb);
+    let last: PreviewStatus | null = null;
+    const say = (): void => {
+      if (this.assets && last?.state !== 'unavailable') cb({ state: 'assets' });
+      else cb(last ?? { state: 'ready' });
+    };
+    const off = this.controller.onStatus((s) => { last = s; say(); });
     this.subs.add(cb);
-    return () => { off(); this.subs.delete(cb); };
+    this.says.add(say);
+    if (this.assets) say();
+    return () => { off(); this.subs.delete(cb); this.says.delete(say); };
   }
 
   frames(): number { return this.frameCount; }
@@ -306,6 +370,11 @@ class PreviewView {
     this.subs.clear();
     for (const c of this.cleanups.splice(0)) { try { c(); } catch { /* already gone */ } }
     this.clearAnimRetry();
+    if (this.assetsTimer !== null) this.timers.clearTimer(this.assetsTimer);
+    this.cancelDraw?.();
+    for (const lease of this.leases) lease.release();
+    this.leases.clear();
+    this.says.clear();
     this.animator.dispose();
     this.effects.detach();
     this.effects.dispose();
@@ -406,6 +475,17 @@ class PreviewView {
     if (this.disposed || this.lost || this.fatal !== null) return;
     const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
     this.last = now;
+    // The world's programs are still linking: one picture when one is wanted, in a turn between two links, and no motion.
+    if (this.links.remaining()) {
+      if (this.zoomT !== this.zoomTarget) { this.zoomT = this.zoomTarget; this.dirty = true; }
+      if (this.dirty) {
+        this.dirty = false;
+        this.lastDrawAt = now;
+        this.cancelDraw?.();
+        this.cancelDraw = this.links.run(() => { if (!this.disposed && !this.lost && this.fatal === null) this.draw(0); });
+      }
+      return;
+    }
     let moving = false;
     if (this.zoomT !== this.zoomTarget) {
       this.zoomT += (this.zoomTarget - this.zoomT) * Math.min(1, dt * 10 || 0.1);
@@ -552,7 +632,7 @@ export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewO
   const v = new PreviewView(canvas, opts);
   return {
     ...base(v),
-    setAppearance: async (h, g, a) => { await v.ready; if (!v.fatal) await v.controller.setAppearance(h, g, a); },
+    setAppearance: async (h, g, a) => { v.fetchAhead(h, g); await v.ready; if (!v.fatal) await v.controller.setAppearance(h, g, a); },
     prefetchIntent: (d) => { if (!v.fatal) v.controller.prefetchIntent(d); },
     swatchColors: async (h, g, refs) => {
       await v.ready;
@@ -566,7 +646,7 @@ export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewO
 /** A character from a server look snapshot (the character-select screen). Without WebGL it is inert ('unavailable'). */
 export function createLookPreview(canvas: HTMLCanvasElement, opts: LookPreviewOptions = {}): LookPreview {
   const v = new PreviewView(canvas, opts, opts.localPortal ?? null);
-  return { ...base(v), setLook: async (look, owner, o) => { await v.ready; if (!v.fatal) await v.controller.setLook(look, owner, o); } };
+  return { ...base(v), setLook: async (look, owner, o) => { v.fetchAhead(owner.heritage, owner.gender); await v.ready; if (!v.fatal) await v.controller.setLook(look, owner, o); } };
 }
 
 export type { PreviewStatus, AppearanceDelta, CharacterLook, LookOwner, LookOptions };

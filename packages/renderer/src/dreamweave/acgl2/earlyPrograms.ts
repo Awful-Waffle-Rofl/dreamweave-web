@@ -6,6 +6,7 @@
  */
 import type { LinkQueue, ProgramBank, ProgramPlanInput } from '@ac/acgl2';
 import { createGfxSettings, type GfxSettingsDeps } from '../gfx/GfxSettings.js';
+import { doorLinks, type DoorLinks } from '../frontdoor/doorLinks.js';
 import type { FrontDoorHandoff } from '../frontdoor/handoff.js';
 import { earlyProgramsOn, linkQueueOn, oneCopyOn } from '../perf/perfSwitch.js';
 import { gpuParticlesInit } from '../perf/gpuParticles.js';
@@ -38,6 +39,7 @@ export interface EarlyProgramsDeps {
   particleRecords?: () => boolean;
   load?: () => Promise<Core>;
   storage?: GfxSettingsDeps['storage'];
+  links?: DoorLinks;
   timers?: { now(): number; set(fn: () => void, ms: number): unknown };
 }
 
@@ -94,11 +96,14 @@ export class EarlyPrograms {
     return true;
   }
 
+  private get links(): DoorLinks { return this.deps.links ?? doorLinks; }
+
   private readonly onLost = (): void => {
     if (this.retired()) return;
     this.generation++;
     this.queue?.reset();
     this.bank?.clear();
+    this.links.lost();
   };
 
   private readonly onRestored = (): void => {
@@ -123,6 +128,13 @@ export class EarlyPrograms {
     this.queue = m.linkQueueFor(gl, { parallel: caps.parallelShaderCompile });
     this.bank = m.programBankFor(gl);
     if (this.bank.closed) return;
+    // Without parallel compile the door's preview takes turns with these links (frontdoor/doorLinks.ts).
+    if (!caps.parallelShaderCompile) this.links.open(this.queue, () => d.door.state() === 'door');
+    try { await this.fill(generation, m, gl, caps); } finally { if (generation === this.generation) this.links.planned(); }
+  }
+
+  private async fill(generation: number, m: Core, gl: WebGL2RenderingContext, caps: ReturnType<Core['readCapabilities']>): Promise<void> {
+    const d = this.deps, queue = this.queue!, bank = this.bank!;
     const steps = m.programPlanSteps(earlyProgramsInput(d, m, gl, caps));
     const specs: ReturnType<(typeof steps)[number]> = [];
     let from = this.timers.now();
@@ -138,11 +150,11 @@ export class EarlyPrograms {
       if (!(await breathe())) return;
     }
     m.byLinkCost(specs);
-    this.queue.longestFirst = () => d.door.state() === 'door';
+    queue.longestFirst = () => d.door.state() === 'door';
     for (const spec of specs) {
-      this.bank.add(spec); // with the queue this links nothing yet; with parallel compile it issues the link
+      bank.add(spec); // with the queue this links nothing yet; with parallel compile it issues the link
       // Play pressed: the rest goes out at once, as the instance would have issued it anyway.
-      if (this.queue.parallel && d.door.state() === 'door' && !(await breathe())) return;
+      if (queue.parallel && d.door.state() === 'door' && !(await breathe())) return;
     }
   }
 }

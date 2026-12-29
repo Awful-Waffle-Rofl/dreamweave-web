@@ -651,6 +651,9 @@ class CreatorView {
     } else if (s?.state === 'unavailable') {
       this.chipEl.textContent = C.previewUnavailable;
       this.chipEl.hidden = false;
+    } else if (s?.state === 'assets') {
+      this.chipEl.textContent = C.previewAssets;
+      this.chipEl.hidden = false;
     } else {
       this.chipEl.textContent = '';
       this.chipEl.hidden = true;

@@ -1,0 +1,216 @@
+/**
+ * The door's turn-taking with the world's early shader links (dreamweave/frontdoor/doorLinks.ts, LinkQueue `hold`, preview/kit.ts, preview/stage.ts). The fake GL's link
+ * model is shared by the game's context and the preview's, as the driver is: an answer asked on either while a link of either is unfinished is a violation and throws.
+ */
+import { describe, expect, it, vi } from 'vitest';
+import * as core from '../packages/acgl2/src/index.js';
+import { RECOMMENDED_DYNAMIC_PARTS, Acgl2, linkQueueFor, type LinkQueue } from '../packages/acgl2/src/index.js';
+import { startEarlyPrograms, type EarlyProgramsDeps } from '../packages/renderer/src/dreamweave/acgl2/earlyPrograms.ts';
+import { DoorLinks } from '../packages/renderer/src/dreamweave/frontdoor/doorLinks.ts';
+import { createLookPreview } from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.ts';
+import { buildStage, wrapInstance, type StageHooks } from '../packages/renderer/src/dreamweave/frontdoor/preview/stage.ts';
+import { linkClock, selfCheck, storageWith } from './_harness/earlyProgramsRig.ts';
+import { createFakeGl, type LinkShare } from './_harness/acgl2FakeGl.ts';
+
+function contexts(mode: 'queued' | 'parallel' = 'queued') {
+  const c = linkClock();
+  const share: LinkShare = { unfinished: new Set(), end: 0 };
+  const make = () => {
+    const fake = createFakeGl({
+      canvasSamples: 4,
+      extensions: mode === 'parallel' ? ['EXT_color_buffer_float', 'WEBGL_lose_context', 'KHR_parallel_shader_compile'] : ['EXT_color_buffer_float', 'WEBGL_lose_context'],
+      ...(mode === 'queued' ? { linkModel: { now: c.timers.now, ms: () => 60, exempt: selfCheck, share } } : {}),
+    });
+    if (mode === 'queued') linkQueueFor(fake.gl, { timers: c.timers, parallel: false });
+    return fake;
+  };
+  return { c, game: make(), preview: make() };
+}
+
+/** `n` links of the game's own on its queue. */
+function submit(x: ReturnType<typeof contexts>, queue: LinkQueue, n: number) {
+  const gl = x.game.gl;
+  for (let i = 0; i < n; i++) queue.submit({ name: 'land', issue: () => { const p = gl.createProgram()!; gl.linkProgram(p); }, linked: () => undefined, abandon: () => undefined });
+}
+const linked = (x: ReturnType<typeof contexts>): number => x.game.count('linkProgram');
+
+function gated(n = 4) {
+  const x = contexts(), queue = linkQueueFor(x.game.gl), links = new DoorLinks(), door = { at: true };
+  links.open(queue, () => door.at);
+  submit(x, queue, n);
+  links.planned();
+  return { x, queue, links, door };
+}
+
+describe('the gate and the queue', () => {
+  it('while a lease is held no game link is dispatched; released, they go on', async () => {
+    const g = gated();
+    const lease = g.links.lease();
+    expect(lease.now).toBe(true);
+    await g.x.c.run(1000);
+    expect(linked(g.x)).toBe(0);
+    expect(g.links.remaining()).toBe(true);
+    lease.release();
+    lease.release();
+    await g.x.c.run(1000);
+    expect(linked(g.x)).toBe(4);
+    expect(g.links.remaining()).toBe(false);
+  });
+
+  it('asked while a link is in flight, a lease is granted when it is done and holds the next one back', async () => {
+    const g = gated();
+    await g.x.c.run(10);
+    expect(linked(g.x)).toBe(1);
+    const lease = g.links.lease();
+    expect(lease.now).toBe(false);
+    let granted = false;
+    void lease.granted.then(() => { granted = true; });
+    await g.x.c.run(30);
+    expect(granted).toBe(false);
+    await g.x.c.run(500);
+    expect([granted, linked(g.x), g.x.game.linksInFlight()]).toEqual([true, 1, 0]);
+    lease.release();
+    await g.x.c.run(1000);
+    expect(linked(g.x)).toBe(4);
+  });
+
+  it('Play ends every hold at once, and nothing remains for the door', async () => {
+    const g = gated();
+    g.links.lease();
+    await g.x.c.run(100);
+    g.door.at = false;
+    expect(g.links.remaining()).toBe(false);
+    expect(g.links.lease().now).toBe(true);
+    await g.x.c.run(1000);
+    expect(linked(g.x)).toBe(4);
+  });
+
+  it('a drawing that waits its turn runs once, under a hold; one that throws or is called off leaves no hold', async () => {
+    const g = gated();
+    await g.x.c.run(10);
+    const seen: number[] = [];
+    g.links.run(() => { seen.push(g.x.game.linksInFlight()); });
+    const off = g.links.run(() => { seen.push(-1); });
+    off();
+    await g.x.c.run(70);
+    expect(seen).toEqual([0]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    g.links.run(() => { throw new Error('boom'); });
+    await g.x.c.run(2000);
+    warn.mockRestore();
+    expect(linked(g.x)).toBe(4);
+    expect(() => g.links.run(() => { throw new Error('at once'); })).toThrow('at once');
+    submit(g.x, g.queue, 1);
+    await g.x.c.run(1000);
+    expect(linked(g.x)).toBe(5);
+  });
+
+  it('a lost game context grants who waited', async () => {
+    const g = gated();
+    await g.x.c.run(10);
+    const lease = g.links.lease();
+    let granted = false;
+    void lease.granted.then(() => { granted = true; });
+    g.queue.reset();
+    g.links.lost();
+    await g.x.c.run(1);
+    expect(granted).toBe(true);
+  });
+});
+
+function door(x: ReturnType<typeof contexts>, links: DoorLinks, over: Partial<EarlyProgramsDeps> = {}) {
+  const state = { phase: 'door' as 'door' | 'pending' };
+  const run = startEarlyPrograms({
+    renderer: { getContext: () => x.game.gl, domElement: new EventTarget() },
+    door: { inCharge: () => true, state: () => state.phase },
+    search: '', softwareGpu: false, noRender: false, urlLogin: false, fastBoot: false, ac1999World: false,
+    switchOn: () => true, linkQueueOn: () => true, oneCopyOn: () => true, particleRecords: () => true, storage: storageWith('high'), timers: x.c.timers,
+    load: async () => core, links, ...over,
+  });
+  return { state, run };
+}
+
+/** The select screen's preview on the second context: the real kit and the real stage. */
+function preview(x: ReturnType<typeof contexts>, links: DoorLinks) {
+  const canvas = Object.assign(new EventTarget(), { width: 300, height: 150, clientWidth: 300, clientHeight: 150, style: {}, parentElement: null, setPointerCapture: () => undefined, getContext: () => null });
+  const stageCanvas = Object.assign(new EventTarget(), { width: 0, height: 0, getContext: () => x.preview.gl });
+  return createLookPreview(canvas as unknown as HTMLCanvasElement, {
+    links, fetch: vi.fn(), env: { setTimer: x.c.timers.set, clearTimer: x.c.timers.clear, intentAllowed: () => false }, ResizeObserver: null, input: false,
+    createStage: (dats, hooks) => buildStage({ createElement: () => stageCanvas as unknown as HTMLCanvasElement }, async () => ({ Acgl2, RECOMMENDED_DYNAMIC_PARTS }) as never, dats, hooks, () => undefined, true),
+  });
+}
+
+describe('the preview is built while the world\'s programs link', () => {
+  it('neither context is asked anything while a link of either is in flight, and the plan still links whole', async () => {
+    const x = contexts(), links = new DoorLinks();
+    door(x, links);
+    await x.c.run(30);
+    expect(x.game.linksInFlight()).toBe(1);
+    const kit = preview(x, links);
+    expect(x.preview.log.length).toBe(0); // not even its context's first questions
+    await x.c.run(120000);
+    await kit.debug.ready;
+    expect(x.game.violations.slice(0, 1).join() + x.preview.violations.slice(0, 1).join()).toBe('');
+    expect(kit.debug.stage()).not.toBeNull();
+    expect(links.remaining()).toBe(false);
+    kit.dispose();
+  });
+
+  it('the model shows the fault without the turn-taking', async () => {
+    const x = contexts();
+    door(x, new DoorLinks());
+    await x.c.run(30);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const kit = preview(x, new DoorLinks()); // a gate nobody opened
+    await x.c.run(120000);
+    warn.mockRestore();
+    expect(x.preview.violations.length).toBeGreaterThan(0);
+    kit.dispose();
+  });
+
+  it('switched off, or with parallel compile, the preview waits for nothing and nothing remains', async () => {
+    for (const [mode, over] of [['queued', { switchOn: () => false }], ['parallel', {}]] as const) {
+      const x = contexts(mode), links = new DoorLinks(), open = vi.spyOn(links, 'open');
+      door(x, links, over);
+      await x.c.run(30);
+      expect([mode, open.mock.calls.length, links.remaining(), links.lease().now]).toEqual([mode, 0, false, true]);
+    }
+  });
+});
+
+describe('a restored preview context takes its turn', () => {
+  const stage = () => {
+    const calls: string[] = [];
+    let release = 0, grant!: () => void, listener: (() => void) | null = null;
+    const events = new EventTarget();
+    const hooks: StageHooks = {
+      onLost: () => calls.push('lost'), onRestored: () => calls.push('restored'),
+      turn: () => ({ now: false, granted: new Promise<void>((r) => { grant = r; }), release: () => { release++; } }),
+    };
+    const a = { linksAsync: true, restoreContext: () => calls.push('restore'), finishPrograms: () => null, onCoreReady: (fn: () => void) => { listener = fn; }, dispose: () => undefined };
+    const s = wrapInstance(a as never, { isContextLost: () => false }, events, hooks);
+    const fire = (type: string) => events.dispatchEvent(new Event(type));
+    return { s, calls, fire, released: () => release, grant: async () => { grant(); await Promise.resolve(); }, link: () => listener!() };
+  };
+
+  it('asks nothing before the grant, is lost until read, and gives the turn back', async () => {
+    const t = stage();
+    t.fire('webglcontextrestored');
+    expect([t.calls, t.s.lost, t.released()]).toEqual([[], true, 0]);
+    await t.grant();
+    expect(t.calls).toEqual(['restore']);
+    t.link();
+    expect([t.calls, t.s.lost, t.released()]).toEqual([['restore', 'restored'], false, 1]);
+  });
+
+  it('lost again or disposed while it waits, the turn is given back and nothing is asked', async () => {
+    for (const end of ['lost', 'dispose'] as const) {
+      const t = stage();
+      t.fire('webglcontextrestored');
+      if (end === 'lost') t.fire('webglcontextlost'); else t.s.dispose();
+      expect([end, t.released()]).toEqual([end, 1]);
+      await t.grant();
+      expect(t.calls).not.toContain('restore');
+    }
+  });
+});

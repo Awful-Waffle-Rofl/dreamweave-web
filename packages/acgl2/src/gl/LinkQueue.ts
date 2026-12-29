@@ -111,6 +111,8 @@ export class LinkQueue {
   private missedPending = false;
   /** While it answers true the queue links the longest first, whatever its tier (the front door: nothing is waiting for the tunnel yet). */
   longestFirst: (() => boolean) | null = null;
+  /** While it answers true nothing further is dispatched (the front door's preview holds a lease): a link in flight still finishes. */
+  hold: (() => boolean) | null = null;
   /** Fences made, for tests and reports. */
   groups = 0;
 
@@ -225,6 +227,7 @@ export class LinkQueue {
 
   private dispatch(): void {
     if (this.flight.length > 0 || this.waiting.length === 0) return;
+    if (this.hold?.() === true) { this.schedule(LINK_POLL_MS); return; }
     const gl = this.gl;
     const byCost = this.longestFirst?.() === true;
     this.waiting.sort((a, b) => (byCost ? 0 : a.tier - b.tier) || b.cost - a.cost || a.seq - b.seq);

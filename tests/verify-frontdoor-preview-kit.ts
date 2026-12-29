@@ -8,8 +8,9 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
-  ANIMATION_RETRY_MS, createCharacterPreview, createLookPreview, MAX_BUFFER_SIDE, type FrameScheduler, type PreviewAnimator,
+  ANIMATION_RETRY_MS, ASSETS_LOOK_MS, ASSETS_MIN_LOOKS, createCharacterPreview, createLookPreview, MAX_BUFFER_SIDE, type FrameScheduler, type PreviewAnimator,
 } from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.js';
+import { DoorLinks, type DoorQueue } from '../packages/renderer/src/dreamweave/frontdoor/doorLinks.js';
 import { PreviewController, type PreviewStatus, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
 import type { PreviewStage, StageHooks } from '../packages/renderer/src/dreamweave/frontdoor/preview/stage.js';
 import type { CreatureFigure, CreatureView } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.js';
@@ -116,7 +117,7 @@ const noTimers = { setTimer: () => 0, clearTimer: () => undefined, intentAllowed
 const FIGURE: CreatureFigure = { setupId: 0x02000001 };
 
 /** A kit with a fake stage; `showFigure` is how the controller hands it a built figure. */
-async function make(opts: { dpr?: number; animator?: ReturnType<typeof fakeAnimator>; timers?: ReturnType<typeof manualTimers> } = {}) {
+async function make(opts: { dpr?: number; animator?: ReturnType<typeof fakeAnimator>; timers?: ReturnType<typeof manualTimers>; links?: DoorLinks } = {}) {
   const canvas = new FakeCanvas();
   const stage = fakeStage();
   const frames = fakeFrames();
@@ -126,7 +127,7 @@ async function make(opts: { dpr?: number; animator?: ReturnType<typeof fakeAnima
   const fetch = vi.fn(async () => new Response('', { status: 500 }));
   const kit = createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
     fetch, env: timers ? { ...timers, intentAllowed: () => false } : noTimers, frames: frames.sched, ResizeObserver: FakeRO as never, devicePixelRatio: () => opts.dpr ?? 1,
-    createStage: stage.factory as never,
+    createStage: stage.factory as never, ...(opts.links ? { links: opts.links } : {}),
     createAnimator: () => animator as unknown as PreviewAnimator,
     createController: (figures, s, env) => { show = s; return new PreviewController(figures, s, env); },
   });
@@ -587,5 +588,168 @@ describe('front door preview kit: what the acgl2 view receives', () => {
     expect(view.draws).toBe(2);
     expect(kit.debug.frames()).toBe(2);
     kit.dispose();
+  });
+});
+
+describe('while the world\'s programs link (frontdoor/doorLinks.ts)', () => {
+  /** A game queue the test drives by hand, on a gate at the door. */
+  function linking(busy = true) {
+    const q = {
+      inFlight: false as boolean, busy, quiet: [] as Array<() => void>, hold: null as DoorQueue['hold'], whenQuiet(fn: () => void): void { q.quiet.push(fn); },
+    };
+    const links = new DoorLinks(), door = { at: true };
+    links.open(q, () => door.at);
+    links.planned();
+    /** Whether the queue may dispatch now. */
+    const free = (): boolean => !q.hold!();
+    const quieten = (): void => { q.inFlight = false; for (const fn of q.quiet.splice(0)) fn(); };
+    return { q, links, door, free, quieten };
+  }
+  async function shown(busy = true) {
+    const l = linking(busy), timers = manualTimers();
+    const k = await make({ links: l.links, timers });
+    const seen: string[] = [];
+    k.kit.onStatus((s) => seen.push(s.state));
+    k.showFigure();
+    k.frames.step();
+    const updates = vi.spyOn(k.animator, 'update');
+    const looks = (n: number): void => { for (let i = 0; i < n; i++) timers.advance(ASSETS_LOOK_MS); };
+    return { ...l, ...k, seen, updates, looks };
+  }
+
+  it('says so, draws one picture for each request and does not move; when the links are done it moves and the text leaves', async () => {
+    const t = await shown();
+    expect(t.seen).toEqual(['assets']);
+    expect(t.view.draws).toBe(1);
+    for (let i = 0; i < 5; i++) t.frames.step();
+    expect([t.view.draws, t.frames.pending.size, t.updates.mock.calls.length]).toEqual([1, 0, 0]);
+    t.kit.rotate(1);
+    t.frames.step();
+    t.frames.step();
+    expect([t.view.draws, t.frames.pending.size]).toEqual([2, 0]);
+    expect(t.free()).toBe(true); // a picture holds the queue only while it is drawn
+    t.looks(5);
+    expect(t.seen).toEqual(['assets']);
+    t.q.busy = false;
+    t.looks(1);
+    expect(t.seen).toEqual(['assets', 'ready']);
+    t.frames.step();
+    t.frames.step();
+    expect(t.updates.mock.calls.length).toBeGreaterThan(0);
+    expect(t.view.draws).toBeGreaterThan(2);
+  });
+
+  it('the text stays for a few looks even when the links end at once', async () => {
+    const t = await shown();
+    t.q.busy = false;
+    t.looks(ASSETS_MIN_LOOKS - 1);
+    expect(t.seen).toEqual(['assets']);
+    t.looks(1);
+    expect(t.seen).toEqual(['assets', 'ready']);
+  });
+
+  it('a picture wanted while a link is in flight is drawn when it is done, under a hold', async () => {
+    const t = await shown();
+    t.q.inFlight = true;
+    t.kit.rotate(1);
+    t.frames.step();
+    expect([t.view.draws, t.free()]).toEqual([1, false]);
+    t.quieten();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect([t.view.draws, t.free()]).toEqual([2, true]);
+  });
+
+  it('the stage is not asked for before the link in flight is done, and holds the queue until it is up', async () => {
+    const l = linking();
+    l.q.inFlight = true;
+    let asked = 0, up!: (s: PreviewStage) => void, hooks!: StageHooks;
+    const kit = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+      links: l.links, fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null,
+      createStage: (_dats, h) => { asked++; hooks = h; return new Promise<PreviewStage>((r) => { up = r; }); },
+    });
+    expect([asked, l.free()]).toEqual([0, false]);
+    l.quieten();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect([asked, l.free()]).toEqual([1, false]);
+    up({ open: () => null, lost: false, dispose: () => undefined });
+    await kit.debug.ready;
+    expect(l.free()).toBe(true);
+    // The stage's restore takes its turn through the kit, so closing the preview ends it too.
+    expect(hooks.turn!().now).toBe(true);
+    expect(l.free()).toBe(false);
+    kit.dispose();
+    expect(l.free()).toBe(true);
+  });
+
+  it('the figure\'s files are fetched while the stage waits for its turn, and only while links remain', async () => {
+    for (const busy of [true, false]) {
+      const l = linking(busy);
+      l.q.inFlight = busy;
+      const fetch = vi.fn(async () => new Response('', { status: 500 }));
+      const kit = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+        links: l.links, fetch, env: noTimers, frames: fakeFrames().sched, ResizeObserver: null,
+        createStage: () => new Promise<PreviewStage>(() => undefined),
+      });
+      void kit.setAppearance(1, 1, {} as never);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect([busy, fetch.mock.calls.length > 0]).toEqual([busy, busy]);
+      kit.dispose();
+    }
+  });
+
+  it('a stage that fails, and a preview closed while it is built, leave no hold', async () => {
+    for (const end of ['fails', 'closed'] as const) {
+      const l = linking();
+      let fail!: (e: Error) => void;
+      const kit = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+        links: l.links, fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null,
+        createStage: () => new Promise<PreviewStage>((_r, j) => { fail = j; }),
+      });
+      expect([end, l.free()]).toEqual([end, false]);
+      if (end === 'fails') { fail(new Error('the context was lost')); await kit.debug.ready; } else kit.dispose();
+      expect([end, l.free()]).toEqual([end, true]);
+    }
+  });
+
+  it('a preview closed while a picture waits for its turn leaves no hold and draws nothing', async () => {
+    const t = await shown();
+    t.q.inFlight = true;
+    t.kit.rotate(1);
+    t.frames.step();
+    t.kit.dispose();
+    expect(t.free()).toBe(true);
+    t.quieten();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(t.view.draws).toBe(1);
+  });
+
+  it('a figure the controller shows while a link is in flight waits for its turn, and a show that throws leaves no hold', async () => {
+    const l = linking();
+    l.q.inFlight = true;
+    const calls: boolean[] = [];
+    const controller = new PreviewController({} as never, () => { calls.push(l.free()); if (calls.length > 1) throw new Error('boom'); return { ok: true, misses: [] }; }, noTimers, () => l.links.lease());
+    const present = (controller as unknown as { present(gen: number, f: ShownFigure, s: PreviewStatus): Promise<void> }).present.bind(controller);
+    const first = present(0, {} as ShownFigure, { state: 'ready' });
+    await Promise.resolve();
+    expect(calls).toEqual([]);
+    l.quieten();
+    await first;
+    expect([calls, l.free()]).toEqual([[false], true]);
+    await expect(present(0, {} as ShownFigure, { state: 'ready' })).rejects.toThrow('boom');
+    expect(l.free()).toBe(true);
+  });
+
+  it('Play ends it at once; with nothing left to link there is no text and the doll moves as ever', async () => {
+    const t = await shown();
+    t.door.at = false;
+    t.looks(ASSETS_MIN_LOOKS);
+    expect(t.seen).toEqual(['assets', 'ready']);
+    const idle = await shown(false);
+    expect(idle.seen).toEqual([]);
+    idle.frames.step();
+    expect(idle.frames.pending.size).toBe(1);
   });
 });

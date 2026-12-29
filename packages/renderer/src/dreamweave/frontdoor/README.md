@@ -86,6 +86,8 @@ runs on every state change, so patch the DOM in place rather than rebuilding it 
   right after the gate. It stays on screen; the gate resolves only when the files are ready. Z order is
   `ZLayer.BOOT_NOTICE` because the boot loading overlay (`DEBUG_OVERLAY`) is opaque and up during the gate.
 - **Tooltip.** `tip()` opens on hover, keyboard focus and tap (a tap pins it); Escape or a tap elsewhere closes it.
+  On a browser without parallel compile the character preview takes turns with those links (`doorLinks.ts`): it draws one picture when one is wanted,
+  says "Loading game assets" and starts its idle animation when the links are done. Play ends it.
 
 ## The creator
 

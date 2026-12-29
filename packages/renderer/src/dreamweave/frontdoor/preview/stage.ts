@@ -9,6 +9,7 @@
  *
  * The acgl2 module is loaded lazily (the same dynamic import the world's switch uses), so the front door pays for it only when a doll is shown.
  */
+import type { DoorLease } from '../doorLinks.js';
 import { CreatureViewsHost, type Acgl2ViewportSetLike, type CreatureView, type ViewParticlesLike } from '../../acgl2/creatureViews.js';
 import type { FeedAppearance } from '../../acgl2/objectFeed.js';
 import { dollProgramsOn } from '../../perf/perfSwitch.js';
@@ -25,6 +26,8 @@ export interface PreviewStage {
 
 /** What the stage tells the kit. */
 export interface StageHooks {
+  /** Taken before a restored context is asked anything, and given back once its programs are linked again (frontdoor/doorLinks.ts). */
+  turn?(): DoorLease;
   onLost(): void;
   /** The device is back and the instance rebuilt (the kit redraws). */
   onRestored(): void;
@@ -183,7 +186,10 @@ export function wrapInstance(
     presentCanvas: present ? (w, h) => { if (present.width !== w) present.width = w; if (present.height !== h) present.height = h; return present; } : undefined,
     log: (msg, err) => { console.warn(msg, err); },
   });
-  const onLost = (e: Event): void => { e.preventDefault(); hooks.onLost(); };
+  /** The turn a restore under way holds; a new loss, a failure or the end gives it back. */
+  let turn: DoorLease | null = null;
+  const give = (): void => { turn?.release(); turn = null; };
+  const onLost = (e: Event): void => { e.preventDefault(); give(); hooks.onLost(); };
   const failRestore = (err: unknown): void => {
     console.warn('[frontdoor preview] acgl2 could not restore its context; the doll stays empty', err);
     dead = true; // every view now answers false: the doll is absent
@@ -198,14 +204,22 @@ export function wrapInstance(
       if (link) throw new Error(`program link failed after restore: ${link}`);
     } catch (err) { failRestore(err); }
     hooks.onRestored();
+    give();
+  };
+  const restore = (inst: Acgl2Like): void => {
+    try { inst.restoreContext(); } catch (err) { failRestore(err); hooks.onRestored(); give(); return; }
+    if (!inst.linksAsync) { restored(inst); return; }
+    relinking = true;
+    inst.onCoreReady!(() => { if (!disposed) restored(inst); });
   };
   const onRestored = (): void => {
     const inst = instance;
     if (!inst) return;
-    try { inst.restoreContext(); } catch (err) { failRestore(err); hooks.onRestored(); return; }
-    if (!inst.linksAsync) { restored(inst); return; }
-    relinking = true;
-    inst.onCoreReady!(() => { if (!disposed) restored(inst); });
+    give();
+    const mine = turn = hooks.turn?.() ?? null;
+    if (mine === null || mine.now) { restore(inst); return; }
+    relinking = true; // nothing is drawn on the context until it has been restored
+    void mine.granted.then(() => { if (!disposed && turn === mine) { relinking = false; restore(inst); } });
   };
   events.addEventListener('webglcontextlost', onLost);
   events.addEventListener('webglcontextrestored', onRestored);
@@ -216,6 +230,7 @@ export function wrapInstance(
       if (disposed) return;
       disposed = true;
       dead = true;
+      give();
       events.removeEventListener('webglcontextlost', onLost);
       events.removeEventListener('webglcontextrestored', onRestored);
       views.closeAll(true);
