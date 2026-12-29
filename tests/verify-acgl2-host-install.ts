@@ -385,7 +385,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -429,6 +429,8 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     objects: opts.objects,
     weaponGlow: opts.weaponGlow,
     hoverHighlight: opts.hoverHighlight,
+    coverLoadOn: opts.coverLoadOn,
+    coverFocus: opts.coverFocus,
     load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve((init) => { loads.inits.push(init as typeof loads.inits[number]); return a; }); },
     log: (m) => { logs.push(m); },
     now: (() => { let t = 0; return () => (t += 0.5); })(),
@@ -1610,5 +1612,73 @@ describe('the hover highlight adopter is called by the install hook (feed update
     h.log.length = 0;
     h.r.frame();
     expect(h.log.filter((x) => x.startsWith('hover.'))).toEqual(['hover.frame', 'hover.release']);
+  });
+});
+
+describe('covered loading wiring (coverLoad.ts)', () => {
+  const BLOCK = 0xa9b4ffff;
+  /** A drawing install whose fake instance has the deferred builds, with a hub fed by a landblock events record. */
+  const covered = async (opts: { throwIn?: 'drawOpaque' } = {}) => {
+    const events = new LandblockEvents();
+    const a = fakeAcgl2(opts);
+    Object.assign(a, {
+      setDeferredBuilds: (on: boolean) => { a.feedCalls.push(`deferred ${on}`); },
+      stepBuild: () => false, queuedBuilds: () => 0, owedBlocks: () => 0, freeBlockSlots: 100,
+    });
+    const h = rig({ acgl2: a, hub: new Acgl2FeedHub(undefined, events), coverLoadOn: () => true });
+    expect(await h.enable()).toBe(true);
+    a.feedCalls.length = 0;
+    return { h, a, events };
+  };
+
+  it('the draw and the pacer both measure from the focus the host supplies, not the camera block', async () => {
+    const events = new LandblockEvents();
+    const a = fakeAcgl2();
+    Object.assign(a, { setDeferredBuilds: () => {}, stepBuild: () => false, queuedBuilds: () => 0, owedBlocks: () => 0, freeBlockSlots: 100 });
+    // The player is at 0x01E9 (a dungeon); the camera floors to another block.
+    const h = rig({ acgl2: a, hub: new Acgl2FeedHub(undefined, events), coverLoadOn: () => true, coverFocus: (out) => { out.bx = 0x01; out.by = 0xe9; } });
+    expect(await h.enable()).toBe(true);
+    h.host.cameraRecord.setPose(0xa9 * 192 + 10, 50, 0xb4 * 192 + 5, 0, 0, 0, 1); h.host.cameraRecord.update();
+    a.calls.length = 0;
+    h.frame();
+    h.inst.coverLoad.step(true);
+    const focus = a.calls.filter((c) => c.startsWith('focus'));
+    expect(focus.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(focus)).toEqual(new Set(['focus 1e9ffff']));
+  });
+
+  it('the handle and the installation share the pacer, and a covered step hands the streamed blocks over while nothing is drawn', async () => {
+    const { h, a, events } = await covered();
+    expect(h.inst.handle.coverLoad).toBe(h.inst.coverLoad);
+    events.pushLoaded([BLOCK]);
+    expect(h.inst.worldReady.owed!()).toBe(1);
+    h.inst.coverLoad.step(true);
+    expect(a.feedCalls).toEqual(['deferred true', 'load a9b4ffff false']);
+    expect(h.inst.worldReady.owed!()).toBe(0);
+  });
+
+  it('switching acgl2 off hands over what is queued and ends the deferred builds', async () => {
+    const { h, a, events } = await covered();
+    h.inst.coverLoad.budgetMs = 0;
+    events.pushLoaded([BLOCK, 0xa9b5ffff, 0xa9b6ffff]);
+    h.inst.coverLoad.step(true);
+    a.feedCalls.length = 0;
+    h.inst.setEnabled(false);
+    expect(a.feedCalls.filter((c) => c.startsWith('load'))).toHaveLength(2);
+    expect(a.feedCalls).toContain('deferred false');
+    expect(h.inst.coverLoad.pacing).toBe(false);
+  });
+
+  it('a failed frame ends the pacing without calling the dead instance again', async () => {
+    const { h, a, events } = await covered({ throwIn: 'drawOpaque' });
+    h.inst.coverLoad.budgetMs = 0;
+    events.pushLoaded([BLOCK, 0xa9b5ffff]);
+    h.inst.coverLoad.step(true);
+    a.feedCalls.length = 0;
+    h.frame(); // the draw throws: the install fails
+    h.inst.coverLoad.step(true);
+    expect(h.inst.coverLoad.pacing).toBe(false);
+    expect(a.feedCalls).toEqual([]);
+    expect(h.inst.worldReady.owed!()).toBeUndefined();
   });
 });
