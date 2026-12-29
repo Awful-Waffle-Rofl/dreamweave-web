@@ -85,7 +85,7 @@ describe('the main thread draws until the worker reports this tunnel\'s first fr
     expect(r.mainRenders()).toBe(2 + WORKER_OVERLAP_PASSES);
     expect(r.overlay.drawCount).toBe(2 + WORKER_OVERLAP_PASSES);
     expect(r.overlay.workerFrames).toBe(2);
-    expect(r.overlay.frames.map((f) => f.source).filter((x) => x === 'worker')).toHaveLength(2);
+    expect(r.overlay.frames.map((f) => f.source).filter((x) => x === 'worker')).toHaveLength(1); // the one drawn before the overlay was shown is not a seen frame
     expect(r.overlay.frames.every((f, i, all) => i === 0 || f.t >= all[i - 1].t)).toBe(true);
   });
 
@@ -237,7 +237,7 @@ describe('hand-overs', () => {
     r.state.wanted = false;
     r.overlay.draw();
     expect(r.canvas().onScreen).toBe(false);
-    expect(r.overlay.drawer).toBe('main');
+    expect(r.overlay.drawer).toBeNull(); // the main thread cannot draw it either
   });
 });
 
@@ -292,6 +292,81 @@ describe('a worker that goes quiet after the hand-over', () => {
   });
 });
 
+describe('one canvas for one tunnel', () => {
+  it('the overlap is at least one pass', () => { expect(WORKER_OVERLAP_PASSES).toBeGreaterThanOrEqual(1); });
+
+  it('the next tunnel is shown on a canvas that has never held a frame, and the old context is given back', async () => {
+    const r = await handedOver();
+    const [first] = r.canvases, used = r.worker().canvas;
+    r.overlay.close();
+    expect(r.canvases).toHaveLength(2);
+    expect(first.removed).toBe(true);
+    expect(r.canvas().onScreen).toBe(false);
+    r.workerFrame();
+    expect(used.released).toBe(true);
+    expect(r.worker().canvas).not.toBe(used);
+    expect([r.cores.made, r.cores.disposed]).toEqual([2, 1]);
+    openTunnel(r);
+    for (let i = 0; i < 6; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker'); // the released context's own loss event changed nothing
+    expect(r.canvas().onScreen).toBe(true);
+    expect([r.worker().canvas.width, r.worker().canvas.height]).toEqual([1280, 720]);
+  });
+
+  it('a canvas that was never given a tunnel is kept', async () => {
+    const r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    r.overlay.open(r.clock.page);
+    r.overlay.close();
+    expect(r.canvases).toHaveLength(1);
+  });
+
+  it('a quiet worker is given a new canvas, and a worker with frames far apart never has the tunnel back', async () => {
+    const r = await handedOver();
+    const first = r.canvas();
+    for (let i = 0; i < 70; i++) { r.clock.page += 16; r.overlay.draw(); }
+    expect(r.overlay.drawer).toBe('main');
+    expect(r.canvas()).not.toBe(first);
+    expect(first.removed).toBe(true);
+    for (let i = 0; i < 6; i++) { r.overlay.draw(); r.workerFrame(150); }
+    expect(r.overlay.drawer).toBe('main');
+    expect(r.canvas().onScreen).toBe(false);
+    r.workerFrame(16);
+    expect(r.overlay.drawer).toBe('worker');
+    expect(r.canvas().onScreen).toBe(true);
+  });
+});
+
+describe('the frames and the drawer are what the player sees', () => {
+  it('no worker stamp before the overlay is shown, and no main stamp under it', async () => {
+    const r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    r.overlay.draw();
+    r.workerFrame(); // drawn on the hidden overlay
+    expect(r.overlay.frames.map((f) => f.source)).toEqual(['main']);
+    r.overlay.draw();
+    r.workerFrame(); // the report
+    const shown = r.overlay.frames.length;
+    for (let i = 0; i < WORKER_OVERLAP_PASSES; i++) r.overlay.draw();
+    expect(r.overlay.frames).toHaveLength(shown);
+    expect(r.overlay.frames.map((f) => f.source)).toEqual(['main', 'main', 'worker']);
+  });
+
+  it('a tunnel nobody draws has no drawer: no drawing pass, or a main thread that cannot draw', async () => {
+    const r = rig();
+    r.overlay.open(r.clock.page);
+    expect(portalTunnelDrawer()).toBeNull();
+    r.overlay.draw();
+    expect(portalTunnelDrawer()).toBe('main');
+    r.state.wanted = false;
+    r.overlay.draw();
+    expect(portalTunnelDrawer()).toBeNull();
+  });
+});
+
 describe('the drawer reading and the overlay canvas', () => {
   it('the overlay answers portalTunnelDrawer until it is disposed', async () => {
     const r = await handedOver();
@@ -299,6 +374,7 @@ describe('the drawer reading and the overlay canvas', () => {
     r.overlay.close();
     expect(portalTunnelDrawer()).toBeNull();
     r.overlay.open(r.clock.page);
+    r.overlay.draw();
     expect(portalTunnelDrawer()).toBe('main');
     r.overlay.dispose();
     expect(portalTunnelDrawer()).toBeNull();
@@ -617,7 +693,7 @@ describe('GameUI feeds the overlay', () => {
     }
     expect(seen5).toBe(true);
     expect(r.canvas().onScreen).toBe(false);
-    expect(r.worker().inbox.at(-1)).toMatchObject({ t: 'end' });
+    expect(r.worker().inbox.slice(-2).map((m) => m.t)).toEqual(['end', 'canvas']); // stopped, and a new canvas for the next tunnel
     expect(r.cores.draws.some((d) => (d.view.viewDistanceRatio ?? 0) > 100)).toBe(true);
   });
 

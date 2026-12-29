@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { TELEPORT_ANIM_FADE_TIME, TeleportAnimation, TeleportAnimState, TRANSITION_VIEW_PLANE_DISTANCE } from '../packages/renderer/src/effects/PortalSpaceModel.ts';
 import type { TunnelViewSnapshot } from '../packages/acgl2/src/world/tunnelTypes.ts';
-import { FakeClock, FakeCores, FakeWorker } from './_harness/portalTunnelWorkerRig.ts';
+import { FakeClock, FakeCores, FakeWorker, FakeWorkerCanvas } from './_harness/portalTunnelWorkerRig.ts';
 
 const FILES = { portal: new Map<number, ArrayBuffer>(), highRes: null };
 
@@ -139,6 +139,21 @@ describe('messages during a tunnel', () => {
     r.w.core.handle({ t: 'end', mount: 1 });
     r.w.core.handle({ t: 'files', files: FILES, settings: { anisotropy: 4 } });
     expect(r.cores.starts).toHaveLength(2); // no tunnel: nothing to start
+  });
+
+  it('a new canvas: the old context is given back, its loss is not reported, and the core is built again', () => {
+    const r = mounted();
+    r.run(40);
+    const next = new FakeWorkerCanvas();
+    r.w.core.handle({ t: 'canvas', canvas: next });
+    expect(r.w.canvas.released).toBe(true);
+    expect(r.w.outbox.some((m) => m.t === 'lost')).toBe(false);
+    expect([r.cores.made, r.cores.disposed]).toEqual([2, 1]);
+    expect([next.width, next.height]).toEqual([1, 1]);
+    r.run(40);
+    expect(r.cores.draws).toHaveLength(2); // no tunnel on the new canvas yet
+    next.loseContext();
+    expect(r.w.outbox.some((m) => m.t === 'lost')).toBe(true); // the current canvas's loss is
   });
 
   it('resizes the canvas and the core and draws in the same task, so no cleared canvas is presented', () => {

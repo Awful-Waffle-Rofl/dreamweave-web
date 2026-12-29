@@ -14,7 +14,7 @@
  * A page reads each switch once and caches it. The switches that predate this
  * file (arrivalslice, hudfirst) keep their own parsers.
  */
-import { isDreamWeave } from '../edition.js';
+import { isDreamWeave, portalWorkerConfigOff } from '../edition.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 
 /** The values that turn a switch off / on (compared lower-cased). */
@@ -70,8 +70,12 @@ export const drainSliceOn: () => boolean = pagePerfSwitch('drainslice', DRAIN_SL
 /** The portal tunnel drawn from a worker (dreamweave/acgl2/tunnelOverlay.ts): off until the live proof. */
 export const PORTAL_WORKER_DREAMWEAVE_DEFAULT = false;
 
-/** `?portalworker=`: a worker draws the portal tunnel on its own canvas, so it keeps moving while the main thread is busy. `?portalworker=0` is the kill switch. */
-export const portalWorkerOn: () => boolean = pagePerfSwitch('portalworker', PORTAL_WORKER_DREAMWEAVE_DEFAULT);
+const portalWorkerPage = pagePerfSwitch('portalworker', PORTAL_WORKER_DREAMWEAVE_DEFAULT);
+/**
+ * `?portalworker=`: a worker draws the portal tunnel on its own canvas, so it keeps moving while the main thread is busy. `?portalworker=0` is a player's own kill
+ * switch; config.json `"portalWorker": false` turns it off for a whole deployment, whatever the URL says.
+ */
+export const portalWorkerOn: () => boolean = () => !portalWorkerConfigOff() && portalWorkerPage();
 
 /**
  * Perf-lab candidate (elideparts, models/ElidedParts.ts): a server object's never-drawn placeholder parts (a human's 17 parts of GfxObj 0x010001EC)

@@ -95,6 +95,8 @@ export function buildConfig(env) {
       ...(env.showFramerate === true ? { showFramerate: true } : {}),
       // The indoor sun-shadow skip is on by default: the kill switch key exists only when the env file says `"shadowIndoorSkip": false` (RuntimeConfig.ts shadowIndoorSkip).
       ...(env.shadowIndoorSkip === false ? { shadowIndoorSkip: false } : {}),
+      // The worker-drawn portal tunnel's kill switch, only from an env file saying `"portalWorker": false` (RuntimeConfig.ts portalWorker).
+      ...(env.portalWorker === false ? { portalWorker: false } : {}),
       // World telemetry (the light first_minute event) is on only where the env file says `"telemetry": true` (RuntimeConfig.ts telemetry).
       ...(env.telemetry === true ? { telemetry: true } : {}),
     };

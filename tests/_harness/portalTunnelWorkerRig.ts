@@ -22,7 +22,9 @@ export class FakeClock {
 export class FakeWorkerCanvas implements TunnelCanvas {
   width = 300;
   height = 150;
-  context: WebGL2RenderingContext | null = {} as WebGL2RenderingContext;
+  /** The context was given back with WEBGL_lose_context (the browser then reports the loss on this canvas). */
+  released = false;
+  context: WebGL2RenderingContext | null = { getExtension: () => ({ loseContext: () => { this.released = true; this.loseContext(); } }) } as unknown as WebGL2RenderingContext;
   attributes: WebGLContextAttributes | null = null;
   private readonly lost: Array<() => void> = [];
   getContext(_id: 'webgl2', attributes: WebGLContextAttributes): WebGL2RenderingContext | null { this.attributes = attributes; return this.context; }
@@ -70,7 +72,9 @@ export class FakeWorker implements TunnelWorkerPort {
   onerror: TunnelWorkerPort['onerror'] = null;
   onmessageerror: TunnelWorkerPort['onmessageerror'] = null;
   terminated = false;
-  readonly canvas = new FakeWorkerCanvas();
+  /** Every canvas the page handed over, in order. */
+  readonly canvases: FakeWorkerCanvas[] = [];
+  get canvas(): FakeWorkerCanvas { return this.canvases[this.canvases.length - 1] ?? (this.canvases[0] = new FakeWorkerCanvas()); }
   readonly inbox: TunnelPageMessage[] = [];
   readonly outbox: TunnelWorkerMessage[] = [];
   /** Every message type the page sent, in order. */
@@ -95,9 +99,10 @@ export class FakeWorker implements TunnelWorkerPort {
   postMessage(message: TunnelPageMessage, transfer: Transferable[] = []): void {
     if (this.terminated) return;
     this.sent.push(message.t);
-    if (message.t === 'init') {
+    if (message.t === 'init' || message.t === 'canvas') {
       // A real Worker refuses to clone an OffscreenCanvas that is not in the transfer list.
       if (!transfer?.includes(message.canvas as unknown as Transferable)) throw new DOMException('An OffscreenCanvas could not be cloned because it was not transferred.', 'DataCloneError');
+      if (message.t === 'canvas') this.canvases.push(new FakeWorkerCanvas());
       this.inbox.push({ ...message, canvas: this.canvas });
       return;
     }

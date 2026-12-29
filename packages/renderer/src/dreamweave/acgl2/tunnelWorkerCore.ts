@@ -22,6 +22,8 @@ export type TunnelPageMessage =
   /** One main-thread tick's snapshot. */
   | { t: 'view'; mount: number; snapshot: TunnelViewSnapshot }
   | { t: 'resize'; mount: number; width: number; height: number }
+  /** A new canvas for the next tunnel (one canvas is never used for two): the old context is given back and the core built again on the new one. */
+  | { t: 'canvas'; canvas: TunnelCanvas }
   /** The tunnel is gone: stop drawing and shrink the canvas to 1x1. */
   | { t: 'end'; mount: number };
 
@@ -95,14 +97,21 @@ export class TunnelWorkerCore {
   private apply(m: TunnelPageMessage): void {
     switch (m.t) {
       case 'init':
-        this.canvas = m.canvas;
         this.antialias = m.antialias;
         this.pageTimeOrigin = m.pageTimeOrigin;
-        m.canvas.width = 1;
-        m.canvas.height = 1;
-        // No preventDefault, so the browser never restores this context: the page throws this worker away on a loss and makes a new one.
-        m.canvas.addEventListener('webglcontextlost', () => { this.lost(); });
+        this.adopt(m.canvas);
         return;
+      case 'canvas': {
+        this.stopFrames();
+        this.mounted = null;
+        this.dropCore();
+        const old = this.gl;
+        this.gl = null;
+        this.adopt(m.canvas);
+        old?.getExtension?.('WEBGL_lose_context')?.loseContext(); // give the old context back now, not when it is collected
+        if (this.files) this.ensureCore(this.settings); // built now, so the next tunnel does not wait for it
+        return;
+      }
       case 'files':
         this.files = m.files;
         this.dropCore();
@@ -133,6 +142,15 @@ export class TunnelWorkerCore {
         this.resize(1, 1);
         return;
     }
+  }
+
+  private adopt(canvas: TunnelCanvas): void {
+    this.canvas = canvas;
+    canvas.width = 1;
+    canvas.height = 1;
+    // No preventDefault, so the browser never restores this context: the page throws this worker away on a loss and makes a new one.
+    // A canvas given up earlier reports the loss of the context this worker released itself: not ours any more.
+    canvas.addEventListener('webglcontextlost', () => { if (this.canvas === canvas) this.lost(); });
   }
 
   private resize(width: number, height: number): void {
