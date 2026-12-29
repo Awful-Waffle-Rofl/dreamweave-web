@@ -15,6 +15,8 @@
  *
  * The black-screen check's sample (asyncLuma.ts) reuses it with its own row count and reduction (PboRowSamplerOptions).
  */
+import { linkInFlight } from '@ac/acgl2/gl/LinkQueue.js';
+
 
 /** Rows read per frame, spread evenly down the canvas. */
 export const SAMPLE_ROWS = 8;
@@ -112,6 +114,7 @@ export class PboRowSampler {
 
   /** Collect every read whose fence has signalled (oldest first; stops at the first that has not). Call before issue(). */
   poll(): void {
+    if (linkInFlight(this.gl as unknown as WebGL2RenderingContext)) return; // reading a result back asks the context
     const gl = this.gl;
     while (this.flightCount > 0) {
       const idx = this.flightRing[this.flightHead];
@@ -149,7 +152,8 @@ export class PboRowSampler {
   /** Queue the read of the canvas as composited for `frame`. Returns false when no slot is free (reported through onSkipped). */
   issue(frame: number, width: number, height: number): boolean {
     const gl = this.gl;
-    if (this.disposed || width < 1 || height < this.rows || gl.isContextLost()) { this.onSkipped(frame); return false; }
+    // A link in flight on a queueing context (acgl2 gl/LinkQueue.ts): the reads below would wait for it with the page stopped.
+    if (this.disposed || width < 1 || height < this.rows || gl.isContextLost() || linkInFlight(gl as unknown as WebGL2RenderingContext)) { this.onSkipped(frame); return false; }
     if (this.freeCount === 0) { this.onSkipped(frame); return false; }
     const idx = this.freeStack[--this.freeCount];
     const slot = this.slots[idx];

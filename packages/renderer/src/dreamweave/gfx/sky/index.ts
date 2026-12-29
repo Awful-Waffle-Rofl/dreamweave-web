@@ -11,6 +11,7 @@
  *   discarded when it lands.
  * Classic never attaches the pipeline, so none of this runs there (install.ts); the effects subscription clears the record on the way back.
  */
+import { linkInFlight } from '@ac/acgl2/gl/LinkQueue.js';
 import type { WorldCanvas } from '../../../scene/WorldCanvas.js';
 import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
@@ -169,7 +170,12 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
       if (!dome) { lastReason = 'no-dome'; return; }
       if (!dome.visible) { lastReason = 'dome-hidden'; return; }
       if (dome.fogged) { lastReason = 'fogged'; return; }
-      if (maxPointSize === null) maxPointSize = readMaxPointSize(ctx.renderer);
+      if (maxPointSize === null) {
+        // The limit is asked of the context: not behind a shader link (acgl2 gl/LinkQueue.ts). The stars sit the frame out.
+        const gl = (ctx.renderer as Partial<Pick<WorldCanvas, 'getContext'>>).getContext?.();
+        if (gl && linkInFlight(gl as WebGL2RenderingContext)) { lastReason = 'building'; return; }
+        maxPointSize = readMaxPointSize(ctx.renderer);
+      }
       writeVeilFrame(rec, { timeOfDay: env.timeOfDay(), opacity: dome.opacity, pixelRatio: ctx.renderer.getPixelRatio(), maxPointSize });
       rec.on = true;
       lastReason = 'drawn';
