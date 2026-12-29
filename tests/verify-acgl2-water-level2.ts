@@ -325,19 +325,19 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     frames(r3, water({ level: 3 }), 3);
     expect(r3.a.water2Drawing).toBe(true);
   });
-  it('level 2 draws landWater until landWater2 has linked, then landWater2 through the table (put back after), with the cube on its unit', () => {
+  it('level 2 draws the plain land until landWater2 has linked, then landWater2 through the table (put back after), with the cube on its unit', () => {
     const r = rig();
     const plain = r.a.standardPipelines()![PIPE_LAND].program;
     r.a.beginFrame(fr(water({ level: 2 })));
     expect(r.a.waterSkyProbe).not.toBeNull(); // made on the first level 2 frame
-    expect(landProgramOfDraw(r)).toBe(plain); // both compiling: the plain land this frame
+    expect(landProgramOfDraw(r)).toBe(plain); // landWater2 compiling: the plain land this frame
     r.a.beginFrame(fr(water({ level: 2 })));
     expect(r.a.water2Drawing).toBe(true);
     const drawn = landProgramOfDraw(r);
     expect(drawn).not.toBe(plain);
     expect(r.a.standardPipelines()![PIPE_LAND].program).toBe(plain);
     // landWater2 is a different program from landWater: the same frame at level 1 draws the other one
-    r.a.beginFrame(fr(water({ level: 1 })));
+    r.a.beginFrame(fr(water({ level: 1 }))); r.a.beginFrame(fr(water({ level: 1 }))); // landWater compiles on the first level 1 frame and links on the second
     const l1 = landProgramOfDraw(r);
     expect(l1).not.toBe(plain); expect(l1).not.toBe(drawn);
     // the cube is bound on its unit for the level 2 draw (a fresh landWater2 compiles on the first frame and links on the second)
@@ -350,6 +350,105 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     for (const c of r.fake.log) { if (c.name === 'activeTexture') unit = (c.args[0] as number) - gl.TEXTURE0; else if (c.name === 'bindTexture' && c.args[0] === gl.TEXTURE_CUBE_MAP) bound.push([unit, c.args[1]]); }
     expect(bound.some(([u, t]) => u === WATER_SKY_CUBE_UNIT && t === cubeTexOf(r))).toBe(true);
     expect(WATER_SKY_CUBE_UNIT).not.toBe(TEX_UNIT_WATER);
+  });
+  // ---- One water program per level: a frame compiles only the set it will draw.
+  /** How many shaders were made from each water level's fragment since source number `from`. */
+  const waterSources = (r: ReturnType<typeof rig>, from = 0): { l1: number; l2: number } => {
+    const src = r.fake.shaderSources().slice(from);
+    return { l1: src.filter((s) => s.includes('o_color = vec4(retailColorWater(')).length, l2: src.filter((s) => s.includes('o_color = vec4(retailColorWater2(')).length };
+  };
+  const handleOf = (r: ReturnType<typeof rig>, set: 'waterProgs' | 'water2Progs', name: string): unknown => (r.a as unknown as Record<string, { get(n: string): unknown } | null>)[set]!.get(name);
+  const step = (r: ReturnType<typeof rig>, level: number): unknown => { r.a.beginFrame(fr(water({ level }))); return landProgramOfDraw(r); };
+  /** A rig whose links can be held: `held.on` true = no program reports its link complete. */
+  const heldRig = (extra: Parameters<typeof rig>[1] = {}): { r: ReturnType<typeof rig>; held: { on: boolean }; plain: unknown } => {
+    const held = { on: false };
+    const r = rig({}, { extensions: ['KHR_parallel_shader_compile'], completion: () => !held.on, ...extra });
+    return { r, held, plain: r.a.standardPipelines()![PIPE_LAND].program };
+  };
+
+  it('AT LEVEL 2 NO landWater IS EVER MADE: the plain land while landWater2 links (water field on), then landWater2', () => {
+    const { r, held, plain } = heldRig();
+    held.on = true;
+    for (let i = 0; i < 4; i++) {
+      expect(step(r, 2)).toBe(plain);
+      expect(r.a.waterDrawing).toBe(false);
+      expect(r.a.water2Drawing).toBe(false);
+    }
+    expect(r.a.waterSystem).not.toBeNull();
+    held.on = false;
+    const drawn = step(r, 2);
+    for (let i = 0; i < 3; i++) step(r, 2);
+    expect(drawn).toBe(handleOf(r, 'water2Progs', 'landWater2'));
+    expect(r.a.waterDrawing).toBe(true);
+    expect(waterSources(r)).toEqual({ l1: 0, l2: 1 });
+  });
+  it('AT LEVEL 1 NO landWater2 IS EVER MADE', () => {
+    const { r } = heldRig();
+    for (let i = 0; i < 4; i++) step(r, 1);
+    expect(step(r, 1)).toBe(handleOf(r, 'waterProgs', 'landWater'));
+    expect(waterSources(r)).toEqual({ l1: 1, l2: 0 });
+  });
+  it('A FAILED landWater2 LINK BRINGS landWater UP: compiled only at the failure, the plain land until it links', () => {
+    const { r, plain } = heldRig({ failLinkContaining: 'o_color = vec4(retailColorWater2(' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(step(r, 2)).toBe(plain);
+      expect(waterSources(r)).toEqual({ l1: 0, l2: 1 });
+      expect(step(r, 2)).toBe(plain); // the failure frame: landWater starts here
+      expect(r.a.water2ProgramFailure).toContain('landWater2');
+      expect(waterSources(r)).toEqual({ l1: 1, l2: 1 });
+      expect(step(r, 2)).toBe(handleOf(r, 'waterProgs', 'landWater'));
+      expect(r.a.waterDrawing).toBe(true);
+      expect(r.a.water2Drawing).toBe(false);
+      expect(r.a.waterProgramFailure).toBeNull();
+    } finally { warn.mockRestore(); }
+  });
+  it('SWITCH 2 to 1: landWater is compiled then, and the plain land draws until it has linked', () => {
+    const { r, held, plain } = heldRig();
+    for (let i = 0; i < 3; i++) step(r, 2);
+    expect(r.a.water2Drawing).toBe(true);
+    held.on = true;
+    for (let i = 0; i < 3; i++) {
+      expect(step(r, 1)).toBe(plain);
+      expect(r.a.waterDrawing).toBe(false);
+    }
+    expect(waterSources(r)).toEqual({ l1: 1, l2: 1 });
+    held.on = false;
+    expect(step(r, 1)).toBe(handleOf(r, 'waterProgs', 'landWater'));
+    expect(r.a.waterDrawing).toBe(true);
+  });
+  it('SWITCH 1 to 2: landWater keeps drawing until landWater2 has linked', () => {
+    const { r, held } = heldRig();
+    for (let i = 0; i < 3; i++) step(r, 1);
+    const l1 = handleOf(r, 'waterProgs', 'landWater');
+    held.on = true;
+    for (let i = 0; i < 3; i++) {
+      expect(step(r, 2)).toBe(l1);
+      expect(r.a.waterDrawing).toBe(true);
+      expect(r.a.water2Drawing).toBe(false);
+    }
+    held.on = false;
+    expect(step(r, 2)).toBe(handleOf(r, 'water2Progs', 'landWater2'));
+  });
+  it('a level 1 set still linking when the frame goes to level 2 is still polled, and stands in once linked', () => {
+    const { r, held, plain } = heldRig();
+    held.on = true;
+    expect(step(r, 1)).toBe(plain);
+    expect(step(r, 2)).toBe(plain);
+    held.on = false;
+    const drawn = step(r, 2); // landWater links in this frame, and so does landWater2
+    expect(drawn).toBe(handleOf(r, 'water2Progs', 'landWater2'));
+    expect((r.a as unknown as { waterProgState: string }).waterProgState).toBe('ready');
+  });
+  it('a context restore at level 2 compiles only landWater2 again', () => {
+    const { r } = heldRig();
+    for (let i = 0; i < 3; i++) step(r, 2);
+    r.a.restoreContext();
+    r.a.finishPrograms();
+    const from = r.fake.shaderSources().length;
+    for (let i = 0; i < 3; i++) step(r, 2);
+    expect(r.a.water2Drawing).toBe(true);
+    expect(waterSources(r, from)).toEqual({ l1: 0, l2: 1 });
   });
   it('E5 and E14 reach the water colour paths: the lit clamp, the foam clamp and the glint cap read Frame.look.y, the fog mix reads acFogColor() (no hard 1.0, no u_fogColor), at level 1 and level 2', () => {
     const slice = (src: string, from: string): string => {
@@ -439,7 +538,7 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
       expect(r.a.waterSkyProbe).toBeNull();
       expect(r.a.water2Drawing).toBe(false);
       expect(r.fake.deleted('program').length, 'landWater2 freed').toBeGreaterThan(programsBefore);
-      if (down) expect(r.a.waterDrawing).toBe(true); else expect(r.a.waterSystem).toBeNull();
+      if (down) { frames(r, down, 1); expect(r.a.waterDrawing).toBe(true); } else expect(r.a.waterSystem).toBeNull(); // level 1 is compiled on the way down, so it draws from the next frame
     }
   });
   it('level 2 again after a trip down makes a fresh probe and program (nothing of the old one is reused)', () => {
@@ -491,6 +590,7 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
   });
   it('dispose() frees every water object: landWater and landWater2, the field texture, the Water buffer and the probe cube', () => {
     const r = rig();
+    frames(r, water({ level: 1 }), 2); // only a level 1 stay compiles landWater
     frames(r, water({ level: 2 }), 4);
     expect(r.a.water2Drawing).toBe(true);
     const priv = r.a as unknown as { water2Progs: { get(n: string): { handle: unknown } }; waterProgs: { get(n: string): { handle: unknown } } };
