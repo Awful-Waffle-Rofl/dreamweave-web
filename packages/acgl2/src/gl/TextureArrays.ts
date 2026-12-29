@@ -85,28 +85,46 @@ export function buildMipChain(level0: Uint8Array, w: number, h: number, space: F
   if (level0.length !== w * h * 4) throw new Error(`buildMipChain: ${level0.length} bytes for ${w}x${h}`);
   const chain: Uint8Array[] = [level0];
   const n = mipLevelCount(w, h);
-  const lin = space === 'linear';
+  const halve = space === 'linear' ? halveLinear : halveGamma;
   for (let l = 1; l < n; l++) {
     const [pw, ph] = mipSize(w, h, l - 1);
     const [cw, ch] = mipSize(w, h, l);
-    const src = chain[l - 1];
     const dst = new Uint8Array(cw * ch * 4);
-    for (let y = 0; y < ch; y++) {
-      const y0 = Math.min(ph - 1, y * 2), y1 = Math.min(ph - 1, y * 2 + 1);
-      for (let x = 0; x < cw; x++) {
-        const x0 = Math.min(pw - 1, x * 2), x1 = Math.min(pw - 1, x * 2 + 1);
-        const p = [(y0 * pw + x0) * 4, (y0 * pw + x1) * 4, (y1 * pw + x0) * 4, (y1 * pw + x1) * 4];
-        const o = (y * cw + x) * 4;
-        for (let c = 0; c < 4; c++) {
-          dst[o + c] = lin && c < 3
-            ? linToSrgbByte((SRGB_TO_LIN[src[p[0] + c]] + SRGB_TO_LIN[src[p[1] + c]] + SRGB_TO_LIN[src[p[2] + c]] + SRGB_TO_LIN[src[p[3] + c]]) / 4)
-            : Math.round((src[p[0] + c] + src[p[1] + c] + src[p[2] + c] + src[p[3] + c]) / 4);
-        }
-      }
-    }
+    halve(chain[l - 1], pw, ph, dst, cw, ch);
     chain.push(dst);
   }
   return chain;
+}
+
+// The two level builders run once per texel of every image that arrives, so they allocate nothing per texel. A source side of 1 texel is sampled twice (`right`, `down` = 0);
+// an odd side drops its last column or row, as `max(1, side >> 1)` output texels read only the first `2 * output` ones.
+
+/** One level in gamma space: each byte is Math.round of the four bytes' mean, `(a + b + c + d + 2) >> 2`, two bytes of a texel at a time (a 16-bit lane holds 4 * 255 + 2). */
+function halveGamma(src: Uint8Array, pw: number, ph: number, dst: Uint8Array, cw: number, ch: number): void {
+  const aligned = src.byteOffset % 4 === 0 ? src : src.slice(); // only a caller's level 0 can be an unaligned view
+  const s = new Uint32Array(aligned.buffer, aligned.byteOffset, pw * ph);
+  const d = new Uint32Array(dst.buffer);
+  const right = pw > 1 ? 1 : 0, down = ph > 1 ? pw : 0;
+  for (let y = 0, o = 0; y < ch; y++) {
+    for (let x = 0, i = y * 2 * pw; x < cw; x++, o++, i += 2) {
+      const a = s[i], b = s[i + right], c = s[i + down], e = s[i + down + right];
+      const even = (a & 0x00ff00ff) + (b & 0x00ff00ff) + (c & 0x00ff00ff) + (e & 0x00ff00ff) + 0x00020002;
+      const odd = ((a >>> 8) & 0x00ff00ff) + ((b >>> 8) & 0x00ff00ff) + ((c >>> 8) & 0x00ff00ff) + ((e >>> 8) & 0x00ff00ff) + 0x00020002;
+      d[o] = ((even >>> 2) & 0x00ff00ff) | ((odd << 6) & 0xff00ff00); // the lanes go back where they came from, so byte order does not matter
+    }
+  }
+}
+
+/** One level with the colour channels averaged in linear light and alpha as is (a measurement mode, `?acgl2filter=linear`). */
+function halveLinear(src: Uint8Array, pw: number, ph: number, dst: Uint8Array, cw: number, ch: number): void {
+  const right = pw > 1 ? 4 : 0, down = ph > 1 ? pw * 4 : 0;
+  for (let y = 0, o = 0; y < ch; y++) {
+    for (let x = 0, a = y * 2 * pw * 4; x < cw; x++, o += 4, a += 8) {
+      const b = a + right, c = a + down, e = c + right;
+      for (let k = 0; k < 3; k++) dst[o + k] = linToSrgbByte((SRGB_TO_LIN[src[a + k]] + SRGB_TO_LIN[src[b + k]] + SRGB_TO_LIN[src[c + k]] + SRGB_TO_LIN[src[e + k]]) / 4);
+      dst[o + 3] = (src[a + 3] + src[b + 3] + src[c + 3] + src[e + 3] + 2) >> 2;
+    }
+  }
 }
 
 interface LayerRec {
