@@ -8,7 +8,9 @@
  * effect every frame (dreamweave/acgl2/gradeHost.ts).
  */
 import type { PostStage, PostStageContext } from './PostStage.js';
-import { compilePostProgram } from './shaders.js';
+import { compilePostProgram, queuePostProgram, type PostLink } from './shaders.js';
+import { deferredLinks } from '../gl/LinkQueue.js';
+import { uniformOf } from '../gl/Locations.js';
 import { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_FRAGMENT_VIVID, GRADE_SATURATION } from '../shaders/grade.js';
 
 export const GRADE_STAGE_ID = 'grade';
@@ -44,6 +46,25 @@ export function createGradeStage(enabled: () => boolean, params: () => ArrayLike
     }
     vividLinkMs = typeof performance !== 'undefined' ? performance.now() - t0 : 0;
   };
+  // Queue mode (gl/LinkQueue.ts): the two links on their way. A program joins the stage once it has linked; nothing waits.
+  let plainLink: PostLink | null = null, vividLink: PostLink | null = null;
+  /** Take what the queue has finished. True when the plain program is there. */
+  const takeQueued = (gl: WebGL2RenderingContext, log: (msg: string) => void): boolean => {
+    const links = deferredLinks(gl)!;
+    owner = gl;
+    if (program === null) {
+      plainLink ??= queuePostProgram(gl, links, 'grade', GRADE_FRAGMENT);
+      if (plainLink.failure !== null) { failure = plainLink.failure; log(`[acgl2] the colour grade program failed to link; the grade and the HDR light ceiling are off (${failure})`); return false; }
+      program = plainLink.program; configured = false;
+    }
+    const p = params();
+    if (p !== null && p.length >= 6 && vivid === null && vividFailure === null) {
+      vividLink ??= queuePostProgram(gl, links, 'gradeVivid', GRADE_FRAGMENT_VIVID);
+      if (vividLink.failure !== null) { vividFailure = vividLink.failure; console.warn(`[acgl2] the vivid colour grade program failed to link; the vivid grade is off (${vividFailure})`); }
+      else if (vividLink.program !== null) { vivid = vividLink.program; vividConfigured = false; sentValid = false; }
+    }
+    return program !== null;
+  };
   return {
     id: GRADE_STAGE_ID,
     order: GRADE_STAGE_ORDER,
@@ -58,6 +79,7 @@ export function createGradeStage(enabled: () => boolean, params: () => ArrayLike
      */
     prepare(gl: WebGL2RenderingContext, log: (msg: string) => void): boolean {
       if (failure !== null) return false;
+      if (deferredLinks(gl) !== null) return takeQueued(gl, log);
       if (program !== null) return true;
       try { link(gl); } catch (err) {
         failure = err instanceof Error ? err.message : String(err);
@@ -73,16 +95,16 @@ export function createGradeStage(enabled: () => boolean, params: () => ArrayLike
       const p = params();
       let prog = plain;
       if (p !== null && p.length >= 6) {
-        if (vivid === null && vividFailure === null) linkVivid(gl);
+        if (vivid === null && vividFailure === null && deferredLinks(gl) === null) linkVivid(gl);
         if (vivid !== null) prog = vivid;
       }
       gl.useProgram(prog);
       if (prog === vivid) {
         if (!vividConfigured) {
           vividConfigured = true; sentValid = false;
-          gl.uniform1i(gl.getUniformLocation(prog, 'u_color'), 0);
-          gl.uniform2f(gl.getUniformLocation(prog, 'u_grade'), GRADE_EXPOSURE, GRADE_SATURATION);
-          locA = gl.getUniformLocation(prog, 'u_vivA'); locB = gl.getUniformLocation(prog, 'u_vivB');
+          gl.uniform1i(uniformOf(gl, prog, 'u_color'), 0);
+          gl.uniform2f(uniformOf(gl, prog, 'u_grade'), GRADE_EXPOSURE, GRADE_SATURATION);
+          locA = uniformOf(gl, prog, 'u_vivA'); locB = uniformOf(gl, prog, 'u_vivB');
         }
         const q = p!;
         if (!sentValid || sent[0] !== Math.fround(q[0]) || sent[1] !== Math.fround(q[1]) || sent[2] !== Math.fround(q[2]) || sent[4] !== Math.fround(q[3]) || sent[5] !== Math.fround(q[4]) || sent[6] !== Math.fround(q[5])) {
@@ -91,14 +113,18 @@ export function createGradeStage(enabled: () => boolean, params: () => ArrayLike
         }
       } else if (!configured) {
         configured = true;
-        gl.uniform1i(gl.getUniformLocation(prog, 'u_color'), 0); // once: the program keeps them (nothing is looked up per frame)
-        gl.uniform2f(gl.getUniformLocation(prog, 'u_grade'), GRADE_EXPOSURE, GRADE_SATURATION);
+        gl.uniform1i(uniformOf(gl, prog, 'u_color'), 0); // once: the program keeps them (nothing is looked up per frame)
+        gl.uniform2f(uniformOf(gl, prog, 'u_grade'), GRADE_EXPOSURE, GRADE_SATURATION);
       }
       gl.bindTexture(gl.TEXTURE_2D, c.color);
       c.drawFullscreen();
     },
-    contextLost(): void { program = null; configured = false; failure = null; vivid = null; vividConfigured = false; vividFailure = null; sentValid = false; },
-    release(): void { if (program !== null) owner?.deleteProgram(program); if (vivid !== null) owner?.deleteProgram(vivid); program = null; configured = false; vivid = null; vividConfigured = false; sentValid = false; },
+    linking(): boolean { return (plainLink !== null && plainLink.program === null && plainLink.failure === null) || (vividLink !== null && vividLink.program === null && vividLink.failure === null); },
+    contextLost(): void { plainLink = null; vividLink = null; program = null; configured = false; failure = null; vivid = null; vividConfigured = false; vividFailure = null; sentValid = false; },
+    release(): void {
+      if (plainLink !== null) { plainLink.drop(); plainLink = null; program = null; }
+      if (vividLink !== null) { vividLink.drop(); vividLink = null; vivid = null; }
+      if (program !== null) owner?.deleteProgram(program); if (vivid !== null) owner?.deleteProgram(vivid); program = null; configured = false; vivid = null; vividConfigured = false; sentValid = false; },
     get vividLinkMs(): number { return vividLinkMs; },
   };
 }

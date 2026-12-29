@@ -16,6 +16,7 @@
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
+import { uniformOf } from '../gl/Locations.js';
 
 export interface SkyGradientDeps {
   gl: WebGL2RenderingContext;
@@ -142,10 +143,10 @@ export class SkyGradient {
     const gl = this.d.gl, cache = this.d.cache;
     if (this.locProgram !== prog.handle) {
       this.locProgram = prog.handle;
-      this.uRel = gl.getUniformLocation(prog.handle, 'u_gradRel');
-      this.uCentre = gl.getUniformLocation(prog.handle, 'u_gradCentre');
-      this.uTop = gl.getUniformLocation(prog.handle, 'u_gradTop');
-      this.uBottom = gl.getUniformLocation(prog.handle, 'u_gradBottom');
+      this.uRel = uniformOf(gl, prog.handle, 'u_gradRel');
+      this.uCentre = uniformOf(gl, prog.handle, 'u_gradCentre');
+      this.uTop = uniformOf(gl, prog.handle, 'u_gradTop');
+      this.uBottom = uniformOf(gl, prog.handle, 'u_gradBottom');
       // The sky never reads or writes depth (three's material writes none and nothing is in the depth buffer yet), culls the faces three left out, and blends nothing.
       this.pipeline = { program: prog, blend: null, depthTest: false, depthWrite: false, depthFunc: gl.ALWAYS, cullBack: true, colorWrite: true, pass: 0 };
       this.pipelineCw = { ...this.pipeline, frontCw: true };

@@ -98,7 +98,28 @@ export interface FakeGlOptions {
   throwOnDrawArrays?: boolean;
   /** Check every draw (bound element buffer in the current VAO, aligned in-range offset, current program). Default true. */
   strictDraws?: boolean;
+  /**
+   * A context without KHR_parallel_shader_compile, as Firefox is: links wait in one queue, a fence signals once every link issued before it is done (on the test's clock), and
+   * any call that asks the graphics side for an answer while a link is unfinished is a violation: it is recorded in `violations` and THROWS. Object bindings
+   * (`CURRENT_PROGRAM`, `*_BINDING`) are answered from the page's side and `getExtension` / `isContextLost` ask nothing.
+   */
+  linkModel?: LinkModel;
 }
+
+export interface LinkModel {
+  now(): number;
+  /** How long the link of a program with these shader sources takes (default 50 ms). */
+  ms?(sources: readonly string[]): number;
+  /** A link the caller waits for on purpose (the driver self-checks): it is not counted as unfinished. */
+  exempt?(sources: readonly string[]): boolean;
+}
+
+const ASKS = new Set([
+  'getProgramParameter', 'getShaderParameter', 'getProgramInfoLog', 'getShaderInfoLog', 'getUniformLocation', 'getUniformBlockIndex', 'getAttribLocation', 'getIndexedParameter',
+  'getError', 'checkFramebufferStatus', 'readPixels', 'getInternalformatParameter', 'getQueryParameter', 'getQuery', 'isEnabled', 'getBufferSubData', 'finish',
+  'getAttachedShaders', 'getShaderSource', 'getActiveUniform', 'getActiveAttrib', 'getSyncParameter', 'getTexParameter', 'getBufferParameter',
+]);
+const LOCAL_PARAMS = ['CURRENT_PROGRAM', 'DRAW_FRAMEBUFFER_BINDING', 'READ_FRAMEBUFFER_BINDING', 'VERTEX_ARRAY_BINDING', 'TEXTURE_BINDING_2D', 'COPY_WRITE_BUFFER_BINDING', 'COPY_WRITE_BUFFER'];
 
 export interface FakeObject {
   kind: string;
@@ -129,6 +150,11 @@ export interface FakeGl {
   shaderSources(): string[];
   /** How many times LINK_STATUS was read (a blocking link resolution). */
   linkStatusReads(): number;
+  /** `linkModel`: the calls that asked while a link was unfinished, and how many links are unfinished now. */
+  violations: string[];
+  linksInFlight(): number;
+  /** `linkModel`: the context was lost: the queued links are gone with it. */
+  loseLinks(): void;
   /** Object lists, created/deleted. */
   created(kind: string): FakeObject[];
   deleted(kind: string): FakeObject[];
@@ -251,7 +277,36 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     },
   };
 
+  // The link model: links not yet fenced as done, and the queue's end time (a fence signals when everything issued before it has run).
+  const unfinished = new Set<FakeObject>();
+  const violations: string[] = [];
+  let queueEnd = 0;
+  const sourcesOf = (prog: FakeObject): string[] => (programShaders.get(prog) ?? []).map((sh) => shaderSrc.get(sh) ?? '');
+  const linkIssued = (prog: FakeObject): void => {
+    const m = opts.linkModel;
+    if (!m || m.exempt?.(sourcesOf(prog))) return;
+    unfinished.add(prog);
+    queueEnd = Math.max(queueEnd, m.now()) + (m.ms?.(sourcesOf(prog)) ?? 50);
+  };
+  const askCheck = (name: string, args: unknown[]): void => {
+    if (!opts.linkModel || unfinished.size === 0) return;
+    if (name === 'clientWaitSync') { if ((args[2] as number) === 0) return; }
+    else if (name === 'getParameter') { if (LOCAL_PARAMS.some((n) => (proxy as Record<string, unknown>)[n] === args[0])) return; }
+    else if (!ASKS.has(name)) return;
+    const what = `${name}(${name === 'getParameter' ? [...consts.entries()].find(([, v]) => v === args[0])?.[0] ?? String(args[0]) : ''}) with ${unfinished.size} link(s) unfinished`;
+    violations.push(`${what}\n${new Error().stack?.split('\n').slice(2, 8).join('\n') ?? ''}`);
+    throw new Error(`fakeGl: ${what}`);
+  };
+
   const methods: Record<string, (...a: unknown[]) => unknown> = {
+    linkProgram: (p) => { linkIssued(p as FakeObject); },
+    fenceSync: () => ({ kind: 'sync', at: Math.max(queueEnd, opts.linkModel?.now() ?? 0), programs: [...unfinished] }),
+    clientWaitSync: (sync) => {
+      const s = sync as { at: number; programs: FakeObject[] };
+      if (opts.linkModel && opts.linkModel.now() < s.at) return (proxy as Record<string, unknown>).TIMEOUT_EXPIRED;
+      for (const p of s.programs) unfinished.delete(p);
+      return (proxy as Record<string, unknown>).ALREADY_SIGNALED;
+    },
     getParameter: (p) => {
       switch (p) {
         case REAL.MAX_TEXTURE_SIZE: return limits.maxTextureSize;
@@ -442,6 +497,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       }
       return (...args: unknown[]): unknown => {
         log.push({ name: prop, args: args.map(snapshot) });
+        askCheck(prop, args);
         const h = methods[prop];
         return h ? h(...args) : undefined;
       };
@@ -461,6 +517,9 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     textures,
     shaderSources: () => [...shaderSrc.values()],
     linkStatusReads: () => linkChecks,
+    violations,
+    linksInFlight: () => unfinished.size,
+    loseLinks: () => { unfinished.clear(); queueEnd = 0; },
     created: (kind) => createdObjs.get(kind) ?? [],
     deleted: (kind) => deletedObjs.get(kind) ?? [],
     drawFramebuffers: () => drawFbs,

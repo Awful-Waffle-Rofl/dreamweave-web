@@ -1,5 +1,7 @@
 /** GLSL for the post chain: the fullscreen-triangle vertex shader every stage shares, the copy fragment (identity stage, composite) and its depth-writing variant. */
 import { GLSL_PRECISION, GLSL_VERSION } from '../shaders/common.js';
+import type { LinkQueue } from '../gl/LinkQueue.js';
+import { readLocationsAhead } from '../gl/Locations.js';
 
 /** One triangle that covers the viewport, from `gl_VertexID` alone (no vertex buffer): `v_uv` runs 0..1 across the viewport. */
 export const POST_VERTEX = `${GLSL_VERSION}${GLSL_PRECISION}out vec2 v_uv;
@@ -42,4 +44,38 @@ export function compilePostProgram(gl: WebGL2RenderingContext, fragment: string)
   gl.deleteShader(vs); gl.deleteShader(fs);
   if (!ok) { gl.deleteProgram(program); throw new Error(`acgl2 post: program failed to link: ${log}`); }
   return program;
+}
+
+/** A post program on its way through the context's link queue (gl/LinkQueue.ts): `program` once it has linked, `failure` (the compile and link logs) once it has not. */
+export interface PostLink {
+  program: WebGLProgram | null;
+  failure: string | null;
+  /** Delete the program, or take the link back if it has not finished. */
+  drop(): void;
+}
+
+/** `compilePostProgram` through the queue: nothing is asked of the context until the link has finished, and the uniform locations are read right then. */
+export function queuePostProgram(gl: WebGL2RenderingContext, links: LinkQueue, name: string, fragment: string): PostLink {
+  let vs: WebGLShader | null = null, fs: WebGLShader | null = null, made: WebGLProgram | null = null;
+  const free = (): void => { if (vs) gl.deleteShader(vs); if (fs) gl.deleteShader(fs); vs = fs = null; };
+  const abandon = (): void => { free(); if (made) gl.deleteProgram(made); made = null; };
+  const link: PostLink = { program: null, failure: null, drop: () => { links.cancel(job); abandon(); link.program = null; } };
+  const job = links.submit({
+    name: `post:${name}`,
+    issue: () => {
+      vs = gl.createShader(gl.VERTEX_SHADER)!; fs = gl.createShader(gl.FRAGMENT_SHADER)!;
+      gl.shaderSource(vs, POST_VERTEX); gl.compileShader(vs);
+      gl.shaderSource(fs, fragment); gl.compileShader(fs);
+      made = gl.createProgram()!;
+      gl.attachShader(made, vs); gl.attachShader(made, fs);
+      gl.linkProgram(made);
+    },
+    linked: () => {
+      if (gl.getProgramParameter(made!, gl.LINK_STATUS) === true) { readLocationsAhead(gl, made!, POST_VERTEX, fragment); link.program = made; free(); return; }
+      link.failure = `acgl2 post: program failed to link: vertex: ${(gl.getShaderInfoLog(vs!) ?? '').trim()} fragment: ${(gl.getShaderInfoLog(fs!) ?? '').trim()} ${(gl.getProgramInfoLog(made!) ?? '').trim()}`;
+      abandon();
+    },
+    abandon,
+  });
+  return link;
 }
