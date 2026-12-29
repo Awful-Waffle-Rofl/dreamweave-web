@@ -1,0 +1,87 @@
+/**
+ * Judge the pictures of a screen recording around a portal tunnel (tools/portal-tunnel-proof.ts): is there a black, white or stale picture?
+ * Mean brightness finds black and white. A stale (or otherwise wrong) picture is a short excursion: a run of up to BLIP_RUN pictures that differs from the
+ * picture before it AND the one after it while those two agree (A-B-A). Motion does not score: there the two ends differ more than the middle does.
+ */
+import jpeg from 'jpeg-js';
+
+export const THUMB_WIDTH = 48;
+export const THUMB_HEIGHT = 27;
+/** Mean brightness (0-255) at or under which a picture reads as black, and at or over which as white. */
+export const BLACK_LUMA = 10;
+export const WHITE_LUMA = 245;
+/** An excursion of this many grey levels (mean over the thumbnail) is a wrong picture. */
+export const BLIP_LEVEL = 12;
+export const BLIP_RUN = 3;
+
+/** One picture, reduced: `t` in epoch ms, its mean brightness and a small grey thumbnail. */
+export interface PictureStat { t: number; luma: number; thumb: Uint8Array }
+
+export function pictureStat(t: number, jpegBase64: string): PictureStat {
+  const img = jpeg.decode(Buffer.from(jpegBase64, 'base64'), { useTArray: true });
+  const sum = new Float64Array(THUMB_WIDTH * THUMB_HEIGHT), count = new Uint32Array(THUMB_WIDTH * THUMB_HEIGHT);
+  let total = 0;
+  for (let y = 0; y < img.height; y++) {
+    const row = Math.floor((y * THUMB_HEIGHT) / img.height) * THUMB_WIDTH;
+    for (let x = 0; x < img.width; x++) {
+      const i = (y * img.width + x) * 4;
+      const luma = 0.2126 * img.data[i]! + 0.7152 * img.data[i + 1]! + 0.0722 * img.data[i + 2]!;
+      const cell = row + Math.floor((x * THUMB_WIDTH) / img.width);
+      sum[cell]! += luma;
+      count[cell]!++;
+      total += luma;
+    }
+  }
+  return { t, luma: total / (img.width * img.height), thumb: Uint8Array.from(sum, (s, c) => Math.round(s / Math.max(1, count[c]!))) };
+}
+
+export function thumbDistance(a: Uint8Array, b: Uint8Array): number {
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d += Math.abs(a[i]! - b[i]!);
+  return d / a.length;
+}
+
+export interface Judged {
+  /** Pictures inside the window. */
+  pictures: number;
+  minLuma: number | null;
+  maxLuma: number | null;
+  /** The black, white and excursion pictures, as indices into the pictures given. */
+  black: number[];
+  white: number[];
+  blips: number[];
+  /** The largest excursion score seen in the window, flagged or not (grey levels). */
+  worstBlip: number;
+}
+
+/** Judge the pictures whose time lies in [from, to]; their neighbours may lie outside it. `pictures` in time order. */
+export function judgePictures(pictures: readonly PictureStat[], from: number, to: number): Judged {
+  const inside = (i: number): boolean => pictures[i]!.t >= from && pictures[i]!.t <= to;
+  const out: Judged = { pictures: 0, minLuma: null, maxLuma: null, black: [], white: [], blips: [], worstBlip: 0 };
+  const blips = new Set<number>();
+  for (let i = 0; i < pictures.length; i++) {
+    if (inside(i)) {
+      const { luma } = pictures[i]!;
+      out.pictures++;
+      out.minLuma = Math.round(Math.min(out.minLuma ?? luma, luma));
+      out.maxLuma = Math.round(Math.max(out.maxLuma ?? luma, luma));
+      if (luma <= BLACK_LUMA) out.black.push(i);
+      if (luma >= WHITE_LUMA) out.white.push(i);
+    }
+    for (let run = 1; run <= BLIP_RUN && i > 0 && i + run < pictures.length; run++) {
+      const before = pictures[i - 1]!.thumb, after = pictures[i + run]!.thumb;
+      let near = Infinity, seen = false;
+      for (let m = i; m < i + run; m++) {
+        near = Math.min(near, thumbDistance(before, pictures[m]!.thumb), thumbDistance(pictures[m]!.thumb, after));
+        seen ||= inside(m);
+      }
+      if (!seen) continue;
+      const score = near - thumbDistance(before, after);
+      if (score > out.worstBlip) out.worstBlip = score;
+      if (score > BLIP_LEVEL) for (let m = i; m < i + run; m++) if (inside(m)) blips.add(m);
+    }
+  }
+  out.blips = [...blips].sort((a, b) => a - b);
+  out.worstBlip = Math.round(out.worstBlip * 10) / 10;
+  return out;
+}

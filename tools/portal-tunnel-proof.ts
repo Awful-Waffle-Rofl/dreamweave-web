@@ -5,7 +5,12 @@
  * browser side), or with `--browser firefox` the Gecko profiler's compositor screenshots (`moz:profiler.start`). A "picture freeze" is the time from one picture's first appearance to the next DIFFERENT picture's. Three arms, interleaved page by page:
  *   off   `?portalworker=0`, today's tunnel;
  *   on    `?portalworker=1`;
- *   off40 `?portalworker=0&arrivalbudget=40`, the main-thread tunnel with the 40 ms arrival pump slice it had before.
+ *   early `?portalworker=1&proofearly=1`, the positive control of the hand-over pictures (below).
+ * HAND-OVER PICTURES (tools/lib/portal-tunnel-pictures.ts): every picture from a tunnel's start until 500 ms after the hand-over is judged for black, white and
+ * stale frames - the login tunnel of each page load, a first and a second tunnel, the hops after them and the logoff. The `early` arm is the positive control:
+ * `on` with the overlay forced into view before the worker's first frame, which must FAIL that check.
+ * The `on` arm also teleports again during a tunnel's exit, and (Edge) loses the WebGL context in the page and then in the worker.
+ *
  * Each page hops to two towns and back (first visits, then a return). `off` and `on` then run the positive control: the main thread is blocked for 200 ms in
  * state 4 and again in state 5. The `on` arm also takes one pair of stills at the hand-over, main against worker, with both clocks frozen at one reading.
  *
@@ -22,39 +27,62 @@ import { gunzipSync } from 'node:zlib';
 import type { CDPSession, Page } from 'playwright';
 import { PNG } from 'pngjs';
 import type { FirefoxWorld } from './lib/game-session-firefox.ts';
+import { judgePictures, pictureStat, type Judged, type PictureStat } from './lib/portal-tunnel-pictures.ts';
 
 const REPO = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const argv = process.argv.slice(2);
 const arg = (name: string, dflt: string): string => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
 
-/** Page hooks, installed once in the world: state changes, main-thread blocks, the injected block, the worker's frame count. Times are epoch ms. */
+/**
+ * Page hooks: state changes, main-thread blocks, the injected block, the hand-over. Installed by a preload script as soon as the page has a tunnel, already
+ * recording, so the login tunnel is in. `?proofearly=1` (the positive control) puts the overlay into view while the main thread still draws. Times are epoch ms.
+ */
 const HOOKS = `(() => {
-  const ac = window.__ac, ui = ac && ac.gameUI, pt = ui && ui.uiHost && ui.uiHost.portalTunnel;
-  if (!pt) return false;
-  if (window.__tp) return true;
+  if (window.top !== window || window.__tpTimer) return;
   const epoch = () => performance.timeOrigin + performance.now();
-  const H = window.__tp = { trans: [], blocks: [], state: ui.portalSpaceState, inject: null, injected: [], on: false, upAt: null, workerAt: null };
-  const tick = ui.teleportTick;
-  ui.teleportTick = function (...a) { const r = tick.apply(this, a); const s = ui.portalSpaceState; if (s !== H.state) { H.state = s; if (H.on) H.trans.push([epoch(), s]); if (H.on && H.upAt === null && s >= 2 && s <= 5) H.upAt = epoch(); } return r; };
-  const draw = pt.draw;
-  pt.draw = function (...a) {
-    const i = H.inject;
-    if (H.on && H.upAt !== null && H.workerAt === null && pt.drawer === 'worker') H.workerAt = epoch();
-    // not before the tunnel has been up 150 ms: a block before the worker's first frame is the start of a tunnel, which the main thread draws (reported as handOverMs)
-    if (i && ui.portalSpaceState === i.state && H.upAt !== null && epoch() - H.upAt >= 150) { H.inject = null; const s = epoch(); const from = performance.now(); while (performance.now() - from < i.ms) { /* positive control */ } H.injected.push({ state: i.state, from: s, to: epoch(), drawer: pt.drawer || 'main' }); }
-    return draw.apply(this, a);
+  const install = () => {
+    const ac = window.__ac, ui = ac && ac.gameUI, pt = ui && ui.uiHost && ui.uiHost.portalTunnel;
+    if (!pt || window.__tp) return !!window.__tp;
+    const early = new URLSearchParams(location.search).has('proofearly');
+    const up = (s) => s >= 2 && s <= 5;
+    const H = window.__tp = { pt, trans: [], blocks: [], state: ui.portalSpaceState, inject: null, injected: [], on: true, upAt: null, workerAt: null };
+    if (up(H.state)) { H.upAt = epoch(); H.trans.push([H.upAt, H.state]); }
+    const tick = ui.teleportTick;
+    ui.teleportTick = function (...a) {
+      const r = tick.apply(this, a); const s = ui.portalSpaceState;
+      if (s !== H.state) { H.state = s; if (H.on) H.trans.push([epoch(), s]); if (H.on && H.upAt === null && up(s)) H.upAt = epoch(); }
+      return r;
+    };
+    const draw = pt.draw;
+    pt.draw = function (...a) {
+      const i = H.inject;
+      if (H.on && H.upAt !== null && H.workerAt === null && pt.drawer === 'worker') H.workerAt = epoch();
+      // not before the tunnel has been up 150 ms: a block before the worker's first frame is the start of a tunnel, which the main thread draws (reported as handOverMs)
+      if (i && ui.portalSpaceState === i.state && H.upAt !== null && epoch() - H.upAt >= 150) { H.inject = null; const s = epoch(); const from = performance.now(); while (performance.now() - from < i.ms) { /* positive control */ } H.injected.push({ state: i.state, from: s, to: epoch(), drawer: pt.drawer || 'main' }); }
+      const drew = draw.apply(this, a);
+      if (early && pt.isOpen && pt.drawer !== 'worker' && pt.canvas) { pt.canvas.style.display = 'block'; pt.canvas.style.opacity = '1'; }
+      return drew;
+    };
+    let last = epoch();
+    const beat = () => { const t = epoch(); if (H.on && t - last > 33) H.blocks.push([last, t]); last = t; setTimeout(beat, 0); };
+    setTimeout(beat, 0);
+    return true;
   };
-  let last = epoch();
-  const beat = () => { const t = epoch(); if (H.on && t - last > 33) H.blocks.push([last, t]); last = t; setTimeout(beat, 0); };
-  setTimeout(beat, 0);
-  return true;
+  window.__tpTimer = setInterval(() => { if (install()) clearInterval(window.__tpTimer); }, 4);
 })()`;
 
-const START = `(() => { const H = window.__tp, pt = window.__ac.gameUI.uiHost.portalTunnel; H.trans = []; H.blocks = []; H.injected = []; H.upAt = null; H.workerAt = null; H.on = true; return { workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
-const STOP = `(() => { const H = window.__tp, pt = window.__ac.gameUI.uiHost.portalTunnel; H.on = false; return { trans: H.trans, blocks: H.blocks, injected: H.injected, handOverMs: H.workerAt === null || H.upAt === null ? null : H.workerAt - H.upAt, arrival: window.__ac.arrival || null, search: location.search, workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
+const START = `(() => { const H = window.__tp, pt = H.pt; H.trans = []; H.blocks = []; H.injected = []; H.upAt = null; H.workerAt = null; H.on = true; return { workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
+const STOP = `(() => { const H = window.__tp, pt = H.pt; H.on = false; return { upAt: H.upAt, workerAt: H.workerAt, trans: H.trans, blocks: H.blocks, injected: H.injected, handOverMs: H.workerAt === null || H.upAt === null ? null : H.workerAt - H.upAt, arrival: window.__ac.arrival || null, search: location.search, workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
 
 interface Picture { t: number; hash: string; data: string }
 interface Window_ { state: number; from: number; to: number }
+/** What STOP hands back. */
+interface Stopped {
+  trans: Array<[number, number]>; blocks: Array<[number, number]>; injected: Array<{ state: number; from: number; to: number; drawer: string }>;
+  workerFrames: number; mainFrames: number; upAt: number | null; workerAt: number | null; handOverMs: number | null; arrival: Hop['arrival']; search: string;
+}
+/** The hand-over pictures of one case: the required window (tunnel start to 500 ms past the hand-over) and, for information, the whole tunnel. */
+interface Seen { arm: string; page: number; case: string; handOverMs: number | null; start: Judged; whole: Judged }
 interface Hop {
   arm: string; page: number; dest: string; kind: string;
   /** Tunnel up to tunnel gone (first of states 2-5 to state 6), ms. */
@@ -159,27 +187,28 @@ function compare(a: Buffer, b: Buffer, outDiff: string): { pixels: number; diffe
 }
 
 async function run(): Promise<number> {
-  const { chatLine, enterWorld, sessionArgs, waitForWorld } = await import('./lib/game-session.ts');
+  const { chatLine, enterWorld, redactSecrets, sessionArgs, waitForWorld } = await import('./lib/game-session.ts');
   const { gotoScenarioTask, loadScenario } = await import('./lib/perf-scenario.ts');
   const { perfLoginUrl } = await import('./lib/perf-login-url.ts');
 
   const out = resolve(REPO, arg('--out', 'runs-out'), arg('--label', 'portal-tunnel-proof'));
   mkdirSync(out, { recursive: true });
   const T0 = Date.now();
-  const log = (s: string): void => console.log(`[proof +${((Date.now() - T0) / 1000).toFixed(0)}s] ${s}`);
-  const rounds = Number(arg('--rounds', '2'));
-  const only = arg('--arms', 'off,on,off40').split(',');
+  const log = (s: string): void => console.log(redactSecrets(`[proof +${((Date.now() - T0) / 1000).toFixed(0)}s] ${s}`));
+  const rounds = Number(arg('--rounds', '1'));
+  const only = arg('--arms', 'off,on,early').split(',');
   const throttle = Number(arg('--throttle', '1'));
   const arms: Array<{ name: string; params: Array<[string, string]> }> = [
     { name: 'off', params: [['portalworker', '0']] },
     { name: 'on', params: [['portalworker', '1']] },
-    { name: 'off40', params: [['portalworker', '0'], ['arrivalbudget', '40']] },
+    { name: 'early', params: [['portalworker', '1'], ['proofearly', '1']] },
   ];
   const urlOf = (arm: (typeof arms)[number]): Promise<string> => perfLoginUrl('perf-event-view', process.env, [['degmul', '1'], ['renderAdapt', '0'], ...arm.params]);
   const home = loadScenario('forest-34da-e');
   const towns = [loadScenario('eastham-square'), loadScenario('holtburg-town-view')];
-  const result: { gpu?: unknown; hops: Hop[]; stills?: unknown; errors: string[] } = { hops: [], errors: [] };
-  const save = (): void => writeFileSync(join(out, 'result.json'), JSON.stringify(result, null, 2) + '\n');
+  const result: { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; stills?: unknown; errors: string[] } = { hops: [], seen: [], cases: {}, errors: [] };
+  const note = (s: string): void => { result.errors.push(redactSecrets(s)); };
+  const save = (): void => writeFileSync(join(out, 'result.json'), redactSecrets(JSON.stringify(result, null, 2)) + '\n');
 
   // Edge (attached) by default; `--browser firefox` drives the lab Firefox over BiDi (start it first: tools/perf-firefox.ts), one session per arm.
   const firefox = arg('--browser', 'edge') === 'firefox';
@@ -191,23 +220,54 @@ async function run(): Promise<number> {
   const ev = <T>(js: string): Promise<T> => page.evaluate(js) as Promise<T>;
   let cdp: CDPSession | null = null;
   let cast: Cast | null = null;
-  edge?.page.on('pageerror', (e) => result.errors.push(e.message));
-  edge?.page.on('console', (m) => { if (/portal tunnel/i.test(m.text())) result.errors.push(m.text()); });
+  edge?.page.on('pageerror', (e) => note(e.message));
+  edge?.page.on('console', (m) => { if (/portal tunnel/i.test(m.text())) note(m.text()); });
   try {
-    const openArm = async (arm: (typeof arms)[number]): Promise<void> => {
+    /** Keep a case's hand-over pictures: judged, and the wrong ones written out. */
+    const judge = (arm: string, pageNo: number, name: string, pictures: Picture[], r: Stopped): void => {
+      const ups = r.trans.filter(([, s]) => s >= 2 && s <= 5);
+      if (!ups.length) { note(`${arm} ${name}: no tunnel was seen`); return; }
+      const from = ups[0]![0], gone = r.trans.find(([t, s]) => t > from && (s === 6 || s === 0))?.[0] ?? ups.at(-1)![0];
+      const stats: PictureStat[] = pictures.map((p) => pictureStat(p.t, p.data));
+      const start = judgePictures(stats, from, (r.workerAt ?? from) + 500), whole = judgePictures(stats, from, gone);
+      const seen: Seen = { arm, page: pageNo, case: name, handOverMs: r.workerAt === null ? null : Math.round(r.workerAt - from), start, whole };
+      result.seen.push(seen);
+      for (const i of [...new Set([...whole.black, ...whole.white, ...whole.blips, ...start.black, ...start.blips])].slice(0, 6)) {
+        for (const k of [i - 1, i, i + 1]) if (pictures[k]) writeFileSync(join(out, `wrong-${arm}-${name}-${i}-${k - i + 1}-${Math.round(pictures[k]!.t - from)}ms.jpg`), Buffer.from(pictures[k]!.data, 'base64'));
+      }
+      log(`${arm} ${name}: hand-over ${seen.handOverMs} ms; start ${JSON.stringify({ ...start, black: start.black.length, white: start.white.length, blips: start.blips.length })}; whole black ${whole.black.length} white ${whole.white.length} blips ${whole.blips.length} worst ${whole.worstBlip}`);
+      save();
+    };
+    let preloaded = false;
+    const openArm = async (arm: (typeof arms)[number], pageNo: number): Promise<void> => {
       if (firefox) {
         await fox?.close();
         const { enterWorldFirefox } = await import('./lib/game-session-firefox.ts');
         fox = await enterWorldFirefox({ url: await urlOf(arm), needsStaff: true, viewport, consoleFilter: /portal tunnel/i });
         page = fox.page as unknown as Page;
+        const client = (fox.page as unknown as { client: { send(m: string, p: object, t?: number): Promise<unknown> } }).client;
+        await client.send('script.addPreloadScript', { functionDeclaration: `() => { ${HOOKS} }` });
+        cast = profilerCast((m, p, t) => client.send(m, p, t));
       } else {
-        await page.goto(await urlOf(arm), { waitUntil: 'domcontentloaded' });
-        if (!(await waitForWorld(page, { timeoutMs: 240_000, log }))) throw new Error(`arm ${arm.name}: not in the world after loading the page`);
+        if (!preloaded) await page.addInitScript(HOOKS);
+        preloaded = true;
+        await cdp?.detach().catch(() => undefined);
+        cdp = await page.context().newCDPSession(page); // a session per arm: its frame listener goes with it
+        cast = await screencast(cdp);
       }
+      // The login tunnel: the recording runs across the page load.
+      await cast.start();
+      await page.goto(await urlOf(arm), { waitUntil: 'domcontentloaded' });
+      if (firefox) { for (let i = 0; i < 960 && !(await ev<boolean>('!!window.__tp && window.__tp.upAt !== null')); i++) await page.waitForTimeout(250); }
+      else if (!(await waitForWorld(page, { timeoutMs: 240_000, log }))) throw new Error(`arm ${arm.name}: not in the world after loading the page`);
+      for (let i = 0; i < 160 && !(await ev<boolean>('!!window.__tp && window.__tp.upAt !== null && window.__ac.gameUI.portalSpaceState === 0')); i++) await page.waitForTimeout(250);
+      if (await ev<boolean>('!!window.__tp')) judge(arm.name, pageNo, 'login', await cast.take(), await ev<Stopped>(STOP));
+      else throw new Error('the page has no portal tunnel seam');
+      // `--throttle N`: the page's main thread N times slower (Edge only), for the arrival-budget trade on a slow machine.
+      if (throttle > 1 && !firefox) await cdp!.send('Emulation.setCPUThrottlingRate', { rate: throttle });
       const went = await gotoScenarioTask(page, home);
       if (!went.arrived) throw new Error(`goto home failed: ${JSON.stringify(went).slice(0, 300)}`);
       await page.waitForTimeout(8000);
-      if (!(await ev<boolean>(HOOKS))) throw new Error('the page has no portal tunnel seam');
     };
     const settled = async (): Promise<void> => {
       for (let i = 0; i < 120; i++) { if ((await ev<number>('window.__ac.gameUI.portalSpaceState')) === 0) break; await page.waitForTimeout(250); }
@@ -220,8 +280,9 @@ async function run(): Promise<number> {
       await chatLine(page, scenario.teleport);
       for (let i = 0; i < 80 && (await ev<number>('window.__tp.trans.length')) === 0; i++) await page.waitForTimeout(250);
       await settled();
-      const r = await ev<{ trans: Array<[number, number]>; blocks: Array<[number, number]>; injected: Array<{ state: number; from: number; to: number; drawer: string }>; workerFrames: number; mainFrames: number; handOverMs: number | null; arrival: Hop['arrival']; search: string }>(STOP);
+      const r = await ev<Stopped>(STOP);
       const pictures = await cast!.take();
+      judge(arm, pageNo, `${kind}-${scenario.name}`, pictures, r);
       const distinct = distinctPictures(pictures);
       const windows: Window_[] = r.trans.map(([t, s], i) => ({ state: s, from: t, to: r.trans[i + 1]?.[0] ?? t }));
       const up = r.trans.find(([, s]) => s >= 2 && s <= 5), gone = r.trans.find(([, s]) => s === 6);
@@ -274,58 +335,134 @@ async function run(): Promise<number> {
       result.stills = { clockMs: frozen, ...compare(byWorker, byMain, join(out, 'handover-diff-x16.png')) };
       log(`stills: ${JSON.stringify(result.stills)}`);
       save();
+      // Leave the page as it was: the worker's own clock back, and the tunnel closed, which restores the portal clock.
+      await worker.evaluate(() => { delete (performance as { now?: unknown }).now; });
+      await ev('window.__ac.gameUI.hidePortalSpace()');
+      await page.waitForTimeout(1000);
+    };
+
+    const TUNNEL = 'window.__ac.gameUI.uiHost.portalTunnel';
+    const reading = (): Promise<{ state: number; drawer: string | null; workerFrames: number; mainFrames: number }> =>
+      ev(`(() => { const p = ${TUNNEL}; return { state: window.__ac.gameUI.portalSpaceState, drawer: p.drawer || null, workerFrames: p.workerFrames || 0, mainFrames: p.drawCount }; })()`);
+    const until = async (js: string): Promise<boolean> => {
+      for (let i = 0; i < 400; i++) { if (await ev<boolean>(js)) return true; await page.waitForTimeout(25); }
+      return false;
+    };
+    /** A tunnel with something done to it on the way: `act` runs once `when` holds. Records the readings around it and judges the pictures. */
+    const liveCase = async (arm: string, pageNo: number, name: string, start: () => Promise<unknown>, when: string, act: () => Promise<unknown>): Promise<void> => {
+      await cast!.start();
+      await ev(START);
+      await start();
+      const reached = await until(when);
+      const before = await reading();
+      if (reached) await act();
+      await page.waitForTimeout(300);
+      const after = await reading();
+      await page.waitForTimeout(400);
+      const later = await reading();
+      await settled();
+      const r = await ev<Stopped>(STOP);
+      const pictures = await cast!.take();
+      const distinct = distinctPictures(pictures);
+      const ups = r.trans.filter(([, s]) => s >= 2 && s <= 5), from = ups[0]?.[0] ?? 0, to = ups.at(-1)?.[0] ?? 0;
+      judge(arm, pageNo, name, pictures, r);
+      result.cases[name] = { reached, before, after, later, end: await reading(), states: r.trans.map(([, s]) => s).join(','), longestFreezeMs: Math.round(longestFreeze(distinct, from, to, to)) };
+      log(`case ${name}: ${JSON.stringify(result.cases[name])}`);
+      save();
+    };
+    const liveCases = async (arm: string, pageNo: number): Promise<void> => {
+      const town = towns[0]!;
+      const teleport = (to: (typeof towns)[number]) => (): Promise<unknown> => chatLine(page, to.teleport);
+      // A second portal while the first tunnel is on its way out.
+      await liveCase(arm, pageNo, 'portal-during-exit', teleport(town), 'window.__ac.gameUI.portalSpaceState === 5', teleport(home));
+      if (!firefox) {
+        await liveCase(arm, pageNo, 'page-context-lost', teleport(town), `${TUNNEL}.drawer === 'worker'`, () =>
+          ev(`(() => { const e = window.__ac.sceneManager.renderer.getContext().getExtension('WEBGL_lose_context'); e.loseContext(); setTimeout(() => e.restoreContext(), 250); })()`));
+        await liveCase(arm, pageNo, 'after-page-restore', teleport(home), 'window.__ac.gameUI.portalSpaceState === 3', async () => undefined);
+        const worker = page.workers().find((w) => /tunnel\.worker/.test(w.url()));
+        if (!worker) { note('no tunnel worker to lose the context of'); return; }
+        // The worker's context is not reachable from outside its module: take it from its next viewport call.
+        await worker.evaluate(() => {
+          const proto = WebGL2RenderingContext.prototype as unknown as { viewport(...a: number[]): void };
+          const real = proto.viewport;
+          proto.viewport = function (this: unknown, ...a: number[]) { (globalThis as { __gl?: unknown }).__gl = this; real.apply(this as never, a); };
+        });
+        await liveCase(arm, pageNo, 'worker-context-lost', teleport(town), `${TUNNEL}.drawer === 'worker'`, async () => {
+          const lost = await worker.evaluate(() => {
+            const gl = (globalThis as { __gl?: WebGL2RenderingContext }).__gl;
+            gl?.getExtension('WEBGL_lose_context')?.loseContext();
+            return !!gl;
+          }).catch((e: unknown) => String(e));
+          result.cases['worker-context-lost-injected'] = lost;
+        });
+        await liveCase(arm, pageNo, 'after-worker-loss', teleport(home), 'window.__ac.gameUI.portalSpaceState === 3', async () => undefined);
+      }
+    };
+    /** The logoff's tunnel; the page is at character select afterwards. */
+    const logoff = async (arm: string, pageNo: number): Promise<void> => {
+      await cast!.start();
+      await ev(START);
+      await ev('window.__ac.gameUI.callbacks.onLogout()');
+      await until('window.__tp.trans.some((x) => x[1] >= 2 && x[1] <= 5)');
+      await page.waitForTimeout(9000);
+      const r = await ev<Stopped>(STOP);
+      const pictures = await cast!.take();
+      judge(arm, pageNo, 'logoff', pictures, r);
+      result.cases[`logoff-${arm}`] = { states: r.trans.map(([, s]) => s).join(','), workerFrames: r.workerFrames, mainFrames: r.mainFrames, end: await reading() };
+      log(`case logoff-${arm}: ${JSON.stringify(result.cases[`logoff-${arm}`])}`);
+      save();
     };
 
     for (let round = 0; round < rounds; round++) {
       for (const arm of arms.filter((a) => only.includes(a.name))) {
-        await openArm(arm);
-        if (firefox) {
-          const client = (fox!.page as unknown as { client: { send(m: string, p: object, t?: number): Promise<unknown> } }).client;
-          cast = profilerCast((m, p, t) => client.send(m, p, t));
-        } else {
-          await cdp?.detach().catch(() => undefined);
-          cdp = await page.context().newCDPSession(page); // a session per arm: its frame listener goes with it
-          cast = await screencast(cdp);
-          // `--throttle N`: the page's main thread N times slower (Edge only), for the arrival-budget trade on a slow machine.
-          if (throttle > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle });
-        }
-        result.gpu ??= await ev(`(() => { const gl = window.__ac.sceneManager.renderer.getContext(); const e = gl.getExtension('WEBGL_debug_renderer_info'); return { gpu: e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : null, canvas: gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight, ua: navigator.userAgent }; })()`);
         const n = round * arms.length + arms.indexOf(arm);
+        await openArm(arm, n);
+        result.gpu ??= await ev(`(() => { const gl = window.__ac.sceneManager.renderer.getContext(); const e = gl.getExtension('WEBGL_debug_renderer_info'); return { gpu: e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : null, canvas: gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight, ua: navigator.userAgent }; })()`);
         for (const [i, town] of [towns[0]!, towns[1]!, towns[0]!].entries()) {
           await hop(arm.name, n, town, i < 2 ? 'first' : 'return');
           await hop(arm.name, n, home, 'home');
         }
-        if (round === 0 && arm.name !== 'off40' && throttle === 1) {
+        if (round === 0 && arm.name !== 'early' && throttle === 1) {
           for (const state of [4, 5]) {
             await hop(arm.name, n, towns[0]!, `control${state}`, state);
             await hop(arm.name, n, home, 'home');
           }
         }
+        if (round === 0 && arm.name === 'on' && throttle === 1) {
+          if (!firefox) await stills();
+          await liveCases(arm.name, n);
+        }
         if (throttle > 1 && !firefox) await cdp!.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-        await cast.stop();
+        // The lost worker context lasts for the session: a fresh page, so the logoff is the worker's again (and a second login is judged).
+        if (round === 0 && arm.name === 'on' && throttle === 1) { await cast!.stop(); await openArm(arm, n); }
+        const went = await gotoScenarioTask(page, home);
+        if (!went.arrived) note(`${arm.name}: not home before the logoff`);
+        await page.waitForTimeout(3000);
+        await logoff(arm.name, n);
+        await cast!.stop();
         cast = null;
-        if (round === 0 && arm.name === 'on' && !firefox) await stills();
       }
     }
     return 0;
   } catch (e) {
-    result.errors.push((e as Error).stack ?? String(e));
+    note((e as Error).stack ?? String(e));
     log(`FAILED ${(e as Error).message}`);
     return 2;
   } finally {
     save();
-    try { await chatLine(page, home.teleport); await page.waitForTimeout(8000); } catch { /* the page is gone */ }
-    summarize(out);
+    // Home again (each arm ends there before its logoff; a failed run may not have).
+    try { if (result.errors.length && (await ev<boolean>('window.__ac.gameUI.portalSpaceState === 0'))) { await chatLine(page, home.teleport); await page.waitForTimeout(8000); } } catch { /* the page is gone or at character select */ }
+    summarize(out, redactSecrets);
     await (fox ? fox.close() : edge?.browser.close())?.catch(() => undefined);
   }
 }
 
-function summarize(out: string): void {
-  const r = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')) as { gpu?: unknown; hops: Hop[]; stills?: unknown; errors: string[] };
+function summarize(out: string, redact: (s: string) => string): void {
+  const r = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')) as { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; stills?: unknown; errors: string[] };
   const range = (xs: number[]): string => (xs.length ? `${[...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]} (${Math.min(...xs)}-${Math.max(...xs)})` : '-');
   console.log(`\nrenderer ${JSON.stringify(r.gpu)}`);
   console.log('arm | hops | tunnel ms median (range) | freeze s3 | freeze s4 | freeze s5 | freeze s6 | block s5 | s4 ms');
-  for (const arm of ['off', 'on', 'off40']) {
+  for (const arm of ['off', 'on', 'early']) {
     for (const kind of ['first', 'return']) {
       const hops = r.hops.filter((h) => h.arm === arm && (kind === 'first' ? h.kind === 'first' : h.kind === 'return' || h.kind === 'home'));
       const of = (s: string, k: 'freeze' | 'block' | 'ms'): string => range(hops.map((h) => h.states[s]?.[k]).filter((v): v is number => v !== undefined));
@@ -333,18 +470,31 @@ function summarize(out: string): void {
     }
   }
   console.log('\narrival ring, first visits: arm | switches | state 3 (hold) ms | ring holdMs | deadline flushes | hand-over ms (all hops)');
-  for (const arm of ['off', 'on', 'off40']) {
+  for (const arm of ['off', 'on', 'early']) {
     const all = r.hops.filter((h) => h.arm === arm), first = all.filter((h) => h.kind === 'first');
     console.log(`  ${arm} | ${first[0]?.switches ?? '-'} | ${range(first.map((h) => h.states['3']?.ms).filter((v): v is number => v !== undefined))} | ${range(first.map((h) => h.arrival?.holdMs).filter((v): v is number => typeof v === 'number').map(Math.round))} | ${first.filter((h) => h.arrival?.flushFired).length} | ${range(all.map((h) => h.handOverMs).filter((v): v is number => v !== null))}`);
   }
   console.log('\ncontrol (200 ms block in the tunnel draw):');
   for (const h of r.hops.filter((q) => q.kind.startsWith('control'))) console.log(`  ${h.arm} state ${h.kind.slice(7)}: ${h.injected?.length ? h.injected.map((i) => `block ${i.ms} ms (drawer ${i.drawer}) -> longest picture freeze over it ${i.freeze} ms`).join(', ') : 'NOT SEEN'}`);
+  console.log('\nhand-over pictures (tunnel start to hand-over + 500 ms): arm | case | hand-over ms | pictures | luma min-max | black | white | wrong (excursion) | worst');
+  for (const s of r.seen) console.log(`  ${s.arm} | ${s.case} | ${s.handOverMs} | ${s.start.pictures} | ${s.start.minLuma}-${s.start.maxLuma} | ${s.start.black.length} | ${s.start.white.length} | ${s.start.blips.length} | ${s.start.worstBlip} (whole tunnel: black ${s.whole.black.length} white ${s.whole.white.length} wrong ${s.whole.blips.length} worst ${s.whole.worstBlip})`);
+  for (const arm of ['off', 'on', 'early']) {
+    const all = r.seen.filter((s) => s.arm === arm);
+    if (!all.length) continue;
+    const bad = all.filter((s) => s.start.black.length + s.start.white.length + s.start.blips.length > 0);
+    console.log(`  HAND-OVER CHECK ${arm}: ${bad.length ? `FAIL in ${bad.length} of ${all.length} cases (${bad.map((s) => s.case).join(', ')})` : `PASS over ${all.length} cases`}`);
+  }
+  console.log(`\ncases ${JSON.stringify(r.cases)}`);
   console.log(`\nstills ${JSON.stringify(r.stills ?? null)}`);
-  console.log(`errors ${JSON.stringify(r.errors.slice(0, 8))}`);
+  console.log(redact(`errors ${JSON.stringify(r.errors.slice(0, 8))}`));
 }
 
 if (process.argv[1] && /portal-tunnel-proof\.ts$/.test(process.argv[1])) {
-  void run().catch((e: unknown) => { console.error(`[proof] ${(e as Error).stack ?? String(e)}`); return 2; }).then(async (code) => {
+  void run().catch(async (e: unknown) => {
+    const { redactSecrets } = await import('./lib/game-session.ts');
+    console.error(redactSecrets(`[proof] ${(e as Error).stack ?? String(e)}`));
+    return 2;
+  }).then(async (code) => {
     const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
     await exitAfterClosingOwnPages(code);
   });
