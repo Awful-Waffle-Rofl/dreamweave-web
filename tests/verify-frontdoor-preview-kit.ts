@@ -277,6 +277,58 @@ describe('front door preview kit lifecycle', () => {
     expect(kit.debug.stage()).toBeNull();
   });
 
+  /** A kit closed while its stage is still being built, then refused. */
+  function closedWhileBuilding() {
+    let refuse!: (e: Error) => void;
+    const fetch = vi.fn(async () => new Response('', { status: 500 }));
+    const kit = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+      fetch, env: noTimers, frames: fakeFrames().sched, ResizeObserver: null,
+      createStage: () => new Promise<PreviewStage>((_r, reject) => { refuse = reject; }),
+    });
+    return { kit, fetch, refuse: () => { kit.dispose(); refuse(new Error('closed')); } };
+  }
+
+  it('a stage that refuses after dispose() does not turn the kit unavailable', async () => {
+    const c = closedWhileBuilding();
+    c.refuse();
+    await c.kit.debug.ready;
+    const status = vi.fn();
+    c.kit.onStatus(status);
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it('swatch colours asked of a closed preview are all absent and fetch nothing', async () => {
+    const c = closedWhileBuilding();
+    const colours = c.kit.swatchColors(1, 1, [{ kind: 'hair', index: 0 }]);
+    c.refuse();
+    await expect(colours).resolves.toEqual([null]);
+    expect(c.fetch).not.toHaveBeenCalled();
+  });
+
+  it('a figure asked for while the context is lost is held and shown when it is restored', async () => {
+    const { stage, showFigure, view } = await make();
+    stage.st.hooks!.onLost();
+    view.refuse = true; // a lost context takes no figure
+    expect(showFigure({ figure: { setupId: 0x02000002 } })).toMatchObject({ ok: true, misses: [] });
+    expect(showFigure({ figure: { setupId: 0x02000003 } })).toMatchObject({ ok: true });
+    expect(view.figures).toEqual([]);
+    view.refuse = false;
+    stage.st.hooks!.onRestored();
+    expect(view.figures.map((f) => f.setupId)).toEqual([0x02000003]); // the last one asked for
+  });
+
+  it('a held figure whose stage did not come back is reported, not left answered as shown', async () => {
+    const { kit, stage, showFigure, view } = await make();
+    const status = vi.fn();
+    kit.onStatus(status);
+    stage.st.hooks!.onLost();
+    showFigure();
+    view.refuse = true;
+    view.closed = true; // the failed restore closed every view
+    stage.st.hooks!.onRestored();
+    expect(status).toHaveBeenCalledWith(expect.objectContaining({ state: 'unavailable' }));
+  });
+
   it('the look entry has the same lifecycle', async () => {
     const canvas = new FakeCanvas();
     const stage = fakeStage();

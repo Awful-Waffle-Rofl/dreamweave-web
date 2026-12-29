@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, type Acgl2Dats, type Acgl2Init } from '../packages/acgl2/src/index.js';
 import { linkQueueFor, type LinkTimers } from '../packages/acgl2/src/gl/LinkQueue.js';
-import { buildStage, type StageHooks } from '../packages/renderer/src/dreamweave/frontdoor/preview/stage.js';
+import { buildStage, wrapInstance, type StageHooks } from '../packages/renderer/src/dreamweave/frontdoor/preview/stage.js';
 import { DOLL_PROGRAMS_DREAMWEAVE_DEFAULT, perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { createFakeGl, type FakeGl, type FakeGlOptions } from './_harness/acgl2FakeGl.ts';
 
@@ -182,6 +182,59 @@ describe('the doll\'s programs, parallel compile', () => {
     await vi.advanceTimersByTimeAsync(8);
     expect(s.state).toBe('done');
     s.value!.dispose();
+  });
+});
+
+describe('the doll\'s programs, parallel compile, given up while they link', () => {
+  const pending = async () => {
+    vi.useFakeTimers();
+    const fake = createFakeGl({ extensions: [...EXT, 'KHR_parallel_shader_compile'], completion: () => false });
+    const abort = new AbortController();
+    const r = await start({ fake }, abort.signal);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(r.s.state).toBe('waiting');
+    expect(vi.getTimerCount()).toBe(1); // the poll
+    return { fake, abort, ...r };
+  };
+
+  it('closed: the factory rejects and the poll stops', async () => {
+    const { abort, s, k } = await pending();
+    abort.abort();
+    await flush();
+    expect(s.state).toBe('failed');
+    expect(s.error).toMatch(/closed/);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(k.built[0]!.disposals).toBe(1);
+  });
+
+  it('context lost: the factory rejects and the poll stops', async () => {
+    const { fake, p, s } = await pending();
+    fake.setOptions({ contextLost: true });
+    p.canvas.dispatchEvent(new Event('webglcontextlost'));
+    await flush();
+    expect(s.state).toBe('failed');
+    expect(s.error).toMatch(/context was lost/);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('a restore that throws while an earlier one is still relinking', () => {
+  it('leaves the stage not lost, with no view', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let restores = 0;
+    const instance = {
+      health: { ok: true }, viewports: null, linksAsync: true,
+      onCoreReady: () => undefined,
+      restoreContext: () => { if (++restores > 1) throw new Error('boom'); },
+      finishPrograms: () => null, attachDats: () => undefined, invalidateGlState: () => undefined, dispose: () => undefined,
+    };
+    const events = new EventTarget();
+    const stage = wrapInstance(instance, { isContextLost: () => false }, events, hooks());
+    events.dispatchEvent(new Event('webglcontextrestored'));
+    expect(stage.lost).toBe(true);
+    events.dispatchEvent(new Event('webglcontextrestored'));
+    expect(stage.lost).toBe(false);
+    expect(stage.open()).toBeNull();
   });
 });
 

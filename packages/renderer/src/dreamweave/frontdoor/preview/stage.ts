@@ -187,6 +187,7 @@ export function wrapInstance(
   const failRestore = (err: unknown): void => {
     console.warn('[frontdoor preview] acgl2 could not restore its context; the doll stays empty', err);
     dead = true; // every view now answers false: the doll is absent
+    relinking = false; // nothing is waited for any more
     views.closeAll(false);
     instance = null;
   };
