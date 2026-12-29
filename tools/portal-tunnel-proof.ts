@@ -29,13 +29,15 @@ const HOOKS = `(() => {
   if (!pt) return false;
   if (window.__tp) return true;
   const epoch = () => performance.timeOrigin + performance.now();
-  const H = window.__tp = { trans: [], blocks: [], state: ui.portalSpaceState, inject: null, injected: [], on: false };
+  const H = window.__tp = { trans: [], blocks: [], state: ui.portalSpaceState, inject: null, injected: [], on: false, upAt: null, workerAt: null };
   const tick = ui.teleportTick;
-  ui.teleportTick = function (...a) { const r = tick.apply(this, a); const s = ui.portalSpaceState; if (s !== H.state) { H.state = s; if (H.on) H.trans.push([epoch(), s]); } return r; };
+  ui.teleportTick = function (...a) { const r = tick.apply(this, a); const s = ui.portalSpaceState; if (s !== H.state) { H.state = s; if (H.on) H.trans.push([epoch(), s]); if (H.on && H.upAt === null && s >= 2 && s <= 5) H.upAt = epoch(); } return r; };
   const draw = pt.draw;
   pt.draw = function (...a) {
     const i = H.inject;
-    if (i && ui.portalSpaceState === i.state) { H.inject = null; const s = epoch(); const from = performance.now(); while (performance.now() - from < i.ms) { /* positive control */ } H.injected.push({ state: i.state, from: s, to: epoch(), drawer: pt.drawer || 'main' }); }
+    if (H.on && H.upAt !== null && H.workerAt === null && pt.drawer === 'worker') H.workerAt = epoch();
+    // not before the tunnel has been up 150 ms: a block before the worker's first frame is the start of a tunnel, which the main thread draws (reported as `handOverMs`)
+    if (i && ui.portalSpaceState === i.state && H.upAt !== null && epoch() - H.upAt >= 150) { H.inject = null; const s = epoch(); const from = performance.now(); while (performance.now() - from < i.ms) { /* positive control */ } H.injected.push({ state: i.state, from: s, to: epoch(), drawer: pt.drawer || 'main' }); }
     return draw.apply(this, a);
   };
   let last = epoch();
@@ -44,8 +46,8 @@ const HOOKS = `(() => {
   return true;
 })()`;
 
-const START = `(() => { const H = window.__tp, pt = window.__ac.gameUI.uiHost.portalTunnel; H.trans = []; H.blocks = []; H.injected = []; H.on = true; return { workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
-const STOP = `(() => { const H = window.__tp, pt = window.__ac.gameUI.uiHost.portalTunnel; H.on = false; return { trans: H.trans, blocks: H.blocks, injected: H.injected, workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
+const START = `(() => { const H = window.__tp, pt = window.__ac.gameUI.uiHost.portalTunnel; H.trans = []; H.blocks = []; H.injected = []; H.upAt = null; H.workerAt = null; H.on = true; return { workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
+const STOP = `(() => { const H = window.__tp, pt = window.__ac.gameUI.uiHost.portalTunnel; H.on = false; return { trans: H.trans, blocks: H.blocks, injected: H.injected, handOverMs: H.workerAt === null || H.upAt === null ? null : H.workerAt - H.upAt, arrival: window.__ac.arrival || null, search: location.search, workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
 
 interface Picture { t: number; hash: string; data: string }
 interface Window_ { state: number; from: number; to: number }
@@ -56,6 +58,10 @@ interface Hop {
   /** Per state: its duration, the longest picture freeze that touches it, and the longest main-thread block that touches it (ms). */
   states: Record<string, { ms: number; freeze: number; block: number }>;
   workerFrames: number; mainFrames: number; pictures: number; distinct: number;
+  /** Tunnel up to the worker's picture taking over (null: never). */
+  handOverMs: number | null;
+  /** The arrival ring's own reading of this hop, and the arm's URL switches as the page saw them. */
+  arrival: { holdMs?: number; flushFired?: boolean } | null; switches: string;
   injected?: Array<{ state: number; ms: number; drawer: string; freeze: number }>;
 }
 
@@ -152,7 +158,7 @@ async function run(): Promise<number> {
       await chatLine(page, scenario.teleport);
       for (let i = 0; i < 80 && (await ev<number>('window.__tp.trans.length')) === 0; i++) await page.waitForTimeout(250);
       await settled();
-      const r = await ev<{ trans: Array<[number, number]>; blocks: Array<[number, number]>; injected: Array<{ state: number; from: number; to: number; drawer: string }>; workerFrames: number; mainFrames: number }>(STOP);
+      const r = await ev<{ trans: Array<[number, number]>; blocks: Array<[number, number]>; injected: Array<{ state: number; from: number; to: number; drawer: string }>; workerFrames: number; mainFrames: number; handOverMs: number | null; arrival: Hop['arrival']; search: string }>(STOP);
       const pictures = cast!.take();
       const distinct = distinctPictures(pictures);
       const windows: Window_[] = r.trans.map(([t, s], i) => ({ state: s, from: t, to: r.trans[i + 1]?.[0] ?? t }));
@@ -171,6 +177,8 @@ async function run(): Promise<number> {
       const h: Hop = {
         arm, page: pageNo, dest: scenario.name, kind, tunnelMs: up && gone ? Math.round(gone[0] - up[0]) : null, states,
         workerFrames: r.workerFrames - before.workerFrames, mainFrames: r.mainFrames - before.mainFrames, pictures: pictures.length, distinct: distinct.length,
+        handOverMs: r.handOverMs === null ? null : Math.round(r.handOverMs), arrival: r.arrival,
+        switches: [...new URLSearchParams(r.search)].filter(([k]) => k === 'portalworker' || k === 'arrivalbudget').map(([k, v]) => `${k}=${v}`).join('&'),
         ...(inject !== undefined ? { injected } : {}),
       };
       result.hops.push(h);
@@ -253,6 +261,11 @@ function summarize(out: string): void {
       const of = (s: string, k: 'freeze' | 'block' | 'ms'): string => range(hops.map((h) => h.states[s]?.[k]).filter((v): v is number => v !== undefined));
       console.log(`${arm} ${kind} | ${hops.length} | ${range(hops.map((h) => h.tunnelMs).filter((v): v is number => v !== null))} | ${of('3', 'freeze')} | ${of('4', 'freeze')} | ${of('5', 'freeze')} | ${of('6', 'freeze')} | ${of('5', 'block')} | ${of('4', 'ms')}`);
     }
+  }
+  console.log('\narrival ring, first visits: arm | switches | state 3 (hold) ms | ring holdMs | deadline flushes | hand-over ms (all hops)');
+  for (const arm of ['off', 'on', 'off10']) {
+    const all = r.hops.filter((h) => h.arm === arm), first = all.filter((h) => h.kind === 'first');
+    console.log(`  ${arm} | ${first[0]?.switches ?? '-'} | ${range(first.map((h) => h.states['3']?.ms).filter((v): v is number => v !== undefined))} | ${range(first.map((h) => h.arrival?.holdMs).filter((v): v is number => typeof v === 'number').map(Math.round))} | ${first.filter((h) => h.arrival?.flushFired).length} | ${range(all.map((h) => h.handOverMs).filter((v): v is number => v !== null))}`);
   }
   console.log('\ncontrol (200 ms block in the tunnel draw):');
   for (const h of r.hops.filter((q) => q.kind.startsWith('control'))) console.log(`  ${h.arm} state ${h.kind.slice(7)}: ${h.injected?.length ? h.injected.map((i) => `block ${i.ms} ms (drawer ${i.drawer}) -> longest picture freeze over it ${i.freeze} ms`).join(', ') : 'NOT SEEN'}`);
