@@ -381,11 +381,13 @@ async function run(): Promise<number> {
         await liveCase(arm, pageNo, 'after-page-restore', teleport(home), 'window.__ac.gameUI.portalSpaceState === 3', async () => undefined);
         const worker = page.workers().find((w) => /tunnel\.worker/.test(w.url()));
         if (!worker) { note('no tunnel worker to lose the context of'); return; }
-        // The worker's context is not reachable from outside its module: take it from its next viewport call.
+        // The worker's context is not reachable from outside its module: take it from its next call of a per-frame method (viewport is cached away).
         await worker.evaluate(() => {
-          const proto = WebGL2RenderingContext.prototype as unknown as { viewport(...a: number[]): void };
-          const real = proto.viewport;
-          proto.viewport = function (this: unknown, ...a: number[]) { (globalThis as { __gl?: unknown }).__gl = this; real.apply(this as never, a); };
+          const proto = WebGL2RenderingContext.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
+          for (const name of ['clear', 'drawElements', 'drawArrays', 'drawElementsInstanced', 'useProgram']) {
+            const real = proto[name]!;
+            proto[name] = function (this: unknown, ...a: unknown[]) { (globalThis as { __gl?: unknown }).__gl = this; return real.apply(this as never, a); };
+          }
         });
         await liveCase(arm, pageNo, 'worker-context-lost', teleport(town), `${TUNNEL}.drawer === 'worker'`, async () => {
           const lost = await worker.evaluate(() => {
