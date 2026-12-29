@@ -589,8 +589,9 @@ export function summarizeWork(works: number[], phaseSums: number[] | null, names
     p95Ms: r2(q(0.95)),
     meanMs: r2(ok.reduce((a, b) => a + b, 0) / ok.length),
   };
-  if (phaseSums && phaseSums.length === names.length) {
-    out.phaseMs = Object.fromEntries(names.map((n, i) => [n, r2(phaseSums[i] / ok.length)]));
+  // Phases are only ever appended, so an older build's shorter list is a prefix: its missing phases are 0.
+  if (phaseSums && phaseSums.length <= names.length) {
+    out.phaseMs = Object.fromEntries(names.map((n, i) => [n, r2((phaseSums[i] ?? 0) / ok.length)]));
   }
   return out;
 }

@@ -67,6 +67,10 @@ export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 /** `?drainslice=`: the session gate's backlog drains in budgeted frame slices (dreamweave/perf/DrainSlice.ts). */
 export const drainSliceOn: () => boolean = pagePerfSwitch('drainslice', DRAIN_SLICE_DREAMWEAVE_DEFAULT);
 
+/** The create waiting line (dreamweave/net/createLane.ts): on in DreamWeave; `?createlane=0` creates every object in its message's own task, as before. */
+export const CREATE_LANE_DREAMWEAVE_DEFAULT = true;
+export const createLaneOn: () => boolean = pagePerfSwitch('createlane', CREATE_LANE_DREAMWEAVE_DEFAULT);
+
 /** The portal tunnel drawn from a worker (dreamweave/acgl2/tunnelOverlay.ts): off until the live proof. */
 export const PORTAL_WORKER_DREAMWEAVE_DEFAULT = false;
 
@@ -127,6 +131,40 @@ let doorwayPlanesOverride: boolean | null = null;
 export function setDoorwayPlanesOverride(on: boolean | null): void { doorwayPlanesOverride = on; }
 export const doorwayPlanesOverrideValue = (): boolean | null => doorwayPlanesOverride;
 export const doorwayPlanesOn: () => boolean = () => doorwayPlanesOverride ?? doorwayPlanesPage();
+
+/**
+ * `?indoorclipcells=`: in an indoor view, the parts of OTHER buildings' cells (drawn with the landscape) are held to the landscape openings like the rest of the landscape
+ * (acgl2 BackdropClip; the pre-acgl2 client did). On in DreamWeave; `=0` lists them all.
+ */
+export const INDOOR_CLIP_CELLS_DREAMWEAVE_DEFAULT = true;
+const indoorClipCellsPage: () => boolean = pagePerfSwitch('indoorclipcells', INDOOR_CLIP_CELLS_DREAMWEAVE_DEFAULT);
+let indoorClipCellsOverride: boolean | null = null;
+/** As `setDoorwayCullOverride`: tools flip it between captures of one frame. */
+export function setIndoorClipCellsOverride(on: boolean | null): void { indoorClipCellsOverride = on; }
+export const indoorClipCellsOn: () => boolean = () => indoorClipCellsOverride ?? indoorClipCellsPage();
+
+/**
+ * `?indoormask=`: in an indoor view, the landscape side of the frame (sky, terrain and everything drawn with them, before the depth clear) draws only inside the openings'
+ * screen rectangles (acgl2 BackdropClip.openingPixels). On in DreamWeave; `=0` draws it over the whole frame.
+ */
+export const INDOOR_MASK_DREAMWEAVE_DEFAULT = true;
+const indoorMaskPage: () => boolean = pagePerfSwitch('indoormask', INDOOR_MASK_DREAMWEAVE_DEFAULT);
+let indoorMaskOverride: boolean | null = null;
+export function setIndoorMaskOverride(on: boolean | null): void { indoorMaskOverride = on; }
+export const indoorMaskOn: () => boolean = () => indoorMaskOverride ?? indoorMaskPage();
+
+/** Write both switches into the indoor view's record, each frame. The `gpuProbe: 'scissor'` bisect needs the frame's one scissor to itself, so the mask stands aside under it. */
+export function applyIndoorClipSwitches(record: { clipOtherCells?: boolean; maskOpenings?: boolean }, gpuProbe?: string): void {
+  record.clipOtherCells = indoorClipCellsOn();
+  record.maskOpenings = gpuProbe !== 'scissor' && indoorMaskOn();
+}
+
+/** `acDebug.setIndoorClip`: a boolean-like value overrides the page's switch (so `0` is off), null returns to it, undefined only reports. */
+export function setIndoorClip(cells?: unknown, mask?: unknown): { cells: boolean; mask: boolean } {
+  if (cells !== undefined) setIndoorClipCellsOverride(cells === null ? null : !!cells);
+  if (mask !== undefined) setIndoorMaskOverride(mask === null ? null : !!mask);
+  return { cells: indoorClipCellsOn(), mask: indoorMaskOn() };
+}
 
 /**
  * `?portalfastexit=`: an ARRIVAL's portal-space exit leaves TunnelContinue as soon as the destination is ready instead of after retail's 2-5 s of padding

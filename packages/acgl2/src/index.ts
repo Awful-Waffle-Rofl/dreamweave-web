@@ -514,6 +514,13 @@ export interface Acgl2Dats extends LoaderSources {
 /** The staging capacity of each sky particle layer (instances): the weather emitters are a few hundred particles. */
 const SKY_PARTICLE_CAPACITY = 4096;
 
+/**
+ * What the indoor view's opening mask paints outside the openings (`maskOutsideOpenings`): a dim warm brown, near an interior's shadow. It shows only through the pinholes of a
+ * room's geometry, where the landscape showed before; the frame's fog colour there made bright specks that flickered as the camera turned (measured in the Holtburg inn and a shop).
+ */
+const MASK_R = 40 / 255, MASK_G = 32 / 255, MASK_B = 22 / 255; // three constants: read out of an array on the way into a GL call, each would box per frame
+export const OPENING_MASK_FILL: readonly [number, number, number] = [MASK_R, MASK_G, MASK_B];
+
 /** Whether the sky (objects, gradient, weather layers) draws this frame: only with the landscape (retail GameSky::Draw runs inside LScape::draw). No world yet = the outdoor default. */
 export function skyDrawnThisFrame(world: { readonly landscapeDraws: boolean } | null | undefined): boolean {
   return world ? world.landscapeDraws : true;
@@ -2471,6 +2478,7 @@ export class Acgl2 {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
     else if (splitAt < 0) this.drawOpaqueSpan(depthPass, w, list, from, count, ctx);
     else {
+      this.maskOutsideOpenings(t); // the landscape side draws inside the openings only (BackdropClip.openingPixels); the depth clear below ends it
       this.drawOpaqueSpan(depthPass, w, list, 0, splitAt, ctx);
       this.horizon?.draw(this.frameCamera); // the horizon ring belongs to the landscape: before the depth clear, or through a door it would overdraw the nearer hills and trees
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
@@ -2562,17 +2570,92 @@ export class Acgl2 {
     // (cell mode 2, `landscapeDraws` false) therefore has no sky at all: the backdrop stays the clear colour (2026-12-13: the dusk-and-rain sky showed above a sealed hub's walls).
     if (!skyDrawnThisFrame(this.world)) return 0;
     let drawn = 0;
-    // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
-    const grad = pass === 0 ? this.skyGradient : null;
-    if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) { drawn++; if (this.world) this.world.stats.skyGradientDrawn = 1; } } // an inactive gradient only runs its idle bookkeeping
-    if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
-    // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
-    // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
-    const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
-    if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
-    if (pass === 0 && this.skyProbes.length > 0) this.stepSkyProbes(t);
+    // An indoor view's sky before the world is landscape: it draws inside the openings only. The sky pipelines do not depth test, so the hold is a scissor round all of the
+    // openings. Pass 1 follows the cells' depth clear and is left alone.
+    const masked = pass === 0 && this.scissorToOpenings(t);
+    try {
+      // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
+      const grad = pass === 0 ? this.skyGradient : null;
+      if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) { drawn++; if (this.world) this.world.stats.skyGradientDrawn = 1; } } // an inactive gradient only runs its idle bookkeeping
+      if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
+      // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
+      // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
+      const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
+      if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
+    } finally { if (masked) this.cache.setScissorTest(false); }
+    if (pass === 0 && this.skyProbes.length > 0) this.stepSkyProbes(t); // the probe draws its own cube faces, whole
     return drawn;
   }
+
+  /** The openings of this frame's indoor view in `t`'s pixels (`openingPx`), -1 for no mask. Only a frame whose cells draw after a depth clear has a landscape side to hold. */
+  private openingRects(t: DrawTarget): number {
+    const w = this.world;
+    if (!w || this.indoorSplit(w) < 0) return -1;
+    return w.backdrop.openingPixels(t.width, t.height, this.openingPx);
+  }
+  private readonly openingPx = new Int32Array(64);
+
+  /** Scissor to the one rectangle round every opening (nothing with no opening). True when the scissor test was turned on. */
+  private scissorToOpenings(t: DrawTarget): boolean {
+    const n = this.openingRects(t);
+    if (n < 0) return false;
+    const r = this.openingPx;
+    let x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    for (let i = 0; i < n * 4; i += 4) {
+      if (i === 0 || r[i] < x0) x0 = r[i];
+      if (i === 0 || r[i + 1] < y0) y0 = r[i + 1];
+      if (i === 0 || r[i] + r[i + 2] > x1) x1 = r[i] + r[i + 2];
+      if (i === 0 || r[i + 1] + r[i + 3] > y1) y1 = r[i + 1] + r[i + 3];
+    }
+    this.cache.scissorBox(x0, y0, x1 - x0, y1 - y0);
+    this.cache.setScissorTest(true);
+    return true;
+  }
+
+  /**
+   * Hold the indoor view's landscape to its openings. Everywhere OUTSIDE the openings' rectangles (walked in bands, so overlapping ones cost nothing extra) the depth is
+   * cleared to 0 (nearest), so every depth-tested landscape draw fails there at no cost per draw, and the colour to `OPENING_MASK_FILL`. The cells then cover all of it
+   * but the pinholes of the room's own geometry, which show that dim colour. The depth clear before the cells ends the mask. Leaves the scissor test off, the clear depth
+   * at 1 and the clear colour at GL's initial one (every pass that clears colour sets its own). Allocation free.
+   */
+  private maskOutsideOpenings(t: DrawTarget): void {
+    const n = this.openingRects(t);
+    if (n < 0) return;
+    const gl = this.gl, c = this.cache, r = this.openingPx, ys = this.bandY, width = t.width;
+    // The band edges: the target's bottom and top and every rectangle's, sorted (insertion sort, in place).
+    let m = 0;
+    ys[m++] = 0; ys[m++] = t.height;
+    for (let i = 0; i < n * 4; i += 4) { ys[m++] = r[i + 1]; ys[m++] = r[i + 1] + r[i + 3]; }
+    for (let i = 1; i < m; i++) {
+      const v = ys[i];
+      let j = i - 1;
+      while (j >= 0 && ys[j] > v) { ys[j + 1] = ys[j]; j--; }
+      ys[j + 1] = v;
+    }
+    c.depthMask(true);
+    c.colorMask(true, true, true, true);
+    gl.clearDepth(0);
+    gl.clearColor(MASK_R, MASK_G, MASK_B, 1);
+    c.setScissorTest(true);
+    for (let b = 0; b + 1 < m; b++) {
+      const y0 = ys[b], y1 = ys[b + 1];
+      if (y1 <= y0) continue;
+      // Left to right along the band: what lies before the next rectangle spanning it is outside every opening.
+      for (let x = 0; x < width;) {
+        let start = width, end = width;
+        for (let i = 0; i < n * 4; i += 4) {
+          if (r[i + 1] <= y0 && r[i + 1] + r[i + 3] >= y1 && r[i] + r[i + 2] > x && r[i] < start) { start = r[i]; end = r[i] + r[i + 2]; }
+        }
+        if (start > x) { c.scissorBox(x, y0, start - x, y1 - y0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); }
+        if (end > x) x = end;
+      }
+    }
+    c.setScissorTest(false);
+    gl.clearDepth(1);
+    gl.clearColor(0, 0, 0, 0);
+  }
+  /** The y edges `maskOutsideOpenings` sorts: two per rectangle `openingPx` can hold, and the target's two. */
+  private readonly bandY = new Int32Array(34);
 
   /**
    * A sky probe (F2, `sky/SkyProbe.ts`): acgl2's own sky rendered into a small cube texture from the camera, one face per frame, on a cadence (`SKY_PROBE_HAZE`, `SKY_PROBE_WATER`). `drawSky(t, 0)` steps it
@@ -2705,11 +2788,18 @@ export class Acgl2 {
     try { this.drawOpaqueBody(t); } finally { gt.end(); }
   }
 
+  /**
+   * Where the indoor view with a landscape backdrop splits its opaque list: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both
+   * sides; -1 for every other frame. The one rule for the depth clear and for the opening mask. (Mode 1 is set only while a cell frame is.)
+   */
+  private indoorSplit(w: World): number {
+    return w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
+  }
+
   private drawOpaqueBody(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
-    // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
-    const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
+    const split = this.indoorSplit(w);
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
     if (split < 0) this.runDoorwayProbes(w);
     if (split < 0) { // with a split, runWorldList drew the particles (land-cell emitters before the depth clear, env-cell ones after the cells) and the ring (before the clear, with the landscape)

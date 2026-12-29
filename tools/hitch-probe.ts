@@ -169,6 +169,7 @@ import { profileArea } from './lib/profile-area.ts';
 import { REQUIREMENT_USAGE, REQUIRED_STATE_EXIT, ensureRequiredState, formatStateResult, parseRequirements, requiredStateReport, type EnsureResult } from './lib/required-state.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
 import { parseAutoplayMode, parseZoneWait, watchDeaths, watchCombat, autoplayLabel, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, startWarning, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
+import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js'; // framePhases.frameMs is positional
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
@@ -544,7 +545,6 @@ function attribute(windows: Array<{ start: number; dur: number }>): { incl: Map<
 const top = (m: Map<string, number>, n: number, scale = 1) => [...m.entries()].filter(([k]) => !/^\(root\)/.test(k)).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${(v * scale).toFixed(0).padStart(6)} ms  ${k}`);
 const pct = (a: number[], p: number) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
 
-const FRAME_PHASES = ['nav', 'tags', 'agent', 'routine', 'ub', 'mag', 'physics', 'sweep', 'anim', 'sync', 'camera', 'fx', 'stream', 'radar', 'hud', 'lod', 'warmup', 'render'];
 const summaries: Record<string, unknown>[] = [];
 if (RUN_SECS > 0) {
   for (const [name, { t0, t1 }] of phaseTimes) {

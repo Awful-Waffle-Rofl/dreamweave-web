@@ -460,6 +460,7 @@ describe('perf ratchet: the standing CPU-throttled pass (PERF.integrated-gpu-cpu
     expect(summarizeWork([], null, [])).toBeNull();
     expect(summarizeWork([4, Number.NaN, -1], null, ['render'])).toMatchObject({ frames: 1, p50Ms: 4 });
     expect(summarizeWork([4], [1, 2, 3], ['render'])!.phaseMs).toBeUndefined(); // names don't line up: no breakdown
+    expect(summarizeWork([4], [1, 3], ['render', 'anim', 'creates'])!.phaseMs).toEqual({ render: 1, anim: 3, creates: 0 }); // an older build
   });
 
   it('--throttle must be a number above 1 and at most 20', () => {

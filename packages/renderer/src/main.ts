@@ -196,7 +196,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride, applyIndoorClipSwitches, setIndoorClip } from './dreamweave/perf/perfSwitch.js';
 import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
@@ -750,6 +750,8 @@ import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/s
 import { type DatStore, FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PlayerLookGate, createOwnLookApplier } from './world/PlayerLookGate.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
+import { installCreateLane, wireCreateLane, type CreateLane } from './dreamweave/net/createLane.js';
+import { finishCreate, forgetWithoutWorldRecord, heldWithoutWorldRecord, type NonWorldObjects } from './world/createBookkeeping.js';
 import { CellGate, GatedEventQueue, portalDddStatus, settleBurst } from './dat/streaming/PortalSpaceGate.js';
 import { GameplayUiShow } from './session/GameplayUiShow.js';
 import { skyObjectRoots } from './dat/streaming/DatClosure.js';
@@ -3327,6 +3329,7 @@ async function main() {
       indoorViewCellAt, currentSurfaceCellId,
     );
     else acgl2IndoorViewRecord.clear();
+    applyIndoorClipSwitches(acgl2IndoorViewRecord, acgl2Handle?.knobs.gpuProbe);
   }
 
   /**
@@ -3513,6 +3516,14 @@ async function main() {
 
   // ── ACE server state (initialized below) ────────────
   let serverObjectManager: ServerObjectManager | null = null;
+  let createLane: CreateLane | null = null; // DreamWeave perf: new world objects wait here (null: ?createlane=0 and the upstream edition)
+  // Every place the line is called from; the calls below are its whole contact with main.ts.
+  const createHooks = wireCreateLane({
+    lane: () => createLane,
+    covered: () => gameUI.worldHiddenByPortalSpace,
+    hidden: () => document.visibilityState === 'hidden',
+    markPhase: () => framePhases.mark(PHASE.creates),
+  });
   /** The object records acgl2 reads (world-geom records/objectRecord.ts): every server object's, and the local player's `self`. The manager is handed this store when it is made. */
   const objectRecords = new ObjectRecordStore();
   /** An item in the player's hand: a held copy on the self record that is no ServerObject. The ONE predicate behind both the selection blink (selfGlue's `holdsOwn`) and the own find, so what blinks is what is found. */
@@ -4904,6 +4915,7 @@ async function main() {
 
   function selectGuid(guid: number): void {
     const held = heldItemById(guid);
+    createHooks.selecting(guid); // a waiting object is selectable
     const obj = held ? undefined : serverObjectManager?.getObject(guid);
     if (held) gameUI.selectInventoryItem(held);
     else if (obj) selectTarget(obj);
@@ -7085,6 +7097,7 @@ async function main() {
    */
   function teardownWorldState(): void {
     frameRecorder?.stop('left the world');
+    createHooks.worldEnded(); // first: a lookup below must not create an object of the world that is ending
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
@@ -11403,6 +11416,7 @@ async function main() {
      * an open chest's contents) are tracked in this set until deleted.
      */
     const createdNonWorldGuids = new Set<number>();
+    const nonWorldObjects: NonWorldObjects = { created: createdNonWorldGuids, records: nonWorldRecords, inventoryHas: (guid) => !!playerState.inventory.getItem(guid) };
     // nonWorldRecords (declared with storedItemStash) keeps the CreateObject of each of those.
     const objectBlobGate = createObjectBlobGate({
       queue: pendingPlayScripts,
@@ -11413,8 +11427,8 @@ async function main() {
         const o = serverObjectManager?.getObject(guid);
         return o ? o.instanceSequence : null;
       },
-      knownWithoutWorldRecord: (guid) => guid === aceCharGuid || createdNonWorldGuids.has(guid) || nonWorldRecords.has(guid)
-        || !!playerState.inventory.getItem(guid) || playerState.equipment.getAll().some((e) => e.id === guid),
+      knownWithoutWorldRecord: (guid) => guid === aceCharGuid || heldWithoutWorldRecord(nonWorldObjects, guid)
+        || playerState.equipment.getAll().some((e) => e.id === guid),
       isNewer: isSequenceNewer,
       now: () => performance.now(),
       dropped: (guid, stamp, current) => console.log(`[AC] object message for an older instance of 0x${(guid >>> 0).toString(16)} dropped (instance ${stamp}, object ${current})`),
@@ -11425,12 +11439,8 @@ async function main() {
       if (data.physicsParentId
         && objectBlobGate.deferUntilKnown(data.physicsParentId, () => handleObjectCreateOrUpdate(data, isUpdate))) return;
       handleObjectCreateOrUpdateInner(data, isUpdate);
-      if (data.guid !== aceCharGuid) {
-        if (serverObjectManager?.getObject(data.guid)) { createdNonWorldGuids.delete(data.guid); nonWorldRecords.forget(data.guid); }
-        else { createdNonWorldGuids.add(data.guid); for (const g of nonWorldRecords.remember(data)) createdNonWorldGuids.delete(g); }
-      }
-      // SmartBox::ProcessObjectNetBlobs @ 00454b20 — the queued messages now.
-      pendingPlayScripts.replayFor(data.guid, performance.now());
+      // SmartBox::ProcessObjectNetBlobs @ 00454b20: finishCreate replays the queued messages now.
+      finishCreate(nonWorldObjects, data, aceCharGuid, !!serverObjectManager?.getObject(data.guid), pendingPlayScripts, performance.now());
     };
     /**
      * An object ObjectMaint let go (25 s out of sight) that the server speaks
@@ -11861,12 +11871,23 @@ async function main() {
     };
 
     // Wire up all server message handlers
+    // DreamWeave perf: new world objects wait here (dreamweave/net/createLane.ts); null with ?createlane=0.
+    createLane = installCreateLane(serverObjectManager, {
+      run: (data) => handleObjectCreateOrUpdate(data, false),
+      playerGuid: () => aceCharGuid,
+      sidePackGuids,
+      inWorld: () => inWorldSession(),
+      knownElsewhere: (guid) => heldWithoutWorldRecord(nonWorldObjects, guid) || pendingContainIds.has(guid),
+      hasParkedMessages: (guid) => pendingPlayScripts.has(guid),
+    });
+    exposeDebugGlobal('__createLane', createLane);
     serverMessageHandler.setHandlers(gateObjectHandlers({
       // ── Object lifecycle ──
       onObjectCreate: (data: CreateObjectData) => {
         // TELEMETRY.objsend-diagnostics — inside an objsend window: was this a guid the client held at the command?
         objsendReporter?.objectCreated(data.guid);
-        handleObjectCreateOrUpdate(data, false);
+        if (createLane) createLane.create(data);
+        else handleObjectCreateOrUpdate(data, false);
       },
       onObjectDelete: (data) => {
         objsendReporter?.objectDeleted();
@@ -11928,14 +11949,12 @@ async function main() {
         }
         // …and a selected held / container item (its pick nulls currentTargetGuid).
         deselectIfSelected(data.guid);
-        createdNonWorldGuids.delete(data.guid);
-        nonWorldRecords.forget(data.guid);
+        forgetWithoutWorldRecord(nonWorldObjects, data.guid);
         // PERF.long-session-record-caps — what a deleted container held goes with it (retail's
         // CObjectMaint drops contained weenies with their container). No server deletes a rotting
         // corpse's contents one by one (ACE WorldObject.Destroy, GDLE / AC1999 RemoveEntity: a
         // contained item has no landblock), so every looted corpse's items stayed for the session.
         worldObjectRecords.forgetContainedIn(data.guid);
-        for (const g of nonWorldRecords.forgetContainedIn(data.guid)) createdNonWorldGuids.delete(g);
       },
 
       // ── Position & Movement ──
@@ -14783,6 +14802,7 @@ async function main() {
         console.log('[AC] ACE: CharacterDelete acknowledged');
       },
       onCharacterLogOff: () => {
+        createHooks.worldEnded(); // whatever still waits belongs to the world being left, torn down below or not
         // ASSESS — 0xF653 S2C is only sent from ACE
         // SendFinalLogOffMessages (Session.cs:268): the logoff has fully
         // played out and the session is back at AuthConnected — i.e. "you
@@ -18498,6 +18518,8 @@ async function main() {
         if (on !== undefined) { doorwayQueryDry = !!on; acgl2Handle?.doorwayQuery?.setDry(doorwayQueryDry); }
         return { dry: doorwayQueryDry };
       },
+      /** The indoor view's two landscape rules (`?indoorclipcells=`, `?indoormask=`): true / false override the page's switch, null returns to it, undefined only reports. */
+      setIndoorClip,
       /** The planes stage of that cull (off by default; `?doorwayplanes=1` turns it on); the same contract as `setDoorwayCull`. */
       setDoorwayPlanes: (on?: boolean | null) => {
         if (on !== undefined) setDoorwayPlanesOverride(on === null ? null : !!on);
@@ -19661,7 +19683,7 @@ async function main() {
         objects: function* () { for (const o of serverObjectManager?.getAllObjects().values() ?? []) if (!o.outOfWorld && !((o.physicsState ?? 0) & AcePhysicsState.Missile)) yield hostObject(o); },
         // What creatures hold (out of the world, so not in objects()): a monster's bow or javelins says it shoots.
         wielded: function* () { for (const o of serverObjectManager?.getAllObjects().values() ?? []) if (o.wielderId) yield hostObject(o); },
-        object: (guid) => { const o = serverObjectManager?.getObject(guid); return o ? hostObject(o) : null; },
+        object: (guid) => { createHooks.hostLookup(guid); const o = serverObjectManager?.getObject(guid); return o ? hostObject(o) : null; },
         // The attributes each vital's maximum draws from (the era DAT's SecondaryAttributeTable formulas), for a raise
         // that named a vital as an attribute or the other way round.
         vitalAttributes: () => {
@@ -20815,6 +20837,7 @@ async function main() {
       // this branch used to print was an invented client diagnostic.
       // ClientConnection already logs the timeout to the console.
       if ((event.type as string) === 'serverTimeout') return;
+      createHooks.sessionEvent(event); // a waiting object this message names is created first
       switch (event.type) {
         case 'connected':
           console.log('[AC] ACE: WebSocket connected to bridge');
@@ -22785,6 +22808,7 @@ async function main() {
     const workStart = performance.now();
     framePhases.begin(workStart);
     compileTrace?.frameBegin();
+    createHooks.frame(); // DreamWeave perf: this frame's share of the waiting creates, in its own phase
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
