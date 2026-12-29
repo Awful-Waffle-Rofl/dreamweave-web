@@ -204,6 +204,7 @@ import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { offCameraParticlesOn, offCameraParticlesOverride, setOffCameraParticlesOverride } from './dreamweave/perf/offCameraParticles.js';
 import { gpuParticlesReport, setGpuParticlesOverride } from './dreamweave/perf/gpuParticles.js';
 import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
+import { cellBoundsOn, cellBoundsOverride, setCellBoundsOverride } from './dreamweave/perf/cellBounds.js';
 import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
@@ -18448,6 +18449,11 @@ async function main() {
         const { frozenView, frozenDistance, updates } = particleCullStats;
         particleCullStats.frozenView = 0; particleCullStats.frozenDistance = 0; particleCullStats.updates = 0;
         return { on: particleViewFreezeOn(), override: particleViewFreezeOverride(), frozenView, frozenDistance, updates, emitters: spellEffects.activeCount };
+      },
+      /** DreamWeave perf - A/B: landscape cells skipped by the real bounds of their parts (dreamweave/perf/cellBounds.ts; `?cellbounds=0` is the page switch). true / false force it, null = the page switch. */
+      setCellBounds: (on?: boolean | null) => {
+        if (on !== undefined) setCellBoundsOverride(on === null ? null : !!on);
+        return { on: cellBoundsOn(), override: cellBoundsOverride() };
       },
       /** DreamWeave perf - A/B: off-camera limb posing (dreamweave/perf/offCameraPose.ts). true / false force it, null = the page switch. Counts reset per report. */
       setOffCameraPose: (on?: boolean | null) => {
