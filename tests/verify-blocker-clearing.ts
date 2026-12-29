@@ -292,6 +292,19 @@ describe('fightBlocker: what a kill leaves', () => {
     };
     expect(await fightBlocker(f.api, [FOE], deps())).toEqual({ foe: FOE, end: 'died', corpse: 0x91 });
   });
+
+  it('a foe that leaves a treasure pile: the pile is its remains', async () => {
+    const f = hemmedApi([ARRIVED]);
+    const api = f.api as unknown as { attack: (g: number) => { ok: boolean; message: string }; nearby: () => Array<Record<string, unknown>> };
+    let swung = false, reads = 0;
+    api.attack = () => { swung = true; return { ok: true, message: '' }; };
+    const old = { guid: 0x10, name: `Treasure of ${FOE.name}`, kind: 'corpse', dist: 2 };
+    api.nearby = () => {
+      if (!swung) return [{ guid: FOE.guid, name: FOE.name, kind: 'monster', dist: 1.2 }, old];
+      return ++reads < 4 ? [{ guid: FOE.guid, name: FOE.name, kind: 'monster', dist: 1.2, dying: true }, old] : [old, { guid: 0x91, name: `Treasure of ${FOE.name}`, kind: 'corpse', dist: 1.2 }];
+    };
+    expect(await fightBlocker(f.api, [FOE], deps())).toEqual({ foe: FOE, end: 'died', corpse: 0x91 });
+  });
 });
 
 describe('fightBlocker', () => {

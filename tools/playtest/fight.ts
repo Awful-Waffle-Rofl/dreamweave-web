@@ -1,4 +1,5 @@
 import type { Action, Plan } from './planner.ts';
+import { isRemainsOf } from '../../packages/renderer/src/dreamweave/autoplay/blockerFight.ts';
 import { MELEE_ENGAGE_M } from '../../packages/renderer/src/dreamweave/autoplay/engage.ts';
 
 /**
@@ -220,8 +221,11 @@ export class FightProgress {
   stuckMs(now: number): number { return now - this.since; }
 }
 
-/** The corpse a creature leaves, as the client names it. */
+/** The corpse a creature leaves, as the client names it (a creature with a treasure pile leaves "Treasure of <name>": match with `isRemainsOf`). */
 export const corpseName = (creature: string): string => `Corpse of ${creature}`;
+
+/** The name a killed creature's remains go by, "Corpse of <name>" or "Treasure of <name>" (one rule with the page's own blocker fight). */
+export { isRemainsOf };
 
 /** A case-insensitive, whitespace-trimmed name match. */
 export const sameName = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -235,7 +239,7 @@ export const itemMatch = (name: string): string => `^${escapeRegex(name.trim())}
 // ------------------------------------------------------------------------------------------------------------------------------------ kill tally
 
 /**
- * Kills of the fought creature. Two sources, the larger wins: new corpses of that name (each guid counted once), and Auto Fight's own `targetDied`, which
+ * Kills of the fought creature. Two sources, the larger wins: new remains of that creature (each guid counted once), and Auto Fight's own `targetDied`, which
  * restarts from zero every time Auto Fight is paused and started again, so it is accumulated here across pauses.
  */
 export class KillTally {
@@ -340,7 +344,7 @@ export function targetGuids(objects: readonly NearObject[], target: { wcid: numb
  * One the page's engage rule refuses (`engages` false) is left out; one it could not judge is kept.
  */
 export function pickBlockers(objects: readonly NearObject[], target: { wcid: number; name: string }, skip: ReadonlySet<number>): Blocker[] {
-  // The target's own kind is never a blocker, by class id or by name: a namesake's corpse is indistinguishable from the target's (`Corpse of <name>`), so it stays what it was before blockers, a kill.
+  // The target's own kind is never a blocker, by class id or by name: a namesake's corpse is indistinguishable from the target's (`Corpse of <name>` or `Treasure of <name>`), so it stays what it was before blockers, a kill.
   const isTarget = (o: NearObject): boolean => isTargetKind(o, target);
   const goal = objects.filter((o) => isTarget(o) && o.dying !== true && o.kind !== 'corpse').sort((a, b) => a.dist - b.dist)[0];
   const end = goal === undefined ? null : framePoint(goal);

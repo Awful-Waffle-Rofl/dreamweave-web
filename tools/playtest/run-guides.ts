@@ -43,7 +43,7 @@
  *                    runs only: the machine must allow `headed` (SIM_BROWSER_CAPS) and the job must be `sim submit --class exclusive`. A refusal or a missing capability exits 2: never falls back to headless.
  *   --no-reload-lb   setup normally sends `reload lb <hex>[,<hex>..]` (strict runs only; the landblocks of what the guide kills, picks up or works and of its enter sets, realm 0 only,
  *                    at most 16 ids per action) so each attempt starts in a fresh world; this leaves it out, for a server without the verb (WaffleACE#2736), which fails setup with ERR otherwise.
- *   --no-walk-trace  do not stream the walker's console lines (`[walk] ...`) to stdout, no step heartbeat, and no partial console.txt on SIGTERM/SIGINT (default on; tools/playtest/walk-trace.ts).
+ *   --no-walk-trace  do not stream the walker's console lines (`[walk] ...`) to stdout, no step heartbeat, and no partial console.txt when the run is cut off (default on; tools/playtest/walk-trace.ts).
  *   --no-samples     do not write samples.jsonl (total PSS and CPU of the run's process tree, plus a `browser` block read over DevTools: CPU per process type and per session tab, and Windows memory when the browser is a Windows process; one line a minute, Linux or WSL only).
  *
  * Exit: 0 at least one guide held (pass or wired) and none failed or data-gap | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the
@@ -525,13 +525,13 @@ async function main(): Promise<number> {
         const walkOut = (l: string): void => console.log(mask(n > 1 ? `${tag(sp.k)} ${l}` : l));
         const walk = args.walkTrace ? new WalkTrace({ write: walkOut }) : null;
         if (walk !== null) opened[i].session.pageLog.tap = (text, at) => walk.feed(text, at);
-        const attemptFlush = args.walkTrace ? new AttemptFlush({ evidence: opened[i].session.pageLog, write: (key, files) => { writeAttemptFiles(join(runDir, ...(n > 1 ? [`s${sp.k}`] : []), key), files, mask); } }) : null;
-        if (attemptFlush !== null) flushers.push(attemptFlush);
+        const attemptFlush = new AttemptFlush({ evidence: opened[i].session.pageLog, console: args.walkTrace, write: (key, files) => { writeAttemptFiles(join(runDir, ...(n > 1 ? [`s${sp.k}`] : []), key), files, mask); } });
+        flushers.push(attemptFlush);
         const ports: ExecPorts = {
           ...(args.walkTrace ? {
             stepWatch: new StepHeartbeat({ write: walkOut, ...(agent.bodyAt ? { bodyAt: () => agent.bodyAt!() } : {}), lastLine: () => walk?.lastLine() ?? null }),
-            attemptWatch: attemptFlush!,
           } : {}),
+          attemptWatch: attemptFlush,
           control, agent, ...(policySessions.has(i) ? { popups: makePopupPort(page) } : {}), log: (l) => console.log(n > 1 ? `${tag(sp.k)} ${l}` : l),
           dumpFailure: (key, step, detail, chat) => makeDumpFailure(page, join(runDir, ...(n > 1 ? [`s${sp.k}`] : []), key))(mask(step), mask(detail), chat.map(mask)),
           // The attempt evidence (console.txt, records.json, travel-trace.jsonl), written for every attempt into the same directory as a failure's dump.
@@ -588,9 +588,12 @@ async function main(): Promise<number> {
     const cleanup = (stopCapMs: number = STOP_CAP_MS): Promise<void> => (cleaned ??= runCleanup(sampler, [...specs.map((sp, i) => () => sessionRes[i].close(sp.profile)), () => shared.closeShared()], stopCapMs));
     // Ctrl-C or a TERM: shut down what this run started (with --attach that includes every session's daemon, whose state file would block the next run), then exit 130.
     // Other listeners (the account lock, the preflight's process groups) run too; this one owns the exit.
+    const flushAll = (tagged: string, why: string): void => {
+      for (const f of flushers) { try { const k = f.flushPartial(why); if (k !== null) console.error(`[run] ${tagged}: wrote the partial records of ${k}`); } catch { /* the evidence is best effort */ } }
+    };
     const onSignal = (sig: NodeJS.Signals): void => {
       console.error(`[run] ${sig}: shutting down the sessions`);
-      for (const f of flushers) { try { const k = f.flushPartial(`the run was ended by ${sig}`); if (k !== null) console.error(`[run] ${sig}: wrote the partial console of ${k}`); } catch { /* the evidence is best effort */ } }
+      flushAll(sig, `the run was ended by ${sig}`);
       void cleanup(SIGNAL_STOP_CAP_MS).catch(() => undefined).finally(() => process.exit(130));
     };
     const onInt = (): void => onSignal('SIGINT');
@@ -599,7 +602,7 @@ async function main(): Promise<number> {
     process.once('SIGTERM', onTerm);
     try {
       return await withDeadline(runMs, (signal) => inner(signal).catch((e) => { console.error(mask(`run failed: ${(e as Error).stack ?? e}`)); return EXIT.SETUP; }),
-        () => { console.error(`the run did not finish within ${Math.round(runMs / 1000)} s (--run-timeout-s); the report so far is in ${runDir}`); return EXIT.SETUP; }, 135_000);
+        () => { flushAll('time limit', 'the run reached its time limit (--run-timeout-s)'); console.error(`the run did not finish within ${Math.round(runMs / 1000)} s (--run-timeout-s); the report so far is in ${runDir}`); return EXIT.SETUP; }, 135_000);
     } finally {
       process.off('SIGINT', onInt);
       process.off('SIGTERM', onTerm);

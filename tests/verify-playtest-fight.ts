@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runPlan, defaultGuideTimeoutMs, TRAVEL_BUDGET_CAP_S, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
-  corpseName, decideKit, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_WITHIN_M, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STUCK_MS, FIGHT_STUCK_NEAR_M, FightProgress, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
+  isRemainsOf, decideKit, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_WITHIN_M, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STUCK_MS, FIGHT_STUCK_NEAR_M, FightProgress, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import { SenderUnavailable, ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
@@ -83,6 +83,8 @@ class Agent {
   deadAt: number | null = null;
   noWeapon = false;
   equipOk = true;
+  /** How the fought creature's remains are named. */
+  remains = 'Corpse of';
   lootThrows = false;
   sceneAnswer: 'ok' | 'null' | 'throw' = 'ok';
   /** The target's distance and health as the observe answer gives them (null: not given), by the fake clock. */
@@ -146,7 +148,7 @@ class Agent {
       ...(this.targetHealth ? { targetHealth: this.targetHealth(now) } : {}),
       corpses: [
         ...this.oldCorpses,
-        ...this.kills.filter((k) => k.visible !== false && k.at <= now).map((k) => ({ guid: k.guid, name: corpseName(GOLEM_NAME) })),
+        ...this.kills.filter((k) => k.visible !== false && k.at <= now).map((k) => ({ guid: k.guid, name: `${this.remains} ${GOLEM_NAME}` })),
       ],
     };
   };
@@ -230,7 +232,7 @@ describe('fightLoot', () => {
     agent.kills = [{ at: 4000, guid: 1 }];
     agent.targetFrom = null; // the death is read from Auto Fight's pause reply, not from the scene
     agent.deadAt = 4000;
-    agent.scene = async () => ({ dead: false, targetName: null, corpses: [{ guid: 1, name: corpseName(GOLEM_NAME) }] });
+    agent.scene = async () => ({ dead: false, targetName: null, corpses: [{ guid: 1, name: `Corpse of ${GOLEM_NAME}` }] });
     const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
     expect(rec).toMatchObject({ result: 'fail', classification: 'content' });
     expect(rec.failure?.reason).toMatch(/^died: /);
@@ -375,7 +377,7 @@ describe('fightLoot', () => {
 
   it('corpses already on the ground when the fight starts are not kills', async () => {
     const { agent, ports } = rig();
-    agent.oldCorpses = [{ guid: 50, name: corpseName(GOLEM_NAME) }];
+    agent.oldCorpses = [{ guid: 50, name: `Corpse of ${GOLEM_NAME}` }];
     agent.kills = [{ at: 4000, guid: 51, drops: true }];
     const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
     expect(rec.result).toBe('pass');
@@ -411,7 +413,7 @@ describe('fightLoot', () => {
 describe('fightLoot, more', () => {
   it('the first scene read is retried while the page answers nothing: an old corpse it then shows is not looted', async () => {
     const { agent, ports } = rig();
-    agent.oldCorpses = [{ guid: 50, name: corpseName(GOLEM_NAME) }];
+    agent.oldCorpses = [{ guid: 50, name: `Corpse of ${GOLEM_NAME}` }];
     agent.kills = [{ at: 12_000, guid: 51, drops: true }];
     const real = agent.scene;
     let n = 0;
@@ -755,7 +757,21 @@ describe('helpers', () => {
     expect(sceneOf({ me: {} })).toEqual({ dead: false, targetName: null, corpses: [] });
   });
 
-  it('a corpse is named "Corpse of <name>"', () => { expect(corpseName('Carpenter Wasp')).toBe('Corpse of Carpenter Wasp'); });
+  it('remains are "Corpse of <name>" or "Treasure of <name>", of that creature only', () => {
+    expect(isRemainsOf('Corpse of Carpenter Wasp', 'Carpenter Wasp')).toBe(true);
+    expect(isRemainsOf('Treasure of Lord Rytheran', 'Lord Rytheran')).toBe(true);
+    expect(isRemainsOf('Treasure of Lord Rytheran', 'Rytheran')).toBe(false);
+    expect(isRemainsOf('Lord Rytheran', 'Lord Rytheran')).toBe(false);
+  });
+
+  it('a boss that leaves a treasure pile is counted and looted like one that leaves a corpse', async () => {
+    const { agent, ports } = rig();
+    agent.remains = 'Treasure of';
+    agent.kills = [{ at: 4000, guid: 1, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(rec.steps.flatMap((s) => s.loots ?? []).map((l) => l.held)).toEqual([true]);
+  });
 });
 
 describe('FightProgress (unit)', () => {
@@ -1322,7 +1338,7 @@ describe('a probabilistic creature drop is granted after a looted corpse without
   it('a corpse that was already there is not this fight\'s kill: no loot of it and no grant', async () => {
     const { w, agent, ports } = rig();
     agent.targetFrom = null;
-    agent.oldCorpses = [{ guid: 0x77, name: corpseName(GOLEM_NAME) }];
+    agent.oldCorpses = [{ guid: 0x77, name: `Corpse of ${GOLEM_NAME}` }];
     const rec = await runPlan(planOf([grantLoot()]), ports, OPTS);
     expect(rec.failure?.reason).toMatch(/^nodropper: /);
     expect(agent.loots).toEqual([]);
