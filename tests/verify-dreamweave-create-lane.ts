@@ -132,7 +132,7 @@ describe('create line: order', () => {
     c.receive(wire.create(creature(A)));
     c.receive(wire.create(held(ITEM, A)));
     expect(c.lane!.isWaiting(A) && c.lane!.isWaiting(ITEM)).toBe(true);
-    while (c.lane!.size) c.frame();
+    for (let i = 0; i < 1000 && c.lane!.size; i++) c.frame();
     expect(c.created.indexOf(A)).toBeLessThan(c.created.indexOf(ITEM));
     expect(c.attached.get(ITEM)).toBe(`${A}:1`);
   });
@@ -210,7 +210,7 @@ describe('create line: order', () => {
     c.receive(wire.remove(A));
     expect(c.created).toContain(A);
     expect(present(c)).not.toContain(A);
-    while (c.lane!.size) c.frame();
+    for (let i = 0; i < 1000 && c.lane!.size; i++) c.frame();
     expect(present(c)).not.toContain(A);
   });
 
@@ -322,7 +322,7 @@ describe('create line: lookups, lifecycle, errors', () => {
   it('a create that throws does not stop the line', () => {
     const c = createClient({ lane: true, cost: () => 10, throws: new Set([B]) });
     for (const g of [A, B, C]) c.receive(wire.create(creature(g)));
-    while (c.lane!.size) c.frame();
+    for (let i = 0; i < 1000 && c.lane!.size; i++) c.frame();
     expect(c.errors).toEqual([B]);
     expect(c.created).toEqual([A, C]);
   });
