@@ -129,6 +129,40 @@ export const doorwayPlanesOverrideValue = (): boolean | null => doorwayPlanesOve
 export const doorwayPlanesOn: () => boolean = () => doorwayPlanesOverride ?? doorwayPlanesPage();
 
 /**
+ * `?indoorclipcells=`: in an indoor view, the parts of OTHER buildings' cells (drawn with the landscape) are held to the landscape openings like the rest of the landscape
+ * (acgl2 BackdropClip; the pre-acgl2 client did). On in DreamWeave; `=0` lists them all.
+ */
+export const INDOOR_CLIP_CELLS_DREAMWEAVE_DEFAULT = true;
+const indoorClipCellsPage: () => boolean = pagePerfSwitch('indoorclipcells', INDOOR_CLIP_CELLS_DREAMWEAVE_DEFAULT);
+let indoorClipCellsOverride: boolean | null = null;
+/** As `setDoorwayCullOverride`: tools flip it between captures of one frame. */
+export function setIndoorClipCellsOverride(on: boolean | null): void { indoorClipCellsOverride = on; }
+export const indoorClipCellsOn: () => boolean = () => indoorClipCellsOverride ?? indoorClipCellsPage();
+
+/**
+ * `?indoormask=`: in an indoor view, the landscape side of the frame (sky, terrain and everything drawn with them, before the depth clear) draws only inside the openings'
+ * screen rectangles (acgl2 BackdropClip.openingPixels). On in DreamWeave; `=0` draws it over the whole frame.
+ */
+export const INDOOR_MASK_DREAMWEAVE_DEFAULT = true;
+const indoorMaskPage: () => boolean = pagePerfSwitch('indoormask', INDOOR_MASK_DREAMWEAVE_DEFAULT);
+let indoorMaskOverride: boolean | null = null;
+export function setIndoorMaskOverride(on: boolean | null): void { indoorMaskOverride = on; }
+export const indoorMaskOn: () => boolean = () => indoorMaskOverride ?? indoorMaskPage();
+
+/** Write both switches into the indoor view's record, each frame. The `gpuProbe: 'scissor'` bisect needs the frame's one scissor to itself, so the mask stands aside under it. */
+export function applyIndoorClipSwitches(record: { clipOtherCells?: boolean; maskOpenings?: boolean }, gpuProbe?: string): void {
+  record.clipOtherCells = indoorClipCellsOn();
+  record.maskOpenings = gpuProbe !== 'scissor' && indoorMaskOn();
+}
+
+/** `acDebug.setIndoorClip`: a boolean-like value overrides the page's switch (so `0` is off), null returns to it, undefined only reports. */
+export function setIndoorClip(cells?: unknown, mask?: unknown): { cells: boolean; mask: boolean } {
+  if (cells !== undefined) setIndoorClipCellsOverride(cells === null ? null : !!cells);
+  if (mask !== undefined) setIndoorMaskOverride(mask === null ? null : !!mask);
+  return { cells: indoorClipCellsOn(), mask: indoorMaskOn() };
+}
+
+/**
  * `?portalfastexit=`: an ARRIVAL's portal-space exit leaves TunnelContinue as soon as the destination is ready instead of after retail's 2-5 s of padding
  * (effects/PortalSpaceModel.ts, PR #853). On in EVERY edition (the default is true whatever isDreamWeave() says, unlike the switches above); `=0` is the
  * kill switch and the A/B tools' retail arm (retail's CONTINUE timing, with the warm/ring hold still honoured as on origin/main), honoured on every build
