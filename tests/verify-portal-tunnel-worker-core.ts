@@ -141,19 +141,30 @@ describe('messages during a tunnel', () => {
     expect(r.cores.starts).toHaveLength(2); // no tunnel: nothing to start
   });
 
-  it('a new canvas: the old context is given back, its loss is not reported, and the core is built again', () => {
+  it('end: one frame clears the canvas, the next reports it and shrinks it to 1x1', () => {
     const r = mounted();
     r.run(40);
-    const next = new FakeWorkerCanvas();
-    r.w.core.handle({ t: 'canvas', canvas: next });
-    expect(r.w.canvas.released).toBe(true);
-    expect(r.w.outbox.some((m) => m.t === 'lost')).toBe(false);
-    expect([r.cores.made, r.cores.disposed]).toEqual([2, 1]);
-    expect([next.width, next.height]).toEqual([1, 1]);
+    r.w.core.handle({ t: 'end', mount: 1 });
+    r.w.outbox.splice(0);
+    expect(r.cores.cleared).toBe(0);
+    r.w.animationFrame();
+    expect([r.cores.cleared, r.w.outbox.length, r.w.canvas.width], 'drawn, not yet presented').toEqual([1, 0, 800]);
+    r.w.animationFrame();
+    expect(r.w.outbox).toEqual([{ t: 'cleared', mount: 1 }]);
+    expect([r.w.canvas.width, r.w.canvas.height]).toEqual([1, 1]);
+    expect(r.w.animating).toBe(false);
+  });
+
+  it('a tunnel started while the clear is pending: cleared first, then drawn', () => {
+    const r = mounted();
     r.run(40);
-    expect(r.cores.draws).toHaveLength(2); // no tunnel on the new canvas yet
-    next.loseContext();
-    expect(r.w.outbox.some((m) => m.t === 'lost')).toBe(true); // the current canvas's loss is
+    r.w.core.handle({ t: 'end', mount: 1 });
+    r.w.core.handle({ t: 'start', mount: 2, startMs: r.startMs, width: 640, height: 480, settings: { anisotropy: 4 }, snapshot: r.snapshot });
+    r.w.outbox.splice(0);
+    r.run(100);
+    expect(r.cores.cleared).toBe(1);
+    expect(r.w.outbox.map((m) => m.t).filter((t) => t !== 'frame')).toEqual(['cleared', 'drawn']);
+    expect([r.w.canvas.width, r.w.canvas.height]).toEqual([640, 480]);
   });
 
   it('resizes the canvas and the core and draws in the same task, so no cleared canvas is presented', () => {
@@ -170,6 +181,7 @@ describe('messages during a tunnel', () => {
     r.w.core.handle({ t: 'end', mount: 9 });
     expect(r.w.animating).toBe(true);
     r.w.core.handle({ t: 'end', mount: 1 });
+    r.run(40);
     expect(r.w.animating).toBe(false);
     expect([r.w.canvas.width, r.w.canvas.height]).toEqual([1, 1]);
   });
@@ -184,9 +196,10 @@ describe('messages during a tunnel', () => {
     expect(r.cores.settings[1]).toMatchObject({ anisotropy: 16, width: 800, height: 600 });
   });
 
-  it('asks for an opaque context with a depth buffer and the game canvas\'s antialias', () => {
+  it('asks for a context whose tunnel frames are opaque, with a depth buffer and the game canvas\'s antialias', () => {
     const r = mounted();
-    expect(r.w.canvas.attributes).toMatchObject({ alpha: false, depth: true, antialias: true }); // `createTunnelCore` throws on alpha or no depth
+    expect(r.w.canvas.attributes).toMatchObject({ alpha: true, premultipliedAlpha: true, depth: true, antialias: true });
+    expect(r.cores.settings[0]).toMatchObject({ opaqueAlpha: true }); // `createTunnelCore` throws on alpha or no depth
   });
 });
 

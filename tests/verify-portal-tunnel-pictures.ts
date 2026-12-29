@@ -1,7 +1,7 @@
 /** tools/lib/portal-tunnel-pictures.ts on pictures a real JPEG encoder made: it flags black, white and a stale picture, and does not flag motion. */
 import jpeg from 'jpeg-js';
 import { describe, expect, it } from 'vitest';
-import { caseWrong, judgePictures, pictureStat, proofVerdict, type PictureStat } from '../tools/lib/portal-tunnel-pictures.ts';
+import { canvasHolds, caseWrong, judgePictures, pictureStat, proofVerdict, unknownFlags, type PictureStat } from '../tools/lib/portal-tunnel-pictures.ts';
 
 const WIDTH = 480, HEIGHT = 270;
 
@@ -75,13 +75,26 @@ describe('the magenta paint and the verdict', () => {
   });
 
   const c = (arm: string, wrong: boolean, magenta = 0) => ({ arm, case: 'x', wrong, magenta });
-  it('passes only when off and on are clean, on painted, and the control failed', () => {
-    const good = [c('off', false), c('on', false), c('early', true)];
-    expect(proofVerdict(good, { on: 3 }).ok).toBe(true);
-    expect(proofVerdict([c('off', false), c('on', true), c('early', true)], { on: 3 }).ok).toBe(false);
-    expect(proofVerdict([c('off', true), c('on', false), c('early', true)], { on: 3 }).ok).toBe(false);
-    expect(proofVerdict([c('off', false), c('on', false), c('early', false)], { on: 3 }).ok).toBe(false);
-    expect(proofVerdict(good, { on: 0 }).ok).toBe(false);
+  it('passes only when off, on and early are clean, they painted, and the defeated clear showed magenta', () => {
+    const control = c('noclear', true, 2), early = c('early', false);
+    const good = [c('off', false), c('on', false), early, control];
+    const painted = { on: 3, early: 3, noclear: 3 };
+    expect(proofVerdict(good, painted).ok).toBe(true);
+    expect(proofVerdict([c('off', false), c('on', true), early, control], painted).ok).toBe(false);
+    expect(proofVerdict([c('off', true), c('on', false), early, control], painted).ok).toBe(false);
+    expect(proofVerdict([c('off', false), c('on', false), c('early', true), control], painted).ok).toBe(false);
+    expect(proofVerdict([c('off', false), c('on', false), early, c('noclear', true, 0)], painted).ok, 'a control with no magenta proves nothing').toBe(false);
+    expect(proofVerdict(good, { ...painted, on: 0 }).ok).toBe(false);
     expect(proofVerdict([c('off', false)], {}).ok).toBe(false);
+  });
+
+  it('a canvas holds something after a case only if its alpha is not 0', () => {
+    expect([canvasHolds('0,0,0,0'), canvasHolds(null), canvasHolds('SecurityError')]).toEqual([false, false, false]);
+    expect([canvasHolds('255,0,255,255'), canvasHolds('0,0,0,255')]).toEqual([true, true]);
+  });
+
+  it('names every option the tool does not know', () => {
+    expect(unknownFlags(['--out', 'x', '--towns', 'a,b', '--measure'], ['--out', '--measure'])).toEqual(['--towns']);
+    expect(unknownFlags(['--out', 'x'], ['--out'])).toEqual([]);
   });
 });

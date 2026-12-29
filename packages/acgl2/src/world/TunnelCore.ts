@@ -58,7 +58,7 @@ class CoreGl implements ViewportHost {
   constructor(readonly gl: WebGL2RenderingContext, files: TunnelFiles, opts: TunnelCoreOptions) {
     const caps = readCapabilities(gl);
     assertLimitsUsable(caps);
-    checkAttributes(gl);
+    checkAttributes(gl, opts.opaqueAlpha === true);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, caps.multiDraw);
     try {
@@ -116,12 +116,13 @@ class CoreGl implements ViewportHost {
 
 /**
  * The context must have a depth buffer (without one the walls draw in submission order) and no alpha channel (the translucent membrane writes an alpha below 1, and
- * a canvas with alpha would let the page show through it). A context that cannot say (lost, or no such call) is taken.
+ * a canvas with alpha would let the page show through it), unless the core is told to set the alpha to 1 after each frame. A context that cannot say (lost, or
+ * no such call) is taken.
  */
-function checkAttributes(gl: WebGL2RenderingContext): void {
+function checkAttributes(gl: WebGL2RenderingContext, opaqueAlpha: boolean): void {
   const attributes = gl.getContextAttributes?.();
   if (attributes?.depth === false) throw new Error('acgl2: the tunnel needs a depth buffer (getContext with depth: true)');
-  if (attributes?.alpha === true) throw new Error('acgl2: the tunnel needs an opaque context (getContext with alpha: false)');
+  if (attributes?.alpha === true && !opaqueAlpha) throw new Error('acgl2: the tunnel needs an opaque context (getContext with alpha: false)');
 }
 
 class Core implements TunnelCore {
@@ -155,7 +156,25 @@ class Core implements TunnelCore {
   draw(view: PortalTunnelFrame): ViewportDrawStats | null {
     if (this.gl.isContextLost()) this.dead = true;
     if (this.disposed || this.dead) return null;
-    return this.core.tunnel.render(this.target, view);
+    const stats = this.core.tunnel.render(this.target, view);
+    if (this.opts.opaqueAlpha) this.wholeCanvas(false, 1);
+    return stats;
+  }
+
+  clear(): void {
+    if (this.gl.isContextLost()) this.dead = true;
+    if (!this.disposed && !this.dead) this.wholeCanvas(true, 0);
+  }
+
+  /** Clear the whole canvas through the state cache: the alpha channel to `alpha`, and with `colour` the colours to black. */
+  private wholeCanvas(colour: boolean, alpha: number): void {
+    const cache = this.core.cache;
+    cache.bindDrawFramebuffer(null);
+    cache.setScissorTest(false);
+    cache.colorMask(colour, colour, colour, true);
+    this.gl.clearColor(0, 0, 0, alpha);
+    this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+    cache.colorMask(true, true, true, true);
   }
 
   resize(width: number, height: number): void {

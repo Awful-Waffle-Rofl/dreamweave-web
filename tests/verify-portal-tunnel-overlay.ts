@@ -140,10 +140,12 @@ describe('hand-overs', () => {
     const r = await handedOver();
     r.overlay.close();
     expect(r.canvas().onScreen).toBe(false);
-    expect(r.canvas().style.display).toBe('none');
-    r.worker().toWorker();
+    expect(r.canvas().style.display, 'still laid out, so the cleared frame is presented').toBe('block');
+    r.workerFrame();
+    r.workerFrame();
     expect(r.worker().animating).toBe(false);
     expect([r.worker().canvas.width, r.worker().canvas.height]).toEqual([1, 1]);
+    expect(r.canvas().style.display).toBe('none');
     expect(r.overlay.drawer).toBeNull();
   });
 
@@ -205,6 +207,8 @@ describe('hand-overs', () => {
     expect(r.canvas().onScreen).toBe(false);
     expect(r.overlay.drawer).toBeNull();
     r.worker().toWorker();
+    r.worker().animationFrame();
+    r.worker().animationFrame();
     expect(r.worker().animating).toBe(false);
   });
 
@@ -261,7 +265,8 @@ describe('a worker that goes quiet after the hand-over', () => {
   it('frames again: the second one hands the tunnel back', async () => {
     const r = await handedOver();
     quiet(r, 70);
-    r.workerFrame();
+    r.workerFrame(); // the clear of the old picture
+    r.workerFrame(); // reported, and the first new frame
     expect(r.overlay.drawer).toBe('main');
     r.workerFrame();
     expect(r.overlay.drawer).toBe('worker');
@@ -292,49 +297,59 @@ describe('a worker that goes quiet after the hand-over', () => {
   });
 });
 
-describe('one canvas for one tunnel', () => {
+describe('one canvas for every tunnel, cleared after each', () => {
   it('the overlap is at least one pass', () => { expect(WORKER_OVERLAP_PASSES).toBeGreaterThanOrEqual(1); });
 
-  it('the next tunnel is shown on a canvas that has never held a frame, and the old context is given back', async () => {
+  it('an ended tunnel is cleared and reported; the next one is drawn on the same canvas and context', async () => {
     const r = await handedOver();
-    const [first] = r.canvases, used = r.worker().canvas;
     r.overlay.close();
-    expect(r.canvases).toHaveLength(2);
-    expect(first.removed).toBe(true);
-    expect(r.canvas().onScreen).toBe(false);
     r.workerFrame();
-    expect(used.released).toBe(true);
-    expect(r.worker().canvas).not.toBe(used);
-    expect([r.cores.made, r.cores.disposed]).toEqual([2, 1]);
+    expect(r.cores.cleared).toBe(1);
+    r.workerFrame();
     openTunnel(r);
     for (let i = 0; i < 6; i++) frame(r);
-    expect(r.overlay.drawer).toBe('worker'); // the released context's own loss event changed nothing
+    expect(r.overlay.drawer).toBe('worker');
     expect(r.canvas().onScreen).toBe(true);
-    expect([r.worker().canvas.width, r.worker().canvas.height]).toEqual([1280, 720]);
+    expect([r.canvases.length, r.cores.made, r.cores.disposed, r.workers.length]).toEqual([1, 1, 0, 1]);
   });
 
-  it('a canvas that was never given a tunnel is kept', async () => {
-    const r = rig();
-    r.overlay.prime();
-    await r.loaded();
-    r.overlay.open(r.clock.page);
-    r.overlay.close();
-    expect(r.canvases).toHaveLength(1);
-  });
-
-  it('a quiet worker is given a new canvas, and a worker with frames far apart never has the tunnel back', async () => {
+  it('the overlay is not shown before the clear was reported, whatever else arrives', async () => {
     const r = await handedOver();
-    const first = r.canvas();
+    r.overlay.close();
+    openTunnel(r);
+    r.overlay.draw();
+    r.worker().toWorker();
+    for (let i = 0; i < 6; i++) r.worker().animationFrame();
+    const held = r.worker().outbox.splice(0);
+    expect(held.map((m) => m.t).filter((t) => t !== 'frame'), 'the clear is reported before the next tunnel is drawn').toEqual(['cleared', 'drawn']);
+    r.worker().outbox.push(...held.filter((m) => m.t !== 'cleared'));
+    r.worker().toPage();
+    r.overlay.draw();
+    expect(r.overlay.drawer).toBe('main');
+    expect(r.canvas().onScreen).toBe(false);
+  });
+
+  it('a clear for an earlier tunnel does not stand for the last one', async () => {
+    const r = await handedOver();
+    r.overlay.close();
+    r.worker().outbox.push({ t: 'cleared', mount: 99 });
+    r.worker().toPage();
+    expect(r.canvas().style.display).toBe('block');
+  });
+
+  it('a quiet worker is told to clear the canvas, and a worker with frames far apart never has the tunnel back', async () => {
+    const r = await handedOver();
     for (let i = 0; i < 70; i++) { r.clock.page += 16; r.overlay.draw(); }
     expect(r.overlay.drawer).toBe('main');
-    expect(r.canvas()).not.toBe(first);
-    expect(first.removed).toBe(true);
+    expect(r.canvas().onScreen).toBe(false);
     for (let i = 0; i < 6; i++) { r.overlay.draw(); r.workerFrame(150); }
+    expect(r.cores.cleared).toBe(1);
     expect(r.overlay.drawer).toBe('main');
     expect(r.canvas().onScreen).toBe(false);
     r.workerFrame(16);
     expect(r.overlay.drawer).toBe('worker');
     expect(r.canvas().onScreen).toBe(true);
+    expect(r.canvases).toHaveLength(1);
   });
 });
 
@@ -704,7 +719,7 @@ describe('GameUI feeds the overlay', () => {
     }
     expect(seen5).toBe(true);
     expect(r.canvas().onScreen).toBe(false);
-    expect(r.worker().inbox.slice(-2).map((m) => m.t)).toEqual(['end', 'canvas']); // stopped, and a new canvas for the next tunnel
+    expect(r.worker().inbox.at(-1)?.t).toBe('end'); // stopped, and told to clear the canvas
     expect(r.cores.draws.some((d) => (d.view.viewDistanceRatio ?? 0) > 100)).toBe(true);
   });
 

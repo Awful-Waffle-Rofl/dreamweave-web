@@ -53,6 +53,8 @@ export interface TunnelCoreOptions {
   environmentTextureShift?: number;
   /** `FrameInput.fullMipChain`: false / omitted = retail's four mip levels. */
   fullMipChain?: boolean;
+  /** The context has an alpha channel: set every frame's alpha to 1 after drawing it (the translucent membrane writes less), so the page never shows through. */
+  readonly opaqueAlpha?: boolean;
 }
 
 export interface TunnelCore {
@@ -71,11 +73,13 @@ export interface TunnelCore {
    * The browser restores a context only if the owner calls `preventDefault()` on `webglcontextlost`; without that no restore comes.
    */
   restore(): void;
+  /** Clear the whole canvas to fully transparent (on a context with an alpha channel). Nothing on a lost or disposed core. */
+  clear(): void;
   dispose(): void;
 }
 
 /**
- * Build the core on a context of its own (a canvas or an OffscreenCanvas; it needs no DOM), made with `alpha: false, depth: true` and `antialias` as the game canvas
+ * Build the core on a context of its own (a canvas or an OffscreenCanvas; it needs no DOM), made with `alpha: false` (or `alpha: true` with `opaqueAlpha`), `depth: true` and `antialias` as the game canvas
  * has it (no stencil is used). Throws when the context cannot run it (device under the WebGL2 minimums, no depth buffer, an alpha channel, the program does not
  * link) or when `files` cannot make the tunnel; a build that throws leaves no GL object behind.
  */

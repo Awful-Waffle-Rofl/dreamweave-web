@@ -22,14 +22,14 @@ export type TunnelPageMessage =
   /** One main-thread tick's snapshot. */
   | { t: 'view'; mount: number; snapshot: TunnelViewSnapshot }
   | { t: 'resize'; mount: number; width: number; height: number }
-  /** A new canvas for the next tunnel (one canvas is never used for two): the old context is given back and the core built again on the new one. */
-  | { t: 'canvas'; canvas: TunnelCanvas }
-  /** The tunnel is gone: stop drawing and shrink the canvas to 1x1. */
+  /** The tunnel is gone and the page has hidden the overlay: stop drawing, clear the canvas to fully transparent, present that and report it (`cleared`). */
   | { t: 'end'; mount: number };
 
 export type TunnelWorkerMessage =
   /** The first frame of this mount has been drawn AND presented (posted from the frame after the one that drew it). */
   | { t: 'drawn'; mount: number }
+  /** The canvas of this mount, ended, has been cleared to transparent AND presented: it holds nothing of it any more. */
+  | { t: 'cleared'; mount: number }
   /** One frame drawn; `at` is the page's `performance.now()`. */
   | { t: 'frame'; mount: number; at: number }
   /** The worker's context was lost: this worker is of no more use. */
@@ -81,6 +81,8 @@ export class TunnelWorkerCore {
   private settings: TunnelSettings = {};
   private mounted: Mounted | null = null;
   private frameId: number | null = null;
+  /** An ended mount whose picture has to leave the canvas; `done` once the clear is drawn (the next frame has then seen it presented). */
+  private clearing: { mount: number; done: boolean } | null = null;
   private dead = false;
 
   constructor(private readonly deps: TunnelWorkerDeps) {}
@@ -101,17 +103,6 @@ export class TunnelWorkerCore {
         this.pageTimeOrigin = m.pageTimeOrigin;
         this.adopt(m.canvas);
         return;
-      case 'canvas': {
-        this.stopFrames();
-        this.mounted = null;
-        this.dropCore();
-        const old = this.gl;
-        this.gl = null;
-        this.adopt(m.canvas);
-        old?.getExtension?.('WEBGL_lose_context')?.loseContext(); // give the old context back now, not when it is collected
-        if (this.files) this.ensureCore(this.settings); // built now, so the next tunnel does not wait for it
-        return;
-      }
       case 'files':
         this.files = m.files;
         this.dropCore();
@@ -139,7 +130,8 @@ export class TunnelWorkerCore {
         if (this.mounted?.mount !== m.mount) return;
         this.stopFrames();
         this.mounted = null;
-        this.resize(1, 1);
+        this.clearing = { mount: m.mount, done: false };
+        this.requestFrame();
         return;
     }
   }
@@ -149,8 +141,7 @@ export class TunnelWorkerCore {
     canvas.width = 1;
     canvas.height = 1;
     // No preventDefault, so the browser never restores this context: the page throws this worker away on a loss and makes a new one.
-    // A canvas given up earlier reports the loss of the context this worker released itself: not ours any more.
-    canvas.addEventListener('webglcontextlost', () => { if (this.canvas === canvas) this.lost(); });
+    canvas.addEventListener('webglcontextlost', () => { this.lost(); });
   }
 
   private resize(width: number, height: number): void {
@@ -165,14 +156,16 @@ export class TunnelWorkerCore {
     if (this.core && SETTING_KEYS.every((k) => this.settings[k] === settings[k])) return;
     const canvas = this.canvas;
     if (!canvas || !this.files) throw new Error('portal tunnel worker: not primed');
+    // One canvas and one context for the worker's life. The alpha channel is what lets an ended tunnel's picture be cleared to nothing; the core keeps every
+    // frame's alpha at 1 (`opaqueAlpha`), so a tunnel frame looks as on an opaque context.
     this.gl ??= canvas.getContext('webgl2', {
-      alpha: false, depth: true, stencil: false, antialias: this.antialias,
+      alpha: true, premultipliedAlpha: true, depth: true, stencil: false, antialias: this.antialias,
       preserveDrawingBuffer: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false,
     });
     if (!this.gl) throw new Error('portal tunnel worker: no WebGL2 context');
     this.dropCore();
     this.settings = { ...settings };
-    this.core = this.deps.createCore(this.gl, this.files, { ...settings, width: canvas.width, height: canvas.height });
+    this.core = this.deps.createCore(this.gl, this.files, { ...settings, width: canvas.width, height: canvas.height, opaqueAlpha: true });
   }
 
   private dropCore(): void {
@@ -196,9 +189,11 @@ export class TunnelWorkerCore {
 
   private frame(): void {
     this.frameId = null;
-    const m = this.mounted;
-    if (this.dead || !m) return;
+    if (this.dead) return;
     try {
+      if (this.clearing && !this.finishClear()) return;
+      const m = this.mounted;
+      if (!m) return;
       // The frame an earlier callback drew has been presented by now: only then does the page stop drawing its own.
       if (m.drew && !m.reported) {
         m.reported = true;
@@ -209,6 +204,21 @@ export class TunnelWorkerCore {
     } catch (err) {
       this.fail(err);
     }
+  }
+
+  /** One frame draws the clear, the next one (which has seen it presented) reports it. True: done, and a tunnel that is already up goes on. */
+  private finishClear(): boolean {
+    const c = this.clearing!;
+    if (!c.done) {
+      this.core?.clear();
+      c.done = true;
+      this.requestFrame();
+      return false;
+    }
+    this.clearing = null;
+    this.deps.post({ t: 'cleared', mount: c.mount });
+    if (!this.mounted) this.resize(1, 1);
+    return true;
   }
 
   private drawNow(): void {
@@ -238,5 +248,6 @@ export class TunnelWorkerCore {
     this.dead = true;
     this.stopFrames();
     this.mounted = null;
+    this.clearing = null;
   }
 }
