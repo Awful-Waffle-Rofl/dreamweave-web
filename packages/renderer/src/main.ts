@@ -24517,7 +24517,6 @@ async function main() {
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
           lightTintOf: lightTintSource(() => serverObjectManager),
           player: selfSource.read,
-          selectedGuid: () => selectedObjectId(), attackerGuid: () => lastAttackerGuid ?? 0,
         }, { frustum: () => sceneManager.cameraRecord.frustum, shadow: shadowRecord, objects: () => serverObjectManager }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
       },
       // Default-animation statics (A4.3): acgl2 loops the ones it holds; their three.js part meshes (per-object groups the streamer built) skip three's main pass.
