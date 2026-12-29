@@ -143,6 +143,7 @@ export interface RigOptions {
   collect: TunnelFilesFunction;
   portal?: TunnelFilesDat['portal'];
   createCore?: CreateTunnelCore;
+  afterFirstTunnel?: boolean;
 }
 
 export function overlayRig(options: RigOptions) {
@@ -183,6 +184,7 @@ export function overlayRig(options: RigOptions) {
     drawingBufferSize: () => state.size,
     cssSize: () => state.css,
     antialias: () => true,
+    afterFirstTunnel: options.afterFirstTunnel,
     wanted: () => state.wanted,
     settings: () => ({ textures: { anisotropy: state.anisotropy, mipFilter: 'linear' } satisfies TunnelSettings, highRes: state.highRes }),
     portal: () => (state.attached ? options.portal ?? fakePortal().dat : null),

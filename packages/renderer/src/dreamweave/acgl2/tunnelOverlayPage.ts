@@ -6,7 +6,7 @@ import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import type { OverlayCanvas, TunnelOverlayDeps, TunnelWorkerPort } from './tunnelOverlay.js';
 
 /** What the overlay needs of the page. */
-export type PortalWorkerPage = Pick<TunnelOverlayDeps, 'makeWorker' | 'makeCanvas' | 'now' | 'timeOrigin' | 'onFilesArrived' | 'loadCollect'>;
+export type PortalWorkerPage = Pick<TunnelOverlayDeps, 'makeWorker' | 'makeCanvas' | 'afterFirstTunnel' | 'now' | 'timeOrigin' | 'onFilesArrived' | 'loadCollect'>;
 
 /**
  * The overlay canvas: over the world and its overlays and under every HUD window (ZLayer.PORTAL_TUNNEL), never taking the mouse. Its drawing buffer is the
@@ -31,6 +31,7 @@ export function pagePortalWorker(): PortalWorkerPage {
       ? null
       : new Worker(new URL('./tunnel.worker.ts', import.meta.url), { type: 'module', name: 'dw-portal-tunnel' }) as unknown as TunnelWorkerPort),
     makeCanvas: (): OverlayCanvas | null => (typeof document === 'undefined' ? null : mountOverlayCanvas(document)),
+    afterFirstTunnel: typeof navigator !== 'undefined' && /\bFirefox\//.test(navigator.userAgent ?? ''),
     now: () => performance.now(),
     timeOrigin: performance.timeOrigin,
     onFilesArrived: onDatMissResolved,

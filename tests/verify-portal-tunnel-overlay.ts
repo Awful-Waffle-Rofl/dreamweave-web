@@ -1,10 +1,11 @@
+import { pagePortalWorker } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlayPage.ts';
 /**
  * The page side of the worker-drawn portal tunnel (dreamweave/acgl2/tunnelOverlay.ts) joined to the real worker logic through a fake port
  * (tests/_harness/portalTunnelWorkerRig.ts). The rule under test: the main thread draws the tunnel until the worker reports the first frame drawn FOR THIS
  * TUNNEL. Also the hand-overs, the failures, the switch (`?portalworker=`, off by default), install.ts's wiring and GameUI's snapshots.
  */
 import { existsSync } from 'node:fs';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTunnelCore } from '../packages/acgl2/src/world/TunnelCore.ts';
 import { tunnelFiles } from '../packages/acgl2/src/world/tunnelFiles.ts';
 import type { TunnelFilesFunction, TunnelViewSnapshot } from '../packages/acgl2/src/world/tunnelTypes.ts';
@@ -350,6 +351,41 @@ describe('one canvas for every tunnel, cleared after each', () => {
     expect(r.overlay.drawer).toBe('worker');
     expect(r.canvas().onScreen).toBe(true);
     expect(r.canvases).toHaveLength(1);
+  });
+});
+
+describe('Firefox: the main thread draws the first tunnel, the worker starts once the world is up', () => {
+  it('makes no worker until a first tunnel has closed, then hands the next one over', async () => {
+    const r = rig({ afterFirstTunnel: true });
+    r.overlay.prime();
+    openTunnel(r);
+    await r.loaded();
+    for (let i = 0; i < 4; i++) r.overlay.draw();
+    expect([r.workers.length, r.canvases.length, r.overlay.drawer]).toEqual([0, 0, 'main']);
+    r.overlay.close();
+    await r.loaded();
+    expect(r.workers).toHaveLength(1);
+    openTunnel(r);
+    for (let i = 0; i < 6; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker');
+  });
+
+  it('a close with no tunnel open does not count as the first', async () => {
+    const r = rig({ afterFirstTunnel: true });
+    r.overlay.close();
+    r.overlay.prime();
+    openTunnel(r);
+    await r.loaded();
+    expect(r.workers).toHaveLength(0);
+  });
+
+  it('is asked of Firefox alone', () => {
+    const asked = (userAgent: string): boolean | undefined => {
+      vi.stubGlobal('navigator', { userAgent });
+      try { return pagePortalWorker().afterFirstTunnel; } finally { vi.unstubAllGlobals(); }
+    };
+    expect(asked('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0')).toBe(true);
+    expect(asked('Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0')).toBe(false);
   });
 });
 

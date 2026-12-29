@@ -67,6 +67,11 @@ export interface TunnelOverlayDeps {
   loadCollect(): Promise<TunnelFilesFunction>;
   /** Missing files have arrived (a streamed dat). Returns the unsubscribe. */
   onFilesArrived(listener: () => void): () => void;
+  /**
+   * Make no worker until a first tunnel (the login's) has ended: the main thread draws that one. Set for Firefox, where building the worker's context while the
+   * main thread builds its own made the login about 1.5 s longer (tools/portal-tunnel-proof.ts `--logins`, 2026-12-29).
+   */
+  readonly afterFirstTunnel?: boolean;
   /** `performance.now()` and `performance.timeOrigin`. */
   now(): number;
   timeOrigin: number;
@@ -117,6 +122,8 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   private mainDrew = false;
   /** The ended mount the worker has not yet reported cleared (0: none). The overlay is not shown while there is one. */
   private awaitingClear = 0;
+  /** A tunnel has been closed. */
+  private tunnelEnded = false;
   /** Main-thread frames still owed under the shown overlay. */
   private overlap = 0;
   private width = 0;
@@ -151,7 +158,7 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
 
   /** Make the worker and send it the tunnel's files, as far as both can be had now. Called when the game files attach, and again when missing files arrive. */
   prime(): void {
-    if (this.phase !== 'idle') return;
+    if (this.phase !== 'idle' || (this.deps.afterFirstTunnel && !this.tunnelEnded)) return;
     if (!this.collect) {
       if (this.collectLoading) return;
       this.collectLoading = true;
@@ -331,8 +338,12 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   }
 
   close(): void {
+    const first = !this.tunnelEnded && this.deps.main.isOpen;
     this.endWorker();
     this.deps.main.close();
+    if (!first) return;
+    this.tunnelEnded = true;
+    if (this.deps.afterFirstTunnel) this.prime(); // the world is up: the worker is made now, for the next tunnel
   }
 
   forget(): void {
