@@ -19,8 +19,8 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
  *
  * TIME BUDGET (`sources.workBudgetMs`, `?buildbudget=`, `setFrameBudgetMs`): builds and dresses of a crowd are spread over frames by time. The walk poses what is built and queues
  * what is not; `runWork` then does the local player whole, builds the queued bodies (undressed) and dresses them, in the order: selected / attacker,
- * work that waited FEED_WORK_STARVE_MS (oldest first), objects that are not characters within FEED_WORK_NEAR_M, the rest nearest first. A character that appears alone is never
- * split. Missiles are never queued.
+ * work that waited long (oldest first), objects that are not characters within FEED_WORK_NEAR_M, the rest nearest first. A body has waited long at FEED_WORK_STARVE_MS; a dress at
+ * FEED_WORK_DRESS_STARVE_MS, so a crowd that arrives over several frames is still dressed nearest first. A character that appears alone is never split. Missiles are never queued.
  * 0 / absent: DRESSES_PER_FRAME alone, builds unlimited.
  *
  * WHAT STAYS ON THREE (never hidden, so never lost):
@@ -99,6 +99,8 @@ export const DRESSES_PER_FRAME = 3;
 export const FEED_WORK_BUDGET_MS = 6;
 /** Work waiting this long (ms) goes before nearer work, and one such dress a frame runs even when the builds used the budget up. */
 export const FEED_WORK_STARVE_MS = 400;
+/** A queued dress this old (ms) goes before nearer ones. Bodies arrive over several frames, so at FEED_WORK_STARVE_MS the oldest first would be the order they came in. */
+export const FEED_WORK_DRESS_STARVE_MS = 2000;
 /** An object that is not a character (door, portal, chest, item on the ground) within this many metres of the local player is built before strangers. */
 export const FEED_WORK_NEAR_M = 20;
 /** A host budget of 0: the budget is on (not 0, which is off) and nothing fits in it, however coarse the clock. */
@@ -764,7 +766,7 @@ export class Acgl2ObjectFeed {
     if (lone !== null && (characters !== 1 || !lone.qFresh || this.frame - this.characterFrame <= 1 || this.waitingOver(dresses))) lone = null;
     if (characters > 0) this.characterFrame = this.frame;
     if (n > 0) {
-      this.rank(bodies);
+      this.rank(bodies, FEED_WORK_STARVE_MS);
       if (lone !== null) lone.qClass = 0; // ahead of anything that appeared with it
       let run = 0;
       for (let i = 0; i < n; i++) {
@@ -785,7 +787,7 @@ export class Acgl2ObjectFeed {
     const m = dresses.length;
     if (m === 0) return;
     if (m === 1 && characters === 0) this.budgetMs = Infinity;
-    else this.rank(dresses);
+    else this.rank(dresses, FEED_WORK_DRESS_STARVE_MS);
     for (let i = 0; i < m; i++) {
       if (!this.mayRun()) {
         if (i === 0) this.dressStarved(dresses); // the builds used the budget: only work that has waited long goes past it
@@ -824,7 +826,7 @@ export class Acgl2ObjectFeed {
   }
 
   /** Each queued record's rank: the local player, the selected object and the attacker, what has waited long, a near object that is not a character, then the rest. */
-  private rank(q: ObjRec[]): void {
+  private rank(q: ObjRec[], longMs: number): void {
     const now = this.now();
     const sel = this.sources.selectedGuid !== undefined ? this.sources.selectedGuid() : 0;
     const atk = this.sources.attackerGuid !== undefined ? this.sources.attackerGuid() : 0;
@@ -838,7 +840,7 @@ export class Acgl2ObjectFeed {
         rec.qDist = x * x + y * y + z * z;
         near = rec.qKind === 'item' && rec.qDist <= FEED_WORK_NEAR_M * FEED_WORK_NEAR_M;
       }
-      rec.qClass = rec.self ? 0 : rec.qGuid === sel || rec.qGuid === atk ? 1 : now - rec.waitSince >= FEED_WORK_STARVE_MS ? 2 : near ? 3 : 4;
+      rec.qClass = rec.self ? 0 : rec.qGuid === sel || rec.qGuid === atk ? 1 : now - rec.waitSince >= longMs ? 2 : near ? 3 : 4;
     }
   }
 

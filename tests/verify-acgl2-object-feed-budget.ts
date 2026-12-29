@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import {
-  Acgl2ObjectFeed, DRESSES_PER_FRAME, FeedWhy, FEED_WORK_BUDGET_MS, FEED_WORK_STARVE_MS, MISS_ARRIVAL_WINDOW_FRAMES, OBJECT_REFUSED_RETRY_FRAMES,
+  Acgl2ObjectFeed, DRESSES_PER_FRAME, FeedWhy, FEED_WORK_BUDGET_MS, FEED_WORK_STARVE_MS, FEED_WORK_DRESS_STARVE_MS, MISS_ARRIVAL_WINDOW_FRAMES, OBJECT_REFUSED_RETRY_FRAMES,
   type Acgl2ObjectDresser, type Acgl2ObjectTarget, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
@@ -294,7 +294,7 @@ describe('order', () => {
       r.world.set(next, creature(next, 5)); r.world.set(next + 1, creature(next + 1, 5)); next += 2;
     }
     expect(at).toBeGreaterThanOrEqual(0);
-    expect(r.clock.t - t0).toBeLessThan(2 * FEED_WORK_STARVE_MS + 8 * (FRAME_MS + 13));
+    expect(r.clock.t - t0).toBeLessThan(FEED_WORK_DRESS_STARVE_MS + 8 * (FRAME_MS + 13)); // nearer ones keep arriving: it goes once its own wait is long
   });
 });
 
@@ -655,6 +655,40 @@ describe('under a crowd', () => {
     (c as { physicsState: number }).physicsState = 0;
     r.run(1);
     expect(inHand()).toBe(true);
+  });
+
+  it('a crowd that arrives over several frames, farthest first, is dressed nearest first: the last and nearest does not wait for all the others', () => {
+    const r = rig([], { player: meAtOrigin() });
+    r.run(1);
+    const all = Array.from({ length: 60 }, (_, i) => creature(0x80001000 + i, 6 + (59 - i) / 2)); // 35 m first, 6 m last
+    // Two a frame, faster than they can be dressed, for longer than a body's wait.
+    for (let f = 0; f < 30; f++) { for (const o of all.slice(2 * f, 2 * f + 2)) r.world.set(o.guid, o); r.run(1); }
+    const nearest = all[59]!;
+    const dressed = (o: Fed): boolean => r.dresser.whole.has(r.feed.handleOf(o.guid));
+    const t0 = r.clock.t;
+    let frames = 0;
+    while (!dressed(nearest) && frames < 100) { r.run(1); frames++; }
+    expect(frames).toBeLessThanOrEqual(2);
+    expect(r.clock.t - t0).toBeLessThan(150);
+    r.run(150);
+    expect(all.every(dressed)).toBe(true);
+  });
+
+  it('a far character is still dressed while a near one arrives every frame', () => {
+    const r = rig([], { player: meAtOrigin() });
+    r.run(1);
+    const far = creature(0x80000001, 60);
+    r.world.set(far.guid, far);
+    r.world.set(0x80007fff, creature(0x80007fff, 6)); // not alone
+    const t0 = r.clock.t;
+    let f = 0;
+    for (; f < 300 && !r.dresser.whole.has(r.feed.handleOf(far.guid)); f++) {
+      r.world.set(0x80007000 + f, creature(0x80007000 + f, 6));
+      r.run(1);
+    }
+    expect(r.dresser.whole.has(r.feed.handleOf(far.guid))).toBe(true);
+    expect(r.clock.t - t0).toBeGreaterThan(FEED_WORK_STARVE_MS); // nearer ones went first
+    expect(r.clock.t - t0).toBeLessThan(FEED_WORK_DRESS_STARVE_MS + 300);
   });
 
   it('a near object that appears every frame does not hold a waiting stranger back for good', () => {
