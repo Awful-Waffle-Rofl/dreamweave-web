@@ -1,8 +1,8 @@
 /**
  * portal-tunnel-proof - does the portal tunnel's PICTURE keep moving while the main thread is busy? (`?portalworker=`)
  *
- * The pictures are read from OUTSIDE the page: the DevTools screencast (`Page.startScreencast`, browser side), so a worker that counts frames nobody sees cannot
- * pass. A "picture freeze" is the time from one picture's first appearance to the next DIFFERENT picture's. Three arms, interleaved page by page:
+ * The pictures are read from OUTSIDE the page, so a worker that counts frames nobody sees cannot pass: Edge's DevTools screencast (`Page.startScreencast`,
+ * browser side), or with `--browser firefox` the Gecko profiler's compositor screenshots (`moz:profiler.start`). A "picture freeze" is the time from one picture's first appearance to the next DIFFERENT picture's. Three arms, interleaved page by page:
  *   off   `?portalworker=0`, today's tunnel;
  *   on    `?portalworker=1`;
  *   off10 `?portalworker=0&arrivalbudget=10`, the main-thread tunnel with a smaller arrival pump slice.
@@ -10,14 +10,18 @@
  * state 4 and again in state 5. The `on` arm also takes one pair of stills at the hand-over, main against worker, with both clocks frozen at one reading.
  *
  * Run it through the queue on a machine with a real GPU: `sim submit --class exclusive --machine alt --source commit:<sha> --pull runs-out --
- * npx tsx tools/portal-tunnel-proof.ts --label <l>`. Exit 0: it measured (read the numbers); 2: it could not.
+ * npx tsx tools/portal-tunnel-proof.ts --label <l>`. Firefox runs on the main PC (the lab Firefox): `--class batch --machine main`, the command wrapped in
+ * `perf-firefox.ts start` / `stop`, with `--browser firefox`. Exit 0: it measured (read the numbers); 2: it could not.
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import type { CDPSession, Page } from 'playwright';
 import { PNG } from 'pngjs';
+import type { FirefoxWorld } from './lib/game-session-firefox.ts';
 
 const REPO = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const argv = process.argv.slice(2);
@@ -82,7 +86,7 @@ export function longestFreeze(distinct: ReadonlyArray<{ t: number }>, from: numb
   return max;
 }
 
-async function screencast(cdp: CDPSession): Promise<{ take(): Picture[]; stop(): Promise<void> }> {
+async function screencast(cdp: CDPSession): Promise<Cast> {
   let pictures: Picture[] = [];
   cdp.on('Page.screencastFrame', (f: { data: string; sessionId: number; metadata: { timestamp?: number } }) => {
     pictures.push({ t: (f.metadata.timestamp ?? 0) * 1000, hash: createHash('md5').update(f.data).digest('hex'), data: f.data });
@@ -90,8 +94,51 @@ async function screencast(cdp: CDPSession): Promise<{ take(): Picture[]; stop():
   });
   await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 50, maxWidth: 480, maxHeight: 270, everyNthFrame: 1 });
   return {
-    take: () => { const p = pictures; pictures = []; return p.sort((a, b) => a.t - b.t); },
+    start: async () => { pictures = []; },
+    take: async () => { const p = pictures; pictures = []; return p.sort((a, b) => a.t - b.t); },
     stop: async () => { await cdp.send('Page.stopScreencast').catch(() => undefined); },
+  };
+}
+
+/** One picture source: `start` begins a hop's recording, `take` ends it and gives the pictures. */
+interface Cast { start(): Promise<void>; take(): Promise<Picture[]>; stop(): Promise<void> }
+
+/** Every compositor screenshot marker of a Gecko profile (all processes), times in epoch ms. */
+export function profileScreenshots(profile: unknown): Picture[] {
+  const out: Picture[] = [];
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const walk = (p: any): void => {
+    for (const th of p.threads ?? []) {
+      const strings: string[] = th.stringTable ?? p.shared?.stringArray ?? [];
+      const { schema, data } = th.markers;
+      for (const m of data) {
+        if (strings[m[schema.name]] !== 'CompositorScreenshot') continue;
+        const url = m[schema.data]?.url;
+        if (url === undefined) continue;
+        const image = String(strings[url]);
+        out.push({ t: p.meta.startTime + m[schema.startTime], hash: createHash('md5').update(image).digest('hex'), data: image.slice(image.indexOf(',') + 1) });
+      }
+    }
+    for (const sub of p.processes ?? []) walk(sub);
+  };
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+  walk(profile);
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/** Firefox: the Gecko profiler's compositor screenshots, taken outside the content process's thread (BiDi has no screencast). */
+function profilerCast(send: (method: string, params: object, timeoutMs?: number) => Promise<unknown>): Cast {
+  return {
+    start: async () => { await send('moz:profiler.start', { features: ['screenshots'], threads: ['GeckoMain', 'Compositor', 'Renderer'], interval: 10, entries: 8_000_000 }); },
+    take: async () => {
+      const { path } = await send('moz:profiler.stop', {}, 120_000) as { path: string };
+      const local = path.startsWith('/') ? path : execFileSync('wslpath', ['-u', path]).toString().trim();
+      let raw = readFileSync(local);
+      if (raw[0] === 0x1f && raw[1] === 0x8b) raw = gunzipSync(raw);
+      rmSync(local, { force: true });
+      return profileScreenshots(JSON.parse(raw.toString('utf8')));
+    },
+    stop: async () => undefined,
   };
 }
 
@@ -121,6 +168,7 @@ async function run(): Promise<number> {
   const T0 = Date.now();
   const log = (s: string): void => console.log(`[proof +${((Date.now() - T0) / 1000).toFixed(0)}s] ${s}`);
   const rounds = Number(arg('--rounds', '2'));
+  const only = arg('--arms', 'off,on,off10').split(',');
   const arms: Array<{ name: string; params: Array<[string, string]> }> = [
     { name: 'off', params: [['portalworker', '0']] },
     { name: 'on', params: [['portalworker', '1']] },
@@ -132,16 +180,29 @@ async function run(): Promise<number> {
   const result: { gpu?: unknown; hops: Hop[]; stills?: unknown; errors: string[] } = { hops: [], errors: [] };
   const save = (): void => writeFileSync(join(out, 'result.json'), JSON.stringify(result, null, 2) + '\n');
 
-  const { browser, page } = await enterWorld({ ...sessionArgs(), url: await urlOf(arms[0]!), gpu: true, needsStaff: true, viewport: { width: 1920, height: 1080 } });
+  // Edge (attached) by default; `--browser firefox` drives the lab Firefox over BiDi (start it first: tools/perf-firefox.ts), one session per arm.
+  const firefox = arg('--browser', 'edge') === 'firefox';
+  const viewport = { width: 1920, height: 1080 };
+  const edge = firefox ? null : await enterWorld({ ...sessionArgs(), url: await urlOf(arms[0]!), gpu: true, needsStaff: true, viewport });
+  let fox: FirefoxWorld | null = null;
+  // The calls both browsers' pages answer the same way.
+  let page = edge?.page as unknown as Page;
   const ev = <T>(js: string): Promise<T> => page.evaluate(js) as Promise<T>;
   let cdp: CDPSession | null = null;
-  let cast: Awaited<ReturnType<typeof screencast>> | null = null;
-  page.on('pageerror', (e) => result.errors.push(e.message));
-  page.on('console', (m) => { if (/portal tunnel/i.test(m.text())) result.errors.push(m.text()); });
+  let cast: Cast | null = null;
+  edge?.page.on('pageerror', (e) => result.errors.push(e.message));
+  edge?.page.on('console', (m) => { if (/portal tunnel/i.test(m.text())) result.errors.push(m.text()); });
   try {
     const openArm = async (arm: (typeof arms)[number]): Promise<void> => {
-      await page.goto(await urlOf(arm), { waitUntil: 'domcontentloaded' });
-      if (!(await waitForWorld(page, { timeoutMs: 240_000, log }))) throw new Error(`arm ${arm.name}: not in the world after loading the page`);
+      if (firefox) {
+        await fox?.close();
+        const { enterWorldFirefox } = await import('./lib/game-session-firefox.ts');
+        fox = await enterWorldFirefox({ url: await urlOf(arm), needsStaff: true, viewport, consoleFilter: /portal tunnel/i });
+        page = fox.page as unknown as Page;
+      } else {
+        await page.goto(await urlOf(arm), { waitUntil: 'domcontentloaded' });
+        if (!(await waitForWorld(page, { timeoutMs: 240_000, log }))) throw new Error(`arm ${arm.name}: not in the world after loading the page`);
+      }
       const went = await gotoScenarioTask(page, home);
       if (!went.arrived) throw new Error(`goto home failed: ${JSON.stringify(went).slice(0, 300)}`);
       await page.waitForTimeout(8000);
@@ -152,14 +213,14 @@ async function run(): Promise<number> {
       await page.waitForTimeout(1500);
     };
     const hop = async (arm: string, pageNo: number, scenario: (typeof towns)[number], kind: string, inject?: number): Promise<void> => {
-      cast!.take();
+      await cast!.start();
       const before = await ev<{ workerFrames: number; mainFrames: number }>(START);
       if (inject !== undefined) await ev(`window.__tp.inject = { state: ${inject}, ms: 200 }`);
       await chatLine(page, scenario.teleport);
       for (let i = 0; i < 80 && (await ev<number>('window.__tp.trans.length')) === 0; i++) await page.waitForTimeout(250);
       await settled();
       const r = await ev<{ trans: Array<[number, number]>; blocks: Array<[number, number]>; injected: Array<{ state: number; from: number; to: number; drawer: string }>; workerFrames: number; mainFrames: number; handOverMs: number | null; arrival: Hop['arrival']; search: string }>(STOP);
-      const pictures = cast!.take();
+      const pictures = await cast!.take();
       const distinct = distinctPictures(pictures);
       const windows: Window_[] = r.trans.map(([t, s], i) => ({ state: s, from: t, to: r.trans[i + 1]?.[0] ?? t }));
       const up = r.trans.find(([, s]) => s >= 2 && s <= 5), gone = r.trans.find(([, s]) => s === 6);
@@ -215,11 +276,16 @@ async function run(): Promise<number> {
     };
 
     for (let round = 0; round < rounds; round++) {
-      for (const arm of arms) {
+      for (const arm of arms.filter((a) => only.includes(a.name))) {
         await openArm(arm);
-        await cdp?.detach().catch(() => undefined);
-        cdp = await page.context().newCDPSession(page); // a session per arm: its frame listener goes with it
-        cast = await screencast(cdp);
+        if (firefox) {
+          const client = (fox!.page as unknown as { client: { send(m: string, p: object, t?: number): Promise<unknown> } }).client;
+          cast = profilerCast((m, p, t) => client.send(m, p, t));
+        } else {
+          await cdp?.detach().catch(() => undefined);
+          cdp = await page.context().newCDPSession(page); // a session per arm: its frame listener goes with it
+          cast = await screencast(cdp);
+        }
         result.gpu ??= await ev(`(() => { const gl = window.__ac.sceneManager.renderer.getContext(); const e = gl.getExtension('WEBGL_debug_renderer_info'); return { gpu: e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : null, canvas: gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight, ua: navigator.userAgent }; })()`);
         const n = round * arms.length + arms.indexOf(arm);
         for (const [i, town] of [towns[0]!, towns[1]!, towns[0]!].entries()) {
@@ -234,7 +300,7 @@ async function run(): Promise<number> {
         }
         await cast.stop();
         cast = null;
-        if (round === 0 && arm.name === 'on') await stills();
+        if (round === 0 && arm.name === 'on' && !firefox) await stills();
       }
     }
     return 0;
@@ -246,7 +312,7 @@ async function run(): Promise<number> {
     save();
     try { await chatLine(page, home.teleport); await page.waitForTimeout(8000); } catch { /* the page is gone */ }
     summarize(out);
-    await browser.close().catch(() => undefined);
+    await (fox ? fox.close() : edge?.browser.close())?.catch(() => undefined);
   }
 }
 
