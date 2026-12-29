@@ -7173,6 +7173,8 @@ export class GameUI {
       clock.anim ??= loadPortalAnimation(this.uiPortalDb); // a streamed dat that had not landed at the mount
       clock.runHooks();
       this.uiHost?.portalTunnel?.setView(clock.clock(), f.rollDeg, f.viewDistanceRatio, this.uiHost.gameFov);
+      // `?portalworker=1` only (else there is no setSnapshot and nothing is built): the worker carries this pass's state forward. Never a pinned still's.
+      if (!this.portalClockPinned) this.uiHost?.portalTunnel?.setSnapshot?.(this.teleportAnim.snapshot(this.uiHost.gameFov));
     }
     // Outside the tunnel the override moves the WORLD view (SmartBox::
     // SetOverrideFovDistance): the world fade-in zoom. Under the fade-out the
