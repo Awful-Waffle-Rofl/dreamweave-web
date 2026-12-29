@@ -196,6 +196,8 @@ export interface Report {
   clientSha: string;
   character: string;
   /** The character's level when the run began (its sheet's first line); absent when it could not be read or the run has several sessions (see `sessions`). */
+  /** See ReportHeader.protection. */
+  protection?: 'protected' | 'attackable';
   characterLevel?: number;
   /** Present (true) only in a `--strict` run: no shortcut after setup, so `pass` means the guide was played for real. */
   strict?: true;
@@ -275,6 +277,8 @@ export interface ReportHeader {
   characterLevel?: number;
   /** `--strict` run (see Report.strict). */
   strict?: boolean;
+  /** A strict run: whether monsters could target the character (`protected`: they could not, run-setup.ts `protectionFlag`). */
+  protection?: 'protected' | 'attackable';
   /** A parallel run's sessions; absent for one session, so a single-session report is unchanged. */
   sessions?: SessionInfo[];
 }
@@ -282,7 +286,7 @@ export interface ReportHeader {
 export function buildReport(h: ReportHeader, guides: readonly GuideRecord[], aborted: Report['aborted'], pending: readonly string[]): Report {
   return {
     schema: 1, runId: h.runId, label: h.label, startedAt: h.startedAt, server: { guidesSha: h.guidesSha, playbookSha: h.playbookSha }, clientSha: h.clientSha,
-    character: h.character, ...(h.characterLevel !== undefined ? { characterLevel: h.characterLevel } : {}), ...(h.strict ? { strict: true as const } : {}), ...(h.sessions ? { sessions: h.sessions } : {}), guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
+    character: h.character, ...(h.characterLevel !== undefined ? { characterLevel: h.characterLevel } : {}), ...(h.strict ? { strict: true as const } : {}), ...(h.protection !== undefined ? { protection: h.protection } : {}), ...(h.sessions ? { sessions: h.sessions } : {}), guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
   };
 }
 
@@ -356,6 +360,8 @@ function renderSummaryRaw(r: Report): string[] {
     ...(r.strict ? setupItemLines(r.guides) : []),
     ...(r.strict ? grantedLines(r.guides) : []),
     `- character: ${r.character}${r.characterLevel !== undefined ? ` (level ${r.characterLevel})` : ''}`,
+    ...(r.protection === 'protected' ? ['- character protection: protected, monsters did not target it (PropertyBool.Attackable false)'] : []),
+    ...(r.protection === 'attackable' ? ['- character protection: none, monsters could target it (--attackable)'] : []),
     ...(r.sessions ? [`- sessions: ${r.sessions.length} (${r.sessions.map((s) => `${s.session}: ${s.character ?? '?'}${s.level != null ? ` L${s.level}` : ''}`).join(', ')})`] : []),
     `- client: ${r.clientSha}`,
     `- server guides sha: ${r.server.guidesSha ?? 'not reported'} (playbook ${r.server.playbookSha})`,

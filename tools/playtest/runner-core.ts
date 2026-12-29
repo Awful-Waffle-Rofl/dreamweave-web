@@ -34,6 +34,9 @@ export interface LootPortOptions { max?: number; expectItem?: boolean; unlock?: 
 export interface TravelGoal { cell: number; x: number; y: number; z: number }
 
 export interface AgentPort {
+  /** The newest page event now, and whether a death was among the events after one: absent on a port that cannot read the page's events. */
+  deathMark?(): Promise<number | null>;
+  diedSince?(mark: number): Promise<boolean>;
   /**
    * The run's side of the walks' blocker fights: `leftMs` bounds them (no fight or walk again starts once it is spent, and a fight is cut there) and `note`
    * takes one line per fight for the run record. A `walkTo` / `walkToPoint` that creatures hold clears them and walks again unless `clear` is false; `onFight`

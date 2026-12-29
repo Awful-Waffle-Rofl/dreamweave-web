@@ -4,6 +4,7 @@
  * The executor half (the gem give reaching a real attempt's setup) is in verify-playtest-strict.ts.
  */
 import { describe, expect, it } from 'vitest';
+import { buildReport, renderSummary } from '../tools/playtest/report.ts';
 import { applyRunSetup, clearFlagCommand, loadRunSetup, parseRunSetup, RunSetupError, runSetupActions, withRunSetup, type RunSetup, type RunSetupPorts } from '../tools/playtest/run-setup.ts';
 import { parseArgs, prepareRunSetup, UsageError } from '../tools/playtest/run-guides.ts';
 import { EXIT } from '../tools/playtest/runner-core.ts';
@@ -28,7 +29,9 @@ function rig(o: { held?: number[]; setproperty?: string | null | string[]; appra
       const m = /#(\S+) assert item (\d+)/.exec(line);
       if (m) chat.push(o.assertStatus !== undefined ? `@@T1 ${m[1]} assert-item ${o.assertStatus} loading` : `@@T1 ${m[1]} assert-item ${(o.held ?? []).includes(Number(m[2])) ? 'PASS' : 'FAIL'} have=0`);
       else if (line.startsWith('@setproperty') && o.setproperty !== null) {
-        chat.push(Array.isArray(o.setproperty) ? (o.setproperty.shift() ?? SET_OK) : o.setproperty ?? SET_OK);
+        // The server's own answer to this line, unless the test scripts one.
+        const own = `Simb Two (50000003): ${line.split(' ')[1]} = ${line.split(' ')[2]}`;
+        chat.push(Array.isArray(o.setproperty) ? (o.setproperty.shift() ?? own) : o.setproperty ?? own);
         if (o.after !== undefined) chat.push(o.after); // the audit-channel line the server queues after the player's own reply
       }
     },
@@ -308,10 +311,36 @@ describe('prepareRunSetup (the wiring main() uses)', () => {
     expect(o.out).toEqual([]);
   });
 
-  it('--no-run-setup leaves a strict run as it was', async () => {
+  it('--no-run-setup leaves the kits and the file\'s flags alone, and still protects the character', async () => {
     const r = rig();
-    expect(await prepareRunSetup(args({ noRunSetup: true }), sessions([r]), [kitA, null], io().io, () => CFG)).toEqual({ kits: [kitA, null] });
-    expect(r.sent).toEqual([]);
+    const o = io();
+    expect(await prepareRunSetup(args({ noRunSetup: true }), sessions([r]), [kitA, null], o.io, () => CFG)).toEqual({ kits: [kitA, null] });
+    expect(r.sent).toEqual(['<appraise self>', '@setproperty PropertyBool.Attackable false']);
+    expect(o.out.some((l) => l.includes('cleared PropertyBool.Attackable (id 19)'))).toBe(true);
+  });
+
+  it('a strict run makes the character untargetable; --attackable sets it targetable instead', async () => {
+    const r = rig();
+    await prepareRunSetup(args(), sessions([r]), [null], io().io, () => CFG);
+    expect(r.sent).toContain('@setproperty PropertyBool.Attackable false');
+    const on = rig();
+    const o = io();
+    await prepareRunSetup({ ...args(), attackable: true }, sessions([on]), [null], o.io, () => CFG);
+    expect(on.sent).toContain('@setproperty PropertyBool.Attackable true');
+    expect(on.sent).not.toContain('@setproperty PropertyBool.Attackable false');
+    expect(o.out.some((l) => l.includes('set PropertyBool.Attackable'))).toBe(true);
+  });
+
+  it('--attackable is a switch, off by default, and only for a strict run', () => {
+    const base = ['--playbook', 'p.json', '--guide', 'G', '--character', 'A'];
+    expect(parseArgs([...base, '--strict'], {})).toMatchObject({ attackable: false });
+    expect(parseArgs([...base, '--strict', '--attackable'], {})).toMatchObject({ attackable: true });
+    expect(() => parseArgs([...base, '--attackable'], {})).toThrow(/needs --strict/);
+  });
+
+  it('the summary says the character was protected', () => {
+    const header = { runId: 'r', label: 'l', startedAt: 's', guidesSha: null, playbookSha: 'p', clientSha: 'c', character: 'A', strict: true, protection: 'protected' as const };
+    expect(renderSummary(buildReport(header, [], null, []))).toContain('- character protection: protected, monsters did not target it (PropertyBool.Attackable false)');
   });
 
   it('a strict run clears the flag of every session and adds the gem give to every kit, a session with no kit included; the input is not changed', async () => {

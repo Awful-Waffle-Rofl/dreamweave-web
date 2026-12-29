@@ -586,6 +586,9 @@ class Attempt implements AttemptApi {
 
   private note(rec: StepRecord | null, line: string): void { if (rec) rec.actions.push(redactSecrets(line)); }
 
+  /** A line on the last step begun (what attemptOnce adds after the step is over). */
+  noteLast(line: string): void { this.note(this.steps[this.steps.length - 1] ?? null, line); }
+
   private async runShard(a: Extract<Action, { kind: 'shard' }>, label: string, rec: StepRecord | null): Promise<void> {
     // The planner's `assert item <wcid> >=n` before a step that relies on an NPC's reward it only ASSUMED the hand-in earned. The emote can land a moment after
     // the hand-in returns, so it is polled; a miss is the planner's assumption failing (a rerun cannot change it: guide-data, no retry), not a runner fault.
@@ -2475,6 +2478,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   const log = (l: string): void => ports.log(redactSecrets(l));
   const key = dumpKey(plan.guideId, attempt, o.repeat);
   const mark = ports.evidence?.mark() ?? null;
+  const deathMark = await ports.agent?.deathMark?.().catch(() => null) ?? null;
   if (mark !== null) ports.attemptWatch?.start(key, mark);
   const head = (result: string, classification: string | null, failure: unknown): Parameters<typeof saveAttemptFiles>[2] => ({ guide: plan.guideId, attempt, round: o.repeat ?? 1, result, classification, failure });
   log(`[run] ${plan.guideId} attempt ${attempt} (plan mode ${plan.mode})`);
@@ -2486,9 +2490,14 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
     return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps], granted: [...a.granted], purseGiven: a.purseGiven };
   } catch (e) {
     if (e instanceof AbortBatch) { await saveAttemptFiles(ports, key, head('aborted', e.kind, { reason: e.message }), a.steps, mark); throw e; }
-    const f = e instanceof GuideFailure
+    let f = e instanceof GuideFailure
       ? e
       : new GuideFailure(a.steps[a.steps.length - 1]?.id ?? 'setup', 'runner', `${(e as Error)?.name ?? 'Error'}: ${(e as Error)?.message ?? String(e)}`);
+    // A death sends the body to its lifestone, so the walk reads as stuck and Auto Fight as stopped by a teleport: the failure is the death.
+    if (f.result === 'fail' && deathMark !== null && !/^died:/.test(f.message) && await ports.agent.diedSince?.(deathMark).catch(() => false)) {
+      a.noteLast(`before the death was read, the step reported: ${f.message}`);
+      f = new GuideFailure(f.step, 'content', `died: the character died during this attempt, at step ${f.step}; what the step reported is in its record`);
+    }
     log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
     const dumpDir = f.result !== 'skipped' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;
     await saveAttemptFiles(ports, key, head(f.result, f.classification, { step: f.step, reason: redactSecrets(f.message) }), a.steps, mark);

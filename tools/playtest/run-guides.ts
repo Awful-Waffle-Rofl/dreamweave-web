@@ -36,6 +36,8 @@
  *                    costing about 4 cores of software rendering; failure screenshots draw one frame on demand); --render turns that off. One session draws, as before.
  *   --dist <dir>     serve this already built agent test bundle (default with --sessions > 1: build the worktree into dist/playtest/<stamp>, reused while HEAD, tracked changes
  *                    and the VITE_ and ACJS_ env are unchanged; --rebuild forces a build). A diagnostics-on TEST build: never deploy it. With --sessions 1 and --dist the same static server serves the single run.
+ *   --attackable     a strict run sets the character so monsters do target it (PropertyBool.Attackable true). Without it every strict run first sets it false, also with
+ *                    --no-run-setup, and summary.md says the character was protected.
  *   --run-setup <f>  a strict run first makes sure the character holds the configured items and has the configured blocking flags clear (run-setup.ts; default tools/playtest/run-setup.json:
  *                    the Facility Hub Portal Gem, and the Training Academy's RecallsDisabled flag, which leaves the server's nav with no recall). --no-run-setup leaves it out. A command
  *                    the server does not confirm exits 2.
@@ -76,7 +78,7 @@ import { decideKit, kitOptions, parseSheetLevel, planHasFight } from './fight.ts
 import { writeAttemptFiles } from './evidence.ts';
 import { AttemptFlush, StepHeartbeat, WalkTrace } from './walk-trace.ts';
 import { loadDialogRules, makePopupPort } from './popups.ts';
-import { applyRunSetup, loadRunSetup, RunSetupError, withRunSetup, type RunSetup, type RunSetupPorts } from './run-setup.ts';
+import { applyRunSetup, loadRunSetup, protectionFlag, RunSetupError, withRunSetup, type RunSetup, type RunSetupPorts } from './run-setup.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
 import { openAfterHeaded, realHeadedDeps } from './headed.ts';
@@ -135,6 +137,8 @@ export interface RunArgs {
   runSetup: string | null;
   /** `--no-run-setup`: a strict run skips the setup (clearing blocking flags, holding the configured items). */
   noRunSetup: boolean;
+  /** `--attackable`: a strict run leaves monsters able to target the character; without it the run makes the character untargetable first. */
+  attackable: boolean;
   help: boolean;
 }
 
@@ -152,25 +156,30 @@ export interface RunSetupSession {
  * command the server did not confirm.
  */
 export async function prepareRunSetup<E>(
-  args: Pick<RunArgs, 'strict' | 'noRunSetup' | 'runSetup'>,
+  args: Pick<RunArgs, 'strict' | 'noRunSetup' | 'runSetup'> & Partial<Pick<RunArgs, 'attackable'>>,
   sessions: readonly RunSetupSession[],
   kits: ReadonlyArray<{ extraSetup: Action[]; kitEquip: E[] } | null>,
   io: { log(line: string): void; error(line: string): void },
   load: (path?: string) => RunSetup = loadRunSetup,
 ): Promise<{ exit: number } | { kits: Array<{ extraSetup: Action[]; kitEquip: E[] } | null> }> {
-  if (!(args.strict && !args.noRunSetup)) return { kits: [...kits] };
-  let cfg: RunSetup;
-  try { cfg = load(args.runSetup ?? undefined); } catch (e) { io.error((e as Error).message); return { exit: EXIT.SETUP }; }
+  if (!args.strict) return { kits: [...kits] };
+  let cfg: RunSetup = { items: [], clearFlags: [] };
+  if (!args.noRunSetup) {
+    try { cfg = load(args.runSetup ?? undefined); } catch (e) { io.error((e as Error).message); return { exit: EXIT.SETUP }; }
+  }
+  // The targeting flag is the run's own, whatever the file lists: protected unless --attackable.
+  const own = protectionFlag(args.attackable === true);
+  const flags: RunSetup = { ...cfg, clearFlags: [...cfg.clearFlags.filter((f) => f.property !== own.property), own] };
   const out = [...kits];
   for (let i = 0; i < sessions.length; i++) {
     const s = sessions[i];
     const pre = s.tag === '' ? '' : `${s.tag} `;
-    try { await applyRunSetup(cfg, { control: s.control, appraise: s.appraise, who: s.who, log: (l) => io.log(`${pre}${l}`) }); } catch (e) {
+    try { await applyRunSetup(flags, { control: s.control, appraise: s.appraise, who: s.who, log: (l) => io.log(`${pre}${l}`) }); } catch (e) {
       if (!(e instanceof RunSetupError)) throw e;
       io.error(`${pre}run setup failed: ${e.message}`);
       return { exit: EXIT.SETUP };
     }
-    out[i] = withRunSetup(out[i], cfg);
+    if (!args.noRunSetup) out[i] = withRunSetup(out[i], cfg);
   }
   return { kits: out };
 }
@@ -206,7 +215,7 @@ export const USAGE = [
 ].join('\n');
 
 const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'dialog-rules', 'run-setup', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
-const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'no-walk-trace', 'no-reload-lb', 'headed', 'no-run-setup', 'help']);
+const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'no-walk-trace', 'no-reload-lb', 'headed', 'no-run-setup', 'attackable', 'help']);
 
 function intFlag(name: string, v: string, min: number, max: number): number {
   const n = Number(v);
@@ -252,6 +261,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     selection.ids = ids;
     chosen.push('--guide');
   }
+  if (bools.has('attackable') && !bools.has('strict')) throw new UsageError('--attackable needs --strict: only a strict run sets whether monsters target the character');
   if (get('run-setup') !== undefined && !bools.has('strict')) throw new UsageError('--run-setup needs --strict: only a strict run applies a run setup (a plain run would ignore the file, even a misspelt one)');
   if (get('list') !== undefined) chosen.push('--list');
   if (bools.has('all')) { selection.all = true; chosen.push('--all'); }
@@ -302,6 +312,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     dialogRules: get('dialog-rules') ?? null,
     runSetup: get('run-setup') ?? null,
     noRunSetup: bools.has('no-run-setup'),
+    attackable: bools.has('attackable'),
     help,
   };
   if (get('viewport') !== undefined) {
@@ -507,6 +518,7 @@ async function main(): Promise<number> {
       // configured items (the Facility Hub Portal Gem) join every attempt's setup after the guide's own `reset inv`. A command the server did not confirm is a setup failure.
       const prepared = await prepareRunSetup(args, opened.map((o, i) => ({ control: o.session.control, appraise: o.session.agent.appraise?.bind(o.session.agent), who: o.session.character, tag: n > 1 ? tag(specs[i].k) : '' })), kits, { log: (l) => console.log(mask(l)), error: (l) => console.error(mask(l)) });
       if ('exit' in prepared) return prepared.exit;
+      if (args.strict) header.protection = args.attackable ? 'attackable' : 'protected';
       for (let i = 0; i < kits.length; i++) kits[i] = prepared.kits[i];
 
       const stamp = stampReaders(pb, plans);

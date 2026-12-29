@@ -322,6 +322,17 @@ export function makeAgentPort(profile: string): AgentPort {
       const r = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match, ...(o?.max !== undefined ? { max: o.max } : {}), ...(o?.expectItem ? { expect_item: true } : {}), ...(o?.unlock ? { unlock: true } : {}) });
       return lootAnswer(r);
     },
+    deathMark: async () => {
+      const d = findDaemon(profile);
+      if (!d) return null;
+      const all = await new AgentClient(d).call<Array<{ seq: number }>>('events', [0]);
+      return all.length > 0 ? all[all.length - 1].seq : 0;
+    },
+    diedSince: async (mark) => {
+      const d = findDaemon(profile);
+      if (!d) return false;
+      return (await new AgentClient(d).call<Array<{ type: string }>>('events', [mark])).some((e) => e.type === 'death');
+    },
     scene: async () => {
       const d = findDaemon(profile);
       if (!d) return null;

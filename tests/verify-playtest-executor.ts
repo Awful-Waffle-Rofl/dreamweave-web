@@ -2326,6 +2326,22 @@ describe('walk trace wiring: the step and attempt watches the executor calls', (
     expect(calls).toEqual(['attempt G/a1-r1 7', 'begin s0', 'end', 'attempt-end']);
   });
 
+  it('a failure after a death in the attempt says the character died, not what the step read', async () => {
+    const run = async (died: boolean) => {
+      const r = rig();
+      r.ports.agent.deathMark = async () => 41;
+      r.ports.agent.diedSince = async (mark) => died && mark === 41;
+      return runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 0, stepMs: 3000 });
+    };
+    const dead = await run(true);
+    expect(dead).toMatchObject({ result: 'fail', classification: 'content' });
+    expect(dead.failure?.reason).toMatch(/^died: the character died during this attempt, at step s0;/);
+    expect(dead.steps[0].actions.join('\n')).toMatch(/before the death was read, the step reported: /);
+    const alive = await run(false);
+    expect(alive.result).toBe('fail');
+    expect(alive.failure?.reason).not.toMatch(/died/);
+  });
+
   it('a step that throws still ends its watch', async () => {
     const r = rig();
     const calls: string[] = [];
