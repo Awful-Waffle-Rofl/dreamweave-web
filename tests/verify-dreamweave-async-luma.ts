@@ -404,7 +404,7 @@ describe('PERF.async-luma-check - the first_minute event', () => {
     expect(t.minute()).toMatchObject({ lumaMean: 100, lumaDarkPct: 0 });
   });
 
-  it('a logout with a read in flight: the next session still samples, and gets only its own', () => {
+  it('a read that answers after a logout reaches no later session, and the next one still samples', () => {
     const r = rig();
     const t = reporter(r);
     t.rep.enteredWorld();
@@ -413,13 +413,18 @@ describe('PERF.async-luma-check - the first_minute event', () => {
     expect(t.asks()).toBe(1);
     t.rep.left('logout');
     t.rep.enteredWorld();
+    r.gl.signalAll(); // the first session's read answers inside the second one, which has not sampled yet
+    vi.advanceTimersByTime(100);
+    expect(r.gl.liveSyncs).toBe(0); // it did answer
+    t.rep.left('logout');
+    t.rep.enteredWorld();
     r.gl.autoSignal = true;
     r.paint(solid(40));
     for (let i = 0; i <= LUMA_FIRST_MS / 1000; i++) t.second();
     expect(t.asks()).toBe(2);
     t.rep.left('logout');
     const minutes = t.events.filter((e) => e.outcome === 'first_minute') as FirstMinuteEvent[];
-    expect(minutes.map((m) => m.lumaMean)).toEqual([null, 40]);
+    expect(minutes.map((m) => m.lumaMean)).toEqual([null, null, 40]);
     expect([r.gl.liveSyncs, r.el.listenerCount()]).toEqual([0, 0]);
   });
 });
