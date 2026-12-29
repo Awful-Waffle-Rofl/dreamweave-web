@@ -7,7 +7,10 @@
  *
  * Drain: in arrival order, by time. One budget per frame window (frame() to frame()): 6 ms while the world is visible, 24 ms while the
  * portal tunnel covers it, no limit on a hidden tab; at least one per frame; a create runs at once while the line is empty and budget
- * remains, so a lone arrival behaves as before. A create that has waited 500 ms runs whatever the budget.
+ * remains, so a lone arrival behaves as before. A create that has waited 500 ms gets the 24 ms budget: a whole burst turns overdue
+ * together, so no limit at all would put the rest of it in one frame. No frame spends more than its budget plus one create.
+ * An object that was on screen within the last second (deleted or picked up, now created again) is created at once: waiting, it
+ * would blink out.
  *
  * Network order: nothing else is delayed. Before a server message is handled, every waiting object it names is created
  * (beforeEvent). "Names" is decided on the raw payload, not per parsed message: the waiting ids are searched for at every byte offset. That
@@ -27,13 +30,21 @@ import { GameMessageOpcode, type CreateObjectData } from '@ac/network';
 import { PhysicsState } from '@ac/shared';
 import { routeObjectSubject } from '../../network/objectSubjectRouting.js';
 import { createLaneOn } from '../perf/perfSwitch.js';
+import { DEBUFF_UPDATE } from '../combat/debuffWire.js';
+import { HEALTH_UPDATE } from '../combat/healthWire.js';
+import { QUEST_STATUS_UPDATE } from '../quests/questStatus.js';
 
 /** Time spent creating per frame while the world is drawn, ms (tuned by measurement). */
 export const CREATE_LANE_VISIBLE_BUDGET_MS = 6;
 /** The same while the portal tunnel covers the world, ms (tuned by measurement). */
 export const CREATE_LANE_COVERED_BUDGET_MS = 24;
-/** A create that has waited this long runs whatever the budget, ms. */
+/** A create that has waited this long drains on the covered budget, ms. */
 export const CREATE_LANE_MAX_WAIT_MS = 500;
+/** A create of an id that left the world table within this long runs at once, ms. */
+export const CREATE_LANE_RECENTLY_SEEN_MS = 1000;
+/** Feeds that only file a value under each id they list, object or not (debuffStore, healthStore, questStatusStore): naming a
+ *  waiting object there creates nothing, and the value is read when the object is drawn. */
+const FILED_BY_ID_FEEDS: ReadonlySet<number> = new Set([QUEST_STATUS_UPDATE, DEBUFF_UPDATE, HEALTH_UPDATE]);
 
 export interface CreateLaneDeps {
   /** Create the object (main.ts: handleObjectCreateOrUpdate(data, false)). */
@@ -98,6 +109,10 @@ export class CreateLane {
   private spent = 0;
   private depth = 0;
   private order = 0;
+  /** Ids that left the world table lately, and when. */
+  private readonly gone = new Map<number, number>();
+  /** How many creates ever waited (tools and live smokes: whether the line did anything). */
+  queuedTotal = 0;
   private readonly now: () => number;
 
   constructor(private readonly deps: CreateLaneDeps, private readonly objects: CreateLaneObjects) {
@@ -116,11 +131,16 @@ export class CreateLane {
     // it, come before.
     if (this.byGuid.has(guid) || this.objects.getAllObjects().has(guid)) this.runNamed(guid);
     const holder = (data.physicsParentId || data.wielderId || 0) >>> 0;
-    if (!mayWaitInLine(data, this.deps, this.objects.getAllObjects().has(guid))) {
+    const leftAt = this.gone.get(guid);
+    if (leftAt !== undefined) this.gone.delete(guid);
+    const justSeen = leftAt !== undefined && this.now() - leftAt <= CREATE_LANE_RECENTLY_SEEN_MS;
+    const may = mayWaitInLine(data, this.deps, this.objects.getAllObjects().has(guid));
+    if (!may || justSeen) {
       // A held item comes after its holder.
       const h = holder ? this.byGuid.get(holder) : undefined;
       if (h) this.runWaiting(h);
-      this.deps.run(data);
+      if (may) this.timed(data, false);
+      else this.deps.run(data);
       return;
     }
     if (this.byGuid.size === 0 && this.spent < this.budget) {
@@ -129,6 +149,7 @@ export class CreateLane {
     }
     const e: Waiting = { guid, holder, data, at: this.now(), order: this.order++, done: false };
     this.line.push(e);
+    this.queuedTotal++;
     this.byGuid.set(guid, e);
     if (holder) {
       const held = this.byHolder.get(holder);
@@ -140,7 +161,13 @@ export class CreateLane {
   /** Call before a connection event is handled (main.ts onSessionEvent): creates whatever the message names. */
   beforeEvent(event: { type: string; data?: unknown }): void {
     if (event.type === 'disconnected') { this.clear(); return; }
+    if (event.type === 'message') this.noteLeaving(event.data as { type?: string; opcode?: number; payload?: Uint8Array } | undefined);
     if (this.byGuid.size === 0) return;
+    // Our own create sent again moves us (main.ts handleTeleportToPosition): as for PlayerTeleport below.
+    if (event.type === 'objectCreate') {
+      if ((event.data as CreateObjectData | undefined)?.guid === this.deps.playerGuid()) this.flush();
+      return;
+    }
     if (event.type !== 'message' && event.type !== 'gameEvent') return;
     const msg = event.data as { type?: string; opcode?: number; payload?: Uint8Array } | undefined;
     const b = msg?.payload;
@@ -150,6 +177,7 @@ export class CreateLane {
       if (msg.opcode === GameMessageOpcode.ObjectCreate) return;
       // A teleport: everything that arrived before it is created before it, as without the line.
       if (msg.opcode === GameMessageOpcode.PlayerTeleport) { this.flush(); return; }
+      if (msg.opcode !== undefined && FILED_BY_ID_FEEDS.has(msg.opcode)) return;
     }
     this.createNamed(b);
   }
@@ -171,7 +199,8 @@ export class CreateLane {
     const started = this.now();
     let ran = 0;
     for (let e = this.peek(); e !== undefined; e = this.peek()) {
-      if (ran > 0 && this.spent >= this.budget && started - e.at < CREATE_LANE_MAX_WAIT_MS) break;
+      const limit = started - e.at < CREATE_LANE_MAX_WAIT_MS ? this.budget : Math.max(this.budget, CREATE_LANE_COVERED_BUDGET_MS);
+      if (ran > 0 && this.spent >= limit) break;
       this.runWaiting(e);
       ran++;
     }
@@ -189,7 +218,24 @@ export class CreateLane {
     this.head = 0;
     this.byGuid.clear();
     this.byHolder.clear();
+    this.gone.clear();
     this.spent = 0;
+  }
+
+  /** A delete or pickup of an object in the table: remember that it was on screen. */
+  private noteLeaving(msg: { type?: string; opcode?: number; payload?: Uint8Array } | undefined): void {
+    if (msg?.type !== 'direct' || (msg.opcode !== GameMessageOpcode.ObjectDelete && msg.opcode !== GameMessageOpcode.PickupEvent)) return;
+    const b = msg.payload;
+    if (!b || b.length < 4) return;
+    const guid = (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
+    if (!this.objects.getAllObjects().has(guid)) return;
+    const now = this.now();
+    for (const [g, at] of this.gone) { // oldest first
+      if (now - at <= CREATE_LANE_RECENTLY_SEEN_MS) break;
+      this.gone.delete(g);
+    }
+    this.gone.delete(guid);
+    this.gone.set(guid, now);
   }
 
   /** One named id: its waiting create, and the waiting items it holds, in arrival order. */
@@ -268,6 +314,41 @@ export class CreateLane {
       if (outer) this.spent += this.now() - t0;
     }
   }
+}
+
+/** What the call sites in main.ts need of the page. */
+export interface CreateLanePage {
+  /** The line, or null (switch off, or no world wired yet). */
+  lane(): CreateLane | null;
+  covered(): boolean;
+  hidden(): boolean;
+  /** Close the 'creates' frame phase. */
+  markPhase(): void;
+}
+
+/** The line's call sites, one method each: main.ts and the test client call these and nothing else of the line. */
+export function wireCreateLane(page: CreateLanePage): {
+  sessionEvent(event: { type: string; data?: unknown }): void;
+  frame(): void;
+  worldEnded(): void;
+  selecting(guid: number): void;
+  hostLookup(guid: number): void;
+} {
+  return {
+    /** onSessionEvent, before anything handles the event. */
+    sessionEvent: (event) => { page.lane()?.beforeEvent(event); },
+    /** frameStep, first. */
+    frame: () => {
+      page.lane()?.frame(page.covered(), page.hidden());
+      page.markPhase();
+    },
+    /** teardownWorldState and CharacterLogOff. */
+    worldEnded: () => { page.lane()?.clear(); },
+    /** selectGuid. */
+    selecting: (guid) => { page.lane()?.need(guid); },
+    /** AgentHost.object. */
+    hostLookup: (guid) => { page.lane()?.need(guid); },
+  };
 }
 
 /** Build the line over the world's object table; null with the switch off. */

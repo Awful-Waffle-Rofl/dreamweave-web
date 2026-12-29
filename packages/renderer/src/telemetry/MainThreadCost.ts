@@ -18,6 +18,7 @@
 
 /** frameStep's phases, in the order they run (main.ts). A phase may be marked more than once a frame. */
 export const FRAME_PHASES = [
+  'creates',  // this frame's share of the waiting CreateObjects (dreamweave/net/createLane.ts); not sent in first_minute, see TELEMETRY_PHASES
   // The frame's top was one 'tags' phase until 2026-10-21 (PERF.agent-tick-cost: 56 and 86 ms of "tags" on two routine
   // users' machines). Split so a report names the subsystem; the page sends only its ten largest phases.
   'nav',      // the frame clock and VirindiTank's nav lines
@@ -40,6 +41,8 @@ export const FRAME_PHASES = [
   'render',   // the indoor view + renderer.render
 ] as const;
 export type FramePhase = typeof FRAME_PHASES[number];
+/** The phases first_minute's phaseMs carries. A deployed relay keeps only the names it knows, so a new one would take a slot among the ten and be dropped. */
+export const TELEMETRY_PHASES: readonly FramePhase[] = FRAME_PHASES.filter((p) => p !== 'creates');
 export const PHASE: { readonly [K in FramePhase]: number } = Object.fromEntries(FRAME_PHASES.map((p, i) => [p, i])) as { [K in FramePhase]: number };
 
 /**

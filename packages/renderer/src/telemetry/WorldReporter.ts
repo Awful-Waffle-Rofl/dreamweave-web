@@ -30,7 +30,7 @@
  */
 import { boundNetDiagnostics, NET_DIAG_END_CAUSES } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
-import { FRAME_PHASES, PHASE, ROUTINE_PHASES, opToken, type ProgramKindNote } from './MainThreadCost.js';
+import { FRAME_PHASES, TELEMETRY_PHASES, PHASE, ROUTINE_PHASES, opToken, type ProgramKindNote } from './MainThreadCost.js';
 
 /** TELEM.first-minute-after-cover-programs — the most kinds a first_minute names (the bridge's cap too). */
 export const PROGRAM_KINDS_MAX = 12;
@@ -1360,7 +1360,7 @@ export class WorldReporter {
     let phaseMs: FirstMinuteEvent['phaseMs'] = null;
     if (this.phaseFrames > 0) {
       const means = FRAME_PHASES.map((p, i) => [p, Math.min(MAX_PHASE_MS, Math.round(this.phaseSum[i] / this.phaseFrames * 10) / 10)] as const)
-        .filter(([, v]) => v > 0)
+        .filter(([p, v]) => v > 0 && TELEMETRY_PHASES.includes(p))
         .sort((a, b) => b[1] - a[1])
         .slice(0, MAX_PHASE_KEYS);
       phaseMs = Object.fromEntries(means);

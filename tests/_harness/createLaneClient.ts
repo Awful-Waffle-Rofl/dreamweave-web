@@ -15,7 +15,10 @@ import { createObjectBlobGate, gateObjectHandlers } from '../../packages/rendere
 import { PendingPlayScripts } from '../../packages/renderer/src/effects/PlayScriptResolve.js';
 import { isSequenceNewer, type ServerObject } from '../../packages/renderer/src/world/ServerObjectManager.js';
 import { attachOnItemCreate, heldItemsOf } from '../../packages/renderer/src/world/WieldAttach.js';
-import { installCreateLane, type CreateLane } from '../../packages/renderer/src/dreamweave/net/createLane.js';
+import { installCreateLane, wireCreateLane, type CreateLane } from '../../packages/renderer/src/dreamweave/net/createLane.js';
+import { finishCreate, forgetWithoutWorldRecord, heldWithoutWorldRecord, type NonWorldObjects } from '../../packages/renderer/src/world/createBookkeeping.js';
+import { NonWorldObjectRecords } from '../../packages/renderer/src/world/NonWorldObjectRecords.js';
+import { FramePhaseTimer, PHASE } from '../../packages/renderer/src/telemetry/MainThreadCost.js';
 
 export const ME = 0x5000000a;
 export const CELL = 0x01010001;
@@ -91,8 +94,12 @@ export const wire = {
   propertyInt: (guid: number, key: number, value: number) => message(0x02ce, (w) => w.u8(1).u32(guid).u32(key).u32(value)),
   vital: (guid: number, current: number) => message(0x02e8, (w) => w.u8(1).u32(guid).u32(1).u32(10).u32(10).u32(0).u32(current)),
   teleport: () => message(0xf751, (w) => w.u16(1).u16(0)),
-  /** GameEvent UpdateHealth, addressed to the player. */
+  logOff: () => message(0xf653, () => {}),
+  /** The three feeds that list ids: one entry for `guid` (a delta). */
+  questStatus: (guid: number) => message(0x44570004, (w) => w.u32(1).u8(1).u8(0).u16(1).u32(0).u16(6).u32(guid).u8(1).u8(0)),
+  debuffs: (guid: number) => message(0x44570013, (w) => w.u32(1).u8(1).u8(0).u16(0).u32(1).u32(guid).u16(1).u32(1234).f32(60)),
   health: (guid: number, fraction: number) => message(0xf7b0, (w) => w.u32(ME).u32(1).u32(0x01c0).u32(guid).f32(fraction)),
+  healthFeed: (guid: number, percent: number) => message(0x44570019, (w) => w.u32(1).u8(1).u8(0).u16(0).u32(1).u32(guid).u8(percent)),
   chat: () => message(0xf7e0, (w) => w.str16('hello').u32(0)),
 };
 
@@ -114,6 +121,8 @@ export function createClient(opts: ClientOptions) {
   const containIds = new PendingContainIds();
   const inventory = new Map<number, string>();
   const contained = new Map<number, number>();
+  const nonWorld: NonWorldObjects = { created: new Set<number>(), records: new NonWorldObjectRecords(), inventoryHas: (guid) => inventory.has(guid) };
+  const page = { covered: false, hidden: false };
   const attached = new Map<number, string>();
   const created: number[] = [];
   const errors: number[] = [];
@@ -131,8 +140,12 @@ export function createClient(opts: ClientOptions) {
 
   /** main.ts handleObjectCreateOrUpdate. */
   const handleCreate = (data: CreateObjectData, isUpdate: boolean): void => {
-    if (data.physicsParentId && data.physicsParentId !== ME
+    if (data.physicsParentId
       && gate.deferUntilKnown(data.physicsParentId, () => handleCreate(data, isUpdate))) return;
+    handleCreateInner(data, isUpdate);
+    finishCreate(nonWorld, data, ME, !!som.getObject(data.guid), pending, clock.t);
+  };
+  const handleCreateInner = (data: CreateObjectData, isUpdate: boolean): void => {
     data = containIds.resolve(data);
     const route = routeObjectSubject(data, ME, sidePackGuids);
     if (route === 'self') return;
@@ -147,7 +160,6 @@ export function createClient(opts: ClientOptions) {
     const obj = som.createObject(data, isUpdate);
     if (!obj) return;
     created.push(data.guid);
-    pending.replayFor(data.guid, clock.t);
     const item = attachOnItemCreate(data, ME);
     if (item) attach(item.holder, data.guid, item.location);
     else for (const h of heldItemsOf(obj.guid, som.getAllObjects().values())) attach(obj.guid, h.item, h.location);
@@ -156,7 +168,7 @@ export function createClient(opts: ClientOptions) {
   const gate = createObjectBlobGate({
     queue: pending,
     worldInstance: (guid) => { const o = som.getObject(guid); return o ? o.instanceSequence : null; },
-    knownWithoutWorldRecord: (guid) => guid === ME || inventory.has(guid) || contained.has(guid),
+    knownWithoutWorldRecord: (guid) => guid === ME || heldWithoutWorldRecord(nonWorld, guid),
     isNewer: isSequenceNewer,
     now: () => clock.t,
     reviveReleased: (guid, seq) => som.reviveReleased(guid, (rec) => handleCreate(rec, false), seq),
@@ -168,7 +180,7 @@ export function createClient(opts: ClientOptions) {
     playerGuid: () => ME,
     sidePackGuids,
     inWorld: opts.inWorld ?? (() => true),
-    knownElsewhere: (guid) => inventory.has(guid) || contained.has(guid) || containIds.has(guid),
+    knownElsewhere: (guid) => heldWithoutWorldRecord(nonWorld, guid) || containIds.has(guid),
     hasParkedMessages: (guid) => pending.has(guid),
     now: () => clock.t,
     onError: (_e, data) => { errors.push(data.guid); },
@@ -178,7 +190,7 @@ export function createClient(opts: ClientOptions) {
   handler.setHandlers(gateObjectHandlers({
     onObjectCreate: (data) => { if (lane) lane.create(data); else handleCreate(data, false); },
     onObjectUpdate: (data) => handleCreate(data, true),
-    onObjectDelete: (d) => { detach(d.guid); som.deleteObject(d.guid); inventory.delete(d.guid); },
+    onObjectDelete: (d) => { detach(d.guid); som.deleteObject(d.guid); inventory.delete(d.guid); contained.delete(d.guid); forgetWithoutWorldRecord(nonWorld, d.guid); },
     onUpdatePosition: (d) => som.updatePosition(d),
     onMovementEvent: (d) => som.handleMovementEvent(d),
     onSetState: (d) => som.setPhysicsState(d.guid, d.physicsState, d.stateSequence),
@@ -198,12 +210,17 @@ export function createClient(opts: ClientOptions) {
     onPublicUpdateVital: (d) => som.applyPublicVital(d.guid, d.attribute, d.currentValue, d.baseValue),
     // A reader of the enumeration (the radar's shape): no lookup by id, so only the naming rule covers it.
     onUpdateHealth: (d) => { const o = som.getAllObjects().get(d.guid); if (o) o.staminaCurrent = Math.round(d.healthFraction * 100); },
+    onCharacterLogOff: () => { hooks.worldEnded(); },
     onPlayerTeleport: () => { atTeleport.push([...som.getAllObjects().keys()].sort((a, b) => a - b)); },
   }, gate));
 
+  const phases = new FramePhaseTimer(() => clock.t);
+  // The same call sites main.ts uses (wireCreateLane).
+  const hooks = wireCreateLane({ lane: () => lane, covered: () => page.covered, hidden: () => page.hidden, markPhase: () => phases.mark(PHASE.creates) });
+
   /** main.ts onSessionEvent. */
   const onSessionEvent = (event: ConnectionEvent): void => {
-    lane?.beforeEvent(event);
+    hooks.sessionEvent(event);
     if (event.type === 'gameEvent') handler.handleMessage(event.data as GameMessage);
     else if (event.type === 'message' && (event.data as GameMessage).type !== 'event') handler.handleMessage(event.data as GameMessage);
   };
@@ -226,6 +243,7 @@ export function createClient(opts: ClientOptions) {
     som, clock, pending, inventory, contained, attached, created, errors, atTeleport, queue,
     get lane() { return lane; },
     receive,
+    hooks, phases, nonWorld,
     /** A socket drop, as the connection reports it. */
     disconnect: () => queue.push({ type: 'disconnected' }),
     /** The session gate holds from the next event; call the returned function to release it. */
@@ -237,7 +255,14 @@ export function createClient(opts: ClientOptions) {
         for (let i = 0; i < 10; i++) await Promise.resolve();
       };
     },
-    frame: (covered = false, hidden = false): void => lane?.frame(covered, hidden),
+    /** One frameStep: its phase timer begins, the line's hook runs, and the next phase ('nav') closes. */
+    frame: (covered = false, hidden = false): void => {
+      page.covered = covered;
+      page.hidden = hidden;
+      phases.begin();
+      hooks.frame();
+      phases.mark(PHASE.nav);
+    },
   };
 }
 

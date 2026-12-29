@@ -6,6 +6,13 @@
 import { describe, expect, it } from 'vitest';
 import { ME, createClient, objectState, wire, worldState, type Client, type CreateSpec } from './_harness/createLaneClient.js';
 import { CREATE_LANE_COVERED_BUDGET_MS } from '../packages/renderer/src/dreamweave/net/createLane.js';
+import { PHASE } from '../packages/renderer/src/telemetry/MainThreadCost.js';
+import { parseQuestStatusUpdate } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
+import { QuestStatusStore } from '../packages/renderer/src/dreamweave/quests/questStatusStore.js';
+import { parseDebuffUpdate } from '../packages/renderer/src/dreamweave/combat/debuffWire.js';
+import { DebuffStore } from '../packages/renderer/src/dreamweave/combat/debuffStore.js';
+import { parseHealthUpdate } from '../packages/renderer/src/dreamweave/combat/healthWire.js';
+import { HealthStore } from '../packages/renderer/src/dreamweave/combat/healthStore.js';
 import { CREATE_LANE_DREAMWEAVE_DEFAULT, perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 
 const A = 0x80000101;
@@ -62,21 +69,32 @@ describe('create line: budget', () => {
     }
   });
 
-  it('a create that has waited 500 ms runs whatever the budget', () => {
-    const c = burst(10, 50);
-    c.clock.t += 449; // 50 ms have passed with the first create: 499 ms of waiting
-    c.frame();
-    expect(c.created.length).toBe(2);
+  it('a create that has waited 500 ms gets the covered budget, not the whole line', () => {
+    const c = burst(30, 4);
     c.clock.t += 500;
+    const before = c.created.length;
     c.frame();
-    expect(c.created.length).toBe(10);
+    expect(c.created.length - before).toBe(CREATE_LANE_COVERED_BUDGET_MS / 4);
+  });
+
+  it.each([{ n: 300, cost: 1, frameMs: 16 }, { n: 75, cost: 2, frameMs: 100 }])('$n creates of $cost ms at $frameMs ms frames: no frame runs more than its budget plus one create', ({ n, cost, frameMs }) => {
+    const c = burst(n, cost);
+    let worst = c.created.length * cost;
+    for (let i = 0; i < 500 && c.lane!.size; i++) {
+      c.clock.t += frameMs;
+      const before = c.created.length;
+      c.frame();
+      worst = Math.max(worst, (c.created.length - before) * cost);
+    }
+    expect(c.created.length).toBe(n);
+    expect(worst).toBeLessThanOrEqual(CREATE_LANE_COVERED_BUDGET_MS + cost);
   });
 
   it('a flood faster than the line drains never waits past the cap', () => {
     const c = createClient({ lane: true, cost: () => 6 });
     const sentAt = new Map<number, number>();
     let worst = 0;
-    let overdueAfterFrame = 0;
+    let worstFrame = 0;
     let guid = 0x80010000;
     let seen = 0;
     const note = (): void => {
@@ -85,20 +103,18 @@ describe('create line: budget', () => {
     for (let frame = 0; frame < 200; frame++) {
       for (let i = 0; i < 4; i++) { sentAt.set(guid, c.clock.t); c.receive(wire.create(creature(guid++))); note(); }
       c.clock.t += 16;
-      const started = c.clock.t;
+      const before = c.created.length;
       c.frame();
+      worstFrame = Math.max(worstFrame, (c.created.length - before) * 6);
       note();
-      // The rule itself: nothing that was 500 ms old when the frame began is still waiting after it.
-      for (const [g, at] of sentAt) if (started - at >= 500 && c.lane!.isWaiting(g)) overdueAfterFrame++;
     }
     expect(c.created.length).toBeGreaterThan(600);
     expect(c.lane!.size).toBeLessThan(200);
-    // 500 ms, then the next frame, which runs what was overdue when it began. Longer frames bunch the arrivals, so the excess
-    // swings between a frame and a few hundred ms; it is never the whole line run again and again (judged as the drain goes,
-    // this worst case is over 1000).
-    expect(worst).toBeGreaterThan(400);
-    expect(worst).toBeLessThan(800);
-    expect(overdueAfterFrame).toBe(0);
+    // The arrivals cost what the covered budget drains, so once overdue the line holds its size: the wait is 500 ms plus that
+    // backlog at 24 ms a frame.
+    expect(worst).toBeGreaterThan(500);
+    expect(worst).toBeLessThan(1000);
+    expect(worstFrame).toBeLessThanOrEqual(CREATE_LANE_COVERED_BUDGET_MS + 6);
   });
 
   it('a hidden tab drains everything on each beat, and runs arrivals at once', () => {
@@ -232,7 +248,7 @@ describe('create line: lookups, lifecycle, errors', () => {
   });
 
   it('teardown (relog) and a disconnect empty the line without creating, and the line works again', () => {
-    for (const end of [(c: Client) => c.lane!.clear(), (c: Client) => c.disconnect()]) {
+    for (const end of [(c: Client) => c.hooks.worldEnded(), (c: Client) => c.disconnect()]) {
       const c = burst(8, 10);
       end(c);
       expect(c.lane!.size).toBe(0);
@@ -245,6 +261,51 @@ describe('create line: lookups, lifecycle, errors', () => {
       c.frame();
       expect(present(c)).toEqual([A, B]);
     }
+  });
+
+  it('our own create sent again (a move without PlayerTeleport) creates everything waiting first', () => {
+    const c = burst(8, 10);
+    c.receive(wire.create({ guid: ME, x: 5 }));
+    expect(c.lane!.size).toBe(0);
+    expect(present(c).length).toBe(8);
+  });
+
+  it('a CharacterLogOff drops the line', () => {
+    const c = burst(8, 10);
+    c.receive(wire.logOff());
+    expect(c.lane!.size).toBe(0);
+    c.frame();
+    expect(c.created.length).toBe(1);
+  });
+
+  it.each(['selecting', 'hostLookup'] as const)('%s creates the object it is about to look up', (hook) => {
+    const c = burst(1, 10);
+    c.receive(wire.create(creature(A)));
+    c.hooks[hook](A);
+    expect(present(c)).toContain(A);
+  });
+
+  it('create time is its own frame phase, ahead of nav', () => {
+    const c = burst(10, 4);
+    c.frame();
+    expect(c.phases.frameMs[PHASE.creates]).toBe(8);
+    expect(c.phases.frameMs[PHASE.nav]).toBe(0);
+    expect(PHASE.creates).toBeLessThan(PHASE.nav);
+  });
+
+  it.each([['deleted', wire.remove], ['picked up', wire.pickup]] as const)('an object on screen, %s and created again while the budget is spent, is back at once', (_n, leave) => {
+    const c = createClient({ lane: true, cost: () => 10 });
+    c.receive(wire.create(creature(A)));
+    c.receive(wire.create(creature(B)));
+    c.receive(leave(A));
+    c.receive(wire.create(creature(A, { instance: 2 })));
+    expect(present(c)).toContain(A);
+    expect(c.lane!.isWaiting(B)).toBe(true);
+    // More than a second later it waits like any other.
+    c.receive(leave(A, 2));
+    c.clock.t += 1001;
+    c.receive(wire.create(creature(A, { instance: 3 })));
+    expect(c.lane!.isWaiting(A)).toBe(true);
   });
 
   it('a gate release goes through the line', async () => {
@@ -301,6 +362,41 @@ describe('create line: switch', () => {
   it('is on by default in DreamWeave only, and =0 turns it off', () => {
     const on = (search: string, dreamWeave: boolean): boolean => perfSwitchOn('createlane', { search, dreamWeave, urlOverrides: false, dreamWeaveDefault: CREATE_LANE_DREAMWEAVE_DEFAULT });
     expect([on('', true), on('', false), on('?createlane=0', true)]).toEqual([true, false, false]);
+  });
+});
+
+/* ── Feeds that only file a value under an id ─────────────────────────────────────────── */
+
+describe('create line: a feed that only files ids creates nothing', () => {
+  const feeds = {
+    'quest status': (guid: number) => {
+      const bytes = wire.questStatus(guid);
+      const store = new QuestStatusStore(() => 0);
+      const parsed = parseQuestStatusUpdate(bytes.slice(4));
+      return { bytes, held: () => { if (parsed.ok) store.apply(parsed.msg); return store.guids(); } };
+    },
+    debuffs: (guid: number) => {
+      const bytes = wire.debuffs(guid);
+      const store = new DebuffStore();
+      const parsed = parseDebuffUpdate(bytes.slice(4));
+      return { bytes, held: () => { if (parsed.ok) store.apply(parsed.msg, 0); return [...store.guids()]; } };
+    },
+    health: (guid: number) => {
+      const bytes = wire.healthFeed(guid, 40);
+      const store = new HealthStore();
+      const parsed = parseHealthUpdate(bytes.slice(4));
+      return { bytes, held: () => { if (parsed.ok) store.apply(parsed.msg); return store.get(guid) === 40 ? [guid] : []; } };
+    },
+  };
+  it.each(Object.keys(feeds) as Array<keyof typeof feeds>)('%s: the id is kept with no object, and is still there when it appears', (name) => {
+    const c = burst(1, 10);
+    c.receive(wire.create(creature(A)));
+    const feed = feeds[name](A);
+    c.receive(feed.bytes);
+    expect(c.lane!.isWaiting(A)).toBe(true);
+    expect(feed.held()).toEqual([A]);
+    c.frame();
+    expect(present(c)).toContain(A);
   });
 });
 

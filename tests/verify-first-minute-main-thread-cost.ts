@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { WorldReporter, MAX_PHASE_KEYS, type WorldEvent, type FirstMinuteEvent } from '../packages/renderer/src/telemetry/WorldReporter';
 import {
-  FRAME_PHASES, PHASE, ROUTINE_PHASES, ROUTINE_PHASE, FramePhaseTimer, HandlerMeter, connectionEventOp, opToken, streamHandlerCost, timedAgentTick,
+  FRAME_PHASES, TELEMETRY_PHASES, PHASE, ROUTINE_PHASES, ROUTINE_PHASE, FramePhaseTimer, HandlerMeter, connectionEventOp, opToken, streamHandlerCost, timedAgentTick,
 } from '../packages/renderer/src/telemetry/MainThreadCost';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi';
 import { ALL_MODULES_OFF } from '../packages/shared/src/routines/index';
@@ -401,8 +401,20 @@ describe('the bridge keeps the new fields, bounded', () => {
     return first(events);
   }
 
+  it('phaseMs leaves out the creates phase: a deployed relay would drop it, and it would take another phase\'s slot', () => {
+    const { r, events, clock } = rig();
+    r.enteredWorld();
+    for (let i = 0; i < 120; i++) {
+      clock.t += 300;
+      r.frame(clock.t, true, 117, phases({ creates: 50, render: 8, nav: 1 }));
+      if (i % 3 === 0) r.tick();
+    }
+    clock.t += 30_000; r.tick();
+    expect(Object.keys(first(events).phaseMs!)).toEqual(['render', 'nav']);
+  });
+
   it('the renderer and the bridge agree on the phase names', () => {
-    expect([...BRIDGE_PHASES]).toEqual([...FRAME_PHASES]);
+    expect([...BRIDGE_PHASES]).toEqual([...TELEMETRY_PHASES]);
   });
 
   it('a real event passes the sanitizer whole and fits the body limit at its largest', () => {
