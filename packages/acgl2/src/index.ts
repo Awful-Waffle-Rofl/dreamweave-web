@@ -1809,7 +1809,7 @@ export class Acgl2 {
    * A multidraw or sway form that needs programs the set does not have compiles ONLY those into it, and the whole set is unbound until they have linked: the table looks the soft variant up by the
    * name the current form needs (`makeStandardPipelines`), so a bound set that lacked one would draw that pipeline hard-edged beside soft particles. For the same reason a failed link in an added
    * program drops the whole set. A form that goes away compiles and unbinds nothing: the table never asks for a sway name while the sway is off, and the Executor reads `programMulti` only while
-   * multidraw is on.
+   * multidraw is on. An extension already linking is still waited for, even if its form has gone in the meantime.
    */
   private applySoft(want: boolean): void {
     if (!want || this.softFailure !== null || !this.programs || !this.programsDone || !this.healthState.ok) {
@@ -1819,20 +1819,7 @@ export class Acgl2 {
     }
     const multi = this.wantsMulti(this.executor.options);
     const key = (multi ? 1 : 0) | (this.swayKey !== 0 && this.swayResolved ? 2 : 0);
-    if (this.softKey !== key || this.softSet === null) {
-      if (this.softSet === null) this.softNames.clear(); // never built, or the set was dropped (context restore, a new attachDats): everything the form needs is missing
-      const src = softProgramSources(programSources({ ...this.shaderParams, multiDraw: multi }));
-      if ((key & 2) !== 0) src.push(...softProgramSources(swayProgramSources(this.shaderParams, { single: true, multi, fadeSingle: false, fadeMulti: false })));
-      const missing = src.filter((s) => !this.softNames.has(s.name));
-      this.softKey = key;
-      if (missing.length > 0) {
-        if (this.softBound) { this.softBound = false; this.rebuildTable(); }
-        for (const s of missing) this.softNames.add(s.name);
-        if (this.softSet === null) this.softSet = this.newSet(missing); else this.softSet.compile(missing); // `compile` starts the added programs' grade and vivid twins too
-        this.softPending = true;
-        return;
-      }
-    }
+    if ((this.softKey !== key || this.softSet === null) && this.extendSoft(key, multi)) return;
     if (this.softPending) {
       if (!this.setReady(this.softSet!)) return;
       this.softPending = false;
@@ -1844,6 +1831,24 @@ export class Acgl2 {
       }
     }
     if (!this.softBound && !this.softPending && this.softSet !== null) { this.softBound = true; this.rebuildTable(); }
+  }
+
+  /**
+   * The soft set's compile step: what the form `key` needs and the set does not have. True when it started any (the set is then unbound until they link). A method of its own because of the closure:
+   * one in `applySoft`, which runs every frame, would allocate a context on every call, whether or not this branch ran.
+   */
+  private extendSoft(key: number, multi: boolean): boolean {
+    if (this.softSet === null) this.softNames.clear(); // never built, or the set was dropped (context restore, a new attachDats): everything the form needs is missing
+    const src = softProgramSources(programSources({ ...this.shaderParams, multiDraw: multi }));
+    if ((key & 2) !== 0) src.push(...softProgramSources(swayProgramSources(this.shaderParams, { single: true, multi, fadeSingle: false, fadeMulti: false })));
+    const missing = src.filter((s) => !this.softNames.has(s.name));
+    this.softKey = key;
+    if (missing.length === 0) return false;
+    if (this.softBound) { this.softBound = false; this.rebuildTable(); }
+    for (const s of missing) this.softNames.add(s.name);
+    if (this.softSet === null) this.softSet = this.newSet(missing); else this.softSet.compile(missing); // `compile` starts the added programs' grade and vivid twins too
+    this.softPending = true;
+    return true;
   }
 
   /** The program sets the pipeline table is built from: V4's fade variants once linked, V5's sway variants while the switch is on and they are linked, the soft glow variants while the effect is on and they are linked. */

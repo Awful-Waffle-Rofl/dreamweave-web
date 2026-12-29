@@ -10,7 +10,7 @@ import { programSources, swayProgramSources } from '../packages/acgl2/src/shader
 import { hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.ts';
 import { PIPE_CELL_ADD_ONE, PIPE_CELL_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.ts';
 import { GRADE_PRESETS } from '../packages/world-geom/src/records/grade.ts';
-import type { ProgramSet } from '../packages/acgl2/src/index.ts';
+import type { Acgl2Init, ProgramSet } from '../packages/acgl2/src/index.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 import type { FakeGlOptions } from './_harness/acgl2FakeGl.ts';
 
@@ -22,8 +22,8 @@ const ADDITIVE = [PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_CELL_ALPHA_ADD, P
 /**
  * A real Acgl2 on the fake GL, driven one host frame at a time. `grade` runs the frame the way the host does with the inline vivid grade on: the grade poll, then `beginFrame` with its answer.
  */
-function session(opts: { grade?: boolean; multi?: boolean; fake?: FakeGlOptions } = {}) {
-  const r = rig({}, { canvasSamples: 4, extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile', 'WEBGL_multi_draw'], ...opts.fake });
+function session(opts: { grade?: boolean; multi?: boolean; fake?: FakeGlOptions; init?: Omit<Acgl2Init, 'gl'> } = {}) {
+  const r = rig(opts.init ?? {}, { canvasSamples: 4, extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile', 'WEBGL_multi_draw'], ...opts.fake });
   const a = r.a, priv = a as unknown as Priv;
   if (opts.multi) { a.setExecutorOptions({ multidraw: true }); expect(a.finishPrograms()).toBeNull(); }
   if (opts.grade) (a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = GRADE_PRESETS.vivid;
@@ -241,5 +241,30 @@ describe('context restore', () => {
     expect(new Set(after).size).toBe(after.length);
     expect(s.table().single[0]).toBe('meshSwaySoft');
     expect(s.table().particle).toBe('particleSoft');
+  });
+});
+
+/** Just enough of the client dats for `attachDats`: nothing in them. */
+const EMPTY_DATS = { portal: { getFileData: () => null }, cell: { getFileData: () => null }, region: { terrainInfo: { landSurfaces: { texMerge: null } }, skyInfo: null } } as never;
+
+describe('a second attachDats', () => {
+  it('drops the soft set and builds one again: programs linked, the particle program bound, no deleted program left in the table', () => {
+    const s = session({ init: { dynamicParts: 0 } }); // with a dynamic band a second attachDats throws in AppearanceLib
+    s.a.attachDats(EMPTY_DATS);
+    s.run(6);
+    const old = s.priv.softSet;
+    expect(old).not.toBeNull();
+    s.a.attachDats(EMPTY_DATS);
+    const at = s.mark();
+    s.run(6);
+    expect(s.priv.softSet).not.toBeNull();
+    expect(s.priv.softSet).not.toBe(old);
+    expect(s.softLinked(at).sort()).toEqual(expected(s.priv, false, false).sort());
+    expect(s.a.softParticle()).not.toBeNull();
+    const dead = new Set<unknown>(s.r.fake.deleted('program'));
+    expect(dead.size).toBeGreaterThan(0);
+    const bound = s.a.standardPipelines()!.filter((p) => p !== undefined).flatMap((p) => [p.program, p.programMulti, p.programFade, p.programMultiFade]).filter((p) => p !== undefined);
+    expect(bound.filter((p) => dead.has(p.handle)).map((p) => p.name)).toEqual([]);
+    expect(s.table().single[0]).toBe('meshSoft');
   });
 });
