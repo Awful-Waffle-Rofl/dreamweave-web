@@ -37,6 +37,7 @@ import { doorwayQueryForced } from '../perf/perfSwitch.js';
 import { gpuParticlesInit, gpuParticlesOn } from '../perf/gpuParticles.js';
 import { linkQueueOn, oneCopyOn } from '../perf/perfSwitch.js';
 import { peekLinkQueue } from '@ac/acgl2/gl/LinkQueue.js';
+import { peekProgramBank } from '@ac/acgl2/gl/ProgramBank.js';
 import type { ProgramPlan } from '@ac/acgl2';
 import type { GfxEffects } from '../gfx/contract.js';
 import { programPlan } from './programPlan.js';
@@ -633,8 +634,24 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.skyVeil?.release();
     gradAdopted = cloudsAdopted = detailAdopted = veilAdopted = false;
   };
+  /**
+   * The programs made at the front door (acgl2 `ProgramBank`): after the first world frame whatever the instance has not claimed was a wrong guess and is deleted.
+   * `prepare` first claims the feature programs of the settings in force, so one the first frame happens not to draw (water out of sight) is kept.
+   */
+  let bankSwept = false;
+  const sweepBank = (claim: boolean): void => {
+    bankSwept = true;
+    const gl = host.renderer?.getContext?.() as WebGL2RenderingContext | undefined;
+    const bank = gl ? peekProgramBank(gl) : null;
+    if (bank === null) return;
+    try {
+      if (claim) worldReady.prepare?.();
+      bank.dispose();
+    } catch (err) { log('[acgl2] dropping the unused early programs threw', err); }
+  };
   const fail = (reason: string, err?: unknown): void => {
     drewLastFrame = false;
+    if (!bankSwept) sweepBank(false);
     deps.skyWeather?.release();
     releaseAdopters();
     if (failure === null) log(`[acgl2] failed, every frame is now a clear (three.js draws nothing): ${reason}`, err);
@@ -943,6 +960,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       handle.frameMs = res.frameMs;
       copyStats(handle.stats, a.stats);
       drewLastFrame = true;
+      if (!bankSwept) sweepBank(true);
     } catch (err) {
       if (!(err instanceof Acgl2FrameError)) throw err;
       fail(err.message, err.cause); // the frame is already cleared; the hook stays, so every frame after is a clear
@@ -1079,6 +1097,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { instance?.dispose(); } catch { /* tearing down */ }
       instance = null;
       const gl = host.renderer?.getContext() as WebGL2RenderingContext | undefined;
+      if (!bankSwept) sweepBank(false);
       if (gl) { const q = peekLinkQueue(gl); q?.onMissedRead(null); q?.dispose(); } // programs made ahead that nothing claimed
       overlay?.dispose();
       const bag = deps.debugBag();

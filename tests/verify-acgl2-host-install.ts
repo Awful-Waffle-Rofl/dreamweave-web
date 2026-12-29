@@ -8,7 +8,9 @@ import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts'
 import { afterEach, describe, expect, it } from 'vitest';
 import { createWorldReadyGate } from '../packages/renderer/src/dreamweave/acgl2/worldReady.ts';
 import { linkQueueFor } from '../packages/acgl2/src/gl/LinkQueue.ts';
+import { peekProgramBank, programBankFor } from '../packages/acgl2/src/gl/ProgramBank.ts';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { Acgl2FeedHub, fileIdOfBlockKey, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
@@ -1864,5 +1866,49 @@ describe('the link queue on the host side', () => {
     b.linked('late');
     expect(b.a.calls).toContain('dispose');
     expect(notices.length).toBe(n);
+  });
+});
+
+describe('the programs made at the front door that nobody claimed', () => {
+  /** A host with one program in the bank of its context and an instance that records what `prepare` found there. */
+  const banked = async (acgl2: ReturnType<typeof fakeAcgl2>) => {
+    const seen: string[] = [];
+    const r = rig({ acgl2, linkQueueOn: () => true, gfxEffects: () => ({ ...presetEffects('high') }) });
+    const gl = r.renderer.getContext() as unknown as WebGL2RenderingContext;
+    linkQueueFor(gl, { parallel: true });
+    const bank = programBankFor(gl);
+    bank.add({ kind: 'scene', name: 'land', vertex: 'v', fragment: 'f' });
+    acgl2.prepare = () => { seen.push(`prepare ${bank.size} ${bank.closed}`); };
+    await r.settle();
+    return { r, bank, gl, seen };
+  };
+
+  it('are deleted after the first world frame, the feature programs claimed first', async () => {
+    const { r, bank, gl, seen } = await banked(fakeAcgl2());
+    expect(peekProgramBank(gl)).toBe(bank);
+    expect([bank.size, bank.closed, seen.length]).toEqual([1, false, 0]);
+    r.frame();
+    expect(r.inst.drewFrame()).toBe(true);
+    expect(seen).toEqual(['prepare 1 false']);
+    expect([bank.size, bank.closed]).toEqual([0, true]);
+    r.frame();
+    expect(seen.length).toBe(1);
+  });
+
+  it('are kept while the world frame is a clear', async () => {
+    const { r, bank } = await banked(fakeAcgl2());
+    r.state.outdoors = false;
+    r.frame();
+    expect(r.inst.drewFrame()).toBe(false);
+    expect([bank.size, bank.closed]).toEqual([1, false]);
+  });
+
+  it('are deleted when the install fails or goes away', async () => {
+    const failed = await banked(fakeAcgl2({ throwIn: 'drawOpaque' }));
+    failed.r.frame();
+    expect(failed.bank.closed).toBe(true);
+    const disposed = await banked(fakeAcgl2());
+    disposed.r.inst.dispose();
+    expect(disposed.bank.closed).toBe(true);
   });
 });

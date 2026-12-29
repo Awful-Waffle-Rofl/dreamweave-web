@@ -20,6 +20,7 @@ import { FramePacer, deferredLinks, linkHoldsUploads, linkInFlight, linkQueueFor
 import { primeOffscreenLimits } from './world/ViewportOffscreen.js';
 import type { ProgramSource } from './shaders/index.js';
 import { softProgramSources } from './shaders/softDepth.js';
+import { shaderParamsFor } from './shaderParams.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, viewportProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -91,6 +92,10 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './gl/LinkQueue.js';
+export * from './gl/ProgramBank.js';
+export { particleStoreGate } from './particles/GpuStore.js';
+export * from './programPlan.js';
+export * from './shaderParams.js';
 export * from './draw/Pipelines.js';
 export * from './draw/ShadowPass.js';
 export { CASCADE_FAR, CASCADE_NEAR, CASTER_CLIP, CASTER_FADED, CASTER_FAR, CASTER_NEAR, CasterCursor, SURF_CLIP, SURF_NO_CAST, SURF_OPAQUE, partCasterBits, surfaceCasterClass } from './world/PartCaster.js';
@@ -802,11 +807,11 @@ export class Acgl2 {
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights' | 'highlight' | 'detail']: Acgl2[K] };
     this.filterSpace = init.textures?.filterSpace ?? 'gamma';
     // The linearTex key is present only in the measurement mode, so the default params object is exactly what it was.
-    this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), ...(this.filterSpace === 'linear' ? { linearTex: true } : {}) };
+    this.shaderParams = shaderParamsFor(this.caps, this.filterSpace);
     if (init.particleRecords === true) { // before the program family: the particle programs read records only when the store works
       const store = new GpuStore(gl, this.cache);
       (this as { particleStore: GpuStore | null }).particleStore = store;
-      if (store.usable) this.shaderParams = { ...this.shaderParams, particleGpu: true };
+      if (store.usable) this.shaderParams = shaderParamsFor(this.caps, this.filterSpace, true);
       else console.warn(`[acgl2] particle records are off; particles keep the attribute path (${store.reason})`);
     }
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,

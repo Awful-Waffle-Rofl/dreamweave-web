@@ -76,6 +76,8 @@ runs on every state change, so patch the DOM in place rather than rebuilding it 
   The same way, `ACJS_PORTAL_WORKER=0` turns off the worker that draws the portal tunnel (config.json `"portalWorker": false`, which an env file can
   also say). A changed compose variable takes effect when the service is recreated
   (`docker compose up -d dw-web`; a plain `docker restart` keeps the old value), then at the next page load.
+  `ACJS_EARLY_PROGRAMS=0` (config.json `"earlyPrograms": false`, `?earlyprograms=0` for one page) works the same way and
+  stops the world's shader programs from being linked while the door is up (`dreamweave/acgl2/earlyPrograms.ts`).
 - **The old auto-login is OFF while the door is up.** `createFrontDoor` calls `setFrontDoorActive(true)`
   (`return/wiring.ts`): `returnTakeAutoLogin()` then returns null and `returnRefreshBanner()` does nothing, so the
   stored login cannot fire underneath and collide with Continue. `suspend()` (the world is up) clears it and `resume()`

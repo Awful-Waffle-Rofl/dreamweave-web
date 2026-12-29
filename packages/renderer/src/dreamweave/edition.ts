@@ -61,6 +61,7 @@ let current: EditionState | null = null;
 let shadowIndoorSkipOff = false;
 let worldTelemetryOn = false;
 let portalWorkerOff = false;
+let earlyProgramsOff = false;
 const state = (): EditionState => current ?? resolveEdition(null);
 
 /**
@@ -68,15 +69,16 @@ const state = (): EditionState => current ?? resolveEdition(null);
  * The deployment kill switches (RuntimeConfig.ts: a key exists only when it is false, and only in the DreamWeave edition) ride this call so main.ts needs no second line
  * (a test cannot read main.ts, and a second call is one more thing to forget).
  */
-export function setEdition(cfg: { edition: Edition; features: EditionFeatures; shadowIndoorSkip?: boolean; telemetry?: boolean; portalWorker?: boolean }): void {
+export function setEdition(cfg: { edition: Edition; features: EditionFeatures; shadowIndoorSkip?: boolean; telemetry?: boolean; portalWorker?: boolean; earlyPrograms?: boolean }): void {
   current = { edition: cfg.edition, features: { automation: cfg.edition !== 'dreamweave' && cfg.features.automation } };
   shadowIndoorSkipOff = cfg.edition === 'dreamweave' && cfg.shadowIndoorSkip === false;
   worldTelemetryOn = cfg.edition === 'dreamweave' && cfg.telemetry === true;
   portalWorkerOff = cfg.edition === 'dreamweave' && cfg.portalWorker === false;
+  earlyProgramsOff = cfg.edition === 'dreamweave' && cfg.earlyPrograms === false;
 }
 
 /** Test hook: back to what the build define alone says (and the doorway cull's config kill switch released). */
-export function resetEdition(): void { current = null; shadowIndoorSkipOff = false; worldTelemetryOn = false; portalWorkerOff = false; }
+export function resetEdition(): void { current = null; shadowIndoorSkipOff = false; worldTelemetryOn = false; portalWorkerOff = false; earlyProgramsOff = false; }
 
 /**
  * config.json `"shadowIndoorSkip": false` was handed to `setEdition` in the DreamWeave edition: the sun-shadow pass's indoor skip (dreamweave/acgl2/shadowHost.ts) stands down for
@@ -87,6 +89,9 @@ export function shadowIndoorSkipConfigOff(): boolean { return shadowIndoorSkipOf
 
 /** config.json `"portalWorker": false` was handed to `setEdition` in the DreamWeave edition: no worker draws the portal tunnel in this deployment (dreamweave/perf/perfSwitch.ts). */
 export function portalWorkerConfigOff(): boolean { return portalWorkerOff; }
+
+/** config.json `"earlyPrograms": false` was handed to `setEdition` in the DreamWeave edition: no shader program is started at the front door (dreamweave/perf/perfSwitch.ts). */
+export function earlyProgramsConfigOff(): boolean { return earlyProgramsOff; }
 
 export function edition(): Edition { return state().edition; }
 export function isDreamWeave(): boolean { return state().edition === 'dreamweave'; }

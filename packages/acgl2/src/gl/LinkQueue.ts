@@ -109,6 +109,8 @@ export class LinkQueue {
   private readonly unclaimed = new Set<LinkJob>();
   private missedListener: (() => void) | null = null;
   private missedPending = false;
+  /** While it answers true the queue links the longest first, whatever its tier (the front door: nothing is waiting for the tunnel yet). */
+  longestFirst: (() => boolean) | null = null;
   /** Fences made, for tests and reports. */
   groups = 0;
 
@@ -167,6 +169,12 @@ export class LinkQueue {
 
   private readonly tellMissed = (): void => { this.missedPending = false; this.missedListener?.(); };
 
+  /** Run `fn` from the queue's timer at the next moment nothing is in flight: never inside the caller. */
+  soon(fn: () => void): void {
+    this.quiet.push(fn);
+    this.schedule(0);
+  }
+
   /** The context was lost: every job, fence and program is gone. No GL call. */
   reset(): void {
     if (this.timer !== null) { this.timers.clear(this.timer); this.timer = null; }
@@ -206,6 +214,8 @@ export class LinkQueue {
         }
         if (error !== undefined) { try { job.request.failed?.(error); } catch (e) { console.warn(`[acgl2] failing the link of ${job.request.name} threw`, e); } }
       }
+    }
+    if (this.quiet.length > 0) {
       const quiet = this.quiet;
       this.quiet = [];
       for (const fn of quiet) { try { fn(); } catch (e) { console.warn('[acgl2] a link-queue callback threw', e); } }
@@ -216,7 +226,8 @@ export class LinkQueue {
   private dispatch(): void {
     if (this.flight.length > 0 || this.waiting.length === 0) return;
     const gl = this.gl;
-    this.waiting.sort((a, b) => a.tier - b.tier || b.cost - a.cost || a.seq - b.seq);
+    const byCost = this.longestFirst?.() === true;
+    this.waiting.sort((a, b) => (byCost ? 0 : a.tier - b.tier) || b.cost - a.cost || a.seq - b.seq);
     let n = 1, cost = this.waiting[0]!.cost;
     if (cost < LINK_GROUP_UNDER_MS) {
       while (n < this.waiting.length && this.waiting[n]!.cost < LINK_GROUP_UNDER_MS && cost + this.waiting[n]!.cost <= LINK_GROUP_MAX_MS) cost += this.waiting[n++]!.cost;
