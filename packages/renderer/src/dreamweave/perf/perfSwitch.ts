@@ -143,6 +143,19 @@ let indoorMaskOverride: boolean | null = null;
 export function setIndoorMaskOverride(on: boolean | null): void { indoorMaskOverride = on; }
 export const indoorMaskOn: () => boolean = () => indoorMaskOverride ?? indoorMaskPage();
 
+/** Write both switches into the indoor view's record, each frame. The `gpuProbe: 'scissor'` bisect needs the frame's one scissor to itself, so the mask stands aside under it. */
+export function applyIndoorClipSwitches(record: { clipOtherCells?: boolean; maskOpenings?: boolean }, gpuProbe?: string): void {
+  record.clipOtherCells = indoorClipCellsOn();
+  record.maskOpenings = gpuProbe !== 'scissor' && indoorMaskOn();
+}
+
+/** `acDebug.setIndoorClip`: a boolean-like value overrides the page's switch (so `0` is off), null returns to it, undefined only reports. */
+export function setIndoorClip(cells?: unknown, mask?: unknown): { cells: boolean; mask: boolean } {
+  if (cells !== undefined) setIndoorClipCellsOverride(cells === null ? null : !!cells);
+  if (mask !== undefined) setIndoorMaskOverride(mask === null ? null : !!mask);
+  return { cells: indoorClipCellsOn(), mask: indoorMaskOn() };
+}
+
 /**
  * `?portalfastexit=`: an ARRIVAL's portal-space exit leaves TunnelContinue as soon as the destination is ready instead of after retail's 2-5 s of padding
  * (effects/PortalSpaceModel.ts, PR #853). On in EVERY edition (the default is true whatever isDreamWeave() says, unlike the switches above); `=0` is the

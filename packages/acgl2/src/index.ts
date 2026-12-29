@@ -2562,14 +2562,14 @@ export class Acgl2 {
     // openings. Pass 1 follows the cells' depth clear and is left alone.
     const masked = pass === 0 && this.scissorToOpenings(t);
     try {
-    // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
-    const grad = pass === 0 ? this.skyGradient : null;
-    if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) { drawn++; if (this.world) this.world.stats.skyGradientDrawn = 1; } } // an inactive gradient only runs its idle bookkeeping
-    if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
-    // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
-    // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
-    const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
-    if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
+      // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
+      const grad = pass === 0 ? this.skyGradient : null;
+      if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) { drawn++; if (this.world) this.world.stats.skyGradientDrawn = 1; } } // an inactive gradient only runs its idle bookkeeping
+      if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
+      // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
+      // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
+      const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
+      if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
     } finally { if (masked) this.cache.setScissorTest(false); }
     if (pass === 0 && this.skyProbes.length > 0) this.stepSkyProbes(t); // the probe draws its own cube faces, whole
     return drawn;
@@ -2578,7 +2578,7 @@ export class Acgl2 {
   /** The openings of this frame's indoor view in `t`'s pixels (`openingPx`), -1 for no mask. Only a frame whose cells draw after a depth clear has a landscape side to hold. */
   private openingRects(t: DrawTarget): number {
     const w = this.world;
-    if (!w || !w.cellFrameActive || w.cellFrameMode !== 1 || !w.landscapeDraws || w.opaqueCount <= w.opaqueSplit) return -1;
+    if (!w || this.indoorSplit(w) < 0) return -1;
     return w.backdrop.openingPixels(t.width, t.height, this.openingPx);
   }
   private readonly openingPx = new Int32Array(64);
@@ -2776,11 +2776,18 @@ export class Acgl2 {
     try { this.drawOpaqueBody(t); } finally { gt.end(); }
   }
 
+  /**
+   * Where the indoor view with a landscape backdrop splits its opaque list: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both
+   * sides; -1 for every other frame. The one rule for the depth clear and for the opening mask. (Mode 1 is set only while a cell frame is.)
+   */
+  private indoorSplit(w: World): number {
+    return w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
+  }
+
   private drawOpaqueBody(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
-    // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
-    const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
+    const split = this.indoorSplit(w);
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
     if (split < 0) this.runDoorwayProbes(w);
     if (split < 0) { // with a split, runWorldList drew the particles (land-cell emitters before the depth clear, env-cell ones after the cells) and the ring (before the clear, with the landscape)

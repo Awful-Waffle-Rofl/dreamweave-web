@@ -196,7 +196,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride, indoorClipCellsOn, indoorMaskOn, setIndoorClipCellsOverride, setIndoorMaskOverride } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride, applyIndoorClipSwitches, setIndoorClip } from './dreamweave/perf/perfSwitch.js';
 import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
@@ -3326,8 +3326,7 @@ async function main() {
       indoorViewCellAt, currentSurfaceCellId,
     );
     else acgl2IndoorViewRecord.clear();
-    acgl2IndoorViewRecord.clipOtherCells = indoorClipCellsOn();
-    acgl2IndoorViewRecord.maskOpenings = indoorMaskOn();
+    applyIndoorClipSwitches(acgl2IndoorViewRecord, acgl2Handle?.knobs.gpuProbe);
   }
 
   /**
@@ -18499,11 +18498,7 @@ async function main() {
         return { dry: doorwayQueryDry };
       },
       /** The indoor view's two landscape rules (`?indoorclipcells=`, `?indoormask=`): true / false override the page's switch, null returns to it, undefined only reports. */
-      setIndoorClip: (cells?: boolean | null, mask?: boolean | null) => {
-        if (cells !== undefined) setIndoorClipCellsOverride(cells);
-        if (mask !== undefined) setIndoorMaskOverride(mask);
-        return { cells: indoorClipCellsOn(), mask: indoorMaskOn() };
-      },
+      setIndoorClip,
       /** The planes stage of that cull (off by default; `?doorwayplanes=1` turns it on); the same contract as `setDoorwayCull`. */
       setDoorwayPlanes: (on?: boolean | null) => {
         if (on !== undefined) setDoorwayPlanesOverride(on === null ? null : !!on);

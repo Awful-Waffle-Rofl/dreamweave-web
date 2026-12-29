@@ -362,7 +362,6 @@ export class ListFill {
       this.cellMeshPart[k] = -1; this.cellBatch0[k] = 0;
     }
     this.indoorN = planned;
-    this.earlyN = 0;
   }
 
   /** Cells of this frame marked `setIndoorWithLandscape`. */
