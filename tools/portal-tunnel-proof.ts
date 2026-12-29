@@ -204,7 +204,7 @@ async function run(): Promise<number> {
     { name: 'early', params: [['portalworker', '1'], ['proofearly', '1']] },
   ];
   const urlOf = (arm: (typeof arms)[number]): Promise<string> => perfLoginUrl('perf-event-view', process.env, [['degmul', '1'], ['renderAdapt', '0'], ...arm.params]);
-  const home = loadScenario('forest-34da-e');
+  const home = loadScenario(arg('--home', 'forest-34da-e'));
   const towns = [loadScenario('eastham-square'), loadScenario('holtburg-town-view')];
   const result: { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; stills?: unknown; errors: string[] } = { hops: [], seen: [], cases: {}, errors: [] };
   const note = (s: string): void => { result.errors.push(redactSecrets(s)); };
