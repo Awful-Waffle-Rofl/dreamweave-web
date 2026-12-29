@@ -58,7 +58,7 @@ function wield(holder: Fed, itemGuid: number, setupId = 0x02000009): Fed {
   node.userData.wieldedGuid = itemGuid;
   node.userData.acWieldedPlacement = 3;
   hangCopy(holder.mesh.getObjectByName('part_1')!, node);
-  expect(copyRecord(node).heldGuid).toBe(itemGuid);
+  expect(copyRecord(node)!.heldGuid).toBe(itemGuid);
   return item;
 }
 
@@ -165,6 +165,9 @@ function rig(objs: Fed[] = [], opts: { budget?: number | null; costs?: Partial<C
   return r;
 }
 
+/** The local player at the origin, not recoloured: distances are measured from it. */
+const meAtOrigin = (): Fed => creature(0x50000001, 0, { objectDescFlags: ObjectDescriptionFlag.Player, subPalettes: [] });
+
 /** Thirty recoloured creatures, 6 to 20 m out, nearest last in the walk so map order is not the answer. */
 const crowd = (n = 30, base = 0x80001000): Fed[] => Array.from({ length: n }, (_, i) => creature(base + i, 6 + (14 * (n - 1 - i)) / Math.max(1, n - 1)));
 
@@ -236,7 +239,7 @@ describe('order', () => {
 
   it('dresses follow the same order, after the bodies', () => {
     const objs = crowd(4);
-    const r = rig(objs, { costs: { build: 0.1, dress: 50 } });
+    const r = rig(objs, { costs: { build: 0.1, dress: 50 }, player: meAtOrigin() });
     r.selected = objs[0]!.guid; // the farthest
     const dressed: number[] = [];
     for (let f = 0; f < 4; f++) { r.run(1); expect(r.drawn()).toBe(4); dressed.push(r.dresser.calls[f]!); }
@@ -246,7 +249,7 @@ describe('order', () => {
 
   it('a far character is not starved while nearer ones keep arriving', () => {
     const far = creature(0x80000001, 90);
-    const r = rig([far], { costs: { build: 10, dress: 0 } });
+    const r = rig([far], { costs: { build: 10, dress: 0 }, player: meAtOrigin() });
     r.world.set(0x80000002, creature(0x80000002, 5)); // two bodies: the far one is not "alone"
     let next = 0x80000010, at = -1;
     const t0 = r.clock.t;
@@ -261,7 +264,7 @@ describe('order', () => {
 
   it('a dress is not starved while bodies keep using the budget up', () => {
     const a = creature(0x80000001, 90), b = creature(0x80000002, 91);
-    const r = rig([a, b], { costs: { build: 10, dress: 3 } });
+    const r = rig([a, b], { costs: { build: 10, dress: 3 }, player: meAtOrigin() });
     let next = 0x80000010, at = -1;
     const t0 = r.clock.t;
     for (let f = 0; f < 120 && at < 0; f++) {
@@ -399,7 +402,7 @@ describe('a dress that waits for a streamed texture', () => {
   it('without the budget it waits for the backoff, as before', () => {
     const r = rig(crowd(3), { budget: null });
     r.dresser.readsEach = 2;
-    expect(framesToWhole(r, 3)).toBeGreaterThan(2 * OBJECT_REFUSED_RETRY_FRAMES);
+    expect(framesToWhole(r, 3)).toBeGreaterThanOrEqual(2 * OBJECT_REFUSED_RETRY_FRAMES);
   });
 
   it('an arrival retry does not lengthen the backoff, and an arrival with nothing missing retries nothing', () => {

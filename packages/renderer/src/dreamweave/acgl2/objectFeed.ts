@@ -405,6 +405,8 @@ class ObjRec extends PartCache {
   qDist = 0.5;
   qFrame = -2;
   waitSince = 0.5;
+  /** Nothing of it waited the frame before it was last queued. */
+  qFresh = false;
 }
 
 /** What `dress` found: the layer refused / threw, dressed some surfaces only, or dressed everything. */
@@ -701,7 +703,8 @@ export class Acgl2ObjectFeed {
   private charge(at: number): void { if (this.budgetMs > 0) { this.spentMs += this.now() - at; this.ranN++; } }
 
   private enqueue(q: ObjRec[], rec: ObjRec, obj: FeedObject, guid: number, kind: ObjectKind, rc: ObjectRecord): void {
-    if (rec.qFrame < this.frame - 1) rec.waitSince = this.now(); // nothing waited last frame: the wait starts now
+    rec.qFresh = rec.qFrame < this.frame - 1; // nothing waited last frame: the wait starts now
+    if (rec.qFresh) rec.waitSince = this.now();
     rec.qFrame = this.frame;
     rec.qObj = obj; rec.qRc = rc; rec.qGuid = guid; rec.qKind = kind;
     q.push(rec);
@@ -713,19 +716,19 @@ export class Acgl2ObjectFeed {
   }
 
   /**
-   * The queued work, after the walk: bodies first (built undressed, so a crowd is drawn soon), then dresses with what is left of the budget. A lone body, or a lone dress with no
-   * body waiting, is done whole: the budget spreads a crowd, it never splits one character.
+   * The queued work, after the walk: bodies first (built undressed, so a crowd is drawn soon), then dresses with what is left of the budget. A character that appears alone (the one
+   * body waiting, and new this frame: not the last of a crowd) or a lone dress with no body waiting is done whole: the budget spreads a crowd, it never splits one character.
    */
   private runWork(): void {
     this.deferBodies = false;
     const bodies = this.bodyQ, dresses = this.dressQ;
     const n = bodies.length;
-    if (n === 1) {
+    if (n === 1 && bodies[0]!.qFresh) {
       const budget = this.budgetMs;
       this.budgetMs = Infinity; this.deferDresses = false;
       this.runBody(bodies[0]!);
       this.budgetMs = budget; this.deferDresses = true;
-    } else if (n > 1) {
+    } else if (n > 0) {
       this.rank(bodies);
       for (let i = 0; i < n; i++) {
         if (!this.mayRun()) {
