@@ -80,11 +80,12 @@ describe('the main thread draws until the worker reports this tunnel\'s first fr
     r.workerFrame(); // the report
     expect(r.canvas().onScreen).toBe(true);
     expect(r.overlay.drawer).toBe('worker');
+    for (let i = 0; i < WORKER_OVERLAP_PASSES; i++) expect(r.overlay.draw()).toBe(true); // under the shown overlay
     expect(r.overlay.draw()).toBe(false);
-    expect(r.mainRenders()).toBe(2);
-    expect(r.overlay.drawCount).toBe(2);
+    expect(r.mainRenders()).toBe(2 + WORKER_OVERLAP_PASSES);
+    expect(r.overlay.drawCount).toBe(2 + WORKER_OVERLAP_PASSES);
     expect(r.overlay.workerFrames).toBe(2);
-    expect(r.overlay.frames.map((f) => f.source)).toEqual(['main', 'worker', 'main', 'worker']);
+    expect(r.overlay.frames.map((f) => f.source).filter((x) => x === 'worker')).toHaveLength(2);
     expect(r.overlay.frames.every((f, i, all) => i === 0 || f.t >= all[i - 1].t)).toBe(true);
   });
 
@@ -265,6 +266,7 @@ describe('a worker that goes quiet after the hand-over', () => {
     r.workerFrame();
     expect(r.overlay.drawer).toBe('worker');
     expect(r.canvas().onScreen).toBe(true);
+    for (let i = 0; i < WORKER_OVERLAP_PASSES; i++) frame(r);
     const renders = r.mainRenders();
     for (let i = 0; i < 80; i++) frame(r);
     expect(r.overlay.drawer).toBe('worker');

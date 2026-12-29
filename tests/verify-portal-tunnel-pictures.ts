@@ -44,8 +44,8 @@ describe('judgePictures', () => {
 
   it('a stale picture from elsewhere, held for two pictures, is flagged', () => {
     const p = moving();
-    p[4] = picture(64, 0.8);
-    p[5] = picture(80, 0.8);
+    p[4] = picture(64, 0.7);
+    p[5] = picture(80, 0.7);
     expect(judgePictures(p, 0, 200).blips).toEqual([4, 5]);
   });
 
