@@ -21,6 +21,7 @@
  * `cull` only FINDS the visible parts; the draw order of clip and alpha surfaces is retail's, planned by `ListFill` over `@ac/world-geom`'s
  * `RetailDrawPlanner` (ring order of blocks and cells, per-cell CYpt sort, the flush points). See ListFill.ts and the README ("Retail list fill").
  */
+import { BOUND_TIDY_FRAMES, CellBounds, boxOut } from './CellBounds.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import { writeAnchorRel } from '../anchorRel.js';
 import type { GlStateCache } from '../gl/GlStateCache.js';
@@ -277,6 +278,31 @@ export class World implements GrassTerrainSource {
   private nodeTop = 0;
   private freeNodes: number[] = [];
   nodeCount = 0;
+
+  /** Real bounds of the grid lists (`cellBounds`, CellBounds.ts), null while off; the store is kept across a toggle. */
+  private bounds: CellBounds | null = null;
+  private boundsStore: CellBounds | null = null;
+  /**
+   * The host turns it on by default (`?cellbounds=0` off; it starts false here): the landscape walk skips a cell, or a whole block's cells, whose parts' own bounds are outside the
+   * frustum. The draw lists are the same either way. Off keeps no bounds, so turning it on fits every loaded block's from its lists.
+   */
+  get cellBounds(): boolean { return this.bounds !== null; }
+  set cellBounds(on: boolean) {
+    if (on === (this.bounds !== null)) return;
+    if (!on) { this.bounds = null; return; }
+    const b = this.boundsStore ??= new CellBounds(MAX_BLOCKS);
+    for (let a = 0; a < this.activeCount; a++) {
+      const slot = this.activeSlots[a];
+      b.clearBlock(slot);
+      for (let h = slot * CELLS_PER_BLOCK, end = h + CELLS_PER_BLOCK; h < end; h++) for (let n = this.head[h]; n >= 0; n = this.nodeNext[n]) b.grow(h, this.nodePart[n], this.cx, this.cy, this.cz, this.rad);
+    }
+    this.bounds = b;
+  }
+  /** Part `i`, filed in grid list `h`, moved: widen that list's bounds (`DynamicParts` calls it for the lists a re-posed part stays in). */
+  boundFiled(h: number, i: number): void { this.bounds?.grow(h, i, this.cx, this.cy, this.cz, this.rad); }
+  /** The bounds of grid list `h` / of block `slot` as x0, y0, z0, x1, y1, z1 into `out` (tests). False while `cellBounds` is off. */
+  cellBoundsOf(h: number, out: Float64Array): boolean { const b = this.bounds; if (b === null) return false; for (let k = 0; k < 6; k++) out[k] = b.cell[h * 6 + k]; return true; }
+  blockBoundsOf(slot: number, out: Float64Array): boolean { const b = this.bounds; if (b === null) return false; for (let k = 0; k < 6; k++) out[k] = b.block[slot * 6 + k]; return true; }
 
   // ------------------------------------------------------------------------------------------- env-cell filing (M2)
   /**
@@ -538,6 +564,7 @@ export class World implements GrassTerrainSource {
     this.blockHasTerrain[slot] = 0;
     this.blockPartHead[slot] = -1;
     this.head.fill(-1, slot * CELLS_PER_BLOCK, (slot + 1) * CELLS_PER_BLOCK);
+    this.bounds?.clearBlock(slot);
     if (slot + 1 > this.blockCount) this.blockCount = slot + 1;
     this.rebuildActive();
     this.lodDirty = true;
@@ -947,6 +974,7 @@ export class World implements GrassTerrainSource {
       while (n >= 0) { const nx = this.nodeNext[n]; this.freeNode(n); n = nx; }
       this.head[slot * CELLS_PER_BLOCK + c] = -1;
     }
+    this.bounds?.clearBlock(slot);
   }
 
   private freeSlot(slot: number): void {
@@ -1016,6 +1044,7 @@ export class World implements GrassTerrainSource {
         const h = slot * CELLS_PER_BLOCK + (gx & 7) * 8 + (gz & 7);
         const n = this.allocNode();
         this.nodePart[n] = i; this.nodeNext[n] = this.head[h]; this.head[h] = n;
+        this.boundFiled(h, i);
       }
     }
   }
@@ -1033,6 +1062,7 @@ export class World implements GrassTerrainSource {
           if (this.alive[this.nodePart[n]] === 0) {
             if (prev < 0) this.head[h] = nx; else this.nodeNext[prev] = nx;
             this.freeNode(n);
+            this.bounds?.loosen(h);
           } else prev = n;
           n = nx;
         }
@@ -1351,6 +1381,7 @@ export class World implements GrassTerrainSource {
   dynLink(h: number, i: number): void {
     const n = this.allocNode();
     this.nodePart[n] = i; this.nodeNext[n] = this.head[h]; this.head[h] = n;
+    this.boundFiled(h, i);
   }
 
   /** Remove part `i`'s node from cell list `h`; false when it was not there. */
@@ -1360,6 +1391,7 @@ export class World implements GrassTerrainSource {
       if (this.nodePart[n] !== i) continue;
       if (prev < 0) this.head[h] = this.nodeNext[n]; else this.nodeNext[prev] = this.nodeNext[n];
       this.freeNode(n);
+      this.bounds?.loosen(h);
       return true;
     }
     return false;
@@ -1690,7 +1722,7 @@ export class World implements GrassTerrainSource {
    * A visible part is a candidate in EVERY visited cell that holds it (the planner draws it at the first in ring order); a building part only in its owner cell.
    */
   private cullLandscape(stampNow: number, bd: BackdropClip | null): void {
-    const st = this.stats, fr = this.frustum, fill = this.fill;
+    const st = this.stats, fr = this.frustum, fill = this.fill, bounds = this.bounds;
     for (let a = 0, na = this.activeCount; a < na; a++) {
       const slot = this.activeSlots[a];
       const bx0 = this.blockOrigins[slot * 3], bz0 = this.blockOrigins[slot * 3 + 2];
@@ -1702,10 +1734,16 @@ export class World implements GrassTerrainSource {
       st.blocksDrawn++;
       const tr = this.terrain[slot];
       if (tr && tr.current && !(bd !== null && bd.blockOut(bx0, bz0, BLOCK_SIZE, minY, maxY))) { fill.pushPre(PIPE_LAND, -1, slot, 0, tr.current.rec.firstIndex, tr.current.rec.indexCount); st.waterCellsDrawn += this.blockWaterCells[slot]; }
+      // Real bounds (`cellBounds`): the terrain record above keeps today's padded-sphere rule; only the parts' cells are cut here.
+      if (bounds !== null) {
+        if (bounds.loose[slot] !== 0 && ((stampNow + slot) & (BOUND_TIDY_FRAMES - 1)) === 0) bounds.tidy(slot, this.head, this.nodePart, this.nodeNext, this.cx, this.cy, this.cz, this.rad);
+        if (boxOut(bounds.block, slot * 6, fr.planes)) continue;
+      }
       const cellR = Math.sqrt(2 * 12 * 12 + (halfH + OBJECT_HEIGHT_PAD) * (halfH + OBJECT_HEIGHT_PAD));
       for (let c = 0; c < CELLS_PER_BLOCK; c++) {
         let n = this.head[slot * CELLS_PER_BLOCK + c];
         if (n < 0) continue;
+        if (bounds !== null && boxOut(bounds.cell, (slot * CELLS_PER_BLOCK + c) * 6, fr.planes)) continue;
         const ccx = bx0 + (c >> 3) * CELL_SIZE + 12, ccz = bz0 + (c & 7) * CELL_SIZE + 12;
         if (!fr.sphereVisible(ccx, midY, ccz, cellR)) continue;
         st.cellsWalked++;
