@@ -59,6 +59,28 @@ describe('the world-ready gate with the link queue', () => {
     expect(g.hold(7016)).toBe(false);
   });
 
+  it('links that end between the last look before the upload cap and the first one past it still get their drain', () => {
+    // [the look that saw them unready, whether the gate's own tick or the tunnel's question; a later question before the cap that already sees them linked]
+    for (const [look, askedAfter] of [['tick', false], ['hold', false], ['tick', true]] as const) {
+      const s = source();
+      let settles = 0;
+      s.debt = 500;
+      s.settle = () => { settles++; };
+      const g = gate(s);
+      g.arm(0);
+      g.tick(16);
+      if (look === 'hold') { s.linked = true; g.tick(5970); s.linked = false; expect(g.hold(5990)).toBe(true); } else g.tick(5990);
+      s.linked = true;
+      if (askedAfter) expect(g.hold(5995)).toBe(true);
+      const before = settles;
+      g.tick(WORLD_READY_CAP_MS + 6);
+      expect(g.hold(WORLD_READY_CAP_MS + 6), `${look} ${askedAfter}`).toBe(true);
+      expect(settles).toBe(before + 1);
+      g.tick(PROGRAM_HOLD_CAP_MS);
+      expect(g.hold(PROGRAM_HOLD_CAP_MS)).toBe(false);
+    }
+  });
+
   it('a drain that never finishes is cut at the program cap', () => {
     const s = source();
     s.debt = 500;
@@ -130,6 +152,7 @@ describe('the world-ready gate with the link queue', () => {
     g.tick(16);
     expect(g.hold(16)).toBe(true);
     s.linked = true;
+    g.tick(5000);
     g.tick(WORLD_READY_CAP_MS + 100);
     expect(g.hold(WORLD_READY_CAP_MS + 100)).toBe(false);
   });

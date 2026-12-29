@@ -99,6 +99,11 @@ export function createWorldReadyGate(source: () => WorldReadySource | null, capM
   let prepared = false;
   /** The programs held the gate past `capMs`: their uploads were held meanwhile, so the drain is waited for too. */
   let heldForPrograms = false;
+  /**
+   * The programs were unready at the last look before `capMs`, so the links may end between that look and the first one past the cap, with their uploads still held. Taken
+   * from the readings `tick` and `hold` make anyway (a reading builds an object). Only `tick` clears it, since it settles what that reading owes; `hold` only sets it.
+   */
+  let unreadyBeforeCap = false;
   let loginAt: number | null = null, releasedAt: number | null = null, revealedAt: number | null = null, sawHidden = false;
   const release = (now: number): false => { armed = false; releasedAt = now; return false; };
   /** Start the programs before any cap is judged (a first covered frame may come late), so what it starts is part of the answer. */
@@ -116,10 +121,10 @@ export function createWorldReadyGate(source: () => WorldReadySource | null, capM
     if (s.coreBuilding?.() === true) { heldForPrograms = true; return false; }
     if (age >= programCapMs) return true;
     if (!r.programsReady) { heldForPrograms = true; return false; }
-    return !heldForPrograms || r.uploadDebt === 0;
+    return !(heldForPrograms || unreadyBeforeCap) || r.uploadDebt === 0;
   };
   return {
-    arm(now) { armedAt = now; armed = true; ticked = false; prepared = false; heldForPrograms = false; contentFrom = -1; releasedAt = revealedAt = null; sawHidden = false; },
+    arm(now) { armedAt = now; armed = true; ticked = false; prepared = false; heldForPrograms = false; unreadyBeforeCap = false; contentFrom = -1; releasedAt = revealedAt = null; sawHidden = false; },
     noteLogin(now) { loginAt = now; },
     noteFrame(now, worldHidden) {
       if (armedAt < 0 || revealedAt !== null) return;
@@ -137,6 +142,7 @@ export function createWorldReadyGate(source: () => WorldReadySource | null, capM
       const r = s?.readiness();
       if (!s || !r) return;
       ticked = true;
+      if (now - armedAt < capMs) unreadyBeforeCap = !r.programsReady;
       if (r.uploadDebt > 0) s.settle();
     },
     hold(now) {
@@ -146,6 +152,7 @@ export function createWorldReadyGate(source: () => WorldReadySource | null, capM
       if (capped(now, s)) return release(now);
       const r = s?.readiness() ?? null;
       if (r === null) return release(now);
+      if (now - armedAt < capMs && !r.programsReady) unreadyBeforeCap = true;
       if (!ticked || now - armedAt >= capMs) return true; // past the upload cap only the programs are waited for (`capped` released otherwise)
       const owed = s?.owed?.();
       if (owed === undefined) return isWorldReady(r) ? release(now) : true;
