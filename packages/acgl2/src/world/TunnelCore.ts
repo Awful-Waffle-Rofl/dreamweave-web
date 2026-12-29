@@ -50,47 +50,57 @@ class CoreGl implements ViewportHost {
   readonly lights: LightUbo;
   readonly viewport: Viewport;
   readonly tunnel: PortalTunnel;
-  private readonly programs: ProgramSet;
   private readonly pipelines: ExecPipeline[];
   private readonly shadow: ShadowPass;
-  private readonly highlight: HighlightUbo;
-  private readonly worldUbos: FrameUbos;
+  /** How to free what has been made, in the order it was made: run backwards by `dispose`, and by a build that fails part way. */
+  private readonly made: Array<() => void> = [];
 
   constructor(readonly gl: WebGL2RenderingContext, files: TunnelFiles, opts: TunnelCoreOptions) {
     const caps = readCapabilities(gl);
     assertLimitsUsable(caps);
+    checkAttributes(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, caps.multiDraw);
-    const params = { partsPerRow: partsPerRow(caps), surfacesPerRow: surfacesPerRow(caps), ...(opts.filterSpace === 'linear' ? { linearTex: true } : {}), multiDraw: false };
-    this.programs = new ProgramSet(gl, caps, [{ name: 'mesh', vertex: meshVertex(params), fragment: meshFragment(params) }]);
-    const failed = this.programs.finish();
-    if (failed) throw new Error(`acgl2: ${failed}`);
-    this.pipelines = makeMeshPipelines(gl, { mesh: this.programs.get('mesh') });
-    this.arena = new MeshArena(gl, TUNNEL_ARENA);
-    this.textures = new TextureArrays(gl, this.cache, caps, opts.filterSpace ? { filterSpace: opts.filterSpace } : {});
-    this.textures.setMaxMipLevels(opts.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
-    this.textures.setAnisotropy(opts.anisotropy ?? 1);
-    this.textures.setMipFilter(opts.mipFilter ?? 'linear');
-    this.textures.setBaseShift(opts.environmentTextureShift ?? 0);
-    this.parts = new PartMatrices(gl, this.cache, caps);
-    this.surfaces = new SurfaceRecords(gl, this.cache, caps);
-    this.lights = new LightUbo(gl, this.cache);
-    // The mesh program declares the Highlight block and a shadow sampler: each needs something valid bound (all zero; the shadow receiver off).
-    this.highlight = new HighlightUbo(gl, this.cache);
-    this.shadow = new ShadowPass(gl, this.cache, this.programs);
-    this.executor.programHook = (p) => { this.shadow.armProgram(p); };
-    // The viewport's objects live in a world's dynamic part band. This world has no blocks and is never drawn.
-    this.worldUbos = new FrameUbos(gl, this.cache, 1);
-    this.world = new World(this.cache, this.arena, this.parts, this.worldUbos, { batches: new BatchTable(), meshes: [], chains: [] }, { dynamicParts: TUNNEL_PARTS });
-    this.dyn = this.world.dyn!;
-    const dats = tunnelDats(files);
-    this.lib = new ModelLib(dats, this.arena, this.textures, this.surfaces);
-    this.world.store = this.lib;
-    if (dats.highRes) this.lib.setHighRes(dats.highRes); // before any texture is bound, so the first decode is the high-resolution one
-    this.viewport = new Viewport(this, { rect: { x: 0, y: 0, width: opts.width, height: opts.height } });
-    this.viewport.mipBias = opts.mipBias ?? 0; // as the world's last frame would give it: the option, 0 when unset
-    this.tunnel = new PortalTunnel(this.viewport, dats.portal, () => this.viewport.dispose());
-    if (!this.tunnel.ready) throw new Error('acgl2: the tunnel files are incomplete');
+    try {
+      const params = { partsPerRow: partsPerRow(caps), surfacesPerRow: surfacesPerRow(caps), ...(opts.filterSpace === 'linear' ? { linearTex: true } : {}), multiDraw: false };
+      const programs = this.keep(new ProgramSet(gl, caps, [{ name: 'mesh', vertex: meshVertex(params), fragment: meshFragment(params) }]));
+      const failed = programs.finish();
+      if (failed) throw new Error(`acgl2: ${failed}`);
+      this.pipelines = makeMeshPipelines(gl, { mesh: programs.get('mesh') });
+      this.arena = this.keep(new MeshArena(gl, TUNNEL_ARENA));
+      this.textures = this.keep(new TextureArrays(gl, this.cache, caps, opts.filterSpace ? { filterSpace: opts.filterSpace } : {}));
+      this.textures.setMaxMipLevels(opts.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
+      this.textures.setAnisotropy(opts.anisotropy ?? 1);
+      this.textures.setMipFilter(opts.mipFilter ?? 'linear');
+      this.textures.setBaseShift(opts.environmentTextureShift ?? 0);
+      this.parts = this.keep(new PartMatrices(gl, this.cache, caps));
+      this.surfaces = this.keep(new SurfaceRecords(gl, this.cache, caps));
+      this.lights = this.keep(new LightUbo(gl, this.cache));
+      // The mesh program declares the Highlight block and a shadow sampler: each needs something valid bound (all zero; the shadow receiver off).
+      this.keep(new HighlightUbo(gl, this.cache));
+      this.shadow = this.keep(new ShadowPass(gl, this.cache, programs));
+      this.executor.programHook = (p) => { this.shadow.armProgram(p); };
+      // The viewport's objects live in a world's dynamic part band. This world has no blocks and is never drawn.
+      const worldUbos = this.keep(new FrameUbos(gl, this.cache, 1));
+      this.world = new World(this.cache, this.arena, this.parts, worldUbos, { batches: new BatchTable(), meshes: [], chains: [] }, { dynamicParts: TUNNEL_PARTS });
+      this.dyn = this.world.dyn!;
+      const dats = tunnelDats(files);
+      this.lib = new ModelLib(dats, this.arena, this.textures, this.surfaces);
+      this.world.store = this.lib;
+      if (dats.highRes) this.lib.setHighRes(dats.highRes); // before any texture is bound, so the first decode is the high-resolution one
+      this.viewport = this.keep(new Viewport(this, { rect: { x: 0, y: 0, width: opts.width, height: opts.height } }));
+      this.viewport.mipBias = opts.mipBias ?? 0; // as the world's last frame would give it: the option, 0 when unset
+      this.tunnel = this.keep(new PortalTunnel(this.viewport, dats.portal, () => this.viewport.dispose()));
+      if (!this.tunnel.ready) throw new Error('acgl2: the tunnel files are incomplete');
+    } catch (e) {
+      this.dispose();
+      throw e;
+    }
+  }
+
+  private keep<T extends { dispose(): void }>(made: T): T {
+    this.made.push(() => made.dispose());
+    return made;
   }
 
   get vao(): WebGLVertexArrayObject | null { return this.arena.vertexArray; }
@@ -100,17 +110,18 @@ class CoreGl implements ViewportHost {
   shadowLeave(): void { this.shadow.leave(); }
 
   dispose(): void {
-    this.tunnel.dispose();
-    this.shadow.dispose();
-    this.highlight.dispose();
-    this.lights.dispose();
-    this.surfaces.dispose();
-    this.parts.dispose();
-    this.textures.dispose();
-    this.arena.dispose();
-    this.worldUbos.dispose();
-    this.programs.dispose();
+    while (this.made.length > 0) this.made.pop()!();
   }
+}
+
+/**
+ * The context must have a depth buffer (without one the walls draw in submission order) and no alpha channel (the translucent membrane writes an alpha below 1, and
+ * a canvas with alpha would let the page show through it). A context that cannot say (lost, or no such call) is taken.
+ */
+function checkAttributes(gl: WebGL2RenderingContext): void {
+  const attributes = gl.getContextAttributes?.();
+  if (attributes?.depth === false) throw new Error('acgl2: the tunnel needs a depth buffer (getContext with depth: true)');
+  if (attributes?.alpha === true) throw new Error('acgl2: the tunnel needs an opaque context (getContext with alpha: false)');
 }
 
 class Core implements TunnelCore {
@@ -118,12 +129,19 @@ class Core implements TunnelCore {
   private readonly opts: TunnelCoreOptions;
   private startMs: number | null = null;
   private disposed = false;
+  /** The GL objects of `core` are gone (the context was lost, or building the new ones failed): nothing is drawn until `restore` succeeds. */
+  private dead = false;
   private readonly target = { framebuffer: null };
+  private readonly onLost = (): void => { this.dead = true; };
+  /** The context's canvas, to hear of a loss that no `draw` fell into (an HTMLCanvasElement or an OffscreenCanvas; absent on a stub context). */
+  private readonly canvas: Partial<EventTarget> | undefined;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly files: TunnelFiles, opts: TunnelCoreOptions) {
     this.opts = { ...opts };
     checkSize(opts.width, opts.height);
     this.core = new CoreGl(gl, files, this.opts);
+    this.canvas = gl.canvas as Partial<EventTarget> | undefined;
+    this.canvas?.addEventListener?.('webglcontextlost', this.onLost);
   }
 
   get host(): ViewportHost { return this.core; }
@@ -135,7 +153,8 @@ class Core implements TunnelCore {
   }
 
   draw(view: PortalTunnelFrame): ViewportDrawStats | null {
-    if (this.disposed || this.gl.isContextLost()) return null;
+    if (this.gl.isContextLost()) this.dead = true;
+    if (this.disposed || this.dead) return null;
     return this.core.tunnel.render(this.target, view);
   }
 
@@ -148,14 +167,17 @@ class Core implements TunnelCore {
   restore(): void {
     if (this.disposed) return;
     // The old objects died with the context: nothing of them is deleted, everything is made again.
+    this.dead = true;
     this.core = new CoreGl(this.gl, this.files, this.opts);
     if (this.startMs !== null) this.core.tunnel.start(this.startMs);
+    this.dead = false;
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.core.dispose();
+    this.canvas?.removeEventListener?.('webglcontextlost', this.onLost);
+    if (!this.dead) this.core.dispose(); // a dead core's objects went with their context
   }
 }
 
