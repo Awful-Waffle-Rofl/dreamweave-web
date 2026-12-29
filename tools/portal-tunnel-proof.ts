@@ -380,6 +380,9 @@ async function run(): Promise<number> {
         await liveCase(arm, pageNo, 'page-context-lost', teleport(town), `${TUNNEL}.drawer === 'worker'`, () =>
           ev(`(() => { const e = window.__ac.sceneManager.renderer.getContext().getExtension('WEBGL_lose_context'); e.loseContext(); setTimeout(() => e.restoreContext(), 250); })()`));
         await liveCase(arm, pageNo, 'after-page-restore', teleport(home), 'window.__ac.gameUI.portalSpaceState === 3', async () => undefined);
+        // A fresh page: after a restore of the page's context a lost worker is replaced at once, and this case is the other one (the worker's loss alone).
+        await cast!.stop();
+        await openArm(arms.find((a) => a.name === arm)!, pageNo);
         const worker = page.workers().find((w) => /tunnel\.worker/.test(w.url()));
         if (!worker) { note('no tunnel worker to lose the context of'); return; }
         // The worker's context is not reachable from outside its module: take it from its next call of a per-frame method (viewport is cached away).
