@@ -98,6 +98,7 @@ export class TunnelWorkerCore {
         this.pageTimeOrigin = m.pageTimeOrigin;
         m.canvas.width = 1;
         m.canvas.height = 1;
+        // No preventDefault, so the browser never restores this context: the page throws this worker away on a loss and makes a new one.
         m.canvas.addEventListener('webglcontextlost', () => { this.lost(); });
         return;
       case 'files':

@@ -105,11 +105,14 @@ describe('the first-frame report', () => {
     expect(r.w.outbox.filter((m) => m.t === 'drawn')).toHaveLength(1);
   });
 
-  it('is not sent while nothing is drawn', () => {
+  it('is not sent while nothing is drawn (a lost context, a failed restore: the core answers null)', () => {
     const r = mounted();
     r.cores.nothingDrawn = true;
     r.run(200);
     expect(r.w.outbox).toEqual([]);
+    r.cores.nothingDrawn = false;
+    r.run(20);
+    expect(r.w.outbox.map((m) => m.t)).toEqual(['frame']); // the first real frame, still unreported
   });
 });
 
@@ -155,7 +158,7 @@ describe('messages during a tunnel', () => {
 
   it('asks for an opaque context with a depth buffer and the game canvas\'s antialias', () => {
     const r = mounted();
-    expect(r.w.canvas.attributes).toMatchObject({ alpha: false, depth: true, antialias: true });
+    expect(r.w.canvas.attributes).toMatchObject({ alpha: false, depth: true, antialias: true }); // `createTunnelCore` throws on alpha or no depth
   });
 });
 
