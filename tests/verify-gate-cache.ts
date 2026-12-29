@@ -752,8 +752,8 @@ describe('job environment pins and CLI entry through a symlink', () => {
     fs.copyFileSync(path.join(REPO_ROOT, 'tools/sim-vitest.sh'), path.join(d, 'tools/sim-vitest.sh'));
     fs.writeFileSync(path.join(d, 'node_modules/.bin/vitest'), '#!/bin/bash\n', { mode: 0o755 });
     fs.writeFileSync(path.join(d, 'bin/npx'), '#!/bin/bash\necho "NPX $* [$NODE_OPTIONS]"\nexit 3\n', { mode: 0o755 });
-    const run = (opts: string | undefined): string => {
-      const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${path.join(d, 'bin')}:${process.env.PATH}`, NODE_OPTIONS: opts, SIM_TSC_HEAP_MB: undefined };
+    const run = (opts: string | undefined, heap?: string): string => {
+      const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${path.join(d, 'bin')}:${process.env.PATH}`, NODE_OPTIONS: opts, SIM_TSC_HEAP_MB: heap };
       const out = spawnSync('bash', [path.join(d, 'tools/sim-vitest.sh'), '--tsc', '--pretty', 'false'], { cwd: d, encoding: 'utf8', env });
       expect(out.status, out.stderr).toBe(3);
       return out.stdout;
@@ -761,6 +761,8 @@ describe('job environment pins and CLI entry through a symlink', () => {
     expect(run(undefined)).toContain('NPX tsc -p . --noEmit --pretty false [--max-old-space-size=6144]');
     expect(run('--no-warnings')).toContain('[--no-warnings --max-old-space-size=6144]');
     expect(run('--max-old-space-size=3072')).toContain('[--max-old-space-size=3072]');
+    expect(run('--max_old_space_size=3072')).toContain('[--max_old_space_size=3072]');
+    expect(run(undefined, '8192')).toContain('[--max-old-space-size=8192]');
   });
 
   it('MUTATION the CLI runs when its checkout is reached through a symlink (and through a path with a space)', () => {
