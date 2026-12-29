@@ -2,9 +2,10 @@
  * TEXTURE_2D_ARRAY buckets keyed by (width, height, format, wrap).
  *
  * Every distinct image is one layer of the bucket that matches its size. Layers are reference counted by a caller-chosen image
- * id, freed layers are reused, and a full bucket doubles its layer count (a new texture that re-uploads every live layer from
- * the CPU copy held per layer; GL has no cheap layer copy). Mip chains are complete: the caller gives level 0 (a box-filtered
- * chain is built here, averaging in GAMMA space like retail's D3D9 mip generation) or the whole chain.
+ * id, freed layers are reused, and a full bucket doubles its layer count: a new texture, into which the GPU copies every layer the
+ * old one holds current (`copyLayers`); only layers it does not hold (new ones, a changed chain) are uploaded from the CPU copy kept
+ * per layer. Mip chains are complete: the caller gives level 0 (a box-filtered chain is built here, averaging in GAMMA space like
+ * retail's D3D9 mip generation) or the whole chain.
  *
  * Limits (policy follows the renderer's former object batch, but every number derives from the device):
  *  - layers per bucket <= min(MAX_ARRAY_TEXTURE_LAYERS, floor(MAX_GROUP_BYTES / (w*h*4))); a bucket whose single layer would
@@ -13,7 +14,7 @@
  *    hundreds of 256x256 images, and one bucket holds 192); any other caller uses the size's first bucket only, and is refused when it is full;
  *  - all buckets together hold at most `maxTotalBytes` of level-0 bytes (new bucket or growth that would pass it is refused).
  *  The budgets count LEVEL 0 only, as the renderer's textureArrayGroup.ts does (policy parity). Real memory is larger: the mip
- *  chain adds 1/3, and every layer is held twice (GPU texture plus the CPU copy of the whole chain used to rebuild on growth),
+ *  chain adds 1/3, and every layer is held twice (GPU texture plus the CPU copy of the whole chain used to rebuild after a context loss),
  *  so a full budget costs about 2 * 4/3 = 2.7x its number (48 MiB per bucket -> ~128 MiB resident, 512 MiB total -> ~1365 MiB).
  *
  * Format: 'rgba8' only. Textures are plain 8-bit RGBA sampled WITHOUT an sRGB decode, as retail's D3D9 does (see shaders/common.ts);
@@ -85,28 +86,46 @@ export function buildMipChain(level0: Uint8Array, w: number, h: number, space: F
   if (level0.length !== w * h * 4) throw new Error(`buildMipChain: ${level0.length} bytes for ${w}x${h}`);
   const chain: Uint8Array[] = [level0];
   const n = mipLevelCount(w, h);
-  const lin = space === 'linear';
+  const halve = space === 'linear' ? halveLinear : halveGamma;
   for (let l = 1; l < n; l++) {
     const [pw, ph] = mipSize(w, h, l - 1);
     const [cw, ch] = mipSize(w, h, l);
-    const src = chain[l - 1];
     const dst = new Uint8Array(cw * ch * 4);
-    for (let y = 0; y < ch; y++) {
-      const y0 = Math.min(ph - 1, y * 2), y1 = Math.min(ph - 1, y * 2 + 1);
-      for (let x = 0; x < cw; x++) {
-        const x0 = Math.min(pw - 1, x * 2), x1 = Math.min(pw - 1, x * 2 + 1);
-        const p = [(y0 * pw + x0) * 4, (y0 * pw + x1) * 4, (y1 * pw + x0) * 4, (y1 * pw + x1) * 4];
-        const o = (y * cw + x) * 4;
-        for (let c = 0; c < 4; c++) {
-          dst[o + c] = lin && c < 3
-            ? linToSrgbByte((SRGB_TO_LIN[src[p[0] + c]] + SRGB_TO_LIN[src[p[1] + c]] + SRGB_TO_LIN[src[p[2] + c]] + SRGB_TO_LIN[src[p[3] + c]]) / 4)
-            : Math.round((src[p[0] + c] + src[p[1] + c] + src[p[2] + c] + src[p[3] + c]) / 4);
-        }
-      }
-    }
+    halve(chain[l - 1], pw, ph, dst, cw, ch);
     chain.push(dst);
   }
   return chain;
+}
+
+// The two level builders run once per texel of every image that arrives, so they allocate nothing per texel. A source side of 1 texel is sampled twice (`right`, `down` = 0);
+// an odd side drops its last column or row, as `max(1, side >> 1)` output texels read only the first `2 * output` ones.
+
+/** One level in gamma space: each byte is Math.round of the four bytes' mean, `(a + b + c + d + 2) >> 2`, two bytes of a texel at a time (a 16-bit lane holds 4 * 255 + 2). */
+function halveGamma(src: Uint8Array, pw: number, ph: number, dst: Uint8Array, cw: number, ch: number): void {
+  const aligned = src.byteOffset % 4 === 0 ? src : src.slice(); // only a caller's level 0 can be an unaligned view
+  const s = new Uint32Array(aligned.buffer, aligned.byteOffset, pw * ph);
+  const d = new Uint32Array(dst.buffer);
+  const right = pw > 1 ? 1 : 0, down = ph > 1 ? pw : 0;
+  for (let y = 0, o = 0; y < ch; y++) {
+    for (let x = 0, i = y * 2 * pw; x < cw; x++, o++, i += 2) {
+      const a = s[i], b = s[i + right], c = s[i + down], e = s[i + down + right];
+      const even = (a & 0x00ff00ff) + (b & 0x00ff00ff) + (c & 0x00ff00ff) + (e & 0x00ff00ff) + 0x00020002;
+      const odd = ((a >>> 8) & 0x00ff00ff) + ((b >>> 8) & 0x00ff00ff) + ((c >>> 8) & 0x00ff00ff) + ((e >>> 8) & 0x00ff00ff) + 0x00020002;
+      d[o] = ((even >>> 2) & 0x00ff00ff) | ((odd << 6) & 0xff00ff00); // the lanes go back where they came from, so byte order does not matter
+    }
+  }
+}
+
+/** One level with the colour channels averaged in linear light and alpha as is (a measurement mode, `?acgl2filter=linear`). */
+function halveLinear(src: Uint8Array, pw: number, ph: number, dst: Uint8Array, cw: number, ch: number): void {
+  const right = pw > 1 ? 4 : 0, down = ph > 1 ? pw * 4 : 0;
+  for (let y = 0, o = 0; y < ch; y++) {
+    for (let x = 0, a = y * 2 * pw * 4; x < cw; x++, o += 4, a += 8) {
+      const b = a + right, c = a + down, e = c + right;
+      for (let k = 0; k < 3; k++) dst[o + k] = linToSrgbByte((SRGB_TO_LIN[src[a + k]] + SRGB_TO_LIN[src[b + k]] + SRGB_TO_LIN[src[c + k]] + SRGB_TO_LIN[src[e + k]]) / 4);
+      dst[o + 3] = (src[a + 3] + src[b + 3] + src[c + 3] + src[e + 3] + 2) >> 2;
+    }
+  }
 }
 
 interface LayerRec {
@@ -244,6 +263,8 @@ export class TextureArrays {
   private readonly coverageQueue: LayerRec[] = [];
   /** Build credit in estimated ms (see `coverageCredit`): starts as one full burst, like the old window. */
   private covCredit = COVERAGE_BUDGET_MS;
+  /** Whether a framebuffer can read an array layer on this context (undefined: not asked yet). Asked with the first texture made: the answer waits for the GPU process. */
+  private canCopy: boolean | undefined;
   /** Every live cut-out layer (so a switch can queue them all). */
   private readonly cutouts = new Set<LayerRec>();
   /** Counters of the coverage work (a debug report). */
@@ -459,7 +480,12 @@ export class TextureArrays {
     const gl = this.gl;
     let primed = false;
     for (const b of this.buckets) {
-      if (b.fullUpload || b.glCapacity !== b.capacity || !b.texture) {
+      const remake = b.fullUpload || b.glCapacity !== b.capacity || !b.texture;
+      if (!remake && b.pending.length === 0 && !this.samplerDirty(b)) continue;
+      const lost = gl.isContextLost?.() === true;
+      this.cache.note();
+      if (lost) return; // nothing to write to: the work stays queued, and `contextLost()` re-queues the rest
+      if (remake) {
         const old = b.texture;
         if (!primed) { this.cache.unpackDefaults(); primed = true; }
         const tex = gl.createTexture();
@@ -475,7 +501,9 @@ export class TextureArrays {
         this.applySampler(b);
         b.texture = tex;
         b.glCapacity = b.capacity;
-        for (const rec of b.live.values()) this.uploadLayer(b, rec, true);
+        this.canCopy ??= this.probeCopy(tex);
+        if (old && this.canCopy) this.copyLayers(b, old, tex);
+        else for (const rec of b.live.values()) this.uploadLayer(b, rec, true);
         b.pending.length = 0;
         b.fullUpload = false;
         if (old) { gl.deleteTexture(old); this.cache.note(); }
@@ -491,7 +519,7 @@ export class TextureArrays {
         }
         b.pending.length = 0;
         this.applySampler(b);
-      } else if (this.samplerDirty(b)) {
+      } else {
         this.cache.bindTextureArray(TEX_UNIT_ARRAY, b.texture);
         this.cache.activeTexture(TEX_UNIT_ARRAY); // as above: the bind may have been skipped
         this.applySampler(b);
@@ -533,6 +561,53 @@ export class TextureArrays {
       this.cache.note();
       b.maxLevel = top;
     }
+  }
+
+  /**
+   * Whether a framebuffer can read a layer of this array format. `checkFramebufferStatus` makes the main thread wait until the GPU process has run everything
+   * queued, so it is asked once per context, when the first texture is made (world load), and never by a growth. False keeps the full re-upload.
+   */
+  private probeCopy(tex: WebGLTexture | null): boolean {
+    const gl = this.gl;
+    const fb = gl.createFramebuffer();
+    if (!fb) return false;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, 0, 0);
+    const ok = gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fb);
+    this.cache.note(6);
+    return ok;
+  }
+
+  /**
+   * Fill a grown bucket's new texture (bound on the array unit) from the old one: a layer the old texture holds current is copied level by level on the GPU
+   * (a framebuffer on the old layer, `copyTexSubImage3D`; the same format on both sides, so the bytes arrive unchanged), every other live layer is uploaded whole.
+   * The old texture's level range is opened first (it is deleted next), so the levels the retail chain cap or the texture detail hides from the sampler are
+   * read like any other.
+   */
+  private copyLayers(b: Bucket, old: WebGLTexture, tex: WebGLTexture | null): void {
+    const gl = this.gl;
+    const fb = gl.createFramebuffer();
+    if (!fb) { for (const rec of b.live.values()) this.uploadLayer(b, rec, true); return; }
+    this.cache.bindTextureArray(TEX_UNIT_ARRAY, old);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_BASE_LEVEL, 0);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, b.mipLevels - 1);
+    this.cache.bindTextureArray(TEX_UNIT_ARRAY, tex); // copies and uploads write to the texture bound here
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    let calls = 6; // create, two level parameters, bind, unbind, delete
+    for (const rec of b.live.values()) {
+      if (rec.dirtyFrom < b.mipLevels) { this.uploadLayer(b, rec, true); continue; } // new, or its chain changed since the last upload: the CPU copy wins
+      for (let l = 0; l < b.mipLevels; l++) {
+        const [w, h] = mipSize(b.width, b.height, l);
+        gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, old, l, rec.layer);
+        gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, l, 0, 0, rec.layer, 0, 0, w, h);
+        calls += 2;
+      }
+    }
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fb); // so nothing keeps the old texture alive once it is deleted
+    this.cache.note(calls);
   }
 
   /**
@@ -659,6 +734,7 @@ export class TextureArrays {
    * re-creates each bucket's texture and re-uploads its live layers (same buckets, same layers, so every handle stays valid).
    */
   contextLost(): void {
+    this.canCopy = undefined;
     for (const b of this.buckets) { b.texture = null; b.glCapacity = 0; b.pending.length = 0; b.fullUpload = true; }
   }
 

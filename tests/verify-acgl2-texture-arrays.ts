@@ -142,7 +142,7 @@ describe('acgl2 TextureArrays', () => {
     expect(t.uploads.slice(before).map((u) => u.z)).toEqual([1, 1, 1]);
   });
 
-  it('a full bucket doubles into a new texture, re-uploads every live layer and frees the old texture', () => {
+  it('a full bucket doubles into a new texture, fills it with every live layer and frees the old texture', () => {
     const r = rig({}, { startLayers: 2 });
     const hs = [0, 1, 2].map((i) => r.arrays.acquire(`i${i}`, { width: 4, height: 4 }, img(4, 4, 10 + i))!);
     expect(r.arrays.layerCapacity(0)).toBe(4);
@@ -158,7 +158,9 @@ describe('acgl2 TextureArrays', () => {
     expect(r.fake.deleted('texture')).toContain(t0);
     const fresh = r.fake.textures[r.fake.textures.length - 1];
     expect(fresh.storage![5]).toBe(8);
-    expect(new Set(fresh.uploads.map((u) => u.z))).toEqual(new Set([0, 1, 2, 3, 4]));
+    // the three layers the old texture holds are copied on the GPU (verify-acgl2-texture-growth.ts checks the bytes), the two new ones uploaded
+    expect(new Set(fresh.uploads.map((u) => u.z))).toEqual(new Set([3, 4]));
+    expect(new Set(r.fake.log.filter((c) => c.name === 'copyTexSubImage3D').map((c) => c.args[4]))).toEqual(new Set([0, 1, 2]));
   });
 
   describe('limits derive from the device (WebGL2 minimums)', () => {

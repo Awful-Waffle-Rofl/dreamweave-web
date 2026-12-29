@@ -39,6 +39,10 @@
  *   to the spew box (DisplayStringInfo 0x1a).
  */
 
+import type { TunnelView, TunnelViewSnapshot } from '@ac/acgl2/world/tunnelTypes.js';
+
+export type { TunnelView, TunnelViewSnapshot } from '@ac/acgl2/world/tunnelTypes.js';
+
 export enum TeleportAnimState {
   Off = 0,
   WorldFadeOut = 1,
@@ -179,6 +183,26 @@ function fadeViewDistance(state: TeleportAnimState, transitionStart: number, gam
 }
 
 /**
+ * The tunnel's roll, fade ratio and field of view preference at `now`, from a snapshot, for a drawer that has no state machine (a worker while the main thread is
+ * blocked). The same arithmetic as TeleportAnimation.update, with no state transition, no mutation and no random draw. It never moves to another state:
+ *  - TunnelFadeIn clamps at the end of its fade (ratio 1); Tunnel and TunnelContinue have no fade (null), however long ago they began: the fast arrival exit's
+ *    release (and every other) is the main thread's;
+ *  - TunnelFadeOut clamps at the fully zoomed view;
+ *  - past the end of the roll segment the roll rests at rotEndAngle (where update would draw the next segment).
+ *
+ * The snapshot taken BEFORE a pass, read at that pass's time, gives the pass's own rollDeg (tunnel states) and viewDistanceRatio. The snapshot taken AFTER a pass
+ * that changed state already holds the new state, while update computed its fade before the transition: at TunnelFadeIn's end update says 1 and this says null, at
+ * TunnelContinue's release update says null and this says 1 (both are the game's own projection).
+ */
+export function tunnelViewAt(s: TunnelViewSnapshot, now: number): TunnelView {
+  const rollDeg = rollSegmentRunning(s.rotStart, s.rotDuration, now)
+    ? rollSegmentAngle(s.rotStart, s.rotDuration, s.rotStartAngle, s.rotEndAngle, now)
+    : s.rotEndAngle;
+  const v = fadeViewDistance(s.state, s.transitionStart, s.gameVDist, now);
+  return { rollDeg, viewDistanceRatio: v === null ? null : s.gameVDist / v, gameFovDeg: s.gameFovDeg };
+}
+
+/**
  * The view-distance ratio the WORLD camera takes on one UseTime pass (g / v;
  * null = the game's own projection). Outside the tunnel the fade's override
  * moves the world view (the world fade-in zoom). While the tunnel covers the
@@ -219,6 +243,20 @@ export class TeleportAnimation {
   private tunnelShownAt = -Infinity;
 
   constructor(private readonly rand: () => number = Math.random) {}
+
+  /** The state tunnelViewAt reads, with the field of view preference the view is drawn with: a fresh plain object, safe to post to a worker. */
+  snapshot(gameFovDeg?: number): TunnelViewSnapshot {
+    return {
+      state: this.state,
+      transitionStart: this.transitionStart,
+      gameVDist: this.gameVDist,
+      rotStart: this.rotStart,
+      rotDuration: this.rotDuration,
+      rotStartAngle: this.rotStartAngle,
+      rotEndAngle: this.rotEndAngle,
+      gameFovDeg,
+    };
+  }
 
   /** RandDouble(lo, hi). */
   private randDouble(lo: number, hi: number): number {
