@@ -58,7 +58,7 @@ const unwield = (item: Fed): void => takeCopyOff(copyNodes.get(item.guid)!);
 function wield(holder: Fed, itemGuid: number, setupId = 0x02000009): Fed {
   const item = creature(itemGuid, 0, { itemType: ItemType.MeleeWeapon, wielderId: holder.guid, setupId });
   const node = new TestNode();
-  node.name = `wielded_${itemGuid.toString(16)}`;
+  node.name = 'wielded_1';
   node.userData.wieldedGuid = itemGuid;
   node.userData.acWieldedPlacement = 3;
   hangCopy(holder.mesh.getObjectByName('part_1')!, node);
@@ -179,6 +179,16 @@ const meAtOrigin = (): Fed => creature(0x50000001, 0, { objectDescFlags: ObjectD
 const crowd = (n = 30, base = 0x80001000): Fed[] => Array.from({ length: n }, (_, i) => creature(base + i, 6 + (14 * (n - 1 - i)) / Math.max(1, n - 1)));
 
 // ---------------------------------------------------------------------------------------------------------------- tests
+
+describe('the held-copy fixture', () => {
+  it('refuses a copy name whose location is not a number: such a copy would never attach', () => {
+    const c = creature(0x80000001, 8);
+    const node = new TestNode();
+    node.name = 'wielded_8000a001';
+    node.userData.wieldedGuid = 0x8000a001;
+    expect(() => hangCopy(c.mesh.getObjectByName('part_1')!, node)).toThrow(/wielded_/);
+  });
+});
 
 describe('the frame\'s budget', () => {
   it('thirty arriving together: no frame starts work past the budget plus one item; every body is drawn well before the last dress', () => {
@@ -476,6 +486,158 @@ describe('under a crowd', () => {
     expect(r.layer.attached.size).toBe(8);
   });
 
+  const relook = (r: Rig, o: Fed, texture = 2): void => { r.world.set(o.guid, { ...(r.world.get(o.guid) ?? o), textureChanges: [{ partIndex: 0, oldTexture: 1, newTexture: texture }] } as Fed); };
+
+  it('a partly dressed character that changes look under a crowd is dressed on the rebuild frame: it does not lose its colours', () => {
+    const c = creature(0x80000001, 30);
+    const r = rig([c], { player: meAtOrigin() });
+    r.dresser.readsEach = 1; // never arrives: partly dressed for good
+    r.run(1);
+    r.dresser.readsEach = 0;
+    r.dresser.reads.set(r.feed.handleOf(c.guid), 1);
+    for (const o of crowd(30)) r.world.set(o.guid, o);
+    r.run(1);
+    const before = r.feed.handleOf(c.guid);
+    relook(r, c);
+    r.run(1);
+    const h = r.feed.handleOf(c.guid);
+    expect(h).not.toBe(before);
+    expect(r.dresser.calls).toContain(h);
+    expect(r.dresser.whole.has(h)).toBe(true);
+  });
+
+  it('a character never dressed that changes look stays in the queue', () => {
+    const r = rig(crowd(30), { player: meAtOrigin() });
+    r.run(12);
+    const waiting = [...r.world.values()].filter((o) => r.feed.handleOf(o.guid) > 0 && !r.dresser.calls.includes(r.feed.handleOf(o.guid)))
+      .sort((a, b) => b.record.pos[0] - a.record.pos[0])[0]!; // the farthest: every nearer one is dressed before it
+    relook(r, waiting);
+    r.run(1);
+    expect(r.dresser.calls).not.toContain(r.feed.handleOf(waiting.guid));
+  });
+
+  it('a holder still waiting for another item keeps a swapped weapon in hand on every frame', () => {
+    const c = creature(0x80000001, 30);
+    const sword = wield(c, 0x80002001);
+    wield(c, 0x80002005); // its object is not there yet: the holder never holds everything
+    const r = rig([c, sword], { player: meAtOrigin() });
+    r.run(3);
+    for (const o of crowd(30)) r.world.set(o.guid, o);
+    r.run(1);
+    unwield(sword);
+    r.world.delete(sword.guid);
+    const axe = wield(c, 0x80002002);
+    r.world.set(axe.guid, axe);
+    const missing: number[] = [];
+    for (let f = 0; f < 60; f++) { r.run(1); if (![...r.layer.attached.values()].includes(r.feed.handleOf(c.guid))) missing.push(f); }
+    expect(missing).toEqual([]);
+  });
+
+  it('a weapon unwielded on one frame and replaced two frames later is in the hand the frame it arrives', () => {
+    const c = creature(0x80000001, 30);
+    const sword = wield(c, 0x80002001);
+    wield(c, 0x80002005);
+    const r = rig([c, sword], { player: meAtOrigin() });
+    r.run(3);
+    for (const o of crowd(30)) r.world.set(o.guid, o);
+    r.run(1);
+    unwield(sword);
+    r.world.delete(sword.guid);
+    r.run(2);
+    const axe = wield(c, 0x80002002);
+    r.world.set(axe.guid, axe);
+    r.run(1);
+    expect([...r.layer.attached.values()]).toContain(r.feed.handleOf(c.guid));
+  });
+
+  it('a holder that has shown nothing gets recoloured items that arrive later in their turn', () => {
+    const holders = crowd(8);
+    const r = rig(holders, { costs: { build: 0.1, dress: 50 }, player: meAtOrigin() });
+    r.run(20);
+    for (const item of holders.map((h, i) => wield(h, 0x80002000 + i))) r.world.set(item.guid, item);
+    r.run(1);
+    expect(r.layer.attached.size).toBe(1);
+  });
+
+  it('an own character already built is dressed again before any stranger\'s body', () => {
+    const me = creature(0x50000001, 0, { objectDescFlags: ObjectDescriptionFlag.Player });
+    const r = rig([], { player: me });
+    r.dresser.readsEach = 1;
+    r.run(1);
+    const h = r.feed.handleOf(me.guid);
+    expect(r.dresser.whole.has(h)).toBe(false);
+    for (const o of crowd(30)) r.world.set(o.guid, o);
+    r.dresser.arrive();
+    r.feed.filesArrived();
+    const from = r.layer.log.length;
+    r.run(1);
+    expect(r.layer.log[from]).toBe(`dress:${h}`);
+    expect(r.dresser.whole.has(h)).toBe(true);
+  });
+
+  for (const [name, budget] of [['with the budget', BUDGET], ['as without one', null]] as const) {
+    it(`thirty characters changing look on one frame, ${name}: DRESSES_PER_FRAME of them are dressed on it`, () => {
+      // With the budget the local player is among them: it is dressed on the frame whatever the cap says.
+      const me = budget === null ? undefined : creature(0x50000001, 0, { objectDescFlags: ObjectDescriptionFlag.Player });
+      const objs = crowd(30);
+      const r = rig(objs, { budget, ...(me ? { player: me } : {}) });
+      const all = me ? [...objs, me] : objs;
+      r.run(80);
+      expect(r.whole()).toBe(all.length);
+      for (const o of objs) relook(r, o);
+      if (me) (me as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 1, newTexture: 2 }];
+      const before = r.dresser.calls.length;
+      r.run(1);
+      expect(r.dresser.calls.length - before).toBe(DRESSES_PER_FRAME + (me ? 1 : 0));
+      if (me) expect(r.dresser.whole.has(r.feed.handleOf(me.guid))).toBe(true);
+      r.run(80);
+      expect(all.every((o) => r.dresser.whole.has(r.feed.handleOf(o.guid)))).toBe(true);
+    });
+  }
+
+  it('a near object that appears every frame does not hold a waiting stranger back for good', () => {
+    const r = rig([], { costs: { build: 7, dress: 0 }, player: meAtOrigin() });
+    r.run(1);
+    const far = [creature(0x80000001, 60), creature(0x80000002, 61)];
+    for (const o of far) r.world.set(o.guid, o);
+    const t0 = r.clock.t;
+    for (let f = 0; f < 100 && !far.every((o) => r.feed.isDrawn(o.guid)); f++) {
+      r.world.set(0x80007000 + f, creature(0x80007000 + f, 5, { itemType: ItemType.Misc, subPalettes: [] }));
+      r.run(1);
+    }
+    expect(far.every((o) => r.feed.isDrawn(o.guid))).toBe(true);
+    expect(r.clock.t - t0).toBeLessThan(FEED_WORK_STARVE_MS + 5 * (FRAME_MS + 7));
+  });
+
+  it('characters released one a frame with two recoloured items each stay inside the budget', () => {
+    const r = rig([], { costs: { build: 6, dress: 19.8 }, player: meAtOrigin() });
+    r.run(1);
+    const spent: number[] = [];
+    const all: Fed[] = [];
+    for (let f = 0; f < 30; f++) {
+      const c = creature(0x80008000 + f, 6 + (f % 14));
+      const items = [wield(c, 0x80009000 + 2 * f), wield(c, 0x80009001 + 2 * f)];
+      all.push(c, ...items);
+      for (const o of [c, ...items]) r.world.set(o.guid, o);
+      spent.push(r.frame());
+    }
+    expect(Math.max(...spent.slice(1))).toBeLessThanOrEqual(FEED_WORK_BUDGET_MS + 6 + 19.8 + 1e-9);
+    r.run(200);
+    expect(r.whole()).toBe(all.length);
+    expect(r.layer.attached.size).toBe(60);
+  });
+
+  it('a character that arrives once the stream has stopped is alone again', () => {
+    const r = rig([], { costs: { build: 6, dress: 20 }, player: meAtOrigin() });
+    r.run(1);
+    r.world.set(0x80000001, creature(0x80000001, 8));
+    r.run(3);
+    const c = creature(0x80000002, 9);
+    r.world.set(c.guid, c);
+    r.run(1);
+    expect(r.dresser.whole.has(r.feed.handleOf(c.guid))).toBe(true);
+  });
+
   it('two look changes on one frame, while other dresses wait, leave both characters dressed', () => {
     const a = creature(0x80000001, 5), b = creature(0x80000002, 6);
     const r = rig([a, b], { player: meAtOrigin() });
@@ -624,6 +786,18 @@ describe('the host\'s frame budget (setFrameBudgetMs)', () => {
     r.feed.setFrameBudgetMs(null);
     r.run(1);
     expect(r.layer.live.size).toBe(3 + 12 + 3);
+  });
+
+  it('0 leaves only what every frame is guaranteed, however cheap the work; null is not 0', () => {
+    const r = rig(crowd(), { costs: { build: 0, dress: 0 } });
+    r.feed.setFrameBudgetMs(0);
+    r.run(1);
+    expect(r.layer.live.size).toBe(1);
+    r.run(1);
+    expect(r.layer.live.size).toBe(2);
+    r.feed.setFrameBudgetMs(null);
+    r.run(1);
+    expect(r.layer.live.size).toBe(30);
   });
 
   it('does not turn the budget on where it is off', () => {
