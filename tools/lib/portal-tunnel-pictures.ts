@@ -102,13 +102,13 @@ export function caseWrong(start: Judged, whole: Judged, magenta: number): boolea
 }
 
 /**
- * The tool's verdict. `off` and `on` must have no wrong case; `early`, the positive control, must have at least one; and `on` must have painted the worker's
+ * The tool's verdict. `off`, `on` and `default` must have no wrong case; `early`, the positive control, must have at least one; and `on` and `default` must have painted the worker's
  * canvas at least once, or the magenta check saw nothing because there was nothing to see.
  */
 export function proofVerdict(cases: readonly CaseResult[], painted: Readonly<Record<string, number>>): { ok: boolean; lines: string[] } {
   const lines: string[] = [];
   let ok = true;
-  for (const arm of ['off', 'on', 'early']) {
+  for (const arm of ['off', 'on', 'default', 'early']) {
     const all = cases.filter((c) => c.arm === arm);
     if (!all.length) continue;
     const bad = all.filter((c) => c.wrong);

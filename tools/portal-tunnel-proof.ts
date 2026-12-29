@@ -205,11 +205,12 @@ async function run(): Promise<number> {
   const T0 = Date.now();
   const log = (s: string): void => console.log(redactSecrets(`[proof +${((Date.now() - T0) / 1000).toFixed(0)}s] ${s}`));
   const rounds = Number(arg('--rounds', '1'));
-  const only = arg('--arms', 'off,on,early').split(',');
+  const only = arg('--arms', 'off,on,default,early').split(',');
   const throttle = Number(arg('--throttle', '1'));
   const arms: Array<{ name: string; params: Array<[string, string]> }> = [
     { name: 'off', params: [['portalworker', '0']] },
     { name: 'on', params: [['portalworker', '1']] },
+    { name: 'default', params: [] }, // no switch named: what a player gets
     { name: 'early', params: [['portalworker', '1'], ['proofearly', '1']] },
   ];
   const urlOf = (arm: (typeof arms)[number]): Promise<string> => perfLoginUrl('perf-event-view', process.env, [['degmul', '1'], ['renderAdapt', '0'], ...arm.params]);
@@ -496,7 +497,7 @@ function summarize(out: string, redact: (s: string) => string): void {
   const range = (xs: number[]): string => (xs.length ? `${[...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]} (${Math.min(...xs)}-${Math.max(...xs)})` : '-');
   console.log(`\nrenderer ${JSON.stringify(r.gpu)}`);
   console.log('arm | hops | tunnel ms median (range) | freeze s3 | freeze s4 | freeze s5 | freeze s6 | block s5 | s4 ms');
-  for (const arm of ['off', 'on', 'early']) {
+  for (const arm of ['off', 'on', 'default', 'early']) {
     for (const kind of ['first', 'return']) {
       const hops = r.hops.filter((h) => h.arm === arm && (kind === 'first' ? h.kind === 'first' : h.kind === 'return' || h.kind === 'home'));
       const of = (s: string, k: 'freeze' | 'block' | 'ms'): string => range(hops.map((h) => h.states[s]?.[k]).filter((v): v is number => v !== undefined));
@@ -504,7 +505,7 @@ function summarize(out: string, redact: (s: string) => string): void {
     }
   }
   console.log('\narrival ring, first visits: arm | switches | state 3 (hold) ms | ring holdMs | deadline flushes | hand-over ms (all hops)');
-  for (const arm of ['off', 'on', 'early']) {
+  for (const arm of ['off', 'on', 'default', 'early']) {
     const all = r.hops.filter((h) => h.arm === arm), first = all.filter((h) => h.kind === 'first');
     console.log(`  ${arm} | ${first[0]?.switches ?? '-'} | ${range(first.map((h) => h.states['3']?.ms).filter((v): v is number => v !== undefined))} | ${range(first.map((h) => h.arrival?.holdMs).filter((v): v is number => typeof v === 'number').map(Math.round))} | ${first.filter((h) => h.arrival?.flushFired).length} | ${range(all.map((h) => h.handOverMs).filter((v): v is number => v !== null))}`);
   }
