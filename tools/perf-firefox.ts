@@ -333,7 +333,8 @@ export function verifyKillScript(pid: number, port: number, profileWin: string):
     `$cl = $p.commandLine; $q = if ($p.parentPid -gt 0) { Get-LabProc $p.parentPid }; $pcl = if ($q) { $q.commandLine } else { '' }`,
     `$ours = ($cl -imatch $re) -and ($cl -imatch $rp); $childOfLab = ($pcl -imatch $re) -and ($pcl -imatch $rp)`,
     `if (-not $ours -or $childOfLab) { 'MISMATCH'; exit 0 }`,
-    `& taskkill.exe ${taskkillArgs(pid).join(' ')} | Out-Null; 'KILLED'`,
+    // taskkill.exe can be refused (the alt PC's standard user) and a native command's failure does not stop the script: end that one pid through .NET instead, which throws if it cannot.
+    `& taskkill.exe ${taskkillArgs(pid).join(' ')} | Out-Null; if ($LASTEXITCODE -ne 0) { Stop-Process -Id ${pid} -Force }; 'KILLED'`,
   ].join('\n');
 }
 
