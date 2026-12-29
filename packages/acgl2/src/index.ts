@@ -1793,8 +1793,10 @@ export class Acgl2 {
 
   /** Soft glow edges: the soft variants of the mesh, cell, particle and marker programs (shaders/softDepth.ts), a ProgramSet of their own compiled the first frame the effect is on (V4 / V5 pattern). */
   private softSet: ProgramSet | null = null;
-  /** What `softSet` was compiled for: bit 0 the gl_DrawID forms, bit 1 the sway forms (-1 = never built). */
+  /** The forms `softSet` was last brought in line with: bit 0 the gl_DrawID forms, bit 1 the sway forms (-1 = never built). */
   private softKey = -1;
+  /** The programs compiled into `softSet` (linked or still linking). A source named here is never compiled again while the set lives, so the set only grows. */
+  private readonly softNames = new Set<string>();
   private softPending = false;
   private softFailure: string | null = null;
   /** The soft variants are linked and the pipeline table and the marker and particle programs use them. */
@@ -1802,7 +1804,12 @@ export class Acgl2 {
 
   /**
    * Bring the soft variants in line with the frame: compile them the first frame the effect is on (that frame is drawn without it), bind them once linked, unbind them (and free the depth snapshot) when
-   * the effect goes off. The set is kept while it is off, so a toggle back on binds at once. A change of the multidraw or sway form rebuilds the set the same way.
+   * the effect goes off. The set is kept while it is off, so a toggle back on binds at once.
+   *
+   * A multidraw or sway form that needs programs the set does not have compiles ONLY those into it, and the whole set is unbound until they have linked: the table looks the soft variant up by the
+   * name the current form needs (`makeStandardPipelines`), so a bound set that lacked one would draw that pipeline hard-edged beside soft particles. For the same reason a failed link in an added
+   * program drops the whole set. A form that goes away compiles and unbinds nothing: the table never asks for a sway name while the sway is off, and the Executor reads `programMulti` only while
+   * multidraw is on.
    */
   private applySoft(want: boolean): void {
     if (!want || this.softFailure !== null || !this.programs || !this.programsDone || !this.healthState.ok) {
@@ -1812,14 +1819,19 @@ export class Acgl2 {
     }
     const multi = this.wantsMulti(this.executor.options);
     const key = (multi ? 1 : 0) | (this.swayKey !== 0 && this.swayResolved ? 2 : 0);
-    if (this.softKey !== key) {
-      if (this.softBound) { this.softBound = false; this.rebuildTable(); }
-      this.softSet?.dispose();
+    if (this.softKey !== key || this.softSet === null) {
+      if (this.softSet === null) this.softNames.clear(); // never built, or the set was dropped (context restore, a new attachDats): everything the form needs is missing
       const src = softProgramSources(programSources({ ...this.shaderParams, multiDraw: multi }));
       if ((key & 2) !== 0) src.push(...softProgramSources(swayProgramSources(this.shaderParams, { single: true, multi, fadeSingle: false, fadeMulti: false })));
-      this.softSet = this.newSet(src);
-      this.softKey = key; this.softPending = true;
-      return;
+      const missing = src.filter((s) => !this.softNames.has(s.name));
+      this.softKey = key;
+      if (missing.length > 0) {
+        if (this.softBound) { this.softBound = false; this.rebuildTable(); }
+        for (const s of missing) this.softNames.add(s.name);
+        if (this.softSet === null) this.softSet = this.newSet(missing); else this.softSet.compile(missing); // `compile` starts the added programs' grade and vivid twins too
+        this.softPending = true;
+        return;
+      }
     }
     if (this.softPending) {
       if (!this.setReady(this.softSet!)) return;
