@@ -107,6 +107,10 @@ export class IndoorViewRecord {
   outsidePortals: readonly (readonly Vec3Like[])[] | null = null;
   /** The interior cell (full id) holding an AC world point (x, y, z), 0 for none. */
   cellAt: (acX: number, acY: number, acZ: number) => number = NO_CELL_AT;
+  /** The landscape backdrop clip also holds the OTHER buildings' cells to the openings (`?indoorclipcells=`). Written by the host each frame. */
+  clipOtherCells = true;
+  /** The landscape's pixels are held to the openings' rectangles (`?indoormask=`). Written by the host each frame. */
+  maskOpenings = true;
 
   set(
     blockKey: number, cells: ReadonlySet<number>, viewerCell: number, portalGraph: PortalGraph | null,

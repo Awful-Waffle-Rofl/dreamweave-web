@@ -805,6 +805,12 @@ from the viewer distance (floored at 0) before the per-level range test, so the 
   in one frame set). Both switches update in the frame loop, so the probe lets real frames run after each toggle before it reads the framebuffer.
 - Streamed DATs: a building whose lower-level GfxObj was not resident when its landblock built gets its record when the file lands (`onDatMissResolved`), not at the next load.
 
+## Indoor view: the landscape held to the openings (`?indoormask=`, `?indoorclipcells=`, 2026-12-28)
+
+- Code: `packages/acgl2/src/world/BackdropClip.ts` (the openings in target pixels), `packages/acgl2/src/index.ts` (the depth mask and the sky's scissor).
+- While the backdrop clip bounds the openings, the landscape side of an indoor frame draws only inside their screen rectangles; outside them depth is cleared to nearest and colour to a dim brown, which shows only through cracks of the room's own geometry. Other buildings' cells are also tested against the openings before they are listed.
+- Switches: `?indoormask=0` and `?indoorclipcells=0` turn each off (both default on); `acDebug.setIndoorClip(cells, mask)` flips them at runtime. The mask stands aside under `gpuProbe: 'scissor'`.
+
 ## Closed-door gate rule (`?doorclose=`, W3, 2026-12-19)
 
 When every door standing in a building doorway is closed and opaque, the rooms behind that doorway are not drawn from outside. The rule works on the building gate (whole cells dropped, like the far-interior rule above), not on the per-part doorway cull, and does not read `doorwayCull.ts` or its flood.
