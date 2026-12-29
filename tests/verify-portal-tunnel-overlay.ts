@@ -661,6 +661,16 @@ async function install(portalWorker?: Parameters<typeof installAcgl2>[0]['portal
 }
 
 describe('install.ts', () => {
+  it('?nocoverwire (measurement) leaves covered loading at its normal budget', async () => {
+    vi.stubGlobal('location', { search: '?nocoverwire=1', protocol: 'http:', hostname: 'localhost', href: 'http://localhost/?nocoverwire=1' });
+    const remove = setPortalTunnelDrawerSource(() => 'worker');
+    try {
+      const { inst } = await install();
+      expect(inst.coverLoad.tunnelDrawnByWorker()).toBe(false);
+      inst.dispose();
+    } finally { remove(); vi.unstubAllGlobals(); }
+  });
+
   it('covered loading takes its larger budget only while the worker draws the tunnel', async () => {
     const { inst } = await install();
     let drawer: 'main' | 'worker' | null = 'main';

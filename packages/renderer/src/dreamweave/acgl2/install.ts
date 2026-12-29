@@ -540,7 +540,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     clock: now,
     onError: (where, err) => log(`[acgl2] covered load ${where} failed`, err),
   }, deps.coverLoadOn);
-  coverLoad.tunnelDrawnByWorker = () => portalTunnelDrawer() === 'worker';
+  // MEASUREMENT ONLY (removed before review): `?nocoverwire` leaves covered loading at its normal budget.
+  if (!(typeof location !== 'undefined' && new URLSearchParams(location.search).has('nocoverwire'))) coverLoad.tunnelDrawnByWorker = () => portalTunnelDrawer() === 'worker';
   const worldReady: WorldReadySource = {
     readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
     settle: () => {
