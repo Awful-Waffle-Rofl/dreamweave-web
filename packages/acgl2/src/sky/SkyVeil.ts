@@ -13,6 +13,7 @@
  * Allocation: a frame allocates nothing once the data is uploaded.
  */
 import { TEX_UNIT_SKY_VEIL } from '../gl/Units.js';
+import { uniformOf } from '../gl/Locations.js';
 
 export interface SkyVeilHost {
   readonly gl: WebGL2RenderingContext;
@@ -119,7 +120,7 @@ export class SkyVeil {
     const pipe = name === 'veil'
       ? { ...base, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA }, cullBack: true }
       : { ...base, blend: { src: gl.ONE, dst: gl.ONE }, cullBack: false };
-    return { handle: p.handle, rot: gl.getUniformLocation(p.handle, 'u_veilRot'), opacity: gl.getUniformLocation(p.handle, 'u_veilOpacity'), pix: gl.getUniformLocation(p.handle, 'u_veilPix'), pipe, pipeCw: { ...pipe, frontCw: true } };
+    return { handle: p.handle, rot: uniformOf(gl, p.handle, 'u_veilRot'), opacity: uniformOf(gl, p.handle, 'u_veilOpacity'), pix: uniformOf(gl, p.handle, 'u_veilPix'), pipe, pipeCw: { ...pipe, frontCw: true } };
   }
 
   private upload(host: SkyVeilHost): void {

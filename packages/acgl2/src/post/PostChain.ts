@@ -22,9 +22,11 @@
  */
 import type { PostStage, PostStageContext } from './PostStage.js';
 import { GPU_PASS, postPassName, type GpuPassTimer } from '../gl/GpuPassTimer.js';
-import { POST_COPY_DEPTH_FRAGMENT, POST_COPY_FRAGMENT, compilePostProgram } from './shaders.js';
+import { POST_COPY_DEPTH_FRAGMENT, POST_COPY_FRAGMENT, compilePostProgram, queuePostProgram, type PostLink } from './shaders.js';
+import { deferredLinks, linkInFlight } from '../gl/LinkQueue.js';
+import { uniformOf } from '../gl/Locations.js';
 import { createIdentityStage } from './IdentityStage.js';
-import { createGodRaysInput, type GodRaysInput } from './GodRaysStage.js';
+import { GODRAYS_STAGE_ID, createGodRaysInput, type GodRaysInput } from './GodRaysStage.js';
 
 /** Frames with no enabled stage before the chain frees its targets (about 2 s at 60 fps). */
 export const POST_IDLE_FRAMES = 120;
@@ -150,6 +152,12 @@ export class PostChain implements PostFrameApi {
   private vao: WebGLVertexArrayObject | null = null;
   private copyProgram: WebGLProgram | null = null;
   private copyDepthProgram: WebGLProgram | null = null;
+  /** Queue mode: the composite links, plain then depth. */
+  private queued: [PostLink, PostLink] | null = null;
+  /** The sample count of a target per colour format, as last asked: what a rebuild uses while a link is in flight. */
+  private readonly knownSamples = new Map<number, number>();
+  /** The formats whose targets have been built with their sample count and framebuffer status asked (forgotten with the context). */
+  private readonly checked = new Set<Format>();
   private idle = 0;
   private frames = 0;
   private lastPasses = 0;
@@ -234,6 +242,9 @@ export class PostChain implements PostFrameApi {
     const on = n > 0 || this.debug === 'target' || this.debug === 'identity' || this.debug === 'depth';
     this.wantHdr = on && hdr;
     this.wantDepth = on && (depth || this.debug === 'depth');
+    // Queue mode (gl/LinkQueue.ts): the frame draws on the canvas until the composite has linked, and no target is made (its status is asked) while a link is in flight.
+    if (on && deferredLinks(this.gl) !== null && !this.compositesReady()) return false;
+    if (on && linkInFlight(this.gl) && !this.checked.has(this.chooseFormat())) return false; // a new format's sample count and status are asked: the canvas draws until then
     if (on) { this.idle = 0; return true; }
     if (this.gpu !== null && ++this.idle >= this.idleFrames) this.release();
     return false;
@@ -304,7 +315,7 @@ export class PostChain implements PostFrameApi {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.viewport(0, 0, w, h);
         gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.colorMask(true, true, true, true);
-        gl.useProgram(withDepth ? (this.copyDepthProgram ??= this.compileComposite(POST_COPY_DEPTH_FRAGMENT, true)) : (this.copyProgram ??= this.compileComposite(POST_COPY_FRAGMENT, false)));
+        gl.useProgram(this.composite(withDepth));
         gl.bindTexture(gl.TEXTURE_2D, cur);
         if (withDepth) {
           gl.activeTexture(gl.TEXTURE1);
@@ -329,9 +340,9 @@ export class PostChain implements PostFrameApi {
 
   /** The context was lost: every GL object is gone. Forget them (no delete); the next `begin` builds new ones. Stages forget theirs. */
   contextLost(): void {
-    this.gpu = null; this.vao = null; this.copyProgram = null; this.copyDepthProgram = null; this.idle = 0;
+    this.gpu = null; this.vao = null; this.copyProgram = null; this.copyDepthProgram = null; this.queued = null; this.idle = 0;
     // A new context may do what the old one refused (a float target, the multisampled set): both verdicts are forgotten with it.
-    this.broken = false; this.hdrBroken = false; this.floatOk = null;
+    this.broken = false; this.hdrBroken = false; this.floatOk = null; this.checked.clear(); this.knownSamples.clear();
     for (const s of this.stages) s.contextLost?.();
   }
 
@@ -340,6 +351,7 @@ export class PostChain implements PostFrameApi {
     this.freeTargets();
     const gl = this.gl;
     if (this.vao) { gl.deleteVertexArray(this.vao); this.vao = null; }
+    if (this.queued !== null) { for (const l of this.queued) l.drop(); this.queued = null; this.copyProgram = this.copyDepthProgram = null; } // the links own their programs
     if (this.copyProgram) { gl.deleteProgram(this.copyProgram); this.copyProgram = null; }
     if (this.copyDepthProgram) { gl.deleteProgram(this.copyDepthProgram); this.copyDepthProgram = null; }
     for (const s of this.stages) s.release?.();
@@ -366,14 +378,43 @@ export class PostChain implements PostFrameApi {
     };
   }
 
-  /** Compile a composite program and set its samplers once (the program keeps them): `u_color` is unit 0, `u_depth` unit 1. */
+  /** The composite program (plain, or with the depth write), made on first use. */
+  private composite(withDepth: boolean): WebGLProgram {
+    return withDepth ? (this.copyDepthProgram ??= this.compileComposite(POST_COPY_DEPTH_FRAGMENT, true)) : (this.copyProgram ??= this.compileComposite(POST_COPY_FRAGMENT, false));
+  }
+
+  /** Compile a composite program and set its samplers once (the program keeps them): `u_color` is unit 0, `u_depth` unit 1. In queue mode the link is the queued one, read already. */
   private compileComposite(fragment: string, withDepth: boolean): WebGLProgram {
     const gl = this.gl;
-    const prog = compilePostProgram(gl, fragment);
+    const prog = this.queued !== null ? this.queued[withDepth ? 1 : 0].program! : compilePostProgram(gl, fragment);
     gl.useProgram(prog);
-    gl.uniform1i(gl.getUniformLocation(prog, 'u_color'), 0);
-    if (withDepth) gl.uniform1i(gl.getUniformLocation(prog, 'u_depth'), 1);
+    gl.uniform1i(uniformOf(gl, prog, 'u_color'), 0);
+    if (withDepth) gl.uniform1i(uniformOf(gl, prog, 'u_depth'), 1);
     return prog;
+  }
+
+  /** The two composite links, plain then depth, while the queue has them. Asks for them on first need. */
+  private compositesReady(): boolean {
+    const links = deferredLinks(this.gl)!;
+    const q = this.queued ??= [queuePostProgram(this.gl, links, 'copy', POST_COPY_FRAGMENT), queuePostProgram(this.gl, links, 'copyDepth', POST_COPY_DEPTH_FRAGMENT)];
+    if (q[0].failure !== null || q[1].failure !== null) { this.disable(new Error(q[0].failure ?? q[1].failure ?? 'the composite failed to link')); return false; }
+    return q[0].program !== null && q[1].program !== null;
+  }
+
+  /** Start every link a frame with the god rays needs, before the frame that draws them (`Acgl2.prepare`, under the portal tunnel). Without the queue they link here, at once. */
+  warm(godRays: boolean): void {
+    if (!godRays || this.broken) return;
+    for (const s of this.stages) if (s.id === GODRAYS_STAGE_ID) { if (s.prepare !== undefined && !s.prepare(this.gl, this.log)) break; }
+    if (deferredLinks(this.gl) !== null) { this.compositesReady(); return; }
+    this.composite(false); this.composite(true);
+  }
+
+  /** No link asked for is still on its way (a failed one counts as done). */
+  linksSettled(): boolean {
+    const q = this.queued;
+    if (q !== null && ((q[0].program === null && q[0].failure === null) || (q[1].program === null && q[1].failure === null))) return false;
+    for (let i = 0; i < this.stages.length; i++) if (this.stages[i]!.linking?.() === true) return false; // indexed: a for-of allocates
+    return true;
   }
 
   // ---- targets ------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -405,6 +446,7 @@ export class PostChain implements PostFrameApi {
   /** The canvas's own sample count, capped by what `internalFormat` and the depth-stencil format can give; 0 = single sample. */
   private sampleCount(colourFormat: number): number {
     const gl = this.gl;
+    if (linkInFlight(gl)) return this.knownSamples.get(colourFormat) ?? 0; // asked of the context: not while a link is in flight
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     const canvas = gl.getParameter(gl.SAMPLES) as unknown;
     const want = typeof canvas === 'number' ? canvas : 0;
@@ -416,6 +458,7 @@ export class PostChain implements PostFrameApi {
       return b;
     };
     const n = Math.min(best(colourFormat), best(gl.DEPTH24_STENCIL8));
+    this.knownSamples.set(colourFormat, n);
     if (n !== want && !this.warnedSamples) { this.warnedSamples = true; this.log(`[acgl2] the canvas has ${want} samples; the post scene target gets ${n} (the most its formats support)`); }
     return n;
   }
@@ -476,7 +519,9 @@ export class PostChain implements PostFrameApi {
       }
     }
     const g: Gpu = { width, height, format, samples, depthTexture, sceneFb, msColour, depthRb, resolveFb, texA, texB, depthTex, fbA, fbB };
-    const bad = this.incomplete(g);
+    const linking = linkInFlight(gl); // then this is a rebuild of a format in `checked` (`active`): trusted
+    const bad = linking ? null : this.incomplete(g);
+    if (!linking && bad === null) this.checked.add(format);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     if (bad !== null) { this.free(g); throw new Error(`acgl2 post: the ${bad.name} framebuffer is incomplete (0x${bad.status.toString(16)}, ${format}, ${samples} samples, ${width} x ${height})`); }
     return g;

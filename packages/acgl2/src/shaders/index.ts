@@ -116,8 +116,9 @@ export function swayProgramSources(p: ShaderParams, w: SwayWant): ProgramSource[
 }
 
 /**
- * The `landWater` program (Enhanced water level 1): `land` with the water variant's fragment shader. Compiled in a ProgramSet of its own, when a frame first asks for water, so a link
- * failure costs the water and not the world; never part of `programSources`, so a frame without water has the programs it always had.
+ * The `landWater` program (Enhanced water level 1): `land` with the water variant's fragment shader. Compiled in a ProgramSet of its own, when a frame first asks for level 1 water or after
+ * level 2 has failed (`Acgl2.prepare` starts it ahead of a level 1 frame), so a link failure costs the water and not the world; never part of `programSources`, so a frame without water
+ * has the programs it always had.
  */
 export function waterProgramSources(p: ShaderParams): ProgramSource[] {
   const w: ShaderParams = { ...p, multiDraw: false, water: true };
@@ -126,7 +127,7 @@ export function waterProgramSources(p: ShaderParams): ProgramSource[] {
 
 /**
  * The `landWater2` program (Enhanced water level 2, E12): `landWater` plus the reflection, ripples, glints, foam and depth tint. Its own ProgramSet, created only on a frame that asks for level 2,
- * so a link failure here costs the level 2 look (the level 1 water keeps drawing) and a level 1 frame compiles nothing extra.
+ * so a link failure here costs the level 2 look (the level 1 water takes over: plain land draws until `landWater` has linked, unless it already had) and a level 1 frame compiles nothing extra.
  */
 export function waterLevel2ProgramSources(p: ShaderParams): ProgramSource[] {
   const w: ShaderParams = { ...p, multiDraw: false, water: true, waterLevel2: true };

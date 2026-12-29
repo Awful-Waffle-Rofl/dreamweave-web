@@ -35,6 +35,7 @@ import type { RgbaImage } from '@ac/world-geom';
 import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
 import { SkyVeil, type SkyVeilHost, type SkyVeilProbeDraw } from './SkyVeil.js';
 import { SkyCloudDetail } from './SkyCloudDetail.js';
+import { uniformOf } from '../gl/Locations.js';
 
 /** What the host passes each frame (SkyboxRenderer owns the clock, the day group and the draw-state switches). */
 export interface SkyFrameInput {
@@ -313,15 +314,15 @@ export class SkyPass {
   private locate(handle: WebGLProgram): void {
     if (this.locFor === handle) return;
     const gl = this.host.gl;
-    this.uModel = gl.getUniformLocation(handle, 'u_skyModel');
-    this.uParams = gl.getUniformLocation(handle, 'u_skyParams');
-    this.uUv = gl.getUniformLocation(handle, 'u_skyUv');
-    this.uBase = gl.getUniformLocation(handle, 'u_skyBase');
-    this.uAdd = gl.getUniformLocation(handle, 'u_gradeAdd');
-    this.uBlendAdd = gl.getUniformLocation(handle, 'u_skyBlendAdd');
-    this.uCloud = gl.getUniformLocation(handle, 'u_skyCloud');
-    this.uCloudSun = gl.getUniformLocation(handle, 'u_skyCloudSun');
-    this.uDome = gl.getUniformLocation(handle, 'u_skyDome');
+    this.uModel = uniformOf(gl, handle, 'u_skyModel');
+    this.uParams = uniformOf(gl, handle, 'u_skyParams');
+    this.uUv = uniformOf(gl, handle, 'u_skyUv');
+    this.uBase = uniformOf(gl, handle, 'u_skyBase');
+    this.uAdd = uniformOf(gl, handle, 'u_gradeAdd');
+    this.uBlendAdd = uniformOf(gl, handle, 'u_skyBlendAdd');
+    this.uCloud = uniformOf(gl, handle, 'u_skyCloud');
+    this.uCloudSun = uniformOf(gl, handle, 'u_skyCloudSun');
+    this.uDome = uniformOf(gl, handle, 'u_skyDome');
     this.locFor = handle;
     this.curCloud = -1; this.curDome = -1; // unknown: the program is shared, and an earlier SkyPass (or a frame before a rebuild) may have left either uniform set
   }

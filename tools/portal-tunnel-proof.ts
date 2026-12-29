@@ -119,17 +119,29 @@ const GL_PROFILE = `(() => {
 })()`;
 
 const START = `(() => { const H = window.__tp, pt = H.pt; H.trans = []; H.blocks = []; H.injected = []; H.built = []; H.upAt = null; H.workerAt = null; H.on = true; return { workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
-const STOP = `(() => { const H = window.__tp, pt = H.pt; H.on = false; return { built: H.built, upAt: H.upAt, workerAt: H.workerAt, trans: H.trans, blocks: H.blocks, injected: H.injected, handOverMs: H.workerAt === null || H.upAt === null ? null : H.workerAt - H.upAt, arrival: window.__ac.arrival || null, search: location.search, workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
+const STOP = `(() => { const H = window.__tp, pt = H.pt; H.on = false; return { built: H.built, upAt: H.upAt, workerAt: H.workerAt, trans: H.trans, blocks: H.blocks, injected: H.injected, handOverMs: H.workerAt === null || H.upAt === null ? null : H.workerAt - H.upAt, arrival: window.__ac.arrival || null, gate: window.__ac.worldReadyGate ? window.__ac.worldReadyGate.readings : null, search: location.search, workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
 
 interface Picture { t: number; hash: string; data: string }
 interface Window_ { state: number; from: number; to: number }
 /** What STOP hands back. */
 interface Stopped {
   trans: Array<[number, number]>; blocks: Array<[number, number]>; injected: Array<{ state: number; from: number; to: number; drawer: string }>;
-  built: Array<[number, number, boolean]>; workerFrames: number; mainFrames: number; upAt: number | null; workerAt: number | null; handOverMs: number | null; arrival: Hop['arrival']; search: string;
+  built: Array<[number, number, boolean]>; workerFrames: number; mainFrames: number; upAt: number | null; workerAt: number | null; handOverMs: number | null; arrival: Hop['arrival']; gate: Parameters<typeof arrivalTimes>[0]; search: string;
 }
 /** The hand-over pictures of one case: the required window (tunnel start to 500 ms past the hand-over) and, for information, the whole tunnel. */
 interface Seen { arm: string; page: number; case: string; handOverMs: number | null; start: Judged; whole: Judged; magenta: number; holds: unknown }
+interface ArrivalTimes { linkQueue: boolean | null; loginToRevealMs: number | null; armToRevealMs: number | null; armToReleaseMs: number | null; programsAfterArmMs: Record<string, number> }
+
+/** The gate's readings as durations; a program already usable before the arrival reads negative. */
+function arrivalTimes(g: { loginAt: number | null; armedAt: number | null; releasedAt: number | null; revealedAt: number | null; linkQueue: boolean | null; programs: Record<string, number> } | null): ArrivalTimes | null {
+  if (!g) return null;
+  const since = (from: number | null, to: number | null): number | null => (from === null || to === null ? null : Math.round(to - from));
+  return {
+    linkQueue: g.linkQueue, loginToRevealMs: since(g.loginAt, g.revealedAt), armToRevealMs: since(g.armedAt, g.revealedAt), armToReleaseMs: since(g.armedAt, g.releasedAt),
+    programsAfterArmMs: Object.fromEntries(Object.entries(g.programs).map(([name, at]) => [name, Math.round(at - (g.armedAt ?? 0))])),
+  };
+}
+
 interface Hop {
   arm: string; page: number; dest: string; kind: string;
   /** Tunnel up to tunnel gone (first of states 2-5 to state 6), ms. */
@@ -141,6 +153,8 @@ interface Hop {
   handOverMs: number | null;
   /** The arrival ring's own reading of this hop, and the arm's URL switches as the page saw them. */
   arrival: { holdMs?: number; flushFired?: boolean } | null; switches: string;
+  /** From Play or login, and from the arrival, to the world showing and to each program becoming usable (`__ac.worldReadyGate.readings`). */
+  times?: ArrivalTimes | null;
   injected?: Array<{ state: number; ms: number; drawer: string; freeze: number }>;
   longPictures: number; frozenMs: number;
   after5s?: { freeze: number; block: number };
@@ -261,6 +275,7 @@ async function run(): Promise<number> {
     { name: 'off', params: [['portalworker', '0']] },
     { name: 'on', params: [['portalworker', '1']] },
     { name: 'default', params: [] }, // no switch named: what a player gets
+    { name: 'noqueue', params: [['linkqueue', '0']] }, // the old waiting for shader links: pair it with `default` (`--arms default,noqueue`)
     { name: 'early', params: [['portalworker', '1'], ['proofearly', '1']] },
     { name: 'noclear', params: [['portalworker', '1'], ['proofearly', '1'], ['proofnoclear', '1']] },
     { name: 'profile', params: [['portalworker', '0'], ['proofgl', '1']] }, // `--profile N`: the main thread's long blocks at login, by GL call
@@ -376,8 +391,8 @@ async function run(): Promise<number> {
         ...(kind === 'login' && gone ? { after5s: { freeze: Math.round(longestFreeze(distinct.filter((p) => p.t >= gone[0]), gone[0], gone[0] + 5000, gone[0] + 5000)), block: Math.round(Math.max(0, ...r.blocks.filter(([a]) => a >= gone[0] && a < gone[0] + 5000).map(([a, b]) => b - a))) } } : {}),
         arm, page: pageNo, dest, kind, tunnelMs: up && gone ? Math.round(gone[0] - up[0]) : null, states,
         workerFrames: r.workerFrames - before.workerFrames, mainFrames: r.mainFrames - before.mainFrames, pictures: pictures.length, distinct: distinct.length,
-        handOverMs: r.handOverMs === null ? null : Math.round(r.handOverMs), arrival: r.arrival,
-        switches: [...new URLSearchParams(r.search)].filter(([k]) => k === 'portalworker' || k === 'arrivalbudget').map(([k, v]) => `${k}=${v}`).join('&'),
+        handOverMs: r.handOverMs === null ? null : Math.round(r.handOverMs), arrival: r.arrival, times: arrivalTimes(r.gate),
+        switches: [...new URLSearchParams(r.search)].filter(([k]) => k === 'portalworker' || k === 'arrivalbudget' || k === 'linkqueue').map(([k, v]) => `${k}=${v}`).join('&'),
         builtAfterMs: gone ? Math.round(builtAt - gone[0]) : null, loadedAfterMs: gone && loaded !== undefined ? Math.round(loaded - gone[0]) : null,
         ...(inject !== undefined ? { injected } : {}),
       };
@@ -526,12 +541,14 @@ async function run(): Promise<number> {
     }
     if (logins > 0) { // only logins: `--profile N` profiled ones first (worker off), then off and on in turn, all in this browser and profile
       const profile = arms.find((a) => a.name === 'profile')!;
-      const order = [...Array.from({ length: profiled }, () => profile), ...Array.from({ length: logins * 2 }, (_, i) => arms[(i + (i >> 1)) % 2]!)];
+      const pair = arms.filter((a) => only.includes(a.name)); // the first two of `--arms` (default: off and on)
+      const order = [...Array.from({ length: profiled }, () => profile), ...Array.from({ length: logins * 2 }, (_, i) => pair[(i + (i >> 1)) % 2]!)];
       for (const [n, arm] of order.entries()) {
         await openArm(arm, n);
         const h = result.hops.filter((q) => q.kind === 'login').at(-1)!;
         const blocks = arm.name === 'profile' ? await ev<unknown>('window.__glp ? window.__glp.blocks : null') : null;
         log(`login ${n} ${arm.name}: tunnel ${h.tunnelMs} ms, after it ${JSON.stringify(h.after5s)}, ${Object.entries(h.states).map(([s, v]) => `${s}: freeze ${v.freeze} block ${v.block}`).join(' | ')}${blocks ? `; blocks ${JSON.stringify(blocks)}` : ''}`);
+        log(`login ${n} ${arm.name} times: ${JSON.stringify(h.times ?? null)}`);
         await cast!.stop();
         cast = null;
         save();

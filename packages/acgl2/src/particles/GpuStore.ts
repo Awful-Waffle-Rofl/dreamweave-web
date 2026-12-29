@@ -15,6 +15,7 @@ import type { ParticleEmitterSim } from '@ac/world-geom';
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import { PARTICLE_HEAD_UNIT, PARTICLE_REC_UNIT } from '../gl/Units.js';
 import { CHECK_FRAGMENT, CHECK_VERTEX, SCATTER_FRAGMENT, SCATTER_LOC_SLOT, SCATTER_LOC_TEXEL, SCATTER_VERTEX, checkWord } from '../shaders/particleGpu.js';
+import { linkInFlight } from '../gl/LinkQueue.js';
 import {
   GEN_NONE, HEADERS_PER_ROW, HEADER_ROW_TEXELS, HEADER_WORDS, RECORD_ROW_TEXELS, RECORD_TEXELS, RECORD_WORDS, SLOTS_PER_ROW, WORDS_PER_TEXEL,
   initGpuFrame, newGpuFrame, nextGeneration, packHeader, packRecord, rebaseGpuFrame, type GpuHeaderInput, type GpuPlan,
@@ -372,6 +373,7 @@ export class GpuStore {
     this.writes = 0;
     this.ready = false;
     if (!this.usable) return;
+    if (this.scatter === null && linkInFlight(this.gl)) return; // its program is linked and read at once (after a lost context): not while a queued link is in flight
     const missing = this.ensure();
     if (missing === null) this.ready = true;
     else if (!this.gl.isContextLost()) this.fail(missing); // a lost context answers the same way until it is restored: no verdict from that

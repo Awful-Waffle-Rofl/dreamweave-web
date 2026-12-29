@@ -5,9 +5,16 @@
  * works on all of them at once; `ready()` polls COMPLETION_STATUS_KHR (true at once when the extension is absent: the first
  * status query then blocks, which is the unavoidable synchronous path). Programs are never relinked: uniform locations and
  * block bindings are resolved once after the link succeeds (uniformBlockBinding is program state, not link state).
+ *
+ * With `links` (a context without the extension, gl/LinkQueue.ts) the set hands each link to the context's queue instead: the queue issues it when its turn comes and the
+ * set reads the status, the log, the block indices and the locations right then, with nothing else in flight. Nothing the set does later asks GL about a link, `ready()`
+ * is true once every link waited for has been read, and no call of the set ever blocks.
  */
+import { markReady } from './ReadyMarks.js';
 import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
+import type { LinkJob, LinkQueue } from './LinkQueue.js';
+import { readLocationsAhead, uniformOf } from './Locations.js';
 import type { ProgramSource } from '../shaders/index.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../shaders/gradeInline.js';
 import { PARTICLE_HEAD_UNIT, PARTICLE_REC_UNIT, UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, UBO_BINDING_GRASS, UBO_BINDING_HIGHLIGHT, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
@@ -45,6 +52,10 @@ export interface ProgramSetOptions {
    * A copy of look 1 or 2 failed to compile, wrap or link while the same program works at a lower look (so the look is at fault, not the program). The set is already on its way to the lower copies.
    */
   onLookFail?: (look: Look, why: string) => void;
+  /** Link through the context's queue (`deferredLinks`); null or absent: link at once. */
+  links?: LinkQueue | null;
+  /** Queue mode: one link has been read (`why`: null when it linked). Called before the set acts on it. */
+  onLinked?: (name: ProgramSource['name'], why: string | null, look: Look) => void;
 }
 
 interface Pending {
@@ -53,6 +64,11 @@ interface Pending {
   vs: WebGLShader;
   fs: WebGLShader;
   program: WebGLProgram;
+  /** Queue mode: the job, and once `read` the link's answer. */
+  job?: LinkJob;
+  read?: boolean;
+  why?: string | null;
+  record?: LinkedProgram;
 }
 
 interface LookFailure { look: Look; why: string }
@@ -85,6 +101,8 @@ export class ProgramSet {
   /** Milliseconds from starting the vivid copies to their links resolving (0 until they have); the gallery tool reports it. */
   vividLinkMs = 0;
   private failureMessage: string | null = null;
+  private readonly links: LinkQueue | null;
+  private readonly onLinked: ProgramSetOptions['onLinked'];
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly caps: Capabilities, sources: ProgramSource[], options: ProgramSetOptions = {}) {
     this.target = options.look ?? LOOK_PLAIN;
@@ -92,6 +110,8 @@ export class ProgramSet {
     this.bound = this.floor;
     this.keep = options.keepCopies === true;
     this.onLookFail = options.onLookFail ?? null;
+    this.links = options.links ?? null;
+    this.onLinked = options.onLinked;
     this.compile(sources);
   }
 
@@ -216,8 +236,13 @@ export class ProgramSet {
    * Returns null on success, else the first failed plain copy's log.
    */
   finish(): string | null {
-    while (this.pending.length > 0) this.resolve(this.pending);
+    while (this.pending.length > 0 && (this.links === null || this.complete(this.pending))) this.resolve(this.pending); // queue mode never blocks: a link not read yet stays pending
     return this.failureMessage;
+  }
+
+  /** A program that has linked, drawn by name or not yet resolved: queue mode's way to draw with one program while the rest of the set is still linking. */
+  peek(name: ProgramSource['name']): LinkedProgram | null {
+    return this.programs.get(name) ?? this.pending.find((p) => p.src.name === name && p.record !== undefined)?.record ?? null;
   }
 
   /** One program's link answer ahead of `finish` (it waits for that program alone): null = the program links, else why not. A graded copy that fails is checked against the plain program. */
@@ -266,7 +291,20 @@ export class ProgramSet {
   }
 
   private start(src: ProgramSource, look: Look, into: Pending[]): void {
-    const gl = this.gl;
+    const links = this.links;
+    if (links !== null) {
+      const p: Pending = { src, look, vs: null!, fs: null!, program: null! };
+      p.job = links.submit({ name: src.name, issue: () => { this.issue(p); }, linked: () => { this.readLink(p); }, failed: (why) => { this.failLink(p, why); }, abandon: () => { this.abandon(p); } });
+      into.push(p);
+      return;
+    }
+    const p: Pending = { src, look, vs: null!, fs: null!, program: null! };
+    this.issue(p);
+    into.push(p);
+  }
+
+  private issue(p: Pending): void {
+    const gl = this.gl, src = p.src;
     const vs = gl.createShader(gl.VERTEX_SHADER)!;
     gl.shaderSource(vs, src.vertex); gl.compileShader(vs);
     const fs = gl.createShader(gl.FRAGMENT_SHADER)!;
@@ -274,10 +312,31 @@ export class ProgramSet {
     const program = gl.createProgram()!;
     gl.attachShader(program, vs); gl.attachShader(program, fs);
     gl.linkProgram(program);
-    into.push({ src, look, vs, fs, program });
+    p.vs = vs; p.fs = fs; p.program = program;
+  }
+
+  /** Queue mode: the link has finished and nothing is in flight. Everything that asks GL about this program is asked here. */
+  private readLink(p: Pending): void {
+    const gl = this.gl;
+    const ok = !!gl.getProgramParameter(p.program, gl.LINK_STATUS);
+    if (ok) { p.record = this.register(p); p.why = null; } else p.why = this.failureOf(p);
+    p.read = true;
+    this.onLinked?.(p.src.name, p.why, p.look);
+  }
+
+  /** Queue mode: the job threw. A failed link with that reason (what it made is deleted when the set resolves it). */
+  private failLink(p: Pending, why: string): void {
+    p.why = `program ${p.src.name} failed to link: ${why}`;
+    p.read = true;
+    this.onLinked?.(p.src.name, p.why, p.look);
+  }
+
+  private abandon(p: Pending): void {
+    this.gl.deleteShader(p.vs); this.gl.deleteShader(p.fs); this.gl.deleteProgram(p.program); // never current: nothing has been read from it
   }
 
   private complete(list: Pending[]): boolean {
+    if (this.links !== null) { for (let i = 0; i < list.length; i++) if (list[i]!.read !== true) return false; return true; } // indexed: asked every frame
     if (list.length === 0 || !this.caps.parallelShaderCompile) return true;
     return list.every((p) => this.gl.getProgramParameter(p.program, COMPLETION_STATUS_KHR) === true);
   }
@@ -294,18 +353,18 @@ export class ProgramSet {
     const gl = this.gl;
     let lower: Pending | null = null;
     for (const p of batch) {
-      if (gl.getProgramParameter(p.program, gl.LINK_STATUS)) continue;
+      if (p.job !== undefined ? p.why === null : gl.getProgramParameter(p.program, gl.LINK_STATUS)) continue;
       if (p.look !== LOOK_PLAIN) { lower ??= p; continue; }
-      this.failureMessage ??= this.failureOf(p);
+      this.failureMessage ??= p.why ?? this.failureOf(p);
       this.cancel(list, (q) => batch.includes(q));
       this.suspects = []; // the program is broken whatever the look
       this.changed();
       return;
     }
-    if (lower !== null) { this.stepDown(lower.look, this.failureOf(lower)); return; }
+    if (lower !== null) { this.stepDown(lower.look, lower.why ?? this.failureOf(lower)); return; }
     let vivid = false;
     for (const p of batch) {
-      const rec = this.register(p);
+      const rec = p.record ?? this.register(p);
       gl.deleteShader(p.vs); gl.deleteShader(p.fs);
       if (!this.graded.has(p.src.name)) { this.programs.set(p.src.name, rec); continue; }
       let c = this.copies.get(p.src.name);
@@ -377,14 +436,17 @@ export class ProgramSet {
     let n = 0;
     for (const p of list) {
       if (!which(p)) { list[n++] = p; continue; }
+      if (p.job !== undefined && p.read !== true) { this.links!.cancel(p.job); continue; } // waiting: nothing was made; in flight: `abandon` deletes it
       this.gl.deleteShader(p.vs); this.gl.deleteShader(p.fs); this.drop(p.program);
     }
     list.length = n;
   }
 
   private register(p: Pending): LinkedProgram {
+    markReady(this.gl, p.src.name);
     const gl = this.gl;
     const h = p.program;
+    if (this.links !== null) readLocationsAhead(gl, h, p.src.vertex, p.src.fragment); // no pass may ask for one later, when a link may be in flight
     const bind = (name: string, binding: number): void => {
       const i = gl.getUniformBlockIndex(h, name);
       if (i !== gl.INVALID_INDEX) gl.uniformBlockBinding(h, i, binding);
@@ -397,7 +459,7 @@ export class ProgramSet {
     // Sampler uniforms are program state: set once now (the program must be current to set them).
     const prev = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
     gl.useProgram(h);
-    const setI = (name: string, v: number): void => { const l = gl.getUniformLocation(h, name); if (l) gl.uniform1i(l, v); };
+    const setI = (name: string, v: number): void => { const l = uniformOf(gl, h, name); if (l) gl.uniform1i(l, v); };
     setI('u_parts', TEX_UNIT_PARTS); setI('u_surfaces', TEX_UNIT_SURFACES); setI('u_tex', TEX_UNIT_ARRAY);
     setI('u_terr', TEX_UNIT_TERRAIN); setI('u_alpha', TEX_UNIT_ALPHA); setI('u_cells', TEX_UNIT_CELLS); setI('u_blocks', TEX_UNIT_BLOCKS);
     // The detail sampler: the cell programs read the ENVIRONMENT detail, the mesh programs the BUILDING detail (A4.6).
@@ -410,11 +472,11 @@ export class ProgramSet {
     gl.useProgram(prev);
     return {
       name: p.src.name, handle: h,
-      uDraw: gl.getUniformLocation(h, 'u_draw'),
-      uMultiPart: gl.getUniformLocation(h, 'u_multiPart'),
-      uPass: gl.getUniformLocation(h, 'u_pass'),
-      uSoft: gl.getUniformLocation(h, 'u_softMode'),
-      uSoftP: gl.getUniformLocation(h, 'u_softP'),
+      uDraw: uniformOf(gl, h, 'u_draw'),
+      uMultiPart: uniformOf(gl, h, 'u_multiPart'),
+      uPass: uniformOf(gl, h, 'u_pass'),
+      uSoft: uniformOf(gl, h, 'u_softMode'),
+      uSoftP: uniformOf(gl, h, 'u_softP'),
       softEpoch: -1,
     };
   }

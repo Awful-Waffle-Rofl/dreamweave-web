@@ -9607,6 +9607,7 @@ async function main() {
       return;
     }
     sessionLifecycle.noteEnterRequestSent();
+    acgl2WorldReady.noteLogin(performance.now());
     aceConnection.sendMessage(buildCharacterEnterWorldRequest(), GameMessageGroup.UIQueue);
     enterRequestTimer.schedule(() => {
       if (!sessionLifecycle.enterRequestTimedOut(REQUEST_TIMEOUT_S * 1000)) return;
@@ -24042,6 +24043,7 @@ async function main() {
     // The destination is fed to acgl2 under the same cover, a few ms a frame (coverLoad.ts), before the gate looks at what is left.
     if (!gameUI.portalTunnelRevealPending) acgl2CoverLoad?.step(gameUI.portalSpaceCovering, !skipWorldDraw(draw, sceneManager.capturePending, gameUI.worldHiddenByPortalSpace));
     if (gameUI.portalSpaceCovering && !gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
+    acgl2WorldReady.noteFrame(now, gameUI.worldHiddenByPortalSpace);
     framePhases.mark(PHASE.warmup);
 
     // Render 3D scene — retail SmartBox::Draw @ 00455570 draws nothing while
@@ -24194,7 +24196,7 @@ async function main() {
     get gameFov() { return sceneManager.gameFov; },
     setViewDistanceRatio: (ratio: number | null) => sceneManager.setViewDistanceRatio(ratio),
     worldFramePresented: () => sceneManager.worldFramePresented,
-    // C0w: the tunnel's CONTINUE waits for the arrival ring, then for acgl2's uploads of what it was fed (programs are linked at build; waitingBlocks counts blocks still owed a file), capped (WORLD_READY_CAP_MS).
+    // C0w: the tunnel's CONTINUE waits for the arrival ring, then for acgl2's programs and its uploads of what it was fed (waitingBlocks counts blocks still owed a file), capped (WORLD_READY_CAP_MS; programs PROGRAM_HOLD_CAP_MS).
     portalTunnelHold: () => arrivalRing.holdTunnel(performance.now()) || acgl2WorldReady.hold(performance.now()),
     setDegradePrefs,
     setDetailTexturing,

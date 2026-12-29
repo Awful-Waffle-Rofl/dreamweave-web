@@ -65,6 +65,13 @@ export function pagePerfSwitch(name: string, dreamWeaveDefault: boolean): () => 
 export const ONE_COPY_DREAMWEAVE_DEFAULT = true;
 export const oneCopyOn: () => boolean = pagePerfSwitch('onecopy', ONE_COPY_DREAMWEAVE_DEFAULT);
 
+/**
+ * No wait for a shader link with the page stopped (acgl2 `Acgl2Init.linkQueue`): the build does not wait, the programs the settings will draw start under the portal
+ * tunnel, and the tunnel waits for them. `?linkqueue=0` brings back the waiting, for a paired measurement.
+ */
+export const LINK_QUEUE_DREAMWEAVE_DEFAULT = true;
+export const linkQueueOn: () => boolean = pagePerfSwitch('linkqueue', LINK_QUEUE_DREAMWEAVE_DEFAULT);
+
 /** Candidate 1 (budgeted backlog drain after a gate release): the DreamWeave default, off until measured. */
 export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 

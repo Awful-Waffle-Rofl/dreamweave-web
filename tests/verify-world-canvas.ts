@@ -148,30 +148,32 @@ describe('WorldCanvas.stats: the GL object counters the perf tools read (F1 of t
   function glCanvas() {
     const f = fakeCanvas();
     const gl = (f.canvas.getContext('webgl2', worldContextAttributes(true)) as unknown) as Record<string, unknown>;
-    const sources = new Map<object, string>();
-    const attached = new Map<object, object[]>();
+    // The canvas records a program's sources as they are handed to GL; it never reads them back (that waits for every queued link).
+    const asked: string[] = [];
     Object.assign(gl, {
       VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30,
       createProgram: () => ({ p: true }), deleteProgram: () => {}, linkProgram: () => {},
       createTexture: () => ({ t: true }), deleteTexture: () => {}, createBuffer: () => ({ b: true }), deleteBuffer: () => {},
-      getAttachedShaders: (p: object) => attached.get(p) ?? [], getShaderSource: (s: object) => sources.get(s) ?? '',
-      getShaderParameter: (s: { type: number }) => s.type,
+      createShader: (type: number) => ({ type }), shaderSource: () => {}, attachShader: () => {},
+      getAttachedShaders: () => { asked.push('getAttachedShaders'); return []; }, getShaderSource: () => { asked.push('getShaderSource'); return ''; },
+      getShaderParameter: () => { asked.push('getShaderParameter'); return 0; },
     });
     const wc = new WorldCanvas(f.canvas, true);
     const g = gl as unknown as { createProgram(): object; linkProgram(p: object): void; deleteProgram(p: object): void; createTexture(): object; deleteTexture(t: object): void; createBuffer(): object; deleteBuffer(b: object): void };
+    const s = gl as unknown as { createShader(type: number): object; shaderSource(sh: object, src: string): void; attachShader(p: object, sh: object): void };
     const program = (vs: string, fs: string) => {
       const p = g.createProgram();
-      const v = { type: 0x8b31 }, fr = { type: 0x8b30 };
-      sources.set(v, vs); sources.set(fr, fs); attached.set(p, [v, fr]);
+      for (const [type, src] of [[0x8b31, vs], [0x8b30, fs]] as const) { const sh = s.createShader(type); s.shaderSource(sh, src); s.attachShader(p, sh); }
       return p;
     };
-    return { wc, g, f, program };
+    return { wc, g, f, program, asked };
   }
 
   it('counts live and created programs, textures and buffers across create and delete (a delete of something never created counts nothing)', () => {
-    const { wc, g, program } = glCanvas();
+    const { wc, g, program, asked } = glCanvas();
     const p1 = program('#version 300 es\nvoid main(){}', 'f1'), p2 = program('void main(){/*2*/}', 'f2');
     g.linkProgram(p1); g.linkProgram(p2);
+    expect(asked).toEqual([]);
     const t = g.createTexture(), b1 = g.createBuffer(), b2 = g.createBuffer();
     expect([wc.stats.programs, wc.stats.programsCreated, wc.stats.textures, wc.stats.buffers]).toEqual([2, 2, 1, 2]);
     g.deleteProgram(p1); g.deleteTexture(t); g.deleteBuffer(b1);

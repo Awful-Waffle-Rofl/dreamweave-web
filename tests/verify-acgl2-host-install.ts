@@ -6,6 +6,8 @@ import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createWorldReadyGate } from '../packages/renderer/src/dreamweave/acgl2/worldReady.ts';
+import { linkQueueFor } from '../packages/acgl2/src/gl/LinkQueue.ts';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
@@ -385,7 +387,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; onRestored?: () => void; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -426,6 +428,9 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     skyDetail: opts.skyDetail,
     skyVeil: opts.skyVeil,
     overlay: opts.overlay,
+    linkQueueOn: opts.linkQueueOn,
+    onRestored: opts.onRestored,
+    gfxEffects: opts.gfxEffects,
     objects: opts.objects,
     weaponGlow: opts.weaponGlow,
     hoverHighlight: opts.hoverHighlight,
@@ -1680,5 +1685,184 @@ describe('covered loading wiring (coverLoad.ts)', () => {
     expect(h.inst.coverLoad.pacing).toBe(false);
     expect(a.feedCalls).toEqual([]);
     expect(h.inst.worldReady.owed!()).toBeUndefined();
+  });
+});
+
+describe('the link queue on the host side', () => {
+  /** A fake instance whose base programs are still linking until `linked()` is called. */
+  const building = () => {
+    let listener: ((why: string | null) => void) | null = null;
+    const state = { core: false, linking: true, prepared: [] as unknown[] };
+    const a = fakeAcgl2({ linkFail: 'finishPrograms must not be asked' });
+    Object.defineProperties(a, {
+      linksAsync: { get: () => true },
+      coreReady: { get: () => state.core },
+      linking: { get: () => state.linking },
+    });
+    Object.assign(a, {
+      onCoreReady: (fn: (why: string | null) => void) => { listener = fn; },
+      prepare: (plan: unknown) => { state.prepared.push(plan); },
+      readiness: () => ({ programsReady: state.core, uploadDebt: 0, waitingBlocks: 0 }),
+      settleUploads: () => 0,
+    });
+    return { a, state, linked: (why: string | null = null) => { state.core = why === null; state.linking = false; listener!(why); } };
+  };
+
+  it('a build whose programs are still linking is on, draws clear frames, and reports building (never null) until the core is up', async () => {
+    const b = building();
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true });
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(b.a.calls).toContain('attachDats');
+    expect(b.a.calls).not.toContain('begin');
+    expect(r.inst.info().building).toBe(true);
+    expect(r.inst.info().failure).toBeNull();
+    expect(r.inst.worldReady.readiness()).toEqual({ programsReady: false, uploadDebt: 0, waitingBlocks: 0 });
+    const gate = createWorldReadyGate(() => r.inst.worldReady);
+    gate.arm(0); gate.tick(16);
+    expect(gate.hold(16)).toBe(true);
+    b.linked();
+    b.a.calls.length = 0;
+    r.frame();
+    expect(b.a.calls).toContain('begin');
+    expect(r.inst.info().building).toBe(false);
+    gate.tick(32);
+    expect(gate.hold(32)).toBe(false);
+  });
+
+  it('a base link that fails is the usual failure: blank world, the notice, no held tunnel', async () => {
+    const b = building();
+    const notices: Array<string | null> = [];
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true, notices });
+    await r.enable();
+    b.linked('program link failed: land');
+    expect(r.inst.info().failure).toContain('land');
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(notices.at(-1)).not.toBeNull();
+    expect(r.inst.worldReady.readiness()).toBeNull();
+  });
+
+  it('a build waits for a link in flight on the context, reporting building, then happens', async () => {
+    const r = rig({ linkQueueOn: () => true });
+    const pending: Array<() => void> = [];
+    const queue = linkQueueFor(r.renderer.getContext() as unknown as WebGL2RenderingContext, { parallel: false, timers: { now: () => 0, set: (fn) => { pending.push(fn); return pending.length; }, clear: () => {} } });
+    queue.submit({ name: 'land', issue: () => {}, linked: () => {}, abandon: () => {} });
+    pending.shift()!();
+    expect(queue.inFlight).toBe(true);
+    expect(await r.enable()).toBe(false);
+    expect(r.loads.inits).toEqual([]);
+    expect(r.inst.worldReady.readiness()).toEqual({ programsReady: false, uploadDebt: 0, waitingBlocks: 0 });
+    pending.shift()!();
+    expect(r.loads.inits.length).toBe(1);
+    expect((r.loads.inits[0] as { linkQueue?: boolean }).linkQueue).toBe(true);
+    expect(r.inst.handle.enabled).toBe(true);
+  });
+
+  it('switched off while waiting, nothing is built and nothing is held', async () => {
+    const r = rig({ linkQueueOn: () => true });
+    const pending: Array<() => void> = [];
+    const queue = linkQueueFor(r.renderer.getContext() as unknown as WebGL2RenderingContext, { parallel: false, timers: { now: () => 0, set: (fn) => { pending.push(fn); return pending.length; }, clear: () => {} } });
+    queue.submit({ name: 'land', issue: () => {}, linked: () => {}, abandon: () => {} });
+    pending.shift()!();
+    await r.enable();
+    r.inst.setEnabled(false);
+    expect(r.inst.worldReady.readiness()).toBeNull();
+    pending.shift()!();
+    expect(r.loads.inits).toEqual([]);
+  });
+
+  it('the arrival asks the instance to start the programs the settings draw with; with the switch off it is not asked', async () => {
+    const effects = { grade: false, water: true, foliage: true, godRays: true };
+    for (const [on, asked] of [[true, 1], [false, 0]] as const) {
+      const b = building();
+      const r = rig({ acgl2: b.a, linkQueueOn: () => on, gfxEffects: () => effects });
+      await r.enable();
+      const gate = createWorldReadyGate(() => r.inst.worldReady);
+      gate.arm(0); gate.tick(16); gate.tick(32);
+      expect(b.state.prepared.length).toBe(asked);
+      if (on) expect(b.state.prepared[0]).toMatchObject({ sway: true, detailFade: true, water: 1, godRays: true, softGlow: false, grass: null });
+    }
+  });
+
+  it('a restored context holds the notice until the programs have linked', async () => {
+    const b = building();
+    const notices: Array<string | null> = [];
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true, notices });
+    await r.enable();
+    b.linked();
+    r.canvas.dispatchEvent(new Event('webglcontextlost'));
+    const before = notices.length;
+    b.state.core = false;
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(b.a.calls).toContain('restore');
+    expect(notices.length).toBe(before);
+    expect(r.inst.worldReady.readiness()).toEqual({ programsReady: false, uploadDebt: 0, waitingBlocks: 0 });
+    b.linked();
+    expect(notices.at(-1)).toBeNull();
+    r.frame();
+    expect(b.a.calls).toContain('begin');
+  });
+
+  const fakeQueue = (r: ReturnType<typeof rig>) => {
+    const pending: Array<() => void> = [];
+    const queue = linkQueueFor(r.renderer.getContext() as unknown as WebGL2RenderingContext, { parallel: false, timers: { now: () => 0, set: (fn) => { pending.push(fn); return pending.length; }, clear: () => {} } });
+    return { queue, run: () => { pending.shift()!(); }, job: { name: 'land', issue: () => {}, linked: () => {}, abandon: () => {} } };
+  };
+
+  it('a view refused during a link no world frame saw is drawn again once nothing is in flight', async () => {
+    const b = building();
+    let redraws = 0;
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true, onRestored: () => { redraws++; } });
+    const q = fakeQueue(r);
+    await r.enable();
+    b.linked();
+    const before = redraws;
+    q.queue.submit(q.job);
+    q.run();
+    q.queue.missedRead(); // what a refused offscreen read does
+    expect(redraws).toBe(before);
+    q.run(); // the link is done; no world frame was drawn meanwhile
+    expect(redraws).toBe(before + 1);
+    r.inst.dispose();
+    q.queue.submit(q.job);
+    q.run();
+    q.queue.missedRead();
+    q.run();
+    expect(redraws).toBe(before + 1);
+  });
+
+  it('a lost context drops the links in flight', async () => {
+    const b = building();
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true });
+    const q = fakeQueue(r);
+    await r.enable();
+    q.queue.submit(q.job);
+    q.run();
+    expect(q.queue.inFlight).toBe(true);
+    r.canvas.dispatchEvent(new Event('webglcontextlost'));
+    expect(q.queue.busy).toBe(false);
+  });
+
+  it('the gate hears whether the CORE is still building, and the programs\' times', async () => {
+    const b = building();
+    Object.defineProperty(b.a, 'programReadyAt', { get: () => ({ land: 1 }) });
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true });
+    await r.enable();
+    expect(r.inst.worldReady.coreBuilding!()).toBe(true);
+    b.linked();
+    expect(r.inst.worldReady.coreBuilding!()).toBe(false);
+    expect(r.inst.worldReady.programReadyAt!()).toEqual({ land: 1 });
+  });
+
+  it('dispose while the core is still linking tears down, and a late answer changes nothing', async () => {
+    const b = building();
+    const notices: Array<string | null> = [];
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true, notices });
+    await r.enable();
+    r.inst.dispose();
+    const n = notices.length;
+    b.linked('late');
+    expect(b.a.calls).toContain('dispose');
+    expect(notices.length).toBe(n);
   });
 });

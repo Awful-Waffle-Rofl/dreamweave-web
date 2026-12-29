@@ -27,6 +27,7 @@ import type { Limits } from './Capabilities.js';
 import { TEX_UNIT_ARRAY } from './Units.js';
 import { RETAIL_MIN_TEX_SIZE } from '@ac/world-geom';
 import { COVERAGE_BUDGET_MS, coverageChain, coverageCredit, estimateCoverageMs } from './CoverageMips.js';
+import { linkInFlight } from './LinkQueue.js';
 
 export type ArrayFormat = 'rgba8';
 export type WrapMode = 'repeat' | 'clamp';
@@ -501,8 +502,9 @@ export class TextureArrays {
         this.applySampler(b);
         b.texture = tex;
         b.glCapacity = b.capacity;
-        this.canCopy ??= this.probeCopy(tex);
-        if (old && this.canCopy) this.copyLayers(b, old, tex);
+        // The probe asks the context: a growth while a link is in flight and the answer unknown re-uploads instead, and asks another time.
+        const canCopy = this.canCopy ?? (linkInFlight(this.gl) ? false : (this.canCopy = this.probeCopy(tex)));
+        if (old && canCopy) this.copyLayers(b, old, tex);
         else for (const rec of b.live.values()) this.uploadLayer(b, rec, true);
         b.pending.length = 0;
         b.fullUpload = false;

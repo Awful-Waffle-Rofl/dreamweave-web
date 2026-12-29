@@ -65,6 +65,7 @@ import { mul4 } from './Math4.js';
 import { ViewportOffscreen, imageBlend, type OffscreenView, type ViewportTarget } from './ViewportOffscreen.js';
 import { MarkerPass } from './Markers.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
+import { linkHoldsUploads } from '../gl/LinkQueue.js';
 
 export type { OffscreenView, ViewportTarget } from './ViewportOffscreen.js';
 
@@ -431,6 +432,9 @@ export class Viewport {
   rollDeg = 0;
   /** Texture LOD bias of the viewport's samples (Frame.sunColor.w); null = follow the world's last frame (`World.frameMipBias`), as the host's option sets it. */
   mipBias: number | null = null;
+  /** The portal tunnel's viewport (queue mode, gl/LinkQueue.ts): once it has drawn, the shared uploads it would issue wait while a long link is in flight. */
+  yieldsToLinks = false;
+  private drewOnce = false;
   /** What the last `render` drew. */
   readonly drawn: ViewportDrawStats = { records: 0, alphaRecords: 0, objects: 0, parts: 0 };
   /** The Frame block of the last render, for inspection (tests). */
@@ -603,7 +607,7 @@ export class Viewport {
   }
 
   /** The context was lost and restored: the uniform objects are gone. */
-  contextLost(): void { this.markerPass?.contextLost(); this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; this.imageTable = null; this.imageBase = null; this.off?.contextLost(); }
+  contextLost(): void { this.markerPass?.contextLost(); this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; this.imageTable = null; this.imageBase = null; this.drewOnce = false; this.off?.contextLost(); }
 
   /** Remove every object (and the items they hold) and free the uniform objects. */
   dispose(): void {
@@ -686,11 +690,12 @@ export class Viewport {
     this.fill();
     // Bring the shared GPU data up to date (the same set the world's passes flush).
     cache.bindDrawFramebuffer(fb);
-    h.arena.upload(cache);
-    h.textures.flush();
+    // The tunnel's viewport waits with the shared uploads while a long program link is in flight (an upload then stalls the page): its own mesh and textures went up with its first drawn frame.
+    const held = this.yieldsToLinks && this.drewOnce && linkHoldsUploads(h.gl);
+    if (!held) { h.arena.upload(cache); h.textures.flush(); }
     h.parts.flush();
     h.surfaces.flush();
-    h.detail?.flush();
+    if (!held) h.detail?.flush();
     const f = this.lastFrame, o = this.origins;
     this.ubos.update(this.frameIn, o, 1, f.cameraPos);
     cache.bindTexture2D(TEX_UNIT_PARTS, h.parts.tex.texture);
@@ -718,6 +723,7 @@ export class Viewport {
     h.shadowLeave();
     cache.setScissorTest(false);
     this.drawn.records = this.opN + this.tailN; this.drawn.alphaRecords = this.alN;
+    if (this.drawn.records + this.alN > 0) this.drewOnce = true;
     return this.drawn;
   }
 

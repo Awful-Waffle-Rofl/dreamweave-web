@@ -35,12 +35,19 @@ import { portalWorkerOn } from '../perf/perfSwitch.js';
 import { contextAntialias } from '../../scene/RenderScale.js';
 import { doorwayQueryForced } from '../perf/perfSwitch.js';
 import { gpuParticlesInit, gpuParticlesOn } from '../perf/gpuParticles.js';
-import { oneCopyOn } from '../perf/perfSwitch.js';
+import { linkQueueOn, oneCopyOn } from '../perf/perfSwitch.js';
+import { peekLinkQueue } from '@ac/acgl2/gl/LinkQueue.js';
+import type { ProgramPlan } from '@ac/acgl2';
+import type { GfxEffects } from '../gfx/contract.js';
+import { programPlan } from './programPlan.js';
 import { initGradeLook } from './gradeHost.js';
 import { cellBoundsOn } from '../perf/cellBounds.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import { gateQueryStats } from '@ac/world-geom';
 import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle, type DoorwayQueryHandle } from './switch.js';
+
+/** What a build still waiting for the context reports to the world-ready gate. */
+const BUILDING: WorldReadiness = Object.freeze({ programsReady: false, uploadDebt: 0, waitingBlocks: 0 });
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -92,6 +99,15 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** W4: the god rays record (where the sun is on the screen, the strength): the host hands the chain the record every frame, before `active()`. */ godRays?: GodRaysRecord; /** W1: the vivid grade parameters the grade stage uploads (null = the plain grade). */ gradeParams?: ArrayLike<number> | null; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
   programsReady(): boolean;
   finishPrograms(): string | null;
+  /** The link queue's side (acgl2 `Acgl2Init.linkQueue`; optional: a fake has none and is ready as soon as it is built). `linksAsync`: the constructor did not wait, so `finishPrograms` is not the host's to call. */
+  readonly linksAsync?: boolean;
+  /** The base programs have linked: the world can be drawn. */
+  readonly coreReady?: boolean;
+  /** When each program became usable, for the live tools. */
+  readonly programReadyAt?: Readonly<Record<string, number>>;
+  onCoreReady?(fn: (failure: string | null) => void): void;
+  /** Start the programs the settings will draw with, ahead of the first frame. */
+  prepare?(plan: ProgramPlan): void;
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
   readiness?(): WorldReadiness;
   settleUploads?(): number;
@@ -240,8 +256,10 @@ export interface Acgl2Roots {
 
 export interface Acgl2InstallDeps {
   host: Acgl2SceneHost;
-  /** The graphics effects in force, read once when the instance is built: the colour look its programs are compiled for (gradeHost.ts `initGradeLook`). Absent: none, raised by the first frame that asks. */
-  gfxEffects?: () => { readonly grade: boolean; readonly vividGrade?: boolean } | null | undefined;
+  /** The graphics effects in force: read when the instance is built (the colour look its programs are compiled for, gradeHost.ts `initGradeLook`) and at each arrival (the programs to start, programPlan.ts). Absent: none, raised by the first frame that asks. */
+  gfxEffects?: () => (Readonly<Partial<GfxEffects>> & { readonly grade: boolean; readonly vividGrade?: boolean }) | null | undefined;
+  /** No blocking link waits (perfSwitch.ts `linkQueueOn`, the default: `?linkqueue=0`); tests pass their own. */
+  linkQueueOn?: () => boolean;
   /** One copy of each program (perfSwitch.ts `oneCopyOn`, the default: `?onecopy=0`); tests pass their own. */
   oneCopyOn?: () => boolean;
   /** Covered loading's switch (coverLoad.ts `coverLoadOn`, the default: `?coverload=0`); tests pass their own. */
@@ -358,6 +376,8 @@ export interface Acgl2Info {
   wanted: boolean;
   moduleLoaded: boolean;
   built: boolean;
+  /** The link queue is still bringing the base programs: every world frame is a clear. */
+  building: boolean;
   healthOk: boolean | null;
   /** Why acgl2 is unusable or was switched off, or null. */
   failure: string | null;
@@ -450,9 +470,16 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null, handle.knobs.grassBand ?? null), particleRecords: gpuParticlesOn, ...deps.sources, camera: host.cameraRecord });
   /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
   const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
+  const linkQueue = deps.linkQueueOn ?? linkQueueOn;
   let factory: Acgl2Factory | null = null;
   let loading = false;
   let instance: Acgl2Instance | null = null;
+  /** The instance's base programs have linked (always, once built, without the link queue): until then no world frame is drawn and the tunnel is held, but it is drawn. */
+  const coreUp = (): boolean => instance !== null && instance.coreReady !== false;
+  /** A build is waiting for the context to have no link in flight (the constructor asks the context things). */
+  let waitingQuiet = false;
+  /** A restored context's programs are linking: the notice stays until they have. */
+  let restoring = false;
   /** The marker pass's own books (its `stats`, when the core has it) and what the adopter queued last frame (diagnostics: `acDebug.acgl2Info().markers`). */
   const markerReading = (): Acgl2Info['markers'] => {
     const st = (instance?.markers as unknown as { stats?: { meshes: number; textures: number; items: number; draws: number; skipped: number } } | null | undefined)?.stats;
@@ -471,13 +498,13 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let contextLost = false;
   let lastFocus = -1;
   const views = new CreatureViewsHost({
-    instance: () => instance as unknown as ReturnType<CreatureViewHostDeps['instance']>, // the real `Acgl2.particles` is both the world's adoption slice and the views' emitter slice
+    instance: () => (coreUp() ? instance : null) as unknown as ReturnType<CreatureViewHostDeps['instance']>, // the real `Acgl2.particles` is both the world's adoption slice and the views' emitter slice
     wanted: () => wanted,
     contextLost: () => contextLost,
     log,
   });
   const sceneViews = new SceneViewsHost({
-    instance: () => instance as unknown as { readonly viewports?: SceneViewportSetLike | null; invalidateGlState(): void } | null, // the real `Acgl2` satisfies both views' slices of its viewport set
+    instance: () => (coreUp() ? instance : null) as unknown as { readonly viewports?: SceneViewportSetLike | null; invalidateGlState(): void } | null, // the real `Acgl2` satisfies both views' slices of its viewport set
     wanted: () => wanted,
     contextLost: () => contextLost,
     log,
@@ -546,7 +573,23 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     onError: (where, err) => log(`[acgl2] covered load ${where} failed`, err),
   }, deps.coverLoadOn);
   const worldReady: WorldReadySource = {
-    readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
+    // A build still waiting for the context reports "building", never null: null releases the tunnel.
+    readiness: () => {
+      if (!handle.enabled) return waitingQuiet && wanted && !contextLost ? BUILDING : null;
+      return instance && !contextLost ? instance.readiness?.() ?? null : null;
+    },
+    get holdsForPrograms() { return linkQueue(); },
+    coreBuilding: () => !contextLost && (waitingQuiet ? wanted : handle.enabled && instance !== null && !coreUp()),
+    programReadyAt: () => instance?.programReadyAt ?? {},
+    prepare: () => {
+      const a = instance;
+      if (!linkQueue() || !a || !handle.enabled || contextLost || !a.prepare) return false;
+      try {
+        const effects = deps.gfxEffects?.();
+        if (effects) { a.invalidateGlState(); a.prepare(programPlan(effects, handle.knobs)); }
+      } catch (err) { log('[acgl2] starting the programs ahead threw', err); }
+      return true;
+    },
     settle: () => {
       const a = instance;
       if (!a || !handle.enabled || contextLost || !a.settleUploads) return;
@@ -624,6 +667,12 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (!factory) return false;
     const renderer = host.renderer;
     if (!renderer) { fail('no WebGL renderer'); return false; }
+    const queued = linkQueue();
+    const queue = queued ? peekLinkQueue(renderer.getContext() as WebGL2RenderingContext) : null;
+    if (queue !== null && queue.inFlight) { // the constructor asks the context things: wait for the link that is on its way
+      if (!waitingQuiet) { waitingQuiet = true; queue.whenQuiet(() => { waitingQuiet = false; if (wanted && !disposed) setEnabled(true); }); }
+      return false;
+    }
     let a: Acgl2Instance;
     const budget = acgl2TextureBudgetBytes(deps.search);
     const texBudget = budget === undefined ? {} : { maxTotalBytes: budget };
@@ -636,15 +685,20 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         executor: acgl2ExecFromSearch(deps.search),
         look: initGradeLook(deps.gfxEffects?.()),
         oneCopy: (deps.oneCopyOn ?? oneCopyOn)(),
+        ...(queued ? { linkQueue: true } : {}),
       });
     } catch (err) {
       fail(`construction threw: ${err instanceof Error ? err.message : String(err)}`, err);
       return false;
     }
     if (!a.health.ok) { fail(`unhealthy: ${a.health.reason ?? 'unknown'}`); try { a.dispose(); } catch { /* nothing more to free */ } return false; }
-    // A blocking link wait, once, at first enable (a debug page): the first frame is then ready, and a failed link is known before it.
-    const linkFail = a.finishPrograms();
-    if (linkFail || !a.health.ok) { fail(`program link failed: ${linkFail ?? a.health.reason ?? 'unknown'}`); try { a.dispose(); } catch { /* nothing more to free */ } return false; }
+    // Without the link queue (or with parallel compile): a blocking link wait, once, at first enable, so the first frame is ready and a failed link is known before it.
+    // With it the links are on their way and `coreSettled` takes their answer.
+    const later = a.linksAsync === true;
+    if (!later) {
+      const linkFail = a.finishPrograms();
+      if (linkFail || !a.health.ok) { fail(`program link failed: ${linkFail ?? a.health.reason ?? 'unknown'}`); try { a.dispose(); } catch { /* nothing more to free */ } return false; }
+    }
     const feed = feedOf(a);
     if (!feed) { fail(`the acgl2 instance has no world feed (needs ${FEED_METHODS.join(', ')})`); try { a.dispose(); } catch { /* nothing more to free */ } return false; }
     const dats = deps.dats();
@@ -674,7 +728,20 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     attachObjects(a);
     overlay?.prime(); // the game files are attached: the worker can have the tunnel's
+    if (later) {
+      a.onCoreReady?.((why) => coreSettled(a, why));
+      // A view's readback refused behind a link (a paperdoll or examine picture under the tunnel) is drawn again once nothing is in flight.
+      peekLinkQueue(renderer.getContext() as WebGL2RenderingContext)?.onMissedRead(() => { if (instance !== null && !disposed) redrawViews(); });
+    }
     return true;
+  };
+
+  /** The link queue's answer for the base programs of `a`, after a build or a context restore. */
+  const coreSettled = (a: Acgl2Instance, why: string | null): void => {
+    if (instance !== a || disposed) return;
+    if (why !== null) { restoring = false; fail(`program link failed: ${why}`); return; }
+    if (restoring) { restoring = false; if (failure === null) deps.notice?.(null); }
+    redrawViews(); // views asked for while it was linking were refused
   };
 
   /** Attach the object feed to the instance's object layer (null when it has none: no server object is drawn). Safe to call again. */
@@ -688,7 +755,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   /** Whether acgl2 draws the frame now (the hook's own test, minus the per-frame focus work): what the shadow takeover must agree with. */
   const drawsFrame = (): boolean =>
-    handle.enabled && instance !== null && !contextLost && feedState === 'attached' && (cellState === 'attached' || deps.outdoors());
+    handle.enabled && coreUp() && !contextLost && feedState === 'attached' && (cellState === 'attached' || deps.outdoors());
 
   // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host fits the near cascade into the shadow record (shadowHost.ts; the record's `takeover` is
   // this predicate). acgl2 owns the map and the casters (`Acgl2.drawShadowCasters`): there is no three map, target or pass.
@@ -737,8 +804,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     drewLastFrame = false; // set again below only when this frame is drawn to the end
     hub.sync(); // C3-tr: the landblocks the terrain streamer loaded or unloaded since the last frame, into the hub (and on to acgl2's world once it is attached)
     shadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames
-    // A frame acgl2 cannot draw is a clear: acgl2 is off or not built, the context is lost, or the view has no feed (indoors without the cell feed).
-    if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors())) {
+    // A frame acgl2 cannot draw is a clear: acgl2 is off, not built or still linking its programs, the context is lost, or the view has no feed (indoors without the cell feed).
+    if (!handle.enabled || !a || contextLost || !coreUp() || !(cellState === 'attached' || deps.outdoors())) {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
       releaseAdopters(); // acgl2 draws nothing this frame: its copies go, and the next drawn frame adopts again
@@ -926,17 +993,30 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   // Context loss: three restores its own state on the same event; acgl2 rebuilds from its CPU-side records. Until then every frame is a clear behind the notice.
   const canvas = host.renderer?.domElement;
-  const onLost = (): void => { contextLost = true; drewLastFrame = false; deps.notice?.(ACGL2_FAILURE_NOTICE); }; // the feed's last-frame pick data is gone with the context
+  const onLost = (): void => {
+    contextLost = true; drewLastFrame = false; deps.notice?.(ACGL2_FAILURE_NOTICE); // the feed's last-frame pick data is gone with the context
+    if (canvas) peekLinkQueue(host.renderer!.getContext() as WebGL2RenderingContext)?.reset(); // every link in flight died with it
+  };
   const redrawViews = (): void => { try { deps.onRestored?.(); } catch (err) { log('[acgl2] views redraw after context restore threw', err); } };
   const onRestored = (): void => {
     const a = instance;
-    if (!a) { contextLost = false; if (failure === null) deps.notice?.(null); redrawViews(); overlay?.contextRestored(); return; }
+    if (!a) {
+      contextLost = false; if (failure === null) deps.notice?.(null); redrawViews(); overlay?.contextRestored();
+      if (waitingQuiet) { waitingQuiet = false; if (wanted) setEnabled(true); } // the reset queue forgot the build waiting on it
+      return;
+    }
     try {
       a.restoreContext();
-      const linkFail = a.finishPrograms();
-      if (linkFail) throw new Error(`program link failed after restore: ${linkFail}`);
-      contextLost = false;
-      if (failure === null) deps.notice?.(null); // the device is back and acgl2 draws again
+      if (a.linksAsync === true) {
+        restoring = true;
+        a.onCoreReady?.((why) => coreSettled(a, why));
+        contextLost = false; // the tunnel may draw as soon as its program is back; world frames wait (`coreUp`) behind the notice
+      } else {
+        const linkFail = a.finishPrograms();
+        if (linkFail) throw new Error(`program link failed after restore: ${linkFail}`);
+        contextLost = false;
+        if (failure === null) deps.notice?.(null); // the device is back and acgl2 draws again
+      }
     } catch (err) {
       fail(`context restore failed: ${err instanceof Error ? err.message : String(err)}`, err);
       contextLost = false; // the instance is dead: every frame is a clear behind the notice
@@ -960,7 +1040,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     coverLoad,
     setEnabled,
     info: () => ({
-      enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
+      enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null, building: waitingQuiet || (instance !== null && !coreUp()),
       healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, cellFeed: cellState, objectFeed: objectState, objects: deps.objects ? deps.objects.feed.counts : null, contextLost, feed: hub.counts,
       coverLoad: { ...coverLoad.readings, pacing: coverLoad.pacing, budgetMs: coverLoad.budgetMs },
       world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
@@ -998,6 +1078,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.objects?.feed.detach();
       try { instance?.dispose(); } catch { /* tearing down */ }
       instance = null;
+      const gl = host.renderer?.getContext() as WebGL2RenderingContext | undefined;
+      if (gl) { const q = peekLinkQueue(gl); q?.onMissedRead(null); q?.dispose(); } // programs made ahead that nothing claimed
       overlay?.dispose();
       const bag = deps.debugBag();
       if (bag[ACGL2_HANDLE_KEY] === handle) delete bag[ACGL2_HANDLE_KEY];

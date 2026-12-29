@@ -4,6 +4,7 @@
 // (-x, -z, -y, w), index winding reversed. This package must not import three.js or anything from
 // @ac/renderer; tools/check-acgl2-boundary.ts fails CI if either enters the compile graph.
 
+import { clearReadyMarks, readyMarks } from './gl/ReadyMarks.js';
 import { MAX_BLOCKS, assertLimitsUsable, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
 import { GlStateCache } from './gl/GlStateCache.js';
 import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
@@ -15,13 +16,15 @@ import { HighlightUbo } from './gl/Highlight.js';
 import { ProgramSet, LOOK_PLAIN, LOOK_GRADE, LOOK_VIVID, type LinkedProgram, type Look, type ProgramSetOptions } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
+import { FramePacer, deferredLinks, linkHoldsUploads, linkInFlight, linkQueueFor, type LinkQueue } from './gl/LinkQueue.js';
+import { primeOffscreenLimits } from './world/ViewportOffscreen.js';
 import type { ProgramSource } from './shaders/index.js';
 import { softProgramSources } from './shaders/softDepth.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeMultiPassAlphaPipelines, makeMultiPassAlphaDepthPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeMultiPassAlphaPipelines, makeMeshPipelines, makeMultiPassAlphaDepthPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
 import { DoorwayQueries, chooseDoorwayQueries, type QueryGL } from './draw/DoorwayQueries.js';
 export * from './draw/DoorwayQueries.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
@@ -87,6 +90,7 @@ export * from './gl/ProgramSet.js';
 export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
+export * from './gl/LinkQueue.js';
 export * from './draw/Pipelines.js';
 export * from './draw/ShadowPass.js';
 export { CASCADE_FAR, CASCADE_NEAR, CASTER_CLIP, CASTER_FADED, CASTER_FAR, CASTER_NEAR, CasterCursor, SURF_CLIP, SURF_NO_CAST, SURF_OPAQUE, partCasterBits, surfaceCasterClass } from './world/PartCaster.js';
@@ -479,6 +483,28 @@ export interface Acgl2Init {
    * vivid copy compiled beside them when asked, the lower copies kept and bound for the lower looks.
    */
   oneCopy?: boolean;
+  /**
+   * Never wait for a shader link with the page stopped (gl/LinkQueue.ts; default false, `?linkqueue=0` on the page). On a context without KHR_parallel_shader_compile the
+   * links go through the context's queue, one at a time, and the constructor returns with the core still building: draw no world until `coreReady` (`onCoreReady`). With
+   * the extension everything links as without this. Either way `prepare` may start the feature programs ahead of the first frame and `readiness` then covers them.
+   */
+  linkQueue?: boolean;
+}
+
+/** What the graphics settings will draw with, for `Acgl2.prepare`: each field asks for the program set the first such frame would compile. */
+export interface ProgramPlan {
+  /** Foliage sway (`FrameInput.sway`). */
+  sway: boolean;
+  /** The detail-level dither fade (`FrameInput.detailFade`). */
+  detailFade: boolean;
+  /** Soft glow edges (`FrameInput.softGlow` above 0). */
+  softGlow: boolean;
+  /** The Enhanced water level (`FrameInput.water.level`): 0 none, 1, 2. */
+  water: number;
+  /** The grass programs as a `GRASS_PROGRAM_BITS` mask and whether they receive the sun shadow; null: no grass. */
+  grass: { programs: number; receiver: boolean } | null;
+  /** The god rays post stage. */
+  godRays: boolean;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -734,9 +760,18 @@ export class Acgl2 {
   private waterSwapped: ExecPipeline | null = null;
 
   private readonly initOpts: Acgl2Init;
+  /** The queue the links wait in: `Acgl2Init.linkQueue` on a context without parallel compile; null: they are issued at once. */
+  private links: LinkQueue | null = null;
+  /** `Acgl2Init.linkQueue`: `prepare` works and `readiness` waits for the feature sets too. */
+  private linkWait: boolean = false;
+  /** Queue mode's mesh-only table, for the portal tunnel while the base set is still linking. */
+  private tunnelPipelines: ExecPipeline[] | null = null;
+  private readonly tunnelPacer = new FramePacer();
+  private coreListener: ((failure: string | null) => void) | null = null;
 
   constructor(init: Acgl2Init) {
     this.initOpts = init;
+    this.linkWait = init.linkQueue === true;
     this.oneCopy = init.oneCopy !== false;
     const gl = init.gl;
     this.gl = gl;
@@ -769,11 +804,16 @@ export class Acgl2 {
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
     this.lookTarget = this.lookShown = this.lookAsked = this.oneCopy ? lookOfName(init.look) : LOOK_PLAIN;
-    const build = (): ProgramSet => new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }), this.setOptions());
+    if (init.linkQueue === true) {
+      const queue = linkQueueFor(gl, { parallel: this.caps.parallelShaderCompile });
+      if (!queue.parallel) { this.links = queue; primeOffscreenLimits(gl); } // asked here, while nothing is in flight
+    }
+    const build = (): ProgramSet => this.buildBase(this.wantsMulti(init.executor));
     mutable.programs = build();
     // The store's self-check runs small programs of its own; a driver can pass it and still not link the `particle` program that reads records, which would take all of
     // acgl2 with it. So that one link is asked for here (every link is already issued; `finishPrograms` would wait for it anyway): refused, the family is built plain.
-    if (this.shaderParams.particleGpu === true) {
+    // In queue mode nothing is asked here: the answer is taken when that link settles (`baseLinked`).
+    if (this.shaderParams.particleGpu === true && this.links === null) {
       const why = mutable.programs.linkFailure('particle');
       if (why !== null) {
         this.particleStore!.turnOff(why);
@@ -897,6 +937,7 @@ export class Acgl2 {
   createPortalTunnel(rect: ViewportRect): PortalTunnel {
     if (!this.viewports || !this.portalDat) throw new Error('acgl2: attachDats first (and a non-zero dynamicParts)');
     const set = this.viewports, vp = set.create({ rect });
+    vp.yieldsToLinks = this.links !== null;
     return new PortalTunnel(vp, this.portalDat, () => set.destroy(vp)); // the tunnel owns its viewport: dispose frees it
   }
 
@@ -905,6 +946,69 @@ export class Acgl2 {
 
   /** True when the programs finished linking (poll before the first frame to avoid a blocking link wait). */
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
+
+  /** The base set's links go through the queue: the constructor did not wait for them, and `finishPrograms` never does. */
+  get linksAsync(): boolean { return this.links !== null; }
+  /** The world can be drawn: the base programs are linked and the standard table is built. Always false before `finishPrograms` (queue mode: it runs itself). */
+  get coreReady(): boolean { return this.programsDone && this.healthState.ok; }
+  /** When each program of this context first became usable, by name, `performance.now()` ms (for the live tools; the same with the link queue on or off). */
+  get programReadyAt(): Readonly<Record<string, number>> { return readyMarks(this.gl); }
+
+  /** Queue mode: call `fn` once the base set has linked (null) or failed (why), after the constructor and after each `restoreContext`. One listener; it replaces the last. */
+  onCoreReady(fn: (failure: string | null) => void): void { this.coreListener = fn; }
+
+  /** The main-thread portal tunnel: may it draw a frame now? No while its mesh program is still linking, or while two of its own frames have not finished (they pile up behind a link). */
+  tunnelFrameDue(): boolean {
+    if (this.links === null) return true;
+    if (!this.programsDone && this.tunnelPipelines === null) return false;
+    return this.tunnelPacer.due(this.gl);
+  }
+
+  /** The tunnel drew one (pairs with `tunnelFrameDue`). */
+  tunnelFrameDone(): void { if (this.links !== null) this.tunnelPacer.drawn(this.gl); }
+
+  private buildBase(multiDraw: boolean): ProgramSet {
+    const options = this.setOptions();
+    if (this.links !== null) options.onLinked = this.baseLinked;
+    return new ProgramSet(this.gl, this.caps, programSources({ ...this.shaderParams, multiDraw }), options);
+  }
+
+  /**
+   * Queue mode: one link of the base set has been read, with nothing in flight. The portal tunnel gets its table as soon as `mesh` has linked, a refused particle-record
+   * program rebuilds the family plain (what the constructor does without the queue), and the last link finishes the core.
+   */
+  private readonly baseLinked = (name: ProgramSource['name'], why: string | null, look: Look): void => {
+    const set = this.programs;
+    if (set === null) return;
+    if (name === 'particle' && why !== null && look === LOOK_PLAIN && this.shaderParams.particleGpu === true) {
+      this.particleStore!.turnOff(why);
+      console.warn(`[acgl2] particle records are off; particles keep the attribute path (${why})`);
+      const { particleGpu: _off, ...plain } = this.shaderParams;
+      this.shaderParams = plain;
+      this.tunnelPipelines = null;
+      try { this.softSet?.dispose(); } catch { /* gone either way */ } this.softSet = null; this.softKey = -1; this.softPending = false; // its particle form read the records too
+      (this as { programs: ProgramSet | null }).programs = this.buildBase(this.multiBuilt);
+      set.dispose();
+      return;
+    }
+    if (name === 'mesh' && why === null && !this.programsDone) this.makeTunnelTable();
+    if (!set.ready()) return;
+    if (!this.programsDone) {
+      this.cache.invalidate(); // this runs from a timer: the host's own GL has been and gone since the shadow last knew the state
+      const failure = this.finishPrograms();
+      this.tunnelPipelines = null; // done, or a failed colour copy just took programs back (the mesh table is made again when the plain `mesh` links)
+      if (this.programsDone) this.coreListener?.(failure);
+    } else if (set.compiling && set.finish() === null) this.rebindTable(); // programs added since (the multidraw forms)
+  };
+
+  private makeTunnelTable(): void {
+    const mesh = this.programs!.peek('mesh');
+    if (mesh === null) return;
+    this.cache.invalidate();
+    this.tunnelPipelines = makeMeshPipelines(this.gl, { mesh });
+    // The mesh program declares a shadow sampler: the pass gives it something valid to read, receiver off (as the tunnel's own core does).
+    this.shadowPass ??= new ShadowPass(this.gl, this.cache, this.programs!);
+  }
 
   /**
    * The live program sets, in a fixed seven-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
@@ -1019,7 +1123,7 @@ export class Acgl2 {
   }
 
   private setOptions(): ProgramSetOptions {
-    return { look: Math.min(this.lookTarget, this.lookCap) as Look, floor: Math.min(this.lookShown, this.lookCap) as Look, keepCopies: !this.oneCopy, onLookFail: this.lookFail };
+    return { look: Math.min(this.lookTarget, this.lookCap) as Look, floor: Math.min(this.lookShown, this.lookCap) as Look, keepCopies: !this.oneCopy, onLookFail: this.lookFail, links: this.links };
   }
 
   /** A program set built for a feature that came on late: it is built at the look the other sets hold (or are being raised to), so its first draw is already graded. */
@@ -1047,11 +1151,44 @@ export class Acgl2 {
   /** What is left that would land on the first frame (see `world/Readiness.ts`). Cheap: a few counters and one pass over the data-texture row flags. */
   readiness(): WorldReadiness {
     return {
-      programsReady: this.programsReady(),
+      programsReady: this.programsReady() && (!this.linkWait || this.featuresSettled()),
       uploadDebt: (this.arena?.pendingUploads ?? 0) + (this.textures?.pendingLayers ?? 0) + (this.parts?.tex.pendingRows ?? 0) + (this.parts?.uv.pendingRows ?? 0) + (this.surfaces?.tex.pendingRows ?? 0)
         + (this.world?.cellTex && this.terrainArrays ? this.terrainArrays.terr.pendingLayers + this.terrainArrays.alpha.pendingLayers + this.world.cellTex.pendingRows : 0),
       waitingBlocks: this.loader?.waitingBlocks ?? 0,
     };
+  }
+
+  /** Every link a feature set or a post stage is waiting for has finished, well or badly (a failed one holds nothing back). Higher colour copies beside drawing ones do not count. */
+  private featuresSettled(): boolean {
+    const sets = this.gradeSets();
+    for (let i = 1; i < sets.length; i++) { const t = sets[i]; if (t !== null && !t.ready()) return false; } // indexed: a for-of allocates its iterator
+    return this.post.linksSettled();
+  }
+
+  /**
+   * Start every program the settings will draw with, ahead of the first frame that draws them: the portal tunnel calls it under its cover and waits (`readiness`). Each
+   * set is the one that frame would have compiled, and joins the frame the same way. A set that exists or has failed is left alone, so a second call does nothing. No-op
+   * without `Acgl2Init.linkQueue`.
+   */
+  prepare(plan: ProgramPlan): void {
+    if (!this.linkWait || !this.healthState.ok || !this.programs) return;
+    this.post.warm(plan.godRays);
+    const multi = this.wantsMulti(this.executor.options);
+    const sway = plan.sway && this.swayFailure === null;
+    if (sway) this.startSway(plan.detailFade && this.fadeFailure === null, multi);
+    if (plan.softGlow && this.softFailure === null) this.extendSoft((multi ? 1 : 0) | (sway ? 2 : 0), multi);
+    if (plan.water > 0 && this.waterProgState !== 'failed') {
+      if (plan.water >= WATER_LEVEL2 && this.water2State !== 'failed') {
+        if (this.water2State === 'none') { this.water2Progs = this.newSet(waterLevel2ProgramSources(this.shaderParams)); this.water2State = 'compiling'; }
+      } else if (this.waterProgState === 'none') { this.waterProgs = this.newSet(waterProgramSources(this.shaderParams)); this.waterProgState = 'compiling'; }
+    }
+    if (plan.detailFade && this.fadeFailure === null) this.startFade(multi);
+    if (plan.grass !== null && this.grassProgState === 'none') {
+      this.grassCompiled = plan.grass.programs;
+      this.grassRecv = plan.grass.receiver && !this.grassRecvBroken;
+      this.grassProgs = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassCompiled), this.grassRecv));
+      this.grassProgState = 'compiling';
+    }
   }
 
   /**
@@ -1061,6 +1198,7 @@ export class Acgl2 {
    */
   settleUploads(): number {
     if (!this.healthState.ok || !this.arena || !this.textures || !this.parts || !this.surfaces) return 0;
+    if (linkHoldsUploads(this.gl)) return this.readiness().uploadDebt; // a long link is in flight: an upload now stalls the page, and the debt is still there after it
     this.arena.upload(this.cache);
     this.textures.flush();
     this.parts.flush();
@@ -1078,7 +1216,9 @@ export class Acgl2 {
   finishPrograms(): string | null {
     if (!this.programs) return this.programFailure;
     if (this.programsDone) return this.programFailure;
+    if (this.links !== null && !this.programs.ready()) return this.programFailure; // queue mode never blocks: `baseLinked` finishes when the last link has been read
     const fail = this.programs.finish();
+    if (this.links !== null && this.programs.compiling) return null; // a colour copy failed and the look below is linking: not done yet
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
     this.pipelines = makeStandardPipelines(this.gl, this.programs, this.pipelineOptions());
@@ -1122,7 +1262,7 @@ export class Acgl2 {
   private drawShadowCastersBody(size: number, map: ArrayLike<number>, whole: boolean, anchored: boolean): number {
     const pl = this.standardPipelines(); // first: it may finish the programs, which replaces the shadow pass
     const w = this.world, sp = this.shadowPass;
-    if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
+    if (!this.healthState.ok || !this.programsDone || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     if (!sp.ensureMap(size)) return -1;
     const n = sp.build(w, map, this.frameCamera, whole, anchored ? this.lastFrame : null);
     w.stats.shadowCasters = n;
@@ -1170,6 +1310,7 @@ export class Acgl2 {
     if (this.wantsMulti(this.executor.options) && !this.multiBuilt && this.programs) {
       this.multiBuilt = true;
       this.programs.compile(multiProgramSources(this.shaderParams));
+      if (this.links !== null) return; // the table in force keeps drawing; `baseLinked` rebuilds it when the forms have linked
       this.programsDone = false;
       this.pipelines = null;
       this.a2cTable = null; this.mpaTable = null;
@@ -1185,14 +1326,7 @@ export class Acgl2 {
   private fadeProgramsReady(forceMulti = false): boolean {
     if (!this.programs || this.fadeFailure !== null || !this.healthState.ok) return false;
     const multi = forceMulti || this.wantsMulti(this.executor.options);
-    const needSingle = !this.fadeSingleBuilt, needMulti = multi && !this.fadeMultiBuilt;
-    if (needSingle || needMulti) {
-      const src = fadeProgramSources(this.shaderParams, needSingle, needMulti);
-      if (this.fadeSet === null) this.fadeSet = this.newSet(src); else this.fadeSet.compile(src);
-      this.fadeSingleBuilt = true; this.fadeMultiBuilt = this.fadeMultiBuilt || multi;
-      this.fadePending = true; this.fadeResolved = false;
-      return false;
-    }
+    if (this.startFade(multi)) return false;
     if (this.fadePending) {
       if (!this.setReady(this.fadeSet!)) return false;
       this.fadePending = false;
@@ -1207,6 +1341,17 @@ export class Acgl2 {
       if (this.programsDone && this.pipelines !== null) this.pipelines = makeStandardPipelines(this.gl, this.programs, this.pipelineOptions());
     }
     return this.fadeResolved && this.programsDone && this.pipelines !== null;
+  }
+
+  /** Compile the fade variants that are wanted and not built. True when it started any. */
+  private startFade(multi: boolean): boolean {
+    const needSingle = !this.fadeSingleBuilt, needMulti = multi && !this.fadeMultiBuilt;
+    if (!needSingle && !needMulti) return false;
+    const src = fadeProgramSources(this.shaderParams, needSingle, needMulti);
+    if (this.fadeSet === null) this.fadeSet = this.newSet(src); else this.fadeSet.compile(src);
+    this.fadeSingleBuilt = true; this.fadeMultiBuilt = this.fadeMultiBuilt || multi;
+    this.fadePending = true; this.fadeResolved = false;
+    return true;
   }
 
   /**
@@ -1226,7 +1371,8 @@ export class Acgl2 {
   /** The standard pipeline table (finishes the programs first); null when unhealthy. */
   standardPipelines(): readonly ExecPipeline[] | null {
     this.finishPrograms();
-    return this.healthState.ok ? this.pipelines : null;
+    if (!this.healthState.ok) return null;
+    return this.programsDone ? this.pipelines : this.tunnelPipelines; // queue mode, still building: the mesh-only table the tunnel draws with
   }
 
   /**
@@ -1875,16 +2021,7 @@ export class Acgl2 {
     if (!this.programs || !this.programsDone || this.swayFailure !== null || !this.healthState.ok) return false;
     const multi = forceMulti || this.wantsMulti(this.executor.options);
     const b = this.swayBuilt;
-    const needSingle = !b.single, needMulti = multi && !b.multi;
-    const needFadeSingle = fade && !b.fadeSingle, needFadeMulti = fade && multi && !b.fadeMulti;
-    if (needSingle || needMulti || needFadeSingle || needFadeMulti) {
-      const src = swayProgramSources(this.shaderParams, { single: needSingle, multi: needMulti, fadeSingle: needFadeSingle, fadeMulti: needFadeMulti });
-      if (this.swaySet === null) this.swaySet = this.newSet(src); else this.swaySet.compile(src);
-      b.single = true; b.multi = b.multi || multi; b.fadeSingle = b.fadeSingle || fade; b.fadeMulti = b.fadeMulti || (fade && multi);
-      this.swayPending = true;
-      if (needSingle || needMulti) this.swayResolved = false; // the base variants are missing from the table until they link
-      return this.swayResolved && this.pipelines !== null; // the compiling call never reads a link (a frame boundary later it does)
-    }
+    if (this.startSway(fade, multi)) return this.swayResolved && this.pipelines !== null; // the compiling call never reads a link (a frame boundary later it does)
     if (this.swayPending) {
       if (!this.setReady(this.swaySet!)) return this.swayResolved && this.pipelines !== null;
       this.swayPending = false;
@@ -1897,6 +2034,20 @@ export class Acgl2 {
       this.swayResolved = true; this.swayFadeLinked = b.fadeSingle;
     }
     return this.swayResolved && this.pipelines !== null;
+  }
+
+  /** Compile the sway variants that are wanted and not built. True when it started any. */
+  private startSway(fade: boolean, multi: boolean): boolean {
+    const b = this.swayBuilt;
+    const needSingle = !b.single, needMulti = multi && !b.multi;
+    const needFadeSingle = fade && !b.fadeSingle, needFadeMulti = fade && multi && !b.fadeMulti;
+    if (!needSingle && !needMulti && !needFadeSingle && !needFadeMulti) return false;
+    const src = swayProgramSources(this.shaderParams, { single: needSingle, multi: needMulti, fadeSingle: needFadeSingle, fadeMulti: needFadeMulti });
+    if (this.swaySet === null) this.swaySet = this.newSet(src); else this.swaySet.compile(src);
+    b.single = true; b.multi = b.multi || multi; b.fadeSingle = b.fadeSingle || fade; b.fadeMulti = b.fadeMulti || (fade && multi);
+    this.swayPending = true;
+    if (needSingle || needMulti) this.swayResolved = false; // the base variants are missing from the table until they link
+    return true;
   }
 
   /**
@@ -1977,7 +2128,7 @@ export class Acgl2 {
     this.cameraKnown = true;
     this.waterFrame(f);
     // The water land programs draw the terrain while the water is on: they are receivers of the sun shadow like `land` (a set still compiling, failed or released has none).
-    // Only while the water is in use: a High to Classic switch releases the field (`waterRelease`) but keeps the level 1 program linked, and an unused program must cost the receiver writes nothing.
+    // Only while the water is in use: a High to Classic switch releases the field (`waterRelease`) but keeps a level 1 program that was linked (a session that stayed at High never compiled one), and an unused program must cost the receiver writes nothing.
     const l1InUse = this.waterSys !== null && this.waterProgState === 'ready';
     this.shadowPass?.setWaterPrograms(l1InUse ? this.waterProgs : null, this.water2Drawing ? this.water2Progs : null);
     this.prepareCells(f);
@@ -2325,6 +2476,7 @@ export class Acgl2 {
     if (t.samples !== undefined) return t.samples;
     const p = this.sampleProbe;
     if (p !== null && p.fb === t.framebuffer && p.w === t.width && p.h === t.height) return p.n;
+    if (linkInFlight(this.gl)) return 0; // asked of the context: not while a link is in flight (this frame takes the target for single-sampled, and asks again later)
     const n = Number(this.gl.getParameter(this.gl.SAMPLES)) || 0;
     this.sampleProbes++;
     this.sampleProbe = { fb: t.framebuffer, w: t.width, h: t.height, n };
@@ -2784,7 +2936,7 @@ export class Acgl2 {
   private runDoorwayProbes(w: World): void {
     const dq = this.doorwayQueries;
     if (dq === null || w.doorwayProbes === null || !dq.active || w.probeCount === 0 || !this.arena) return;
-    if (this.gl.isEnabled(0x8c89)) return; // RASTERIZER_DISCARD (the host's gpuProbe 'discard' arm): a probe would count zero samples and hide every doorway
+    if (linkInFlight(this.gl) || this.gl.isEnabled(0x8c89)) return; // asked of the context, so not behind a link; RASTERIZER_DISCARD (the host's gpuProbe 'discard' arm): a probe would count zero samples and hide every doorway
     const std = this.standardPipelines();
     if (!std) return;
     const mark = std[PIPE_PUNCH_MARK];
@@ -2917,7 +3069,9 @@ export class Acgl2 {
     this.lookTarget = this.lookShown = this.oneCopy ? this.lookAsked : LOOK_PLAIN;
     this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
     this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null; // the level 2 program is recompiled by the next level 2 frame (the probe rebuilds itself on its next step)
-    mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }), this.setOptions());
+    this.tunnelPipelines = null; this.tunnelPacer.reset(); clearReadyMarks(gl);
+    if (this.links !== null) { this.links.reset(); this.shadowPass?.dispose(); this.shadowPass = null; primeOffscreenLimits(gl); }
+    mutable.programs = this.buildBase(this.wantsMulti(this.executor.options));
     this.multiBuilt = this.wantsMulti(this.executor.options);
     this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null; // the new context has no fade variants: the next fade frame builds them again
     this.softSet = null; this.softKey = -1; this.softPending = false; this.softBound = false; this.softFailure = null; // the new context has no soft variants: the next frame with the effect on builds them again
@@ -3008,6 +3162,10 @@ export class Acgl2 {
     this.offArrival?.();
     this.offArrival = null;
     this.stopPoll?.();
+    this.coreListener = null;
+    this.tunnelPacer.reset();
+    this.tunnelPipelines = null;
+    if (this.links !== null) { this.fadeSet?.dispose(); this.swaySet?.dispose(); this.softSet?.dispose(); this.fadeSet = this.swaySet = this.softSet = null; } // their links may still be waiting: take them back
     this.viewports?.dispose();
     try { this.waterProgs?.dispose(); this.waterProgs = null; this.waterRelease(); } catch { /* the water objects are gone either way (as in waterFail) */ } // both water programs, the field texture and the Water buffer, and the probe
     for (const p of this.skyProbes) p.dispose();

@@ -47,6 +47,7 @@ import { TEX_UNIT_SKY_VEIL } from '../gl/Units.js';
 import type { SkyGradient } from './SkyGradient.js';
 import type { SkyFrameInput, SkyPass, SkyProbeDraw } from './SkyPass.js';
 import type { SkyVeilHost } from './SkyVeil.js';
+import { linkInFlight } from '../gl/LinkQueue.js';
 
 /** WebGL2 RASTERIZER_DISCARD (absent from the WebGL1 context type). The host's gpuProbe 'discard' arm sets it: a face would draw nothing. */
 const RASTERIZER_DISCARD = 0x8c89;
@@ -289,6 +290,7 @@ export class SkyProbe {
     const gl = owner.gl, cache = owner.cache;
     // The host's gpuProbe arms (measurement only): RASTERIZER_DISCARD would drop the face's clear and draws while the schedule marked it drawn, so no face is taken while it is on; and
     // the scissor test, which the face turns off, is put back afterwards with its box untouched.
+    if (linkInFlight(gl)) return false; // a face asks the context (the target's status the first time, the enables every time): not while a link is in flight
     if (gl.isEnabled(RASTERIZER_DISCARD)) return false;
     this.steps++;
     const cam = f.cameraPos, sin = this.schedule.in;
