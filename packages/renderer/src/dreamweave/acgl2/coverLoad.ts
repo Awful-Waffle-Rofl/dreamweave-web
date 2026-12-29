@@ -31,7 +31,7 @@ export const COVER_LOAD_BUDGET_MS = 8;
  * The same while something off the main thread draws the tunnel (`tunnelDrawnByWorker`) and no world is drawn: a first visit's work then
  * fits today's hold, and a frame stays short enough for the network and sound that still run here.
  */
-export const COVER_LOAD_WORKER_BUDGET_MS = 32;
+export const COVER_LOAD_WORKER_BUDGET_MS = 24;
 
 /** "Stands in and next to": blocks within this Chebyshev distance of the player's. The tunnel waits for these only. */
 export const COVER_NEAR_RING = 1;

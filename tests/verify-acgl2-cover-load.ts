@@ -654,6 +654,8 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
     const worker = steps(true, false);
     const fading = steps(true, true);
     expect(COVER_LOAD_WORKER_BUDGET_MS).toBeGreaterThan(COVER_LOAD_BUDGET_MS);
+    // A single step has taken 25 ms on the test PC, and no frame should pass about 50 ms: the network and sound run on this thread too.
+    expect(COVER_LOAD_WORKER_BUDGET_MS).toBeLessThanOrEqual(25);
     expect(worker).toBeGreaterThan(main * 2);
     expect(fading).toBeLessThan(worker / 2);
   }, 60_000);
