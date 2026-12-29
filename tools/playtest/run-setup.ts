@@ -99,7 +99,7 @@ export function runSetupActions(cfg: RunSetup): Action[] {
 export function withRunSetup<E>(kit: { extraSetup: Action[]; kitEquip: E[] } | null, cfg: RunSetup): { extraSetup: Action[]; kitEquip: E[]; purse?: RunSetupMoney } | null {
   const extra = runSetupActions(cfg);
   if (extra.length === 0 && cfg.money === undefined) return kit;
-  return { extraSetup: [...extra, ...(kit?.extraSetup ?? [])], kitEquip: kit?.kitEquip ?? [], ...(cfg.money !== undefined ? { purse: cfg.money } : {}) };
+  return { ...kit, extraSetup: [...extra, ...(kit?.extraSetup ?? [])], kitEquip: kit?.kitEquip ?? [], ...(cfg.money !== undefined ? { purse: cfg.money } : {}) };
 }
 
 /** What `applyRunSetup` needs of a session. */

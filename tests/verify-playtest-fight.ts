@@ -625,13 +625,13 @@ describe('the kit', () => {
   });
 
   it.each([
-    [['Heavy Weapons'], 'Heavy Weapons', [331]],
-    [['Light Weapons'], 'Light Weapons', [314]],
-    [['Finesse Weapons'], 'Finesse Weapons', [352]],
-    [['Missile Weapons'], 'Missile Weapons', [307, 300]],
+    [['Heavy Weapons'], 'Heavy Weapons', [48041]],
+    [['Light Weapons'], 'Light Weapons', [45446]],
+    [['Finesse Weapons'], 'Finesse Weapons', [45437]],
+    [['Missile Weapons'], 'Missile Weapons', [24558, 15431]],
     [['War Magic'], 'War Magic', [2472]],
-    [['Light Weapons', 'Missile Weapons', 'War Magic'], 'Light Weapons', [314]],
-    [['Healing', 'Missile Weapons', 'War Magic'], 'Missile Weapons', [307, 300]],
+    [['Light Weapons', 'Missile Weapons', 'War Magic'], 'Light Weapons', [45446]],
+    [['Healing', 'Missile Weapons', 'War Magic'], 'Missile Weapons', [24558, 15431]],
   ] as const)('trained %j gets the %s kit %j', (skills, skill, wcids) => {
     const k = pickKit(skills);
     expect(k?.skill).toBe(skill);
@@ -645,11 +645,13 @@ describe('the kit', () => {
 
   it('the Simb sheet above picks Light Weapons (specialized wins by table order), the give verbs and equips follow the kit', () => {
     const k = pickKit(parseTrainedSkills(SHEET))!;
-    expect(kitGiveVerbs(k)).toEqual(['give 314']);
+    expect(kitGiveVerbs(k)).toEqual(['give 45446', 'give 314']);
     const bow = pickKit(['Missile Weapons'])!;
-    expect(kitGiveVerbs(bow)).toEqual(['give 307', 'give 300 150']);
-    expect(kitOptions(bow).extraSetup).toEqual([{ kind: 'shard', verb: 'give 307' }, { kind: 'shard', verb: 'give 300 150' }]);
-    expect(kitOptions(bow).kitEquip).toEqual([{ wcid: 307, name: 'Shortbow' }, { wcid: 300, name: 'Arrow', count: 150, slot: 'ammo' }]);
+    const verbs = ['give 24558', 'give 15431 1000', 'give 307', 'give 300 150'];
+    expect(kitGiveVerbs(bow)).toEqual(verbs);
+    expect(kitOptions(bow).extraSetup).toEqual(verbs.map((verb) => ({ kind: 'shard', verb })));
+    expect(kitOptions(bow).kitEquip).toEqual([{ wcid: 24558, name: 'Renegade Bow' }, { wcid: 15431, name: 'Deadly Armor Piercing Arrow', count: 1000, slot: 'ammo' }]);
+    expect(kitOptions(bow).kitFallback).toEqual([{ wcid: 307, name: 'Shortbow' }, { wcid: 300, name: 'Arrow', count: 150, slot: 'ammo' }]);
   });
 
   it('every kit skill is unique and every item has a wcid and a name', () => {
@@ -665,8 +667,8 @@ describe('the kit', () => {
     expect(rec.result).toBe('pass');
     expect(w.sent.indexOf('give 307')).toBeGreaterThan(w.sent.indexOf('reset inv'));
     expect(w.sent.indexOf('give 307')).toBeLessThan(w.sent.indexOf('goto step G s0'));
-    expect(agent.equips).toEqual([{ item: 'Shortbow' }, { item: 'Arrow', slot: 'ammo' }]);
-    expect(agent.calls.indexOf('equip Shortbow')).toBeLessThan(agent.calls.indexOf('autoplay attack'));
+    expect(agent.equips).toEqual([{ item: 'Renegade Bow' }, { item: 'Deadly Armor Piercing Arrow', slot: 'ammo' }]);
+    expect(agent.calls.indexOf('equip Renegade Bow')).toBeLessThan(agent.calls.indexOf('autoplay attack'));
     const bad = rig();
     bad.agent.equipOk = false;
     const failed = await runPlan(planOf([fightLoot(3)]), bad.ports, { ...OPTS, ...kitOptions(pickKit(['Light Weapons'])!) });
@@ -675,12 +677,22 @@ describe('the kit', () => {
     expect(bad.agent.autoplays).toEqual([]);
   });
 
+  it('a strong weapon the character cannot wield gives way to the starter weapon, and the fight goes on', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1, drops: true }];
+    const equip = agent.equip.bind(agent);
+    agent.equip = async (item: string, slot?: string) => { const r = await equip(item, slot); return item === 'Renegade Bow' ? { ok: false, text: 'your Missile Weapons skill is too low' } : r; };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, ...kitOptions(pickKit(['Missile Weapons'])!) });
+    expect(rec.result).toBe('pass');
+    expect(agent.equips).toEqual([{ item: 'Renegade Bow' }, { item: 'Shortbow' }, { item: 'Arrow', slot: 'ammo' }]);
+  });
+
   it('the item the server named on the give is what is equipped', async () => {
     const { agent, ports } = rig();
     agent.kills = [{ at: 4000, guid: 1, drops: true }];
-    const names = new Map([['331', 'Mace']]);
-    await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, names: new Map([['331', 'Heavy Mace']]), ...kitOptions(pickKit(['Heavy Weapons'])!) });
-    expect(agent.equips).toEqual([{ item: 'Heavy Mace' }]);
+    const names = new Map([['48041', 'Nekode']]);
+    await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, names: new Map([['48041', 'Old Nekode']]), ...kitOptions(pickKit(['Heavy Weapons'])!) });
+    expect(agent.equips).toEqual([{ item: 'Old Nekode' }]);
     expect(names.size).toBe(1);
   });
 });

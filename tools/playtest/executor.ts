@@ -143,6 +143,8 @@ export interface ExecOptions {
    * fights with the main-hand weapon it finds wielded when it starts, and wields nothing itself. The item's name is what the server called it on the `give`, else `name`.
    */
   kitEquip?: KitItem[];
+  /** Equipped instead when the server refuses one of `kitEquip` (fight.ts Kit `fallback`). */
+  kitFallback?: KitItem[];
   /** A weenie's name from the playbook (`weenies`), by wcid: the creature a fight engages is found by it, and the item `loot` takes. The names the server reported win for items. */
   weenieName?: (wcid: number) => string | null;
 }
@@ -1474,12 +1476,22 @@ class Attempt implements AttemptApi {
 
   /** Wield or wear the kit (agent actions, so the strict gate allows them): Auto Fight uses what is in the main hand when it starts. A refusal is a setup failure. */
   private async equipKit(rec: StepRecord): Promise<void> {
-    for (const k of this.o.kitEquip ?? []) {
-      const name = this.names.get(String(k.wcid)) ?? k.name;
-      const r = await this.agentCall(() => this.ports.agent.equip(name, k.slot));
-      this.note(rec, `equip ${name}${k.slot !== undefined ? ` (${k.slot})` : ''} => ${r.ok ? 'ok' : 'failed'}: ${r.text.slice(0, 160)}`);
-      if (!r.ok) throw new GuideFailure('setup', 'setup', `equip ${name}: ${r.text.slice(0, 300)}`);
+    const wear = async (items: readonly KitItem[]): Promise<string | null> => {
+      for (const k of items) {
+        const name = this.names.get(String(k.wcid)) ?? k.name;
+        const r = await this.agentCall(() => this.ports.agent.equip(name, k.slot));
+        this.note(rec, `equip ${name}${k.slot !== undefined ? ` (${k.slot})` : ''} => ${r.ok ? 'ok' : 'failed'}: ${r.text.slice(0, 160)}`);
+        if (!r.ok) return `equip ${name}: ${r.text.slice(0, 300)}`;
+      }
+      return null;
+    };
+    let refused = await wear(this.o.kitEquip ?? []);
+    if (refused !== null && this.o.kitFallback !== undefined) {
+      this.note(rec, `the kit weapon was refused (${refused.slice(0, 160)}): equipping the fallback weapon`);
+      this.log(`WARNING: ${refused.slice(0, 200)}; equipping the fallback weapon`);
+      refused = await wear(this.o.kitFallback);
     }
+    if (refused !== null) throw new GuideFailure('setup', 'setup', refused);
   }
 
   private weenieNameOf(wcid: number, preferServer: boolean, label: string, what: string): string {

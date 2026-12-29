@@ -402,18 +402,26 @@ export interface Kit {
   /** The trained skill the weapon is for (as the character sheet names it). */
   skill: string;
   items: KitItem[];
+  /** The starter weapon: given too, and equipped instead when the server refuses one of `items` (a wield requirement the character does not meet). */
+  fallback?: KitItem[];
 }
 
 /**
- * Low-level retail weapons by the skill they are used with, in the order a character is given one when several are trained (melee, then missile, then magic).
- * Every wcid was read from `ace_world_prod` (weenie class, WeaponSkill int 48, no wield requirement): 331 Mace (Heavy Weapons), 314 Dagger (Light Weapons),
- * 352 Short Sword (Finesse Weapons), 307 Shortbow with 300 Arrow (Missile Weapons), 2472 Wand (a caster, ItemType 32768; any magic school trained uses it).
+ * A strong weapon by the skill it is used with, so a boss does not take half an hour, in the order a character is given one when several are trained (melee, then
+ * missile, then magic). Every wcid was read from `ace_world_prod`: placed or droppable, not bonded or attuned, no proc, slayer or cleave. 48041 Nekode (Heavy
+ * Weapons, 150 damage, no wield requirement), 45446 Baton of Tirethas (Light Weapons, 66), 45437 Canfield Cleaver (Finesse Weapons, 65), both rares with no
+ * requirement, 24558 Renegade Bow (base Missile Weapons 290) with 15431 Deadly Armor Piercing Arrow (base 230). Each has the starter weapon as its fallback:
+ * 331 Mace, 314 Dagger, 352 Short Sword, 307 Shortbow with 300 Arrow. 2472 Wand stays as it is: a caster's damage comes from its spell.
  */
 export const KIT_TABLE: readonly Kit[] = [
-  { skill: 'Heavy Weapons', items: [{ wcid: 331, name: 'Mace' }] },
-  { skill: 'Light Weapons', items: [{ wcid: 314, name: 'Dagger' }] },
-  { skill: 'Finesse Weapons', items: [{ wcid: 352, name: 'Short Sword' }] },
-  { skill: 'Missile Weapons', items: [{ wcid: 307, name: 'Shortbow' }, { wcid: 300, name: 'Arrow', count: 150, slot: 'ammo' }] },
+  { skill: 'Heavy Weapons', items: [{ wcid: 48041, name: 'Nekode' }], fallback: [{ wcid: 331, name: 'Mace' }] },
+  { skill: 'Light Weapons', items: [{ wcid: 45446, name: 'Baton of Tirethas' }], fallback: [{ wcid: 314, name: 'Dagger' }] },
+  { skill: 'Finesse Weapons', items: [{ wcid: 45437, name: 'Canfield Cleaver' }], fallback: [{ wcid: 352, name: 'Short Sword' }] },
+  {
+    skill: 'Missile Weapons',
+    items: [{ wcid: 24558, name: 'Renegade Bow' }, { wcid: 15431, name: 'Deadly Armor Piercing Arrow', count: 1000, slot: 'ammo' }],
+    fallback: [{ wcid: 307, name: 'Shortbow' }, { wcid: 300, name: 'Arrow', count: 150, slot: 'ammo' }],
+  },
   { skill: 'War Magic', items: [{ wcid: 2472, name: 'Wand' }] },
 ];
 
@@ -452,11 +460,15 @@ export function pickKit(trained: readonly string[]): Kit | null {
 }
 
 /** The setup `give` verbs of a kit (`give <wcid> [n]`). */
-export const kitGiveVerbs = (kit: Kit): string[] => kit.items.map((i) => (i.count !== undefined && i.count > 1 ? `give ${i.wcid} ${i.count}` : `give ${i.wcid}`));
+export const kitGiveVerbs = (kit: Kit): string[] => [...kit.items, ...(kit.fallback ?? [])].map((i) => (i.count !== undefined && i.count > 1 ? `give ${i.wcid} ${i.count}` : `give ${i.wcid}`));
 
 /** What the executor takes of a kit: the shard `give` actions spliced into every attempt's setup (`ExecOptions.extraSetup`) and the items to equip after it (`kitEquip`). */
-export function kitOptions(kit: Kit): { extraSetup: Action[]; kitEquip: KitItem[] } {
-  return { extraSetup: kitGiveVerbs(kit).map((verb): Action => ({ kind: 'shard', verb })), kitEquip: kit.items.map((i) => ({ ...i })) };
+export function kitOptions(kit: Kit): { extraSetup: Action[]; kitEquip: KitItem[]; kitFallback?: KitItem[] } {
+  return {
+    extraSetup: kitGiveVerbs(kit).map((verb): Action => ({ kind: 'shard', verb })),
+    kitEquip: kit.items.map((i) => ({ ...i })),
+    ...(kit.fallback !== undefined ? { kitFallback: kit.fallback.map((i) => ({ ...i })) } : {}),
+  };
 }
 
 /** The magic schools (SkillTable names): a character with one trained fights with a wand found in the pack even with no kit weapon (weaponPick.ts pickWand). */
