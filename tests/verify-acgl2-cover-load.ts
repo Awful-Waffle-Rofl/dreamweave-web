@@ -15,7 +15,7 @@ import type { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDes
 import { LandblockEvents } from '../packages/world-geom/src/records/landblockEvents.js';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
-import { CoverLoad, COVER_LOAD_BUDGET_MS, COVER_LOAD_WORKER_BUDGET_MS, coverLoadBudget, playerFocus, type CoverLoadTarget } from '../packages/renderer/src/dreamweave/acgl2/coverLoad.js';
+import { CoverLoad, COVER_FRAME_WORKER_LIMIT_MS, COVER_LOAD_BUDGET_MS, COVER_LOAD_WORKER_BUDGET_MS, coverLoadBudget, playerFocus, type CoverLoadTarget } from '../packages/renderer/src/dreamweave/acgl2/coverLoad.js';
 import { createWorldReadyGate, WORLD_READY_CAP_MS, WORLD_READY_CONTENT_WAIT_MS, type WorldReadySource } from '../packages/renderer/src/dreamweave/acgl2/worldReady.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -680,5 +680,22 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
     expect(COVER_LOAD_WORKER_BUDGET_MS).toBeLessThanOrEqual(25);
     expect(worker).toBeGreaterThan(main * 2);
     expect(fading).toBeLessThan(worker / 2);
+  }, 60_000);
+
+  it('with a worker drawing, what the ring pump took comes out of the frame\'s budget, that frame only', () => {
+    const r = rig();
+    r.arrive(...HOLTBURG, 3);
+    const steps = (): number => { const before = r.cover.readings.steps; r.cover.step(true, false); return r.cover.readings.steps - before; };
+    const main = steps();
+    r.cover.spentElsewhere(40);
+    expect(steps()).toBeGreaterThanOrEqual(main / 2); // a main-thread tunnel: its own budget, the pump not counted
+    r.cover.tunnelDrawnByWorker = () => true;
+    const alone = steps();
+    r.cover.spentElsewhere(40);
+    const shared = steps();
+    expect(shared).toBeLessThan(alone / 2);
+    expect(steps()).toBeGreaterThan(shared * 2);
+    expect(COVER_FRAME_WORKER_LIMIT_MS).toBeGreaterThanOrEqual(40);
+    expect(COVER_FRAME_WORKER_LIMIT_MS).toBeLessThanOrEqual(45);
   }, 60_000);
 });

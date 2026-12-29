@@ -33,6 +33,9 @@ export const COVER_LOAD_BUDGET_MS = 8;
  */
 export const COVER_LOAD_WORKER_BUDGET_MS = 24;
 
+/** With a worker drawing, the arrival ring's pump takes up to 40 ms of a frame: this and that pump together stay near this many ms (`spentElsewhere`). */
+export const COVER_FRAME_WORKER_LIMIT_MS = 44;
+
 /** "Stands in and next to": blocks within this Chebyshev distance of the player's. The tunnel waits for these only. */
 export const COVER_NEAR_RING = 1;
 
@@ -89,6 +92,8 @@ export class CoverLoad {
   workerBudgetMs = COVER_LOAD_WORKER_BUDGET_MS;
   /** Set by the host: true while the tunnel is drawn off the main thread, so a covered frame may take `workerBudgetMs`. */
   tunnelDrawnByWorker: () => boolean = () => false;
+  /** What other loading took of this frame, ms (`spentElsewhere`). */
+  private elsewhereMs = 0;
   /** What the last frame's uploads took: the next frame's steps get that much less. */
   private uploadMs = 0;
   private on = false;
@@ -105,12 +110,17 @@ export class CoverLoad {
   /** Loads are queued now (covered, or still working through what a cover left). */
   get pacing(): boolean { return this.on; }
 
+  /** This frame's other loading on the main thread (the arrival ring's pump), ms: told before `step`, and counted only while a worker draws. */
+  spentElsewhere(ms: number): void { this.elsewhereMs = ms; }
+
   /**
    * Once per frame, before the world draw. `covered`: the tunnel is on screen (the host does not call while it is mounted but not yet shown).
    * Does nothing until a cover, and nothing again once everything queued under it is done.
    */
   step(covered: boolean, drawn = !covered): void {
     const d = this.deps;
+    const elsewhere = this.elsewhereMs;
+    this.elsewhereMs = 0;
     const t = this.enabled() ? d.target() : null;
     if (!t) { this.stop(); return; }
     if (!this.on) {
@@ -121,7 +131,8 @@ export class CoverLoad {
     }
     const cells = d.cells();
     if (cells) cells.hub.deferLoads = true;
-    const budget = (covered && !drawn && this.tunnelDrawnByWorker() ? this.workerBudgetMs : this.budgetMs) - this.uploadMs;
+    const worker = covered && !drawn && this.tunnelDrawnByWorker();
+    const budget = (worker ? Math.min(this.workerBudgetMs, COVER_FRAME_WORKER_LIMIT_MS - elsewhere) : this.budgetMs) - this.uploadMs;
     this.uploadMs = 0;
     const start = d.clock();
     const f = d.focus();
