@@ -144,7 +144,8 @@ function run(s: number, budgetOn: boolean): string[] {
     if (chars.length && rnd(6) === 0) {
       const c = chars[rnd(chars.length)]; const held = [...world.values()].filter((o) => o.wielderId === c.guid && nodes.has(o.guid));
       const what = rnd(5);
-      if (what === 0) c.physicsState = c.physicsState ? 0 : PhysicsState.Hidden;
+      // Hidden keeps the holder drawn without its items; NoDraw takes the holder, and what it holds, out of the draw.
+      if (what === 0) c.physicsState = c.physicsState ? 0 : f % 2 ? PhysicsState.Hidden : PhysicsState.NoDraw;
       else if (what === 1 && held.length) { const it = held[rnd(held.length)]; takeCopyOff(nodes.get(it.guid)!); nodes.delete(it.guid); world.delete(it.guid); }
       else if (what === 2 && held.length) { const it = held[rnd(held.length)]; takeCopyOff(nodes.get(it.guid)!); nodes.delete(it.guid); world.delete(it.guid); give(c, nextItem++); }
       else if (what === 3) world.set(c.guid, { ...c, textureChanges: [{ partIndex: 0, oldTexture: 1, newTexture: rnd(9) }] });

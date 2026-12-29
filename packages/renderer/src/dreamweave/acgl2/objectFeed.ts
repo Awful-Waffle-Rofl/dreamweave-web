@@ -1474,7 +1474,7 @@ export class Acgl2ObjectFeed {
     // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
     if (hr.failed && hr.missAt >= 0 && hr.missAt !== this.arrivals) this.arrived(hr);
     const due = eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt));
-    if (due && this.dressesNow >= (redo && !rec.self && this.budgetMs > 0 ? this.lookCap() : this.dressCap()) && recoloured(item!)) { this.copiesRefusedNow++; return false; } // dressed on a later frame
+    if (due && this.dressesNow >= (redo && !rec.self && this.budgetMs > 0 ? this.lookCap() : this.dressCap()) && recoloured(item!)) { if (redo) rec.lost = true; this.copiesRefusedNow++; return false; } // dressed on a later frame; one owed "at once" stays so
     // A recoloured copy is dress work; a plain one is a small model and appears with its holder's body. Either waits when the budget is used up.
     if (due && !redo && ((this.deferDresses && recoloured(item!)) || !this.mayRun())) { // left for `runWork`, or for a later frame: still due then
       if (this.deferDresses) { hr.work = COPY_ATTACH; this.copyWork = true; }

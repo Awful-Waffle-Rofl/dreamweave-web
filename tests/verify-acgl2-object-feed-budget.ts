@@ -641,6 +641,24 @@ describe('under a crowd', () => {
     });
   }
 
+  it('three armed characters given a new look under a crowd have their weapons back within two frames, not after the crowd', () => {
+    const holders = [creature(0x80000001, 30), creature(0x80000002, 31), creature(0x80000003, 32)];
+    const swords = holders.map((h, i) => wield(h, 0x80002001 + i));
+    const r = rig([...holders, ...swords], { player: meAtOrigin() });
+    r.run(20);
+    expect(r.layer.attached.size).toBe(3);
+    for (const o of crowd(30)) r.world.set(o.guid, o);
+    r.run(1);
+    for (const h of holders) relook(r, h);
+    const framesWithout = holders.map(() => 0);
+    for (let f = 0; f < 120; f++) {
+      r.run(1);
+      const held = new Set(r.layer.attached.values());
+      holders.forEach((h, i) => { if (!held.has(r.feed.handleOf(h.guid))) framesWithout[i]!++; });
+    }
+    expect(Math.max(...framesWithout)).toBeLessThanOrEqual(2);
+  });
+
   it('a shown holder that hides and unhides under a crowd has its weapon in hand on the frame it unhides', () => {
     const c = creature(0x80000001, 30);
     const sword = wield(c, 0x80002001);
