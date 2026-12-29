@@ -167,7 +167,11 @@ export class Acgl2CellFeedHub {
   private readonly refused = new Map<number, number>();
   /** Refusals so far of each refused cell (its backoff step). Reset to 1 when a streamed file arrives or a cell unloads (room may have been freed): the retry is then due again in 30 frames. */
   private readonly refusedTries = new Map<number, number>();
+  /** The refused cells whose last refusal was a file on its way: a covered host still owes those (`syncPaced`). */
+  private readonly refusedMiss = new Set<number>();
   private resetBackoff = false;
+  /** On while the world is covered (coverLoad.ts): `update` asks for no new cell, `syncPaced` does, a few per frame. */
+  deferLoads = false;
   private offArrival: (() => void) | null = null;
   private gen = 0;
   private tick = 0;
@@ -218,6 +222,7 @@ export class Acgl2CellFeedHub {
     this.version++;
     this.refused.clear();
     this.refusedTries.clear();
+    this.refusedMiss.clear();
   }
 
   get attached(): boolean { return this.target !== null; }
@@ -253,7 +258,37 @@ export class Acgl2CellFeedHub {
 
   // ---- load / unload -------------------------------------------------------------------------------------------------------------
 
-  private sync(sources: CellFrameSources): void {
+  /**
+   * A paced frame's cell work: unload the cells that went away, then load new ones, those in a block `near` answers true for first, while
+   * `more()` says there is time (it answers for every paced load, the first included). `flushNear`: the world shows this frame, so the near
+   * cells are loaded whatever that costs. `drawn`: `update` also runs this frame and owns the retry clock, so refused cells are not ticked here.
+   * `left`: cells not yet asked for; `near`: near cells acgl2 does not hold that are still to load or waiting for a file; `flushed`: loads
+   * `flushNear` made.
+   */
+  syncPaced(sources: CellFrameSources, near: (cellId: number) => boolean, more: () => boolean, flushNear = false, drawn = false): { left: number; near: number; flushed: number } {
+    const out = { left: 0, near: 0, flushed: 0 };
+    if (!this.target) return out;
+    const was = this.deferLoads;
+    this.deferLoads = true;
+    if (!drawn) this.tick++;
+    try { this.sync(sources, !drawn); } catch (err) { this.onError('sync', err); } finally { this.deferLoads = was; }
+    for (let pass = 0; pass < 2; pass++) {
+      for (const id of this.seen.keys()) {
+        if (this.told.has(id)) continue;
+        if (this.refused.has(id)) { if (pass === 0 && this.refusedMiss.has(id) && near(id)) out.near++; continue; }
+        const isNear = near(id);
+        if (isNear !== (pass === 0)) continue;
+        const flush = flushNear && isNear;
+        if (!flush && !more()) { out.left++; if (isNear) out.near++; continue; }
+        if (flush) out.flushed++;
+        this.request(id);
+        if (isNear && this.refusedMiss.has(id)) out.near++;
+      }
+    }
+    return out;
+  }
+
+  private sync(sources: CellFrameSources, retries = true): void {
     this.curGen = ++this.gen;
     sources.surface().forEach(this.visitBlock);
     if (sources.dungeon.active()) sources.dungeon.cells().forEach(this.visitDungeonCell);
@@ -261,7 +296,7 @@ export class Acgl2CellFeedHub {
     if (this.resetBackoff) { this.resetBackoff = false; this.refusedTries.forEach(this.restartBackoff); }
     // Oldest attempt first (a retry that fails re-enters `refused` at the end), at most CELL_RETRIES_PER_FRAME per frame. `forEach` with a bound callback: a `for...of` over the
     // Map would allocate its iterator and entry arrays every frame a cell is refused.
-    this.retryBudget = CELL_RETRIES_PER_FRAME;
+    this.retryBudget = retries ? CELL_RETRIES_PER_FRAME : 0;
     this.refused.forEach(this.retryRefused);
   }
 
@@ -272,7 +307,11 @@ export class Acgl2CellFeedHub {
     this.request(id);
   };
 
-  private readonly restartBackoff = (_n: number, id: number): void => { this.refusedTries.set(id, 1); };
+  private readonly restartBackoff = (_n: number, id: number): void => {
+    this.refusedTries.set(id, 1);
+    // A paced host holds the tunnel on this cell (at most 0.3 s, less than the retry delay): the file it missed may be here, so ask now.
+    if (this.deferLoads && this.refusedMiss.has(id)) this.refused.set(id, this.tick - CELL_REFUSED_RETRY_FRAMES);
+  };
 
   private readonly visitBlock = (block: SurfaceBlockLike, blockKey: number): void => {
     this.curPrefix = ((blockKey & 0xffff) << 16) >>> 0;
@@ -284,7 +323,7 @@ export class Acgl2CellFeedHub {
   /** A host cell exists this generation: new to the target -> load it. */
   private note(id: number): void {
     this.seen.set(id, this.curGen);
-    if (this.told.has(id) || this.refused.has(id)) return;
+    if (this.deferLoads || this.told.has(id) || this.refused.has(id)) return;
     this.request(id);
   }
 
@@ -295,12 +334,13 @@ export class Acgl2CellFeedHub {
     this.loadCalls++;
     let ok = false, threw = false;
     try { ok = t.loadCell(id); } catch (err) { threw = true; this.onError('loadCell', err); }
-    if (ok) { this.loads++; this.told.add(id); this.version++; this.refused.delete(id); this.refusedTries.delete(id); } else {
+    if (ok) { this.loads++; this.told.add(id); this.version++; this.refused.delete(id); this.refusedTries.delete(id); this.refusedMiss.delete(id); } else {
       // Only a refusal for a file on its way backs off; one for capacity or data keeps the 30-frame retry (nothing signals when room appears, unlike an arrival).
       let miss = false; // a throw left the flag from an earlier call: not a streaming miss
       if (!threw) { try { miss = t.lastRefusalWasMiss?.() ?? true; } catch { miss = false; } }
       this.refused.delete(id); // re-inserted at the end: iteration order is last-attempt order
       this.refused.set(id, this.tick); this.refusedTries.set(id, miss ? (this.refusedTries.get(id) ?? 0) + 1 : 1);
+      if (miss) this.refusedMiss.add(id); else this.refusedMiss.delete(id);
     }
   }
 
@@ -309,6 +349,7 @@ export class Acgl2CellFeedHub {
     this.seen.delete(id);
     this.refused.delete(id);
     this.refusedTries.delete(id);
+    this.refusedMiss.delete(id);
     this.frame.drawn.forget(id); this.frame.openGate.forget(id); this.frame.pool.forget(id); this.frame.rects.forget(id);
     if (this.told.delete(id)) {
       this.version++;
