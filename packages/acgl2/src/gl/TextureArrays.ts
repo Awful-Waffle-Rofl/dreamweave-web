@@ -2,9 +2,10 @@
  * TEXTURE_2D_ARRAY buckets keyed by (width, height, format, wrap).
  *
  * Every distinct image is one layer of the bucket that matches its size. Layers are reference counted by a caller-chosen image
- * id, freed layers are reused, and a full bucket doubles its layer count (a new texture that re-uploads every live layer from
- * the CPU copy held per layer; GL has no cheap layer copy). Mip chains are complete: the caller gives level 0 (a box-filtered
- * chain is built here, averaging in GAMMA space like retail's D3D9 mip generation) or the whole chain.
+ * id, freed layers are reused, and a full bucket doubles its layer count: a new texture, into which the GPU copies every layer the
+ * old one holds current (`copyLayers`); only layers it does not hold (new ones, a changed chain) are uploaded from the CPU copy kept
+ * per layer. Mip chains are complete: the caller gives level 0 (a box-filtered chain is built here, averaging in GAMMA space like
+ * retail's D3D9 mip generation) or the whole chain.
  *
  * Limits (policy follows the renderer's former object batch, but every number derives from the device):
  *  - layers per bucket <= min(MAX_ARRAY_TEXTURE_LAYERS, floor(MAX_GROUP_BYTES / (w*h*4))); a bucket whose single layer would
@@ -13,7 +14,7 @@
  *    hundreds of 256x256 images, and one bucket holds 192); any other caller uses the size's first bucket only, and is refused when it is full;
  *  - all buckets together hold at most `maxTotalBytes` of level-0 bytes (new bucket or growth that would pass it is refused).
  *  The budgets count LEVEL 0 only, as the renderer's textureArrayGroup.ts does (policy parity). Real memory is larger: the mip
- *  chain adds 1/3, and every layer is held twice (GPU texture plus the CPU copy of the whole chain used to rebuild on growth),
+ *  chain adds 1/3, and every layer is held twice (GPU texture plus the CPU copy of the whole chain used to rebuild after a context loss),
  *  so a full budget costs about 2 * 4/3 = 2.7x its number (48 MiB per bucket -> ~128 MiB resident, 512 MiB total -> ~1365 MiB).
  *
  * Format: 'rgba8' only. Textures are plain 8-bit RGBA sampled WITHOUT an sRGB decode, as retail's D3D9 does (see shaders/common.ts);
@@ -244,6 +245,8 @@ export class TextureArrays {
   private readonly coverageQueue: LayerRec[] = [];
   /** Build credit in estimated ms (see `coverageCredit`): starts as one full burst, like the old window. */
   private covCredit = COVERAGE_BUDGET_MS;
+  /** Mip levels (one bit each) a framebuffer has proved it can read on this context: the check waits for the GPU process, so each level is asked once. */
+  private copyableLevels = 0;
   /** Every live cut-out layer (so a switch can queue them all). */
   private readonly cutouts = new Set<LayerRec>();
   /** Counters of the coverage work (a debug report). */
@@ -459,7 +462,10 @@ export class TextureArrays {
     const gl = this.gl;
     let primed = false;
     for (const b of this.buckets) {
-      if (b.fullUpload || b.glCapacity !== b.capacity || !b.texture) {
+      const remake = b.fullUpload || b.glCapacity !== b.capacity || !b.texture;
+      if (!remake && b.pending.length === 0 && !this.samplerDirty(b)) continue;
+      if (gl.isContextLost?.()) return; // nothing to write to: the work stays queued, and `contextLost()` re-queues the rest
+      if (remake) {
         const old = b.texture;
         if (!primed) { this.cache.unpackDefaults(); primed = true; }
         const tex = gl.createTexture();
@@ -475,7 +481,7 @@ export class TextureArrays {
         this.applySampler(b);
         b.texture = tex;
         b.glCapacity = b.capacity;
-        for (const rec of b.live.values()) this.uploadLayer(b, rec, true);
+        if (!old || !this.copyLayers(b, old, tex)) for (const rec of b.live.values()) this.uploadLayer(b, rec, true);
         b.pending.length = 0;
         b.fullUpload = false;
         if (old) { gl.deleteTexture(old); this.cache.note(); }
@@ -491,7 +497,7 @@ export class TextureArrays {
         }
         b.pending.length = 0;
         this.applySampler(b);
-      } else if (this.samplerDirty(b)) {
+      } else {
         this.cache.bindTextureArray(TEX_UNIT_ARRAY, b.texture);
         this.cache.activeTexture(TEX_UNIT_ARRAY); // as above: the bind may have been skipped
         this.applySampler(b);
@@ -533,6 +539,45 @@ export class TextureArrays {
       this.cache.note();
       b.maxLevel = top;
     }
+  }
+
+  /**
+   * Fill a grown bucket's new texture (bound on the array unit) from the old one: a layer the old texture holds current is copied level by level on the GPU
+   * (a framebuffer on the old layer, `copyTexSubImage3D`; the same format on both sides, so the bytes arrive unchanged), every other live layer is uploaded whole.
+   * The old texture's level range is opened first (it is deleted next), so the levels the retail chain cap or the texture detail hides from the sampler are
+   * read like any other; with that, each level is checked once. False when a framebuffer cannot read a level: the caller then uploads every layer.
+   */
+  private copyLayers(b: Bucket, old: WebGLTexture, tex: WebGLTexture | null): boolean {
+    const gl = this.gl;
+    const fb = gl.createFramebuffer();
+    if (!fb) return false;
+    this.cache.bindTextureArray(TEX_UNIT_ARRAY, old);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_BASE_LEVEL, 0);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, b.mipLevels - 1);
+    this.cache.bindTextureArray(TEX_UNIT_ARRAY, tex); // copies and uploads write to the texture bound here
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    let ok = true, calls = 5; // two level parameters, bind, unbind, delete
+    for (const rec of b.live.values()) {
+      if (rec.dirtyFrom < b.mipLevels) { this.uploadLayer(b, rec, true); continue; } // new, or its chain changed since the last upload: the CPU copy wins
+      for (let l = 0; ok && l < b.mipLevels; l++) {
+        gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, old, l, rec.layer);
+        calls++;
+        if ((this.copyableLevels & (1 << l)) === 0) {
+          ok = gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+          calls++;
+          if (!ok) break;
+          this.copyableLevels |= 1 << l;
+        }
+        const [w, h] = mipSize(b.width, b.height, l);
+        gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, l, 0, 0, rec.layer, 0, 0, w, h);
+        calls++;
+      }
+      if (!ok) break;
+    }
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fb); // so nothing keeps the old texture alive once it is deleted
+    this.cache.note(calls);
+    return ok;
   }
 
   /**
@@ -659,6 +704,7 @@ export class TextureArrays {
    * re-creates each bucket's texture and re-uploads its live layers (same buckets, same layers, so every handle stays valid).
    */
   contextLost(): void {
+    this.copyableLevels = 0;
     for (const b of this.buckets) { b.texture = null; b.glCapacity = 0; b.pending.length = 0; b.fullUpload = true; }
   }
 
