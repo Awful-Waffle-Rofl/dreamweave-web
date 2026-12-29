@@ -62,18 +62,19 @@ export interface TunnelCore {
   readonly viewport: Viewport;
   /** (Re)start the tunnel's animation at frame 0, `nowMs` on the clock `draw` is given. */
   start(nowMs: number): void;
-  /** Draw one frame into the canvas. Null: nothing was drawn (the context is lost, or the core is disposed). */
+  /** Draw one frame into the canvas. Null: nothing was drawn (the core is disposed, or not whole: the context is or was lost, or `restore` failed, and no later `restore` succeeded). */
   draw(view: PortalTunnelFrame): ViewportDrawStats | null;
   /** The canvas's drawing buffer is this size now. A non-positive size is refused. */
   resize(width: number, height: number): void;
-  /** After `webglcontextrestored`: build everything again from the files; the animation keeps its start time. Throws as `createTunnelCore` does. */
+  /** After `webglcontextrestored`: build everything again from the files; the animation keeps its start time. Throws as `createTunnelCore` does, and may be called again. */
   restore(): void;
   dispose(): void;
 }
 
 /**
- * Build the core on a context of its own (a canvas or an OffscreenCanvas; it needs no DOM). Throws when the context cannot run it (device under the WebGL2 minimums,
- * the program does not link) or when `files` cannot make the tunnel.
+ * Build the core on a context of its own (a canvas or an OffscreenCanvas; it needs no DOM), made with `alpha: false, depth: true` and `antialias` as the game canvas
+ * has it (no stencil is used). Throws when the context cannot run it (device under the WebGL2 minimums, no depth buffer, an alpha channel, the program does not
+ * link) or when `files` cannot make the tunnel; a build that throws leaves no GL object behind.
  */
 export type CreateTunnelCore = (gl: WebGL2RenderingContext, files: TunnelFiles, opts: TunnelCoreOptions) => TunnelCore;
 

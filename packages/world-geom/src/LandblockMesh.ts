@@ -10,7 +10,8 @@
  * in both Node.js (tests) and browser (Three.js conversion).
  */
 
-import { computeCellSplitDir, landblockX, landblockY } from '@ac/shared';
+import { computeCellSplitDir } from '@ac/shared/physics/CellSplitDir.js';
+import { landblockX, landblockY } from '@ac/shared/types.js';
 import { cellBaseTerrainType } from './TexMergeCodes.js';
 
 interface BoundingBox {

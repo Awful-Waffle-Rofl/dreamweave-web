@@ -1,6 +1,6 @@
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
-import { Placement } from '@ac/shared';
+import { Placement } from '@ac/shared/ace-enums.js';
 
 /**
  * Part placement info for a multi-part model.

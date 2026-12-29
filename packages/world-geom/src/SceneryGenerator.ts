@@ -3,7 +3,7 @@ import {
   SCENERY_CELL_LENGTH, SCENERY_BLOCK_LENGTH, SCENERY_VERTEX_DIM, SCENERY_BLOCK_SIDE,
   RegionDesc, CellLandblock,
 } from '@ac/dat-parser';
-import { computeCellSplitDir } from '@ac/shared';
+import { computeCellSplitDir } from '@ac/shared/physics/CellSplitDir.js';
 
 /**
  * One placed scenery object, in landblock-local coordinates.
