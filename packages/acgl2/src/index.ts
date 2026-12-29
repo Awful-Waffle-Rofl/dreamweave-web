@@ -514,6 +514,13 @@ export interface Acgl2Dats extends LoaderSources {
 /** The staging capacity of each sky particle layer (instances): the weather emitters are a few hundred particles. */
 const SKY_PARTICLE_CAPACITY = 4096;
 
+/**
+ * What the indoor view's opening mask paints outside the openings (`maskOutsideOpenings`): a dim warm brown, near an interior's shadow. It shows only through the pinholes of a
+ * room's geometry, where the landscape showed before; the frame's fog colour there made bright specks that flickered as the camera turned (measured in the Holtburg inn and a shop).
+ */
+const MASK_R = 40 / 255, MASK_G = 32 / 255, MASK_B = 22 / 255; // three constants: read out of an array on the way into a GL call, each would box per frame
+export const OPENING_MASK_FILL: readonly [number, number, number] = [MASK_R, MASK_G, MASK_B];
+
 /** Whether the sky (objects, gradient, weather layers) draws this frame: only with the landscape (retail GameSky::Draw runs inside LScape::draw). No world yet = the outdoor default. */
 export function skyDrawnThisFrame(world: { readonly landscapeDraws: boolean } | null | undefined): boolean {
   return world ? world.landscapeDraws : true;
@@ -2594,22 +2601,49 @@ export class Acgl2 {
   }
 
   /**
-   * Hold the indoor view's landscape to its openings: depth 0 (nearest) everywhere and 1 again inside each opening's rectangle, so every depth-tested landscape draw fails
-   * outside them, at no cost per draw. The depth clear before the cells removes it. Leaves the scissor test off and the clear depth at 1.
+   * Hold the indoor view's landscape to its openings. Everywhere OUTSIDE the openings' rectangles (walked in bands, so overlapping ones cost nothing extra) the depth is
+   * cleared to 0 (nearest), so every depth-tested landscape draw fails there at no cost per draw, and the colour to `OPENING_MASK_FILL`. The cells then cover all of it
+   * but the pinholes of the room's own geometry, which show that dim colour. The depth clear before the cells ends the mask. Leaves the scissor test off, the clear depth
+   * at 1 and the clear colour at GL's initial one (every pass that clears colour sets its own). Allocation free.
    */
   private maskOutsideOpenings(t: DrawTarget): void {
     const n = this.openingRects(t);
     if (n < 0) return;
-    const gl = this.gl, c = this.cache, r = this.openingPx;
-    c.setScissorTest(false);
+    const gl = this.gl, c = this.cache, r = this.openingPx, ys = this.bandY, width = t.width;
+    // The band edges: the target's bottom and top and every rectangle's, sorted (insertion sort, in place).
+    let m = 0;
+    ys[m++] = 0; ys[m++] = t.height;
+    for (let i = 0; i < n * 4; i += 4) { ys[m++] = r[i + 1]; ys[m++] = r[i + 1] + r[i + 3]; }
+    for (let i = 1; i < m; i++) {
+      const v = ys[i];
+      let j = i - 1;
+      while (j >= 0 && ys[j] > v) { ys[j + 1] = ys[j]; j--; }
+      ys[j + 1] = v;
+    }
     c.depthMask(true);
+    c.colorMask(true, true, true, true);
     gl.clearDepth(0);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.clearDepth(1);
+    gl.clearColor(MASK_R, MASK_G, MASK_B, 1);
     c.setScissorTest(true);
-    for (let i = 0; i < n * 4; i += 4) { c.scissorBox(r[i], r[i + 1], r[i + 2], r[i + 3]); gl.clear(gl.DEPTH_BUFFER_BIT); }
+    for (let b = 0; b + 1 < m; b++) {
+      const y0 = ys[b], y1 = ys[b + 1];
+      if (y1 <= y0) continue;
+      // Left to right along the band: what lies before the next rectangle spanning it is outside every opening.
+      for (let x = 0; x < width;) {
+        let start = width, end = width;
+        for (let i = 0; i < n * 4; i += 4) {
+          if (r[i + 1] <= y0 && r[i + 1] + r[i + 3] >= y1 && r[i] + r[i + 2] > x && r[i] < start) { start = r[i]; end = r[i] + r[i + 2]; }
+        }
+        if (start > x) { c.scissorBox(x, y0, start - x, y1 - y0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); }
+        if (end > x) x = end;
+      }
+    }
     c.setScissorTest(false);
+    gl.clearDepth(1);
+    gl.clearColor(0, 0, 0, 0);
   }
+  /** The y edges `maskOutsideOpenings` sorts: two per rectangle `openingPx` can hold, and the target's two. */
+  private readonly bandY = new Int32Array(34);
 
   /**
    * A sky probe (F2, `sky/SkyProbe.ts`): acgl2's own sky rendered into a small cube texture from the camera, one face per frame, on a cadence (`SKY_PROBE_HAZE`, `SKY_PROBE_WATER`). `drawSky(t, 0)` steps it
