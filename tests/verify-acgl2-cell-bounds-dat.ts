@@ -55,6 +55,9 @@ function difference(x: World, y: World): string {
   at = sameInts(x.clipRanges, y.clipRanges, x.clipRangeCount * 2);
   if (at >= 0) return `clip range ${at}`;
   for (let k = 0; k < x.alphaCount; k++) if (x.alphaKey[k] !== y.alphaKey[k]) return `alpha key ${k}`;
+  if (x.fadingParts !== y.fadingParts) return `fading parts ${x.fadingParts} vs ${y.fadingParts}`;
+  const dx = x.dyn!.drawnLastFrame, dy = y.dyn!.drawnLastFrame; // what the host gates animation on
+  for (let k = 0; k < dx.length; k++) if (dx[k] !== dy[k]) return `drawnLastFrame word ${k}`;
   if (x.stats.partsDrawn !== y.stats.partsDrawn || x.stats.blocksDrawn !== y.stats.blocksDrawn || x.stats.waterCellsDrawn !== y.stats.waterCellsDrawn) return 'stats';
   return '';
 }
@@ -135,8 +138,14 @@ describe.skipIf(!HAS_DATS)('acgl2 cell bounds over the real Holtburg scene (need
     };
     for (let n = 0; n < 60; n++) spawn();
 
+    off.cellBounds = false;
+    let timeSec = 10, fading = 0, drawnBits = 0, anchored = 0;
     let cameras = 0, records = 0, testedOff = 0, testedOn = 0, walkedOff = 0, walkedOn = 0, contained = 0;
     const compare = (f: FrameInput, what: string): void => {
+      // Detail fade on every camera (a clock that runs), and on every third one the detail levels measured from a character near the camera, not from the camera.
+      f.detailFade = true;
+      f.timeSec = (timeSec += 0.05);
+      if (cameras % 3 === 0) { f.anchorChar = new Float64Array([f.cameraPos[0] + 3, groundY + 1, f.cameraPos[2] + 7]); anchored++; }
       off.cull(f); on.cull(f);
       const d = difference(off, on);
       if (d !== '') throw new Error(`${what} (camera ${cameras}): ${d}`);
@@ -144,9 +153,13 @@ describe.skipIf(!HAS_DATS)('acgl2 cell bounds over the real Holtburg scene (need
       records += off.opaqueCount;
       testedOff += off.stats.partsTested; testedOn += on.stats.partsTested;
       walkedOff += off.stats.cellsWalked; walkedOn += on.stats.cellsWalked;
+      fading += off.fadingParts;
+      for (const word of off.dyn!.drawnLastFrame) if (word !== 0) drawnBits++;
     };
     for (let round = 0; round < 40; round++) {
       if (round === 12) for (const w of worlds) w.dyn!.skipUnchanged = true;
+      if (round === 17) on.cellBounds = false; // the switch turned off and back on in the middle of the walk: the bounds are fitted again from the lists
+      if (round === 19) on.cellBounds = true;
       if (round === 20) for (const w of worlds) w.dyn!.paddedFiling = true;
       if (round === 25) { for (const a of made) a.unloadBlock(BLOCKS[1]); }
       if (round === 28) { for (const a of made) a.loadBlock(BLOCKS[1], true); }
@@ -176,13 +189,17 @@ describe.skipIf(!HAS_DATS)('acgl2 cell bounds over the real Holtburg scene (need
       if (round % 4 === 0) compare(frame([PARK.x, groundY + 900, PARK.z], 0, -1.55), `map view from very high, round ${round}`);
       // Looking up at the flyers.
       compare(frame([PARK.x + (rnd() - 0.5) * 100, groundY + 2, PARK.z + (rnd() - 0.5) * 100], rnd() * 6, 0.9), `looking up, round ${round}`);
-      contained += checkContained(on);
+      if (on.cellBounds) contained += checkContained(on);
     }
     expect(cameras).toBeGreaterThanOrEqual(200);
     expect(records).toBeGreaterThan(cameras * 50); // the cameras see a scene
     expect(contained).toBeGreaterThan(10_000);
     expect(testedOn).toBeLessThan(testedOff * 0.9); // and the bounds skip work
     expect(walkedOn).toBeLessThan(walkedOff);
+    expect(off.cellBounds).toBe(false);
+    expect(fading).toBeGreaterThan(0); // the fade, the anchor character and the drawn bits were all exercised
+    expect(anchored).toBeGreaterThan(50);
+    expect(drawnBits).toBeGreaterThan(100);
     console.log(`cell bounds: ${cameras} cameras identical; parts tested ${testedOn} vs ${testedOff}, cells walked ${walkedOn} vs ${walkedOff}, ${contained} containment checks`);
   }, 300_000);
 

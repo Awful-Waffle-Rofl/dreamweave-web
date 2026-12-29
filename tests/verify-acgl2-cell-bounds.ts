@@ -117,6 +117,15 @@ describe('acgl2 cell bounds', () => {
     expect(withBounds).toHaveLength(1);
   });
 
+  it('Acgl2.setCellBounds, what the host calls, turns the world bounds on and off', () => {
+    const r = rig();
+    expect(r.w.cellBounds).toBe(false);
+    r.a.setCellBounds(true);
+    expect(r.w.cellBounds).toBe(true);
+    r.a.setCellBounds(false);
+    expect(r.w.cellBounds).toBe(false);
+  });
+
   it('page switch: a live override decides, and null hands it back', () => {
     expect(CELL_BOUNDS_DREAMWEAVE_DEFAULT).toBe(true);
     const page = cellBoundsOn();
