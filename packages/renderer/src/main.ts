@@ -4535,7 +4535,7 @@ async function main() {
   let autoPlayStatus: string[] = []; // agent test build only
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
   let frameRecorder: FrameRecorder | null = null; // DreamWeave `/perfview record`: built with the frame loop
-  let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
+  let gfxForReport: { get(): { active: string; chosen: string; effects: { readonly grade: boolean; readonly vividGrade: boolean } } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier and the colour look acgl2 builds for
   // The same controller and its pipeline, for the black-frame watcher's page probes (dreamweave/perf/blackFrameInstall.ts); read only.
   let gfxForBlackFrame: GfxController | null = null;
   /** The black-frame watcher's control (built in a diagnostics build only; installs nothing until enabled). Read by acDebug, /perfview and `__ac.blackFrame`. */
@@ -24431,6 +24431,7 @@ async function main() {
     let acgl2FailurePlate: BootNoticeHandle | null = null;
     const acgl2Install: Acgl2Installation = installAcgl2({
       host: sceneManager, search: acgl2Search,
+      gfxEffects: () => gfxForReport?.get().effects, // the colour look the programs are compiled for at start
       // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
       notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showRendererFailureNotice(document, text); },
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,

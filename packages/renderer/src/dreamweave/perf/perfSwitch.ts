@@ -61,6 +61,10 @@ export function pagePerfSwitch(name: string, dreamWeaveDefault: boolean): () => 
   };
 }
 
+/** One copy of each acgl2 scene program, at the highest colour look wanted (`Acgl2Init.oneCopy`). `?onecopy=0` brings back the plain, grade and vivid copies side by side, for a paired measurement. */
+export const ONE_COPY_DREAMWEAVE_DEFAULT = true;
+export const oneCopyOn: () => boolean = pagePerfSwitch('onecopy', ONE_COPY_DREAMWEAVE_DEFAULT);
+
 /** Candidate 1 (budgeted backlog drain after a gate release): the DreamWeave default, off until measured. */
 export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 

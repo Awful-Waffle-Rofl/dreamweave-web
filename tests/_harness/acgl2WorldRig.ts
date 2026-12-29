@@ -21,8 +21,9 @@ export interface Rig {
   refs: { retained: number; released: number };
 }
 
-export function rig(init: Omit<Acgl2Init, 'gl'> = {}, fakeOpts: FakeGlOptions = {}): Rig {
+export function rig(init: Omit<Acgl2Init, 'gl'> = {}, fakeOpts: FakeGlOptions = {}, beforeAcgl2?: (fake: ReturnType<typeof createFakeGl>) => void): Rig {
   const fake = createFakeGl(fakeOpts);
+  beforeAcgl2?.(fake);
   const a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS, ...init });
   expect(a.finishPrograms()).toBeNull();
   const batches = new BatchTable();
