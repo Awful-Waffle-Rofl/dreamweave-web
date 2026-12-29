@@ -164,6 +164,25 @@ export class ProgramSet {
   /** Build nothing above `top` from now on (a look failed somewhere). Copies linked or on the way stay. */
   limit(top: Look): void { this.target = Math.min(this.target, top) as Look; }
 
+  /**
+   * A look above `top` failed somewhere: give up the higher copies of every program that has a `top` copy linked or on the way, which draws all that is still asked. A program with no `top` copy
+   * keeps its higher one (it draws `top` too), and a linked copy is freed only once the `top` copy has linked.
+   */
+  trim(top: Look): void {
+    for (const name of this.graded.keys()) {
+      if (!this.has(name, top)) continue;
+      const above = (p: Pending): boolean => p.src.name === name && p.look > top;
+      const waited = this.copies.get(name)?.[top] !== undefined || this.pending.some((p) => p.src.name === name && p.look === top);
+      if (waited) this.cancel(this.pending, above); // else the feature would stop waiting for this program
+      this.cancel(this.raising, above);
+      const c = this.copies.get(name);
+      if (c?.[top] === undefined) continue;
+      for (let l = top + 1; l <= LOOK_VIVID; l++) { const p = c[l]; if (p !== undefined) { this.drop(p.handle); c[l] = undefined; } }
+    }
+    this.rebind();
+    this.changed();
+  }
+
   /** Free the raises in flight (nothing will wait for them: the inline grade is off). Linked copies stay: they draw every lower look. */
   dropRaises(): void {
     this.cancel(this.raising, () => true);

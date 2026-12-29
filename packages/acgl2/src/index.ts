@@ -973,8 +973,8 @@ export class Acgl2 {
   }
 
   /**
-   * A copy of `look` failed while the program works below it (`ProgramSetOptions.onLookFail`; the failing set is already on its way to the lower copies). Logged once per look. The other sets'
-   * copies stay: they draw every lower look. The renderer stays healthy; only the look is off.
+   * A copy of `look` failed while the program works below it (`ProgramSetOptions.onLookFail`; the failing set is already on its way to the lower copies). Logged once per look. The copies the other
+   * sets draw stay: they draw every lower look. The renderer stays healthy; only the look is off.
    */
   private readonly lookFail = (look: Look, why: string): void => {
     if (look === LOOK_VIVID) {
@@ -994,6 +994,7 @@ export class Acgl2 {
       else if (look === LOOK_GRADE) t.dropRaises();
       t.limit(top); // a later `compile` (the multidraw programs, a feature's extension) does not try the failed look again
       t.show(this.boundLook());
+      if (this.oneCopy && look === LOOK_VIVID) t.trim(top); // a raise from the grade leaves vivid copies that nothing would draw
     }
     this.rebindTable(); // a table may hold a handle that was just freed
   };

@@ -258,6 +258,7 @@ function main(): unknown {
   // of the plain pixel, and a frame WITHOUT a picture size (a viewport or a sky-probe face: their own Frame block, the same bound programs) stays exactly the plain pixel.
   {
     const A = a as unknown as { gradeApply(on: boolean): void; gradeInlineState(): string };
+    frame(); const plainBuf = draw(rows3); // before the grade is first asked for: the raise below frees the plain programs
     const t0 = Date.now();
     let st = A.gradeInlineState();
     while (st === 'pending' && Date.now() - t0 < 60000) st = A.gradeInlineState();
@@ -284,7 +285,6 @@ function main(): unknown {
         c = c.map((v) => Math.min(1, Math.max(0, v)));
         return c.map((v) => v * 255);
       };
-      frame(); const plainBuf = draw(rows3);
       A.gradeApply(true);
       frame({ gradeInline: true, gradeWidth: W, gradeHeight: H }); const gradedBuf = draw(rows3);
       frame(); const noSizeBuf = draw(rows3); // twins bound, a Frame block with no picture size
@@ -293,7 +293,7 @@ function main(): unknown {
       check('inline grade: the twin pipeline table draws each part as the CPU grade of its plain pixel', gradedBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: gradeRef(px(plainBuf, x, y).map((v) => v / 255), x, y).map(Math.round) }; }));
       results.push({ name: 'inline grade: control - the grade moves a part by more than the tolerance (a draw that bound the plain programs would fail the check above)', samples: [], ok: [0, 1, 2].some((part) => { const [x, y] = centre(part); return px(gradedBuf, x, y).some((v, i) => Math.abs(v - px(plainBuf, x, y)[i]) > TOL * 2); }) });
       check('inline grade: F1 - a frame with no picture size (viewport, probe face) draws the plain pixel through the twin programs', noSizeBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(plainBuf, x, y) }; }));
-      check('inline grade: turning it off binds the plain programs again (the plain pixel)', backBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(plainBuf, x, y) }; }));
+      check('inline grade: after it is turned off a frame with no picture size still draws the plain pixel', backBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(plainBuf, x, y) }; }));
     }
   }
 
@@ -2143,29 +2143,56 @@ function main(): unknown {
         if (vfail) { out.linkFailure = vfail; return out; }
         (va.post as { gradeParams: ArrayLike<number> | null }).gradeParams = Float32Array.of(1.06, 1.38, 0.34, 1.6, 0.025, 0.2); // the Vivid preset
         const VA = va as unknown as { gradeInlineState(): string; gradeApply(on: boolean): void; vividActive: boolean; vividFailure: string | null; vividLinkMs: number };
+        const black = va.textures!.acquire('v-black', { width: 4, height: 4 }, solid(0, 0, 0, 255))!;
+        va.surfaces!.set(1, { bucket: black.bucket, layer: black.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 }); // flags 0: the surface is NOT additive
+        const VH = 3;
+        const quad = { positions: new Float32Array([-4.52 - VH, -VH, 0.5, -4.52 + VH, -VH, 0.5, -4.52 + VH, VH, 0.5, -4.52 - VH, VH, 0.5]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), indices: new Uint16Array([0, 1, 2, 0, 2, 3]), surfaceIndices: [1, 1] };
+        const vb = va.arena!.add(quad, () => ({ slot: 1, list: 'opaque' })).batches;
+        const vBatches = new BatchTable();
+        for (const b of vb) vBatches.push(PIPE_MESH_OPAQUE, black.bucket, 1, b.firstIndex, b.count);
+        const VG = 0x01000b02;
+        const vlib = {
+          batches: vBatches, arcEdgeFadeSurfaces: () => [], slotSurface: () => ({ surfaceId: 0x08000002 }),
+          meshes: [{ batchStart: 0, batchEnd: vBatches.n, ordered: false, cx: 0, cy: 0, cz: 0.5, radius: 20, triangles: 2 }],
+          chains: [{ gfxId: VG, degrades: null, levelMesh: Int32Array.of(0), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 0, dead: false }],
+          objectFor: () => ({ objId: VG, parts: [{ gfxId: VG, chain: 0, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 }),
+          retainObject() { /* none */ }, releaseObject() { /* none */ },
+        } as unknown as ModelLib;
+        const vKey = { begin: 0, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] };
+        const vObj = (arc: boolean) => ({ beginTime: 0, endTime: arc ? 1 : 0, beginAngle: 0, endAngle: arc ? 180 : 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: VG, defaultPESObjectId: 0, properties: 0 });
+        const vin = { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: true };
+        const vcam = new Float64Array([WORLD0, 0, 0]);
+        // ---- sky add coverage (the moon box, third fix): an ADDITIVE surface's texture is colour only (Moon B's halo: R8G8B8, opaque black corners), and the shipped sky program derives its
+        //      coverage from that colour (skyOutAlpha), so a black opaque additive arc quad over a target cleared to grey at alpha 0.5 leaves EVERY pixel as cleared, colour and alpha: the path
+        //      an alpha-0 clip-map corner takes (Moon A). The rule follows the draw's blend (u_skyBlendAdd), so the same quad on a surface WITHOUT the additive bit, drawn as an arc (additively),
+        //      leaves it too. Controls: that quad as a non-arc object (the alpha blend) covers (the alpha moves), and a lit additive quad draws (the draw happened).
+        const cdraw = (flags: number, tex: { bucket: number; layer: number }, arc = true): Uint8Array => {
+          va.surfaces!.set(1, { bucket: tex.bucket, layer: tex.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags });
+          for (let i = 0; i < vBatches.n; i++) vBatches.bucket[i] = tex.bucket;
+          const group = [{ chanceOfOccur: 1, dayName: 'cover', skyObjects: [vObj(arc)], skyTime: [vKey] }] as never;
+          const vs = new SkyPass(particleHostOf(va, vlib), group);
+          vctx.bindFramebuffer(vctx.FRAMEBUFFER, null);
+          vctx.viewport(0, 0, W, H);
+          vctx.clearColor(0.2, 0.2, 0.2, 0.5); vctx.clearDepth(1); vctx.depthMask(true);
+          vctx.clear(vctx.COLOR_BUFFER_BIT | vctx.DEPTH_BUFFER_BIT | vctx.STENCIL_BUFFER_BIT);
+          va.invalidateGlState(); va.cache.resetFrame();
+          ve.frame({ gradeInline: true, gradeWidth: W, gradeHeight: H, gradeParams: Float32Array.of(1.06, 1.38, 0.34, 1.6, 0.025, 0.2) }, [0, 0, 0], [WORLD0, 0, 0]);
+          vs.update(vin, vcam);
+          vs.draw(0);
+          ve.err('sky add coverage draw');
+          const buf = new Uint8Array(W * H * 4);
+          vctx.readPixels(0, 0, W, H, vctx.RGBA, vctx.UNSIGNED_BYTE, buf);
+          vs.dispose();
+          return buf;
+        };
+        const cleared = (() => { vctx.bindFramebuffer(vctx.FRAMEBUFFER, null); vctx.clearColor(0.2, 0.2, 0.2, 0.5); vctx.clear(vctx.COLOR_BUFFER_BIT); const b = new Uint8Array(4); vctx.readPixels(0, 0, 1, 1, vctx.RGBA, vctx.UNSIGNED_BYTE, b); return b; })();
+        const moved = (buf: Uint8Array, ch: 'rgb' | 'a'): number => { let n = 0; for (let i = 0; i < W * H; i++) { const k = i * 4; if (ch === 'a' ? buf[k + 3] !== cleared[3] : (buf[k] !== cleared[0] || buf[k + 1] !== cleared[1] || buf[k + 2] !== cleared[2])) n++; } return n; };
+        const addBlackPlain = cdraw(1, black); // before anything asks for the grade, so this is the plain sky program
+        va.surfaces!.set(1, { bucket: black.bucket, layer: black.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
         const t0 = Date.now();
         while ((VA.gradeInlineState() === 'pending' || !VA.vividActive) && VA.vividFailure === null && Date.now() - t0 < 120000) { /* poll: the twins link in the background */ }
         results.push({ name: 'vivid inline: every vivid twin (mesh, fade, sway, cell, particle, sky) links on this driver and binds', samples: [], ok: VA.vividActive && VA.vividFailure === null, note: `vividActive ${VA.vividActive}, failure ${VA.vividFailure}, vividLinkMs ${Math.round(VA.vividLinkMs)} after ${Date.now() - t0} ms` });
         if (VA.vividActive) {
-          const black = va.textures!.acquire('v-black', { width: 4, height: 4 }, solid(0, 0, 0, 255))!;
-          va.surfaces!.set(1, { bucket: black.bucket, layer: black.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 }); // flags 0: the surface is NOT additive
-          const VH = 3;
-          const quad = { positions: new Float32Array([-4.52 - VH, -VH, 0.5, -4.52 + VH, -VH, 0.5, -4.52 + VH, VH, 0.5, -4.52 - VH, VH, 0.5]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), indices: new Uint16Array([0, 1, 2, 0, 2, 3]), surfaceIndices: [1, 1] };
-          const vb = va.arena!.add(quad, () => ({ slot: 1, list: 'opaque' })).batches;
-          const vBatches = new BatchTable();
-          for (const b of vb) vBatches.push(PIPE_MESH_OPAQUE, black.bucket, 1, b.firstIndex, b.count);
-          const VG = 0x01000b02;
-          const vlib = {
-            batches: vBatches, arcEdgeFadeSurfaces: () => [], slotSurface: () => ({ surfaceId: 0x08000002 }),
-            meshes: [{ batchStart: 0, batchEnd: vBatches.n, ordered: false, cx: 0, cy: 0, cz: 0.5, radius: 20, triangles: 2 }],
-            chains: [{ gfxId: VG, degrades: null, levelMesh: Int32Array.of(0), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 0, dead: false }],
-            objectFor: () => ({ objId: VG, parts: [{ gfxId: VG, chain: 0, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 }),
-            retainObject() { /* none */ }, releaseObject() { /* none */ },
-          } as unknown as ModelLib;
-          const vKey = { begin: 0, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] };
-          const vObj = (arc: boolean) => ({ beginTime: 0, endTime: arc ? 1 : 0, beginAngle: 0, endAngle: arc ? 180 : 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: VG, defaultPESObjectId: 0, properties: 0 });
-          const vin = { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: true };
-          const vcam = new Float64Array([WORLD0, 0, 0]);
           VA.gradeApply(true);
           const vdraw = (arc: boolean): Uint8Array => {
             const group = [{ chanceOfOccur: 1, dayName: 'vivid', skyObjects: [vObj(arc)], skyTime: [vKey] }] as never;
@@ -2189,36 +2216,10 @@ function main(): unknown {
           VA.gradeApply(false);
           results.push({ name: 'vivid sky: a black opaque-alpha arc quad on a NON-additive surface adds nothing through the additive blend (the draw\'s blend keeps black black)', samples: [], ok: litPx(arcBuf) === 0, note: `${litPx(arcBuf)} lit px` });
           results.push({ name: 'vivid sky: control - the same black quad in the alpha blend is lifted by the vivid shadow lift (the vivid twin is the one drawing)', samples: [], ok: litPx(alphaBuf) > 100, note: `${litPx(alphaBuf)} lit px` });
-          // ---- sky add coverage (the moon box, third fix): an ADDITIVE surface's texture is colour only (Moon B's halo: R8G8B8, opaque black corners), and the shipped sky program derives its
-          //      coverage from that colour (skyOutAlpha), so a black opaque additive arc quad over a target cleared to grey at alpha 0.5 leaves EVERY pixel as cleared, colour and alpha: the path
-          //      an alpha-0 clip-map corner takes (Moon A). The rule follows the draw's blend (u_skyBlendAdd), so the same quad on a surface WITHOUT the additive bit, drawn as an arc (additively),
-          //      leaves it too. Controls: that quad as a non-arc object (the alpha blend) covers (the alpha moves), and a lit additive quad draws (the draw happened).
-          const cdraw = (flags: number, tex: { bucket: number; layer: number }, arc = true): Uint8Array => {
-            va.surfaces!.set(1, { bucket: tex.bucket, layer: tex.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags });
-            for (let i = 0; i < vBatches.n; i++) vBatches.bucket[i] = tex.bucket;
-            const group = [{ chanceOfOccur: 1, dayName: 'cover', skyObjects: [vObj(arc)], skyTime: [vKey] }] as never;
-            const vs = new SkyPass(particleHostOf(va, vlib), group);
-            vctx.bindFramebuffer(vctx.FRAMEBUFFER, null);
-            vctx.viewport(0, 0, W, H);
-            vctx.clearColor(0.2, 0.2, 0.2, 0.5); vctx.clearDepth(1); vctx.depthMask(true);
-            vctx.clear(vctx.COLOR_BUFFER_BIT | vctx.DEPTH_BUFFER_BIT | vctx.STENCIL_BUFFER_BIT);
-            va.invalidateGlState(); va.cache.resetFrame();
-            ve.frame({ gradeInline: true, gradeWidth: W, gradeHeight: H, gradeParams: Float32Array.of(1.06, 1.38, 0.34, 1.6, 0.025, 0.2) }, [0, 0, 0], [WORLD0, 0, 0]);
-            vs.update(vin, vcam);
-            vs.draw(0);
-            ve.err('sky add coverage draw');
-            const buf = new Uint8Array(W * H * 4);
-            vctx.readPixels(0, 0, W, H, vctx.RGBA, vctx.UNSIGNED_BYTE, buf);
-            vs.dispose();
-            return buf;
-          };
-          const cleared = (() => { vctx.bindFramebuffer(vctx.FRAMEBUFFER, null); vctx.clearColor(0.2, 0.2, 0.2, 0.5); vctx.clear(vctx.COLOR_BUFFER_BIT); const b = new Uint8Array(4); vctx.readPixels(0, 0, 1, 1, vctx.RGBA, vctx.UNSIGNED_BYTE, b); return b; })();
-          const moved = (buf: Uint8Array, ch: 'rgb' | 'a'): number => { let n = 0; for (let i = 0; i < W * H; i++) { const k = i * 4; if (ch === 'a' ? buf[k + 3] !== cleared[3] : (buf[k] !== cleared[0] || buf[k + 1] !== cleared[1] || buf[k + 2] !== cleared[2])) n++; } return n; };
           const lit = va.textures!.acquire('v-lit', { width: 4, height: 4 }, solid(128, 128, 128, 255))!;
           VA.gradeApply(true);
           const addBlack = cdraw(1, black), plainBlack = cdraw(0, black), alphaBlack = cdraw(0, black, false), addLit = cdraw(1, lit);
           VA.gradeApply(false);
-          const addBlackPlain = cdraw(1, black);
           results.push({ name: 'sky add coverage: a black opaque quad on an ADDITIVE surface leaves the target exactly as cleared, colour and alpha (vivid twin)', samples: [], ok: moved(addBlack, 'rgb') === 0 && moved(addBlack, 'a') === 0, note: `rgb ${moved(addBlack, 'rgb')} px, alpha ${moved(addBlack, 'a')} px moved; cleared ${Array.from(cleared)}` });
           results.push({ name: 'sky add coverage: ... and through the plain sky program', samples: [], ok: moved(addBlackPlain, 'rgb') === 0 && moved(addBlackPlain, 'a') === 0, note: `rgb ${moved(addBlackPlain, 'rgb')} px, alpha ${moved(addBlackPlain, 'a')} px moved` });
           results.push({ name: 'sky add coverage: the same quad on a surface WITHOUT the additive bit, drawn as an arc (additively), leaves the target as cleared too (the rule follows the blend)', samples: [], ok: moved(plainBlack, 'rgb') === 0 && moved(plainBlack, 'a') === 0, note: `rgb ${moved(plainBlack, 'rgb')} px, alpha ${moved(plainBlack, 'a')} px moved` });

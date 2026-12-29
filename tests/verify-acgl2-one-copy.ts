@@ -14,6 +14,12 @@ import { ONE_COPY_DREAMWEAVE_DEFAULT, perfSwitchOn } from '../packages/renderer/
 import { createFakeGl, type FakeGlOptions } from './_harness/acgl2FakeGl.ts';
 import { frame as worldFrame, rig } from './_harness/acgl2WorldRig.ts';
 import { below, boundLooks, copiesOf, frameLook, linksByName, lookOfProgram, setsOf, tamper, type Tamper } from './_harness/acgl2Looks.ts';
+import { TestCamera, TestNode } from './_harness/testNode.js';
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
+import { noopGl } from './_harness/acgl2NoopGl.ts';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
+import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
+import { installAcgl2, type Acgl2InstallDeps, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 
 type Wanted = 'none' | 'grade' | 'vivid';
 const EXT = ['EXT_color_buffer_float', 'KHR_parallel_shader_compile'];
@@ -326,6 +332,24 @@ describe('a failed copy restarts its set one look lower and says so once', () =>
     for (const [name, v] of linksByName(h.fake, swaySources(h))) expect(v, name).toEqual(hasGradeTwin(name) ? [2, 1] : [0]);
     expect([count(warns, VIVID_OFF), count(warns, GRADE_OFF), h.priv.swayFailure]).toEqual([1, 0, null]);
   }));
+  it('vivid copy of a late set during a raise from the grade: no set keeps a vivid copy beside the grade one it draws', () => warnings((warns) => {
+    const h = host({ look: 'grade' });
+    h.want('grade'); lateSets(h);
+    const slow = copiesOf(swaySources(h), [2]);
+    h.t.hold = slow; h.t.fail = slow; // the sway set's vivid links: still running while the other sets' vivid copies link, then failed
+    h.want('vivid');
+    for (let i = 0; i < 4; i++) expect(h.draw()).toBe(1);
+    type Held = { copies: Map<string, Array<{ handle: unknown } | undefined>> };
+    const vivid = () => setsOf(h.a).flatMap((s) => [...(s as unknown as Held).copies.values()].flatMap((c) => (c[2] ? [c[2].handle] : [])));
+    const beside = vivid();
+    expect(beside.length).toBeGreaterThan(0);
+    h.t.hold = null;
+    for (let i = 0; i < 4; i++) expect(h.draw()).toBe(1);
+    expect(vivid()).toEqual([]);
+    for (const p of beside) expect(h.fake.deleted('program')).toContain(p);
+    expect(looks(h)).toEqual([1]);
+    expect([count(warns, VIVID_OFF), count(warns, GRADE_OFF), h.a.gradeInlineState()]).toEqual([1, 0, 'ready']);
+  }));
   it('grade copy of a late set: the set keeps its plain programs, the other sets keep drawing their copies ungraded under the post stage', () => warnings((warns) => {
     const h = host({ look: 'grade' });
     h.want('grade'); h.draw();
@@ -465,4 +489,49 @@ describe('?onecopy=0: the copies side by side, as before', () => {
     expect([h.a.gradeInlineState(), looks(h)]).toEqual(['failed', [0]]);
     expect([count(warns, VIVID_OFF), count(warns, GRADE_OFF)]).toEqual([1, 1]); // after the restore the grade copy fails first, so the vivid one is never asked
   }));
+});
+
+describe('the login wiring: installAcgl2 builds the core on the look the player wants', () => {
+  /** The options installAcgl2 hands the core factory, recorded from a real install that is switched on. */
+  async function initOf(deps: Partial<Acgl2InstallDeps>): Promise<Acgl2Init> {
+    const scene = new TestNode();
+    const gl = noopGl();
+    const renderer = {
+      autoClear: true, info: { autoReset: true, reset() {} }, render() {},
+      getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
+    };
+    const host: Acgl2SceneHost = { cameraRecord: recordOfCamera(new TestCamera()), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+    scene.add(new TestNode());
+    const core = {
+      health: { ok: true }, programsReady: () => true, finishPrograms: () => null, profile: false,
+      dispose() {}, invalidateGlState() {}, attachDats: () => null, loadBlock: () => true, setFocus() {}, unloadBlock() {}, setObjectsLoaded() {}, restoreContext() {},
+    } as unknown as Acgl2Instance;
+    const inits: Acgl2Init[] = [];
+    const inst = installAcgl2({
+      host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
+      roots: { skyPresent: () => false },
+      sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+      dats: () => ({ cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} }) as never,
+      outdoors: () => true,
+      load: () => Promise.resolve((init: Acgl2Init) => { inits.push(init); return core; }),
+      log: () => {},
+      ...deps,
+    });
+    inst.setEnabled(true);
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(inits.length).toBe(1);
+    return inits[0];
+  }
+
+  it('the vivid effects start the core on the vivid look, the grade on the grade look, Classic on none', async () => {
+    expect((await initOf({ gfxEffects: () => ({ grade: true, vividGrade: true }) })).look).toBe('vivid');
+    expect((await initOf({ gfxEffects: () => ({ grade: true, vividGrade: false }) })).look).toBe('grade');
+    expect((await initOf({ gfxEffects: () => ({ grade: false, vividGrade: false }) })).look).toBe('none');
+    expect((await initOf({})).look).toBe('none');
+  });
+
+  it('the ?onecopy switch reaches the core: what the host answers, on and off', async () => {
+    expect((await initOf({ oneCopyOn: () => true })).oneCopy).toBe(true); // both answers: this test process is not the DreamWeave edition, whose default is on
+    expect((await initOf({ oneCopyOn: () => false })).oneCopy).toBe(false);
+  });
 });
