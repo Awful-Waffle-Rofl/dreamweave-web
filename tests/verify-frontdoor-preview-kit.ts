@@ -699,6 +699,63 @@ describe('while the world\'s programs link (frontdoor/doorLinks.ts)', () => {
     }
   });
 
+  it('a stage factory that throws leaves no hold', async () => {
+    const l = linking();
+    const kit = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+      links: l.links, fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null,
+      createStage: () => { throw new Error('no'); },
+    });
+    await kit.debug.ready;
+    expect(l.free()).toBe(true);
+    kit.dispose();
+  });
+
+  it('links queued after the preview was made: it says so at its next frame', async () => {
+    const l = linking(false), timers = manualTimers();
+    const t = await make({ links: l.links, timers });
+    const seen: string[] = [];
+    t.kit.onStatus((s) => seen.push(s.state));
+    l.q.busy = true;
+    t.showFigure();
+    t.frames.step();
+    t.frames.step();
+    expect(seen).toEqual(['assets']);
+  });
+
+  it('the text gives way to the loading one when a figure was asked for and nothing has been said', async () => {
+    const l = linking(), timers = manualTimers();
+    const kit = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+      links: l.links, fetch: vi.fn(async () => new Response('', { status: 500 })), env: { ...timers, intentAllowed: () => false }, frames: fakeFrames().sched, ResizeObserver: null,
+      createStage: () => new Promise<PreviewStage>(() => undefined),
+    });
+    const seen: string[] = [];
+    kit.onStatus((s) => seen.push(s.state));
+    void kit.setAppearance(1, 1, {} as never);
+    l.q.busy = false;
+    for (let i = 0; i < ASSETS_MIN_LOOKS; i++) timers.advance(ASSETS_LOOK_MS);
+    expect(seen).toEqual(['assets', 'loading']);
+    kit.dispose();
+  });
+
+  it('the kit\'s own controller waits for a turn before it shows a figure', async () => {
+    const l = linking();
+    const stage = fakeStage();
+    const kit = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+      links: l.links, fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null,
+      createStage: stage.factory as never, createAnimator: () => fakeAnimator() as unknown as PreviewAnimator,
+    });
+    await kit.debug.ready;
+    l.q.inFlight = true;
+    const present = (kit.debug.controller as unknown as { present(gen: number, f: ShownFigure, s: PreviewStatus): Promise<void> }).present.bind(kit.debug.controller);
+    const done = present(0, { figure: FIGURE, held: [], heritage: 1, gender: 1, kind: 'appearance' }, { state: 'ready' });
+    await Promise.resolve();
+    expect(stage.st.view.figures).toEqual([]);
+    l.quieten();
+    await done;
+    expect(stage.st.view.figures).toEqual([expect.objectContaining(FIGURE)]);
+    kit.dispose();
+  });
+
   it('a stage that fails, and a preview closed while it is built, leave no hold', async () => {
     for (const end of ['fails', 'closed'] as const) {
       const l = linking();

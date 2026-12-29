@@ -193,6 +193,8 @@ class PreviewView {
   private readonly leases = new Set<DoorLease>();
   private readonly says = new Set<() => void>();
   private assets = false;
+  /** A figure has been asked for, so a preview that has said nothing yet is loading. */
+  private asked = false;
   private assetsTimer: unknown = null;
   private cancelDraw: (() => void) | null = null;
   private disposed = false;
@@ -266,7 +268,11 @@ class PreviewView {
     if (this.links.remaining()) this.showAssets();
     // The stage asks its context from the first call on: it is built under one lease, given back once its programs are linked and read, or it failed.
     const lease = this.turn();
-    const build = (): Promise<PreviewStage> => (this.disposed ? Promise.reject(new Error('closed')) : (opts.createStage ?? createStandaloneStage)(this.figures.db, hooks));
+    // async: a factory that throws becomes a rejection, so the lease below is given back.
+    const build = async (): Promise<PreviewStage> => {
+      if (this.disposed) throw new Error('closed');
+      return (opts.createStage ?? createStandaloneStage)(this.figures.db, hooks);
+    };
     this.ready = (lease.now ? build() : lease.granted.then(build)).then(
       (st) => {
         lease.release();
@@ -292,11 +298,13 @@ class PreviewView {
 
   /** While the stage waits for its turn behind the world's links, the figure's files are fetched already (the fetcher gives the later ask the same one). */
   fetchAhead(heritage: number, gender: number): void {
+    this.asked = true;
     if (this.links.remaining()) void this.fetcher.pack(heritage, gender).catch(() => undefined); // the request that follows reports it
   }
 
   /** "Loading game assets" from now until the links are done, and for no less than a few looks. */
   private showAssets(): void {
+    if (this.assets) return;
     this.assets = true;
     let looks = 0;
     const look = (): void => {
@@ -311,6 +319,7 @@ class PreviewView {
       this.assetsTimer = this.timers.setTimer(look, ASSETS_LOOK_MS);
     };
     this.assetsTimer = this.timers.setTimer(look, ASSETS_LOOK_MS);
+    this.tellAll();
   }
 
   private tellAll(): void { for (const say of [...this.says]) { try { say(); } catch { /* a listener's failure is its own */ } } }
@@ -342,7 +351,7 @@ class PreviewView {
     let last: PreviewStatus | null = null;
     const say = (): void => {
       if (this.assets && last?.state !== 'unavailable') cb({ state: 'assets' });
-      else cb(last ?? { state: 'ready' });
+      else cb(last ?? { state: this.asked ? 'loading' : 'ready' });
     };
     const off = this.controller.onStatus((s) => { last = s; say(); });
     this.subs.add(cb);
@@ -477,6 +486,7 @@ class PreviewView {
     this.last = now;
     // The world's programs are still linking: one picture when one is wanted, in a turn between two links, and no motion.
     if (this.links.remaining()) {
+      this.showAssets(); // the links may have been queued after this preview was made
       if (this.zoomT !== this.zoomTarget) { this.zoomT = this.zoomTarget; this.dirty = true; }
       if (this.dirty) {
         this.dirty = false;
