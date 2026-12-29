@@ -464,7 +464,9 @@ export class TextureArrays {
     for (const b of this.buckets) {
       const remake = b.fullUpload || b.glCapacity !== b.capacity || !b.texture;
       if (!remake && b.pending.length === 0 && !this.samplerDirty(b)) continue;
-      if (gl.isContextLost?.()) return; // nothing to write to: the work stays queued, and `contextLost()` re-queues the rest
+      const lost = gl.isContextLost?.() === true;
+      this.cache.note();
+      if (lost) return; // nothing to write to: the work stays queued, and `contextLost()` re-queues the rest
       if (remake) {
         const old = b.texture;
         if (!primed) { this.cache.unpackDefaults(); primed = true; }
@@ -556,7 +558,7 @@ export class TextureArrays {
     const ok = gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     gl.deleteFramebuffer(fb);
-    this.cache.note(5);
+    this.cache.note(6);
     return ok;
   }
 
@@ -575,7 +577,7 @@ export class TextureArrays {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, b.mipLevels - 1);
     this.cache.bindTextureArray(TEX_UNIT_ARRAY, tex); // copies and uploads write to the texture bound here
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
-    let calls = 5; // two level parameters, bind, unbind, delete
+    let calls = 6; // create, two level parameters, bind, unbind, delete
     for (const rec of b.live.values()) {
       if (rec.dirtyFrom < b.mipLevels) { this.uploadLayer(b, rec, true); continue; } // new, or its chain changed since the last upload: the CPU copy wins
       for (let l = 0; l < b.mipLevels; l++) {

@@ -162,6 +162,17 @@ describe('acgl2 TextureArrays growth copy: the GL side', () => {
     expect(r.fake.deleted('texture').length).toBe(1);
   });
 
+  it('counts every GL call it makes in the cache stats, with the question, the copy and the lost-context check', () => {
+    const r = rig();
+    for (const ids of [['a', 'b'], ['c']]) {
+      for (const id of ids) add(r, id);
+      r.cache.resetFrame();
+      const mark = r.fake.log.length;
+      r.arrays.flush();
+      expect(r.cache.stats.glCalls).toBe(r.fake.log.length - mark);
+    }
+  });
+
   it('asks whether a framebuffer can read once per context, with the first texture it makes, never in a growth', () => {
     const r = rig();
     add(r, 'a'); add(r, 'b'); r.arrays.flush();
