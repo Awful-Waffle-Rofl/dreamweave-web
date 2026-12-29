@@ -185,6 +185,58 @@ describe('the doll\'s programs, parallel compile', () => {
   });
 });
 
+describe('a viewport on the built stage', () => {
+  it('is drawn and read back at the step the three programs are linked: nothing on the context is still in flight', async () => {
+    const f = firefox();
+    const { k, s } = await start(f);
+    let steps = 0;
+    while (s.state === 'waiting' && steps < 200) { f.c.advance(4); await flush(); steps++; }
+    expect(s.state).toBe('done');
+    expect(steps * 4).toBeLessThanOrEqual(220); // three links of 60 ms and their polls
+    expect(f.queue.busy).toBe(false);
+    const vp = k.built[0]!.viewports!.create({ rect: { x: 0, y: 0, width: 32, height: 32 }, clearColor: [0, 0, 0, 0], outputSrgb: true });
+    const off = vp.offscreen(32, 32);
+    vp.render(off.target, 0);
+    expect(off.read(new Uint8Array(32 * 32 * 4))).toBe(true); // a link in flight would refuse the readback and leave the doll empty
+    expect(f.fake.violations).toEqual([]);
+    vp.dispose();
+    s.value!.dispose();
+  });
+});
+
+describe('a throw while a link is read ends the build as failed, with no deadline', () => {
+  const breakTheRead = (fake: FakeGl): void => {
+    (fake.gl as unknown as { getUniformBlockIndex: () => number }).getUniformBlockIndex = () => { throw new Error('boom'); };
+  };
+
+  it('a context without parallel compile (the link queue)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const f = firefox();
+    const { k, s } = await start(f);
+    breakTheRead(f.fake);
+    f.c.advance(5000);
+    await flush();
+    expect(s.state).toBe('failed');
+    expect(s.error).toMatch(/^program link failed: program \w+ failed to link: reading the link of \w+ threw: .*boom/);
+    expect(k.built[0]!.disposals).toBe(1);
+    expect(f.queue.busy).toBe(false);
+  });
+
+  it('parallel compile', async () => {
+    vi.useFakeTimers();
+    let complete = false;
+    const fake = createFakeGl({ extensions: [...EXT, 'KHR_parallel_shader_compile'], completion: () => complete });
+    const { s, k } = await start({ fake });
+    breakTheRead(fake);
+    complete = true;
+    await vi.advanceTimersByTimeAsync(8);
+    expect(s.state).toBe('failed');
+    expect(s.error).toMatch(/boom/);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(k.built[0]!.disposals).toBe(1);
+  });
+});
+
 describe('the doll\'s programs, parallel compile, given up while they link', () => {
   const pending = async () => {
     vi.useFakeTimers();
