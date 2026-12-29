@@ -24185,6 +24185,8 @@ async function main() {
   const autoPlayDebugRun = createAutoPlayDebugRun({ diag: apOn, controller: () => autoPlay, threadState: () => threadZoneFeed.state });
   // Expose for debugging
   exposeDebugGlobal('__ac', {
+    /** The portal tunnel acgl2 draws; with `?portalworker=1` its `frames` are what tools/lib/perf-measure-lib.ts reads. */
+    get portalTunnel() { return acgl2PortalTunnel; },
     /** C0w: the tunnel's acgl2 hold (armed at an arrival, released when acgl2 reports its world ready or the cap passes). */
     get worldReadyGate() { return acgl2WorldReady; },
     /** DreamWeave perf (arrival ring) - the last arrival's sync count, flush and hold length. */

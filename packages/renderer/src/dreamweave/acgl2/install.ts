@@ -28,6 +28,11 @@ import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, typ
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike, type CreatureViewHostDeps } from './creatureViews.js';
 import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
 import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
+import { PortalTunnelOverlay } from './tunnelOverlay.js';
+import { pagePortalWorker, type PortalWorkerPage } from './tunnelOverlayPage.js';
+import { mipChainRecord as sharedMipChain } from '@ac/world-geom/records/mipChain.js';
+import { portalWorkerOn } from '../perf/perfSwitch.js';
+import { contextAntialias } from '../../scene/RenderScale.js';
 import { doorwayQueryForced } from '../perf/perfSwitch.js';
 import { gpuParticlesInit, gpuParticlesOn } from '../perf/gpuParticles.js';
 import { cellBoundsOn } from '../perf/cellBounds.js';
@@ -249,6 +254,8 @@ export interface Acgl2InstallDeps {
    * creature views here: a listener of the host's on the same canvas would run before this one, while the views still refuse (`contextLost`), and blank them for good.
    */
   onRestored?: () => void;
+  /** The page's worker and overlay canvas for the portal tunnel (tunnelOverlayPage.ts). Absent: the page's own while `?portalworker=1`, else none. */
+  portalWorker?: PortalWorkerPage;
   /**
    * Where `acgl2` is set (main.ts: `debugBag`, i.e. `window.__ac`). A function, read at every use: `__ac` is REPLACED by a later
    * `exposeDebugGlobal('__ac', {...})`, so the handle is exposed again on the current bag whenever the switch is toggled.
@@ -471,7 +478,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   });
 
   const bufferSize = { width: 0, height: 0 }; // reused: the tunnel asks every frame
-  const tunnel = new PortalTunnelHost({
+  const mainTunnel = new PortalTunnelHost({
     instance: () => instance,
     wanted: () => wanted,
     contextLost: () => contextLost,
@@ -484,6 +491,36 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     },
     log,
   });
+  // `?portalworker=1`: the same tunnel, drawn from a worker on an overlay canvas once the worker has a frame up (tunnelOverlay.ts). Off: none of it exists.
+  const page = deps.portalWorker ?? (portalWorkerOn() ? pagePortalWorker() : null);
+  const overlay: PortalTunnelOverlay | null = page === null ? null : new PortalTunnelOverlay({
+    ...page,
+    main: mainTunnel,
+    drawingBufferSize: () => {
+      const c = host.renderer?.domElement;
+      return c ? { width: c.width, height: c.height } : null;
+    },
+    cssSize: () => {
+      const s = (host.renderer?.domElement as { style?: { width?: string; height?: string } } | undefined)?.style;
+      return { width: s?.width || '100%', height: s?.height || '100%' };
+    },
+    antialias: () => contextAntialias(),
+    wanted: () => wanted,
+    // The settings the world's frame reads (FrameInputBuilder), so the worker's picture is the main thread's.
+    settings: () => {
+      const s = deps.sources;
+      return {
+        textures: {
+          filterSpace: acgl2FilterSpace(deps.search), anisotropy: s.anisotropy(), mipFilter: s.mipFilter?.() ?? 'linear', mipBias: s.mipBias?.() ?? 0,
+          environmentTextureShift: s.environmentTextureShift?.() ?? 0, fullMipChain: (s.mipChain ?? sharedMipChain).full,
+        },
+        highRes: s.environmentHighRes?.() ?? null,
+      };
+    },
+    portal: () => (feedState === 'attached' ? deps.dats()?.portal ?? null : null),
+    log,
+  });
+  const tunnel = overlay ?? mainTunnel;
 
   const focusBlock = { bx: 0, by: 0 };
   /** The block "nearest" is measured from: one source for the draw hook and the pacer, so the build order does not flip between them. */
@@ -628,6 +665,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       cellState = 'attached';
     }
     attachObjects(a);
+    overlay?.prime(); // the game files are attached: the worker can have the tunnel's
     return true;
   };
 
@@ -884,7 +922,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const redrawViews = (): void => { try { deps.onRestored?.(); } catch (err) { log('[acgl2] views redraw after context restore threw', err); } };
   const onRestored = (): void => {
     const a = instance;
-    if (!a) { contextLost = false; if (failure === null) deps.notice?.(null); redrawViews(); return; }
+    if (!a) { contextLost = false; if (failure === null) deps.notice?.(null); redrawViews(); overlay?.contextRestored(); return; }
     try {
       a.restoreContext();
       const linkFail = a.finishPrograms();
@@ -896,6 +934,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       contextLost = false; // the instance is dead: every frame is a clear behind the notice
     }
     redrawViews();
+    overlay?.contextRestored(); // a worker that lost its context with this one is made again
   };
   canvas?.addEventListener('webglcontextlost', onLost);
   canvas?.addEventListener('webglcontextrestored', onRestored);
@@ -951,6 +990,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.objects?.feed.detach();
       try { instance?.dispose(); } catch { /* tearing down */ }
       instance = null;
+      overlay?.dispose();
       const bag = deps.debugBag();
       if (bag[ACGL2_HANDLE_KEY] === handle) delete bag[ACGL2_HANDLE_KEY];
     },
