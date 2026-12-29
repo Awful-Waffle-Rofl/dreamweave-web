@@ -357,7 +357,7 @@ describe('(d) the tunnel hold waits for the ring', () => {
     ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
     // The player walked to near block B's high corner.
     const p = ring.pumpPolicy(B * 192 + 192 - MARGIN_M / 2, B * 192 + 192 - MARGIN_M / 2)!;
-    expect(p.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    expect(p.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
     expect(p.mandatory(B + 1, B + 1)).toBe(true);
     expect(p.mandatory(B - 1, B - 1)).toBe(false);
     expect(p.eligible(B + 1, B - 1)).toBe(true);
@@ -866,12 +866,12 @@ describe('(o) first pump skip (?firstpumpskip=, release-frame split candidate 4)
     expect(ring.debugReadings.firstPumpSkipped).toBe(true);
     // The same mandatory / eligible rules as the normal policy.
     const second = ring.pumpPolicy(NEAR_X, NEAR_Z)!;
-    expect(second.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    expect(second.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
     for (const [x, y] of [[B + 1, B + 1], [B - 1, B - 1], [B + 2, B], [B, B]]) {
       expect(first.mandatory(x, y)).toBe(second.mandatory(x, y));
       expect(first.eligible(x, y)).toBe(second.eligible(x, y));
     }
-    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
     expect(ring.debugReadings.firstPumpSkipped).toBe(true);
   });
 
@@ -904,12 +904,12 @@ describe('(o) first pump skip (?firstpumpskip=, release-frame split candidate 4)
     const ring = skipRing(st);
     ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
     expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(0);
-    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
     ring.arrive(B + 5, B, (B + 5) * 192 + 96, B * 192 + 96, 100);
     expect(ring.debugReadings.firstPumpSkipped).toBe(false);
     expect(ring.pumpPolicy((B + 5) * 192 + 96, B * 192 + 96)!.budgetMs).toBe(0);
     expect(ring.debugReadings.firstPumpSkipped).toBe(true);
-    expect(ring.pumpPolicy((B + 5) * 192 + 96, B * 192 + 96)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    expect(ring.pumpPolicy((B + 5) * 192 + 96, B * 192 + 96)!.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
   });
 
   it('a whole-ring arrival (no policy) consumes the skip without reporting one', () => {
@@ -926,7 +926,7 @@ describe('(o) first pump skip (?firstpumpskip=, release-frame split candidate 4)
       const st = fakeStreamer();
       const ring = new ArrivalRing(st, () => true, opts);
       ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
-      expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+      expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
       expect(ring.debugReadings.firstPumpSkipped).toBe(false);
     }
     const st = fakeStreamer();
@@ -1214,8 +1214,8 @@ describe('the pump budget depends on who draws the portal tunnel', () => {
   });
 
   it('?arrivalbudget= sets the main thread\'s, only where URL overrides are, 1 to 40', () => {
-    expect(arrivalMainBudgetMs('?arrivalbudget=10', true)).toBe(10);
-    for (const [search, overrides] of [['?arrivalbudget=10', false], ['', true], ['?arrivalbudget=0', true], ['?arrivalbudget=41', true], ['?arrivalbudget=x', true]] as const) {
+    expect(arrivalMainBudgetMs('?arrivalbudget=12', true)).toBe(12);
+    for (const [search, overrides] of [['?arrivalbudget=12', false], ['', true], ['?arrivalbudget=0', true], ['?arrivalbudget=41', true], ['?arrivalbudget=x', true]] as const) {
       expect(arrivalMainBudgetMs(search, overrides), search).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
     }
   });

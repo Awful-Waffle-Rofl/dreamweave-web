@@ -90,7 +90,7 @@ export const MARGIN_M = OVERHANG_ALLOWANCE_M + BODY_ALLOWANCE_M + ONE_FRAME_RUN_
 /** Per-pump budget while ring blocks are pending and a worker draws the portal tunnel, ms (tuned in the measurement PR). */
 export const ARRIVAL_BUDGET_MS = 40;
 /** The budget while the MAIN thread draws the tunnel, ms: each slice delays the next tunnel frame by about as long. */
-export const ARRIVAL_MAIN_THREAD_BUDGET_MS = ARRIVAL_BUDGET_MS;
+export const ARRIVAL_MAIN_THREAD_BUDGET_MS = 10;
 /** The tunnel waits for the ring at most this long after CONTINUE begins (continueBegan), ms. */
 export const ARRIVAL_DEADLINE_MS = 4500;
 /**
