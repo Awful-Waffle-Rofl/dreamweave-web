@@ -3530,7 +3530,7 @@ async function main() {
   const holdsOwnItem = (guid: number): boolean => !serverObjectManager?.getObject(guid) && objectRecords.self.held.some((r) => r.heldGuid === guid);
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
-  let acgl2CoverLoad: { step(covered: boolean, drawn: boolean): void; spentElsewhere(ms: number): void } | null = null; // dreamweave/acgl2/coverLoad.ts
+  let acgl2CoverLoad: { step(covered: boolean, drawn: boolean): void } | null = null; // dreamweave/acgl2/coverLoad.ts
   let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // the portal tunnel acgl2 draws on its canvas (C9); declared here because frameStep reads it from the first animate()
   let tunnelShowedCanvas = false; // C9: the tunnel un-hid the pre-play canvas (see frameStep)
   const acgl2WorldReady = createWorldReadyGate(() => acgl2WorldReadySource);
@@ -23794,9 +23794,7 @@ async function main() {
         const yaw = cameraController.playerYaw;
         landblockObjects.setHideBand(distanceAnchor.placed && !distanceAnchor.suspended); // Map View (anchor suspended) keeps the plain ring
         arrivalRing.tick(performance.now());
-        const pumpStart = performance.now();
         landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ));
-        acgl2CoverLoad?.spentElsewhere(performance.now() - pumpStart); // one frame limit while a worker draws the tunnel
       }
 
       // Dungeon cell streaming — load/unload cells based on proximity
@@ -24519,6 +24517,7 @@ async function main() {
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
           lightTintOf: lightTintSource(() => serverObjectManager),
           player: selfSource.read,
+          selectedGuid: () => selectedObjectId(), attackerGuid: () => lastAttackerGuid ?? 0,
         }, { frustum: () => sceneManager.cameraRecord.frustum, shadow: shadowRecord, objects: () => serverObjectManager }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
       },
       // Default-animation statics (A4.3): acgl2 loops the ones it holds; their three.js part meshes (per-object groups the streamer built) skip three's main pass.

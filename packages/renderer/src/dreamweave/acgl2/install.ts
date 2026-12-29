@@ -27,7 +27,6 @@ import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } fro
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike, type CreatureViewHostDeps } from './creatureViews.js';
 import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
-import { portalTunnelDrawer } from './portalTunnelDrawer.js';
 import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
 import { PortalTunnelOverlay } from './tunnelOverlay.js';
 import { pagePortalWorker, type PortalWorkerPage } from './tunnelOverlayPage.js';
@@ -540,8 +539,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     clock: now,
     onError: (where, err) => log(`[acgl2] covered load ${where} failed`, err),
   }, deps.coverLoadOn);
-  // MEASUREMENT ONLY (removed before review): `?nocoverwire` leaves covered loading at its normal budget.
-  if (!(typeof location !== 'undefined' && new URLSearchParams(location.search).has('nocoverwire'))) coverLoad.tunnelDrawnByWorker = () => portalTunnelDrawer() === 'worker';
   const worldReady: WorldReadySource = {
     readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
     settle: () => {

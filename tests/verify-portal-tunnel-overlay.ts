@@ -13,7 +13,7 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { PortalTunnelHost } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelHost.ts';
 import { PortalTunnelOverlay, WORKER_OVERLAP_PASSES } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlay.ts';
-import { portalTunnelDrawer, setPortalTunnelDrawerSource } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelDrawer.ts';
+import { portalTunnelDrawer } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelDrawer.ts';
 import { mountOverlayCanvas } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlayPage.ts';
 import { ZLayer, zLayer } from '../packages/renderer/src/ui/ZIndexRegistry.ts';
 import { loadDomWindow } from './_harness/dom.js';
@@ -661,27 +661,6 @@ async function install(portalWorker?: Parameters<typeof installAcgl2>[0]['portal
 }
 
 describe('install.ts', () => {
-  it('?nocoverwire (measurement) leaves covered loading at its normal budget', async () => {
-    vi.stubGlobal('location', { search: '?nocoverwire=1', protocol: 'http:', hostname: 'localhost', href: 'http://localhost/?nocoverwire=1' });
-    const remove = setPortalTunnelDrawerSource(() => 'worker');
-    try {
-      const { inst } = await install();
-      expect(inst.coverLoad.tunnelDrawnByWorker()).toBe(false);
-      inst.dispose();
-    } finally { remove(); vi.unstubAllGlobals(); }
-  });
-
-  it('covered loading takes its larger budget only while the worker draws the tunnel', async () => {
-    const { inst } = await install();
-    let drawer: 'main' | 'worker' | null = 'main';
-    const remove = setPortalTunnelDrawerSource(() => drawer);
-    try {
-      expect(inst.coverLoad.tunnelDrawnByWorker()).toBe(false);
-      drawer = 'worker';
-      expect(inst.coverLoad.tunnelDrawnByWorker()).toBe(true);
-    } finally { remove(); inst.dispose(); }
-  });
-
   it('switch off: the tunnel is the main thread\'s host as before, and no worker is made', async () => {
     let made = 0;
     const had = (globalThis as { Worker?: unknown }).Worker;

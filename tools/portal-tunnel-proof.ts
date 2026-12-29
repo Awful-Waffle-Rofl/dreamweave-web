@@ -260,7 +260,6 @@ async function run(): Promise<number> {
   const arms: Array<{ name: string; params: Array<[string, string]> }> = [
     { name: 'off', params: [['portalworker', '0']] },
     { name: 'on', params: [['portalworker', '1']] },
-    { name: 'on8', params: [['portalworker', '1'], ['nocoverwire', '1']] }, // covered loading at its normal budget
     { name: 'default', params: [] }, // no switch named: what a player gets
     { name: 'early', params: [['portalworker', '1'], ['proofearly', '1']] },
     { name: 'noclear', params: [['portalworker', '1'], ['proofearly', '1'], ['proofnoclear', '1']] },
@@ -374,7 +373,7 @@ async function run(): Promise<number> {
       const gaps = up && gone ? distinct.map((p, i) => ({ from: p.t, ms: (distinct[i + 1]?.t ?? end) - p.t })).filter((g) => g.from + g.ms > up[0] && g.from < gone[0] + 1000).map((g) => g.ms) : [];
       const h: Hop = {
         longPictures: gaps.filter((ms) => ms > 50).length, frozenMs: Math.round(gaps.reduce((n, ms) => n + Math.max(0, ms - 33), 0)),
-        ...(kind === 'login' && gone ? { after5s: { freeze: Math.round(longestFreeze(distinct, gone[0], gone[0] + 5000, gone[0] + 5000)), block: Math.round(Math.max(0, ...r.blocks.filter(([a, b]) => b > gone[0] && a < gone[0] + 5000).map(([a, b]) => b - a))) } } : {}),
+        ...(kind === 'login' && gone ? { after5s: { freeze: Math.round(longestFreeze(distinct.filter((p) => p.t >= gone[0]), gone[0], gone[0] + 5000, gone[0] + 5000)), block: Math.round(Math.max(0, ...r.blocks.filter(([a]) => a >= gone[0] && a < gone[0] + 5000).map(([a, b]) => b - a))) } } : {}),
         arm, page: pageNo, dest, kind, tunnelMs: up && gone ? Math.round(gone[0] - up[0]) : null, states,
         workerFrames: r.workerFrames - before.workerFrames, mainFrames: r.mainFrames - before.mainFrames, pictures: pictures.length, distinct: distinct.length,
         handOverMs: r.handOverMs === null ? null : Math.round(r.handOverMs), arrival: r.arrival,
@@ -532,7 +531,7 @@ async function run(): Promise<number> {
         await openArm(arm, n);
         const h = result.hops.filter((q) => q.kind === 'login').at(-1)!;
         const blocks = arm.name === 'profile' ? await ev<unknown>('window.__glp ? window.__glp.blocks : null') : null;
-        log(`login ${n} ${arm.name}: tunnel ${h.tunnelMs} ms, ${Object.entries(h.states).map(([s, v]) => `${s}: freeze ${v.freeze} block ${v.block}`).join(' | ')}${blocks ? `; blocks ${JSON.stringify(blocks)}` : ''}`);
+        log(`login ${n} ${arm.name}: tunnel ${h.tunnelMs} ms, after it ${JSON.stringify(h.after5s)}, ${Object.entries(h.states).map(([s, v]) => `${s}: freeze ${v.freeze} block ${v.block}`).join(' | ')}${blocks ? `; blocks ${JSON.stringify(blocks)}` : ''}`);
         await cast!.stop();
         cast = null;
         save();
