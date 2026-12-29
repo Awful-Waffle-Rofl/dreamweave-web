@@ -21,9 +21,10 @@
  *
  * While ring blocks are pending, each pump passes `pumpPolicy`: blocks within
  * MARGIN_M of the player's CURRENT position finish at once (walking is
- * covered), only ring blocks may start, and the budget is ARRIVAL_BUDGET_MS
- * (the DreamWeave tunnel is drawn by a worker, so a 40 ms slice does not
- * stutter it). Partial builds stay owned by the scheduler: this class never
+ * covered), only ring blocks may start, and the budget is ARRIVAL_BUDGET_MS,
+ * except while `?portalworker=1` is on, the page is visible and the MAIN thread
+ * still draws the portal tunnel: ARRIVAL_MAIN_THREAD_BUDGET_MS, since each slice
+ * delays the next tunnel frame (`arrivalBudgetMs`). Partial builds stay owned by the scheduler: this class never
  * drives a block's steps itself. loadNow on a block the scheduler half-built
  * finishes that build first (LandblockLoadScheduler.complete), so the
  * deadline flush cannot leave a block half-built.
@@ -42,6 +43,7 @@
  * `?arrivalslice=1`, `arrive` calls loadAround exactly as before, the policy
  * is undefined and the hold is always false.
  */
+import { portalTunnelDrawer, type TunnelDrawer } from '../acgl2/portalTunnelDrawer.js';
 import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
 import { isDreamWeave } from '../edition.js';
 import { GROUND_INTERIOR_BLOCKS } from './groundInteriorBlocks.js';
@@ -88,6 +90,8 @@ export const BODY_ALLOWANCE_M = 2;
 export const MARGIN_M = OVERHANG_ALLOWANCE_M + BODY_ALLOWANCE_M + ONE_FRAME_RUN_M;
 /** Per-pump budget while ring blocks are pending, ms (tuned in the measurement PR). */
 export const ARRIVAL_BUDGET_MS = 40;
+/** The budget while the worker tunnel is wanted and the MAIN thread still draws it, ms: each slice delays the next tunnel frame by about as long. */
+export const ARRIVAL_MAIN_THREAD_BUDGET_MS = 10;
 /** The tunnel waits for the ring at most this long after CONTINUE begins (continueBegan), ms. */
 export const ARRIVAL_DEADLINE_MS = 4500;
 /**
@@ -126,6 +130,27 @@ export interface ArrivalRingOptions {
   firstPumpSkip?: () => boolean;
   /** Candidate 2 (`?collisionfirst=`): a held arrival's sync set builds with the streamer's loadCollisionNow. */
   collisionFirst?: () => boolean;
+  /** Who draws the portal tunnel now (portalTunnelDrawer.ts; null: no tunnel, or `?portalworker` is off). Asked at every pump. */
+  tunnelDrawer?: () => TunnelDrawer;
+  /** `document.visibilityState` (absent: visible). */
+  visibility?: () => string;
+  /** The pump budget while the main thread draws it, ms (createArrivalRing's is `?arrivalbudget=`, else ARRIVAL_MAIN_THREAD_BUDGET_MS). */
+  mainThreadBudgetMs?: () => number;
+}
+
+/**
+ * The pump budget while ring blocks are pending. Smaller only where it buys smoother tunnel frames: the worker tunnel is on (only its overlay
+ * answers 'main' or 'worker'), the main thread still draws the tunnel, and the page can be seen.
+ */
+export function arrivalBudgetMs(drawer: TunnelDrawer, visibility: string, mainBudgetMs: () => number): number {
+  return drawer === 'main' && visibility === 'visible' ? mainBudgetMs() : ARRIVAL_BUDGET_MS;
+}
+
+/** `?arrivalbudget=<ms>`: the main-thread tunnel's pump budget, for measurement (honoured only where URL overrides are; 1 to 40). */
+export function arrivalMainBudgetMs(search: string, urlOverrides: boolean): number {
+  const raw = new URLSearchParams(search).get('arrivalbudget');
+  const v = raw === null || !urlOverrides ? NaN : Number(raw);
+  return v >= 1 && v <= ARRIVAL_BUDGET_MS ? v : ARRIVAL_MAIN_THREAD_BUDGET_MS;
 }
 
 /** The streamer surface ArrivalRing uses (LandblockObjectStreamer; tests pass fakes). */
@@ -363,7 +388,7 @@ export class ArrivalRing {
         return reach !== undefined && distanceToReach(x, y, reach, playerX, playerZ) < MARGIN_M;
       },
       eligible: (x, y) => ring.has(keyOf(x, y)),
-      budgetMs: skip ? 0 : ARRIVAL_BUDGET_MS,
+      budgetMs: skip ? 0 : arrivalBudgetMs(this.options.tunnelDrawer?.() ?? null, this.options.visibility?.() ?? 'visible', () => this.options.mainThreadBudgetMs?.() ?? ARRIVAL_MAIN_THREAD_BUDGET_MS),
     };
   }
 
@@ -485,6 +510,7 @@ export class ArrivalRing {
  */
 export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
   let on: boolean | null = null;
+  let mainBudget: number | null = null;
   return new ArrivalRing(streamer, () => {
     on ??= arrivalSliceOn({
       search: typeof location !== 'undefined' ? location.search : '',
@@ -493,6 +519,9 @@ export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
     });
     return on;
   }, {
+    tunnelDrawer: portalTunnelDrawer,
+    visibility: () => (typeof document === 'undefined' ? 'visible' : document.visibilityState),
+    mainThreadBudgetMs: () => (mainBudget ??= arrivalMainBudgetMs(typeof location !== 'undefined' ? location.search : '', urlOverridesEnabled())),
     firstPumpSkip: firstPumpSkipOn,
     collisionFirst: collisionFirstOn,
   });

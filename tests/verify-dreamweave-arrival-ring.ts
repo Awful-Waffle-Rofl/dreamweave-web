@@ -26,9 +26,10 @@ import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate, getPlayerRunRate } from
 import { LandblockLoadScheduler, type LoadPolicy, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import {
   ArrivalRing, arrivalSliceOn, distanceToBlock, distanceToReach, listedBlocksReaching, type ArrivalRingStreamer,
-  ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SAFETY_CAP_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
+  arrivalBudgetMs, createArrivalRing, arrivalMainBudgetMs, ARRIVAL_MAIN_THREAD_BUDGET_MS, ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SAFETY_CAP_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
   FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT, firstPumpSkipOn, COLLISION_FIRST_DREAMWEAVE_DEFAULT, collisionFirstOn,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
+import { setPortalTunnelDrawerSource } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelDrawer.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { TeleportAnimation, TeleportAnimState, TELEPORT_ANIM_CONTINUE_FLOOR_TIME } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { boxOverhang, diskOverhang, heightVerdict, bspZRange, reachCeil } from '../tools/probe-block-overhang.js';
@@ -1193,5 +1194,63 @@ describe('(p) collision-first: the arrival ring', () => {
     expect(on('?collisionfirst=0', true, false)).toBe(false);
     expect(on('?collisionfirst=0', false, true)).toBe(false);
     expect(collisionFirstOn()).toBe(false);
+  });
+});
+
+describe('the pump budget depends on who draws the portal tunnel', () => {
+  const policy = (options: ConstructorParameters<typeof ArrivalRing>[2]) => {
+    const ring = new ArrivalRing(fakeStreamer(), () => true, options);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    return ring;
+  };
+
+  it('smaller only while the main thread draws a worker tunnel in a page that can be seen', () => {
+    const nine = () => 9;
+    expect(arrivalBudgetMs('main', 'visible', nine)).toBe(9);
+    for (const [drawer, visibility] of [['main', 'hidden'], ['worker', 'visible'], ['worker', 'hidden'], [null, 'visible'], [null, 'hidden']] as const) {
+      expect(arrivalBudgetMs(drawer, visibility, nine), `${drawer} ${visibility}`).toBe(ARRIVAL_BUDGET_MS);
+    }
+  });
+
+  it('asked at every pump', () => {
+    let drawer: 'main' | 'worker' | null = null;
+    const ring = policy({ tunnelDrawer: () => drawer, mainThreadBudgetMs: () => 9 });
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    drawer = 'main';
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(9);
+    drawer = 'worker'; // the hand-over happens mid arrival
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+  });
+
+  it('main.ts\'s ring reads the registered drawer and the page\'s visibility', () => {
+    const page = { visibilityState: 'visible' };
+    let drawer: 'main' | 'worker' | null = 'main';
+    const remove = setPortalTunnelDrawerSource(() => drawer);
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('location', { search: '?arrivalslice=1&firstpumpskip=0' });
+    try {
+      const ring = createArrivalRing(fakeStreamer());
+      ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+      const budget = () => ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs;
+      expect(budget()).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+      page.visibilityState = 'hidden';
+      expect(budget()).toBe(ARRIVAL_BUDGET_MS);
+      page.visibilityState = 'visible';
+      drawer = 'worker';
+      expect(budget()).toBe(ARRIVAL_BUDGET_MS);
+      drawer = 'main';
+      remove(); // no overlay: the switch is off
+      expect(budget()).toBe(ARRIVAL_BUDGET_MS);
+    } finally {
+      remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('?arrivalbudget= sets the main thread\'s, only where URL overrides are, 1 to 40', () => {
+    expect(arrivalMainBudgetMs('?arrivalbudget=12', true)).toBe(12);
+    for (const [search, overrides] of [['?arrivalbudget=12', false], ['', true], ['?arrivalbudget=0', true], ['?arrivalbudget=41', true], ['?arrivalbudget=x', true]] as const) {
+      expect(arrivalMainBudgetMs(search, overrides), search).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+    }
   });
 });

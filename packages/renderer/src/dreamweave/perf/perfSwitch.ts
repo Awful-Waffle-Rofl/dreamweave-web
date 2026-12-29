@@ -67,6 +67,12 @@ export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 /** `?drainslice=`: the session gate's backlog drains in budgeted frame slices (dreamweave/perf/DrainSlice.ts). */
 export const drainSliceOn: () => boolean = pagePerfSwitch('drainslice', DRAIN_SLICE_DREAMWEAVE_DEFAULT);
 
+/** The portal tunnel drawn from a worker (dreamweave/acgl2/tunnelOverlay.ts): off until the live proof. */
+export const PORTAL_WORKER_DREAMWEAVE_DEFAULT = false;
+
+/** `?portalworker=`: a worker draws the portal tunnel on its own canvas, so it keeps moving while the main thread is busy. `?portalworker=0` is the kill switch. */
+export const portalWorkerOn: () => boolean = pagePerfSwitch('portalworker', PORTAL_WORKER_DREAMWEAVE_DEFAULT);
+
 /**
  * Perf-lab candidate (elideparts, models/ElidedParts.ts): a server object's never-drawn placeholder parts (a human's 17 parts of GfxObj 0x010001EC)
  * are not live slots of the object's record (acgl2 never files them) unless something needs the part (a particle emitter on it). Pixels are unchanged: those parts
