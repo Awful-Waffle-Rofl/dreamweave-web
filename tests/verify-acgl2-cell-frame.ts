@@ -1942,6 +1942,8 @@ describe('the landscape side of an indoor view draws only inside the openings\' 
       expect(opaque(r).filter((x) => x === 'clearDepth 0')).toHaveLength(1);
       begin(r, f);
       none();
+      r.w.opaqueSplit = 0; // the guard is the frame's kind, whatever split the list fill left behind
+      none();
     }
   });
 
@@ -1963,11 +1965,15 @@ describe('the landscape side of an indoor view draws only inside the openings\' 
     begin(r, view({ drawn: [CELL_A] }));
     expect(r.w.opaqueSplit).toBe(0);
     expect(opaque(r).filter((x) => x.startsWith('clearDepth') || x.startsWith('box') || x.startsWith('clear'))).toEqual([]);
+    // No cell record: nothing draws after a depth clear, so nothing would cover the outside of the openings, and the sky stays whole too. (A loaded viewer cell
+    // always files records, so the empty list is made by hand.)
     const only = world();
-    begin(only, view({ drawn: [CELL_C] }));
-    expect(only.w.opaqueCount).toBeGreaterThan(0);
-    expect(only.w.opaqueCount).toBeLessThanOrEqual(only.w.opaqueSplit);
+    begin(only, view());
+    expect(only.w.backdrop.active).toBe(true);
+    only.w.opaqueCount = only.w.opaqueSplit;
+    withSky(only);
     expect(opaque(only).filter((x) => x.startsWith('clearDepth') || x.startsWith('box') || x === 'clear')).toEqual([]);
+    expect(trace(only, () => only.a.drawSky(TARGET, 0)).filter((x) => x.startsWith('box') || x === 'scissor on')).toEqual([]);
   });
 
   it('a landscape draw that throws leaves no scissor on and the clear depth at 1; a restored context masks the next frame the same way', () => {
