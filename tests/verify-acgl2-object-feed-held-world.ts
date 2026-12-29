@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { ItemType } from '@ac/shared';
 import { Acgl2ObjectFeed, type FeedObject, type ObjectFeedSources } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
+import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { PIPE_MESH_OPAQUE, ServerObjects, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { PhysicsState } from '@ac/shared';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type SetupPartsSource } from '../packages/world-geom/src/index.js';
@@ -73,7 +74,7 @@ function band() {
 }
 
 
-const KNOBS = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true };
+const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true };
 let seed = 1;
 let checked = 0;
 const rnd = (n: number): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
