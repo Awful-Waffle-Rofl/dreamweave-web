@@ -607,7 +607,7 @@ export class Viewport {
   }
 
   /** The context was lost and restored: the uniform objects are gone. */
-  contextLost(): void { this.markerPass?.contextLost(); this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; this.imageTable = null; this.imageBase = null; this.off?.contextLost(); }
+  contextLost(): void { this.markerPass?.contextLost(); this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; this.imageTable = null; this.imageBase = null; this.drewOnce = false; this.off?.contextLost(); }
 
   /** Remove every object (and the items they hold) and free the uniform objects. */
   dispose(): void {

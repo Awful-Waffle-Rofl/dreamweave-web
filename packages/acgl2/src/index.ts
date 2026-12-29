@@ -4,6 +4,7 @@
 // (-x, -z, -y, w), index winding reversed. This package must not import three.js or anything from
 // @ac/renderer; tools/check-acgl2-boundary.ts fails CI if either enters the compile graph.
 
+import { clearReadyMarks, readyMarks } from './gl/ReadyMarks.js';
 import { MAX_BLOCKS, assertLimitsUsable, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
 import { GlStateCache } from './gl/GlStateCache.js';
 import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
@@ -950,8 +951,8 @@ export class Acgl2 {
   get linksAsync(): boolean { return this.links !== null; }
   /** The world can be drawn: the base programs are linked and the standard table is built. Always false before `finishPrograms` (queue mode: it runs itself). */
   get coreReady(): boolean { return this.programsDone && this.healthState.ok; }
-  /** A link is in flight on this context: a draw of its own must not ask the context anything (and the host redraws its views when this ends). */
-  get linking(): boolean { return linkInFlight(this.gl); }
+  /** When each program of this context first became usable, by name, `performance.now()` ms (for the live tools; the same with the link queue on or off). */
+  get programReadyAt(): Readonly<Record<string, number>> { return readyMarks(this.gl); }
 
   /** Queue mode: call `fn` once the base set has linked (null) or failed (why), after the constructor and after each `restoreContext`. One listener; it replaces the last. */
   onCoreReady(fn: (failure: string | null) => void): void { this.coreListener = fn; }
@@ -3068,7 +3069,7 @@ export class Acgl2 {
     this.lookTarget = this.lookShown = this.oneCopy ? this.lookAsked : LOOK_PLAIN;
     this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
     this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null; // the level 2 program is recompiled by the next level 2 frame (the probe rebuilds itself on its next step)
-    this.tunnelPipelines = null; this.tunnelPacer.reset();
+    this.tunnelPipelines = null; this.tunnelPacer.reset(); clearReadyMarks(gl);
     if (this.links !== null) { this.links.reset(); this.shadowPass?.dispose(); this.shadowPass = null; primeOffscreenLimits(gl); }
     mutable.programs = this.buildBase(this.wantsMulti(this.executor.options));
     this.multiBuilt = this.wantsMulti(this.executor.options);

@@ -41,6 +41,87 @@ describe('the world-ready gate with the link queue', () => {
     expect(TELEPORT_ANIM_WARM_HOLD_MAX_TIME * 1000).toBeGreaterThan(PROGRAM_HOLD_CAP_MS);
   });
 
+  it('programs that held past the upload cap are followed by their drain, still under the program cap', () => {
+    const s = source();
+    let settles = 0;
+    s.debt = 500;
+    s.settle = () => { settles++; };
+    const g = gate(s);
+    g.arm(0);
+    for (const t of [16, 3000, WORLD_READY_CAP_MS + 100]) { g.tick(t); expect(g.hold(t), `at ${t}`).toBe(true); }
+    s.linked = true;
+    const before = settles;
+    g.tick(7000);
+    expect(g.hold(7000)).toBe(true);
+    expect(settles).toBe(before + 1);
+    s.debt = 0;
+    g.tick(7016);
+    expect(g.hold(7016)).toBe(false);
+  });
+
+  it('a drain that never finishes is cut at the program cap', () => {
+    const s = source();
+    s.debt = 500;
+    const g = gate(s);
+    g.arm(0);
+    g.tick(WORLD_READY_CAP_MS + 100);
+    s.linked = true;
+    g.tick(PROGRAM_HOLD_CAP_MS - 1);
+    expect(g.hold(PROGRAM_HOLD_CAP_MS - 1)).toBe(true);
+    g.tick(PROGRAM_HOLD_CAP_MS);
+    expect(g.hold(PROGRAM_HOLD_CAP_MS)).toBe(false);
+  });
+
+  it('at the program cap a core still linking holds on; late feature sets do not', () => {
+    const building = source();
+    let core = true;
+    const s: WorldReadySource = Object.assign(building, { coreBuilding: () => core });
+    const g = gate(s);
+    g.arm(0);
+    for (const t of [16, WORLD_READY_CAP_MS, PROGRAM_HOLD_CAP_MS, 20000, 29000]) { g.tick(t); expect(g.hold(t), `at ${t}`).toBe(true); }
+    core = false; // the core is up, the feature sets are not
+    g.tick(29016);
+    expect(g.hold(29016)).toBe(false);
+    const late = source();
+    Object.assign(late, { coreBuilding: () => false });
+    const h = gate(late);
+    h.arm(0);
+    h.tick(16);
+    expect(h.hold(PROGRAM_HOLD_CAP_MS - 1)).toBe(true);
+    expect(h.hold(PROGRAM_HOLD_CAP_MS)).toBe(false);
+  });
+
+  it('a first covered frame past the upload cap still starts the programs before judging it', () => {
+    for (const first of ['tick', 'hold'] as const) {
+      const s = source();
+      let started = false;
+      s.prepare = () => { started = true; return true; };
+      s.readiness = () => ({ programsReady: !started, uploadDebt: 0, waitingBlocks: 0 });
+      const g = gate(s);
+      g.arm(0);
+      if (first === 'tick') g.tick(7000);
+      expect(g.hold(7000), first).toBe(true);
+      expect(started).toBe(true);
+    }
+  });
+
+  it('records the times of an arrival: login, arm, release, the world showing', () => {
+    const s = source();
+    s.linked = true;
+    Object.assign(s, { programReadyAt: () => ({ land: 40 }) });
+    const g = gate(s);
+    g.noteLogin(5);
+    g.noteFrame(8, false); // before an arrival nothing is a reveal
+    g.arm(10);
+    g.noteFrame(12, false); // the old picture, before the cover
+    g.noteFrame(20, true);
+    g.tick(20);
+    expect(g.hold(30)).toBe(false);
+    g.noteFrame(50, false);
+    g.noteFrame(60, false);
+    expect(g.readings).toEqual({ loginAt: 5, armedAt: 10, releasedAt: 30, revealedAt: 50, linkQueue: true, programs: { land: 40 } });
+  });
+
   it('once the programs have linked the upload cap holds as before', () => {
     const s = source();
     s.debt = 100;

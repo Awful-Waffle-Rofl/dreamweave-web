@@ -46,10 +46,11 @@ const DEFAULT_DEPS: SkyInstallerDeps = {
   record: skyVeil,
 };
 
-/** ALIASED_POINT_SIZE_RANGE[1] of the renderer's context, or POINT_SIZE_FALLBACK_MAX when it cannot be read. */
-export function readMaxPointSize(renderer: Pick<WorldCanvas, 'getContext'>): number {
+/** ALIASED_POINT_SIZE_RANGE[1] of the renderer's context, or POINT_SIZE_FALLBACK_MAX when it cannot be read; null: a shader link is in flight and it cannot be asked yet. */
+export function readMaxPointSize(renderer: Pick<WorldCanvas, 'getContext'>): number | null {
   try {
     const gl = (renderer as Partial<Pick<WorldCanvas, 'getContext'>>).getContext?.();
+    if (gl && linkInFlight(gl as WebGL2RenderingContext)) return null;
     const range = gl?.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as ArrayLike<number> | null | undefined;
     const max = range ? Number(range[1]) : NaN;
     return Number.isFinite(max) && max >= 1 ? max : POINT_SIZE_FALLBACK_MAX;
@@ -170,12 +171,8 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
       if (!dome) { lastReason = 'no-dome'; return; }
       if (!dome.visible) { lastReason = 'dome-hidden'; return; }
       if (dome.fogged) { lastReason = 'fogged'; return; }
-      if (maxPointSize === null) {
-        // The limit is asked of the context: not behind a shader link (acgl2 gl/LinkQueue.ts). The stars sit the frame out.
-        const gl = (ctx.renderer as Partial<Pick<WorldCanvas, 'getContext'>>).getContext?.();
-        if (gl && linkInFlight(gl as WebGL2RenderingContext)) { lastReason = 'building'; return; }
-        maxPointSize = readMaxPointSize(ctx.renderer);
-      }
+      maxPointSize ??= readMaxPointSize(ctx.renderer);
+      if (maxPointSize === null) { lastReason = 'building'; return; } // behind a shader link (acgl2 gl/LinkQueue.ts): the stars sit the frame out
       writeVeilFrame(rec, { timeOfDay: env.timeOfDay(), opacity: dome.opacity, pixelRatio: ctx.renderer.getPixelRatio(), maxPointSize });
       rec.on = true;
       lastReason = 'drawn';

@@ -10,6 +10,7 @@
  * set reads the status, the log, the block indices and the locations right then, with nothing else in flight. Nothing the set does later asks GL about a link, `ready()`
  * is true once every link waited for has been read, and no call of the set ever blocks.
  */
+import { markReady } from './ReadyMarks.js';
 import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { LinkJob, LinkQueue } from './LinkQueue.js';
@@ -293,7 +294,7 @@ export class ProgramSet {
     const links = this.links;
     if (links !== null) {
       const p: Pending = { src, look, vs: null!, fs: null!, program: null! };
-      p.job = links.submit({ name: src.name, issue: () => { this.issue(p); }, linked: () => { this.readLink(p); }, abandon: () => { this.abandon(p); } });
+      p.job = links.submit({ name: src.name, issue: () => { this.issue(p); }, linked: () => { this.readLink(p); }, failed: (why) => { this.failLink(p, why); }, abandon: () => { this.abandon(p); } });
       into.push(p);
       return;
     }
@@ -319,6 +320,13 @@ export class ProgramSet {
     const gl = this.gl;
     const ok = !!gl.getProgramParameter(p.program, gl.LINK_STATUS);
     if (ok) { p.record = this.register(p); p.why = null; } else p.why = this.failureOf(p);
+    p.read = true;
+    this.onLinked?.(p.src.name, p.why, p.look);
+  }
+
+  /** Queue mode: the job threw. A failed link with that reason (what it made is deleted when the set resolves it). */
+  private failLink(p: Pending, why: string): void {
+    p.why = `program ${p.src.name} failed to link: ${why}`;
     p.read = true;
     this.onLinked?.(p.src.name, p.why, p.look);
   }
@@ -435,6 +443,7 @@ export class ProgramSet {
   }
 
   private register(p: Pending): LinkedProgram {
+    markReady(this.gl, p.src.name);
     const gl = this.gl;
     const h = p.program;
     if (this.links !== null) readLocationsAhead(gl, h, p.src.vertex, p.src.fragment); // no pass may ask for one later, when a link may be in flight

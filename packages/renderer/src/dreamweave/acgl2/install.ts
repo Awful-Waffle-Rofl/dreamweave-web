@@ -103,8 +103,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly linksAsync?: boolean;
   /** The base programs have linked: the world can be drawn. */
   readonly coreReady?: boolean;
-  /** A link is in flight on the context. */
-  readonly linking?: boolean;
+  /** When each program became usable, for the live tools. */
+  readonly programReadyAt?: Readonly<Record<string, number>>;
   onCoreReady?(fn: (failure: string | null) => void): void;
   /** Start the programs the settings will draw with, ahead of the first frame. */
   prepare?(plan: ProgramPlan): void;
@@ -480,8 +480,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let waitingQuiet = false;
   /** A restored context's programs are linking: the notice stays until they have. */
   let restoring = false;
-  /** A link was in flight at the last frame: the offscreen views that could not draw meanwhile are redrawn when it ends. */
-  let wasLinking = false;
   /** The marker pass's own books (its `stats`, when the core has it) and what the adopter queued last frame (diagnostics: `acDebug.acgl2Info().markers`). */
   const markerReading = (): Acgl2Info['markers'] => {
     const st = (instance?.markers as unknown as { stats?: { meshes: number; textures: number; items: number; draws: number; skipped: number } } | null | undefined)?.stats;
@@ -581,6 +579,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       return instance && !contextLost ? instance.readiness?.() ?? null : null;
     },
     get holdsForPrograms() { return linkQueue(); },
+    coreBuilding: () => !contextLost && (waitingQuiet ? wanted : handle.enabled && instance !== null && !coreUp()),
+    programReadyAt: () => instance?.programReadyAt ?? {},
     prepare: () => {
       const a = instance;
       if (!linkQueue() || !a || !handle.enabled || contextLost || !a.prepare) return false;
@@ -728,7 +728,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     attachObjects(a);
     overlay?.prime(); // the game files are attached: the worker can have the tunnel's
-    if (later) a.onCoreReady?.((why) => coreSettled(a, why));
+    if (later) {
+      a.onCoreReady?.((why) => coreSettled(a, why));
+      // A view's readback refused behind a link (a paperdoll or examine picture under the tunnel) is drawn again once nothing is in flight.
+      peekLinkQueue(renderer.getContext() as WebGL2RenderingContext)?.onMissedRead(() => { if (instance !== null && !disposed) redrawViews(); });
+    }
     return true;
   };
 
@@ -800,10 +804,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     drewLastFrame = false; // set again below only when this frame is drawn to the end
     hub.sync(); // C3-tr: the landblocks the terrain streamer loaded or unloaded since the last frame, into the hub (and on to acgl2's world once it is attached)
     shadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames
-    if (a !== null && a.linking !== undefined) {
-      if (a.linking) wasLinking = true;
-      else if (wasLinking) { wasLinking = false; redrawViews(); }
-    }
     // A frame acgl2 cannot draw is a clear: acgl2 is off, not built or still linking its programs, the context is lost, or the view has no feed (indoors without the cell feed).
     if (!handle.enabled || !a || contextLost || !coreUp() || !(cellState === 'attached' || deps.outdoors())) {
       handle.frameMs = 0;
@@ -1079,7 +1079,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { instance?.dispose(); } catch { /* tearing down */ }
       instance = null;
       const gl = host.renderer?.getContext() as WebGL2RenderingContext | undefined;
-      if (gl) peekLinkQueue(gl)?.dispose(); // programs made ahead that nothing claimed
+      if (gl) { const q = peekLinkQueue(gl); q?.onMissedRead(null); q?.dispose(); } // programs made ahead that nothing claimed
       overlay?.dispose();
       const bag = deps.debugBag();
       if (bag[ACGL2_HANDLE_KEY] === handle) delete bag[ACGL2_HANDLE_KEY];

@@ -1,4 +1,5 @@
 /** GLSL for the post chain: the fullscreen-triangle vertex shader every stage shares, the copy fragment (identity stage, composite) and its depth-writing variant. */
+import { markReady } from '../gl/ReadyMarks.js';
 import { GLSL_PRECISION, GLSL_VERSION } from '../shaders/common.js';
 import type { LinkQueue } from '../gl/LinkQueue.js';
 import { readLocationsAhead } from '../gl/Locations.js';
@@ -71,10 +72,11 @@ export function queuePostProgram(gl: WebGL2RenderingContext, links: LinkQueue, n
       gl.linkProgram(made);
     },
     linked: () => {
-      if (gl.getProgramParameter(made!, gl.LINK_STATUS) === true) { readLocationsAhead(gl, made!, POST_VERTEX, fragment); link.program = made; free(); return; }
+      if (gl.getProgramParameter(made!, gl.LINK_STATUS) === true) { readLocationsAhead(gl, made!, POST_VERTEX, fragment); link.program = made; markReady(gl, `post:${name}`); free(); return; }
       link.failure = `acgl2 post: program failed to link: vertex: ${(gl.getShaderInfoLog(vs!) ?? '').trim()} fragment: ${(gl.getShaderInfoLog(fs!) ?? '').trim()} ${(gl.getProgramInfoLog(made!) ?? '').trim()}`;
       abandon();
     },
+    failed: (why) => { link.failure = `acgl2 post: program failed to link: ${why}`; abandon(); },
     abandon,
   });
   return link;

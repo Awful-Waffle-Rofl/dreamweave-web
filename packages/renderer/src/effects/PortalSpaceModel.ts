@@ -23,7 +23,7 @@
  *   CONTINUE leaves TELEPORT_ANIM_CONTINUE_FLOOR_TIME (0.3 s) after the later of
  *   end() and the pass that first showed the tunnel, as soon as the host says the
  *   destination is ready (update()'s `holdContinue`: the GPU warm and the arrival
- *   ring). The hold's own caps (the ring's deadline, WORLD_READY_CAP_MS, PROGRAM_HOLD_CAP_MS while shaders link) bound it;
+ *   ring). The hold's own caps (the ring's deadline, WORLD_READY_CAP_MS, PROGRAM_HOLD_CAP_MS while feature shaders link; a core still linking has neither) bound it;
  *   TELEPORT_ANIM_WARM_HOLD_MAX_TIME (30 s) is the absolute backstop.
  *   A LOGOFF keeps retail's CONTINUE timing exactly (update()'s `retailContinue`):
  *   session/LogoutFlow.ts relies on that window while ACE's logout runs.

@@ -156,6 +156,8 @@ export class PostChain implements PostFrameApi {
   private queued: [PostLink, PostLink] | null = null;
   /** The sample count of a target per colour format, as last asked: what a rebuild uses while a link is in flight. */
   private readonly knownSamples = new Map<number, number>();
+  /** The formats whose targets have been built with their sample count and framebuffer status asked (forgotten with the context). */
+  private readonly checked = new Set<Format>();
   private idle = 0;
   private frames = 0;
   private lastPasses = 0;
@@ -242,7 +244,7 @@ export class PostChain implements PostFrameApi {
     this.wantDepth = on && (depth || this.debug === 'depth');
     // Queue mode (gl/LinkQueue.ts): the frame draws on the canvas until the composite has linked, and no target is made (its status is asked) while a link is in flight.
     if (on && deferredLinks(this.gl) !== null && !this.compositesReady()) return false;
-    if (on && this.gpu === null && linkInFlight(this.gl)) return false;
+    if (on && linkInFlight(this.gl) && !this.checked.has(this.chooseFormat())) return false; // a new format's sample count and status are asked: the canvas draws until then
     if (on) { this.idle = 0; return true; }
     if (this.gpu !== null && ++this.idle >= this.idleFrames) this.release();
     return false;
@@ -340,7 +342,7 @@ export class PostChain implements PostFrameApi {
   contextLost(): void {
     this.gpu = null; this.vao = null; this.copyProgram = null; this.copyDepthProgram = null; this.queued = null; this.idle = 0;
     // A new context may do what the old one refused (a float target, the multisampled set): both verdicts are forgotten with it.
-    this.broken = false; this.hdrBroken = false; this.floatOk = null;
+    this.broken = false; this.hdrBroken = false; this.floatOk = null; this.checked.clear(); this.knownSamples.clear();
     for (const s of this.stages) s.contextLost?.();
   }
 
@@ -409,7 +411,8 @@ export class PostChain implements PostFrameApi {
 
   /** No link asked for is still on its way (a failed one counts as done). */
   linksSettled(): boolean {
-    if (this.queued !== null && this.queued.some((l) => l.program === null && l.failure === null)) return false;
+    const q = this.queued;
+    if (q !== null && ((q[0].program === null && q[0].failure === null) || (q[1].program === null && q[1].failure === null))) return false;
     for (let i = 0; i < this.stages.length; i++) if (this.stages[i]!.linking?.() === true) return false; // indexed: a for-of allocates
     return true;
   }
@@ -516,7 +519,9 @@ export class PostChain implements PostFrameApi {
       }
     }
     const g: Gpu = { width, height, format, samples, depthTexture, sceneFb, msColour, depthRb, resolveFb, texA, texB, depthTex, fbA, fbB };
-    const bad = linkInFlight(gl) ? null : this.incomplete(g); // a rebuild while a link is in flight is trusted: the format was checked when it was first made
+    const linking = linkInFlight(gl); // then this is a rebuild of a format in `checked` (`active`): trusted
+    const bad = linking ? null : this.incomplete(g);
+    if (!linking && bad === null) this.checked.add(format);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     if (bad !== null) { this.free(g); throw new Error(`acgl2 post: the ${bad.name} framebuffer is incomplete (0x${bad.status.toString(16)}, ${format}, ${samples} samples, ${width} x ${height})`); }
     return g;

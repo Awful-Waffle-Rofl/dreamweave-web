@@ -162,6 +162,7 @@ describe('Acgl2 on a context with no parallel compile', () => {
       view: identity, proj: new Float32Array(identity), cameraPos: new Float64Array(3),
       env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
       degMul: 0, outputSrgb: true, frameNo: 1, sway: { timeSec: 1, strength: 1, range: 60 }, detailFade: true, softGlow: 1, water: { level: 2, timeSec: 1 },
+      skyOn: true,
     } as never;
     const fog = { on: false, color: new Float32Array(3), near: 0, far: 0 };
     const godRays = { x: 0.5, y: 0.5, strength: 1, aspect: 2, reach: 1, tint: new Float32Array([1, 1, 1]), decay: 0.9, skyShare: 0.5 };
@@ -170,7 +171,7 @@ describe('Acgl2 on a context with no parallel compile', () => {
       if (queue.inFlight) inFlightFrames++;
       a.post.grade = true;
       (a.post as { godRays?: unknown }).godRays = godRays;
-      drawAcgl2Frame({ world, background: null, acgl2: api, sky: false, input: () => inp, now: () => 0, fog: fog as never, post: a.post });
+      drawAcgl2Frame({ world, background: null, acgl2: api, sky: true, input: () => inp, now: () => 0, fog: fog as never, post: a.post });
       a.drawShadowCasters(1024, identity);
       a.releaseShadowMap();
       a.drawShadowCasters(1024, identity);

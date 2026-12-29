@@ -387,7 +387,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; onRestored?: () => void; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -429,6 +429,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     skyVeil: opts.skyVeil,
     overlay: opts.overlay,
     linkQueueOn: opts.linkQueueOn,
+    onRestored: opts.onRestored,
     gfxEffects: opts.gfxEffects,
     objects: opts.objects,
     weaponGlow: opts.weaponGlow,
@@ -1800,6 +1801,57 @@ describe('the link queue on the host side', () => {
     expect(notices.at(-1)).toBeNull();
     r.frame();
     expect(b.a.calls).toContain('begin');
+  });
+
+  const fakeQueue = (r: ReturnType<typeof rig>) => {
+    const pending: Array<() => void> = [];
+    const queue = linkQueueFor(r.renderer.getContext() as unknown as WebGL2RenderingContext, { parallel: false, timers: { now: () => 0, set: (fn) => { pending.push(fn); return pending.length; }, clear: () => {} } });
+    return { queue, run: () => { pending.shift()!(); }, job: { name: 'land', issue: () => {}, linked: () => {}, abandon: () => {} } };
+  };
+
+  it('a view refused during a link no world frame saw is drawn again once nothing is in flight', async () => {
+    const b = building();
+    let redraws = 0;
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true, onRestored: () => { redraws++; } });
+    const q = fakeQueue(r);
+    await r.enable();
+    b.linked();
+    const before = redraws;
+    q.queue.submit(q.job);
+    q.run();
+    q.queue.missedRead(); // what a refused offscreen read does
+    expect(redraws).toBe(before);
+    q.run(); // the link is done; no world frame was drawn meanwhile
+    expect(redraws).toBe(before + 1);
+    r.inst.dispose();
+    q.queue.submit(q.job);
+    q.run();
+    q.queue.missedRead();
+    q.run();
+    expect(redraws).toBe(before + 1);
+  });
+
+  it('a lost context drops the links in flight', async () => {
+    const b = building();
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true });
+    const q = fakeQueue(r);
+    await r.enable();
+    q.queue.submit(q.job);
+    q.run();
+    expect(q.queue.inFlight).toBe(true);
+    r.canvas.dispatchEvent(new Event('webglcontextlost'));
+    expect(q.queue.busy).toBe(false);
+  });
+
+  it('the gate hears whether the CORE is still building, and the programs\' times', async () => {
+    const b = building();
+    Object.defineProperty(b.a, 'programReadyAt', { get: () => ({ land: 1 }) });
+    const r = rig({ acgl2: b.a, linkQueueOn: () => true });
+    await r.enable();
+    expect(r.inst.worldReady.coreBuilding!()).toBe(true);
+    b.linked();
+    expect(r.inst.worldReady.coreBuilding!()).toBe(false);
+    expect(r.inst.worldReady.programReadyAt!()).toEqual({ land: 1 });
   });
 
   it('dispose while the core is still linking tears down, and a late answer changes nothing', async () => {

@@ -461,6 +461,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     checkFramebufferStatus: () => (opts.framebufferStatus ? opts.framebufferStatus() : opts.incompleteFramebuffer ? 0 : REAL.FRAMEBUFFER_COMPLETE),
     getInternalformatParameter: () => Int32Array.from(opts.formatSamples ?? [8, 4, 2, 1]),
     readPixels: (...a) => {
+      if (typeof a[6] === 'number') return; // into the bound PIXEL_PACK_BUFFER: nothing to hand back
       const out = a[6] as Uint8Array;
       // WebGL2: an UNSIGNED_BYTE read needs a Uint8Array (a Uint8ClampedArray is INVALID_OPERATION on a real driver; the caller wraps its memory)
       if (a[5] === REAL.UNSIGNED_BYTE && !(out instanceof Uint8Array)) throw new Error('fakeGl: readPixels(UNSIGNED_BYTE) needs a Uint8Array');

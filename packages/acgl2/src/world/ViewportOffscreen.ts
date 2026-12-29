@@ -29,7 +29,7 @@
  * and puts it back to the default one.
  */
 import type { GlStateCache } from '../gl/GlStateCache.js';
-import { linkInFlight } from '../gl/LinkQueue.js';
+import { linkInFlight, peekLinkQueue } from '../gl/LinkQueue.js';
 
 /**
  * The blend of a pipeline as an image target wants it. The RULE every blended pipeline must satisfy in an image target, because `OffscreenView.read`
@@ -185,7 +185,9 @@ export class ViewportOffscreen implements OffscreenView {
     if (into.length < row * h) throw new RangeError(`acgl2: the read buffer holds ${into.length} bytes, ${row * h} are needed`);
     const gl = this.gl;
     // A lost context answers nothing (readPixels is a no-op), and `contextLost()` only runs once the context is RESTORED: between the two `built` is still true, so ask the context.
-    if (!this.built || gl.isContextLost() || linkInFlight(gl)) return false; // `readPixels` waits for every queued link: the view keeps its picture and is drawn again after
+    if (!this.built || gl.isContextLost()) return false;
+    // `readPixels` waits for every queued link: refused. The caller drops its picture, so the queue tells the host to draw the view again once nothing is in flight.
+    if (linkInFlight(gl)) { peekLinkQueue(gl)?.missedRead(); return false; }
     let u8: Uint8Array;
     if (into instanceof Uint8Array) u8 = into;
     else { // an ImageData's Uint8ClampedArray: readPixels takes a Uint8Array, so read through a view of the same memory (kept while the caller reads the same buffer)
@@ -231,10 +233,9 @@ export class ViewportOffscreen implements OffscreenView {
    */
   private resolve(): void {
     const gl = this.gl, w = this.width, h = this.height;
-    // With a link in flight the test is not asked about: it is turned off and the cache forgets what it knew, so the next pass sets it again.
-    const linking = linkInFlight(gl);
-    const scissor = !linking && gl.isEnabled(gl.SCISSOR_TEST);
-    if (scissor || linking) gl.disable(gl.SCISSOR_TEST);
+    // Asks the context: its only caller (`read`) has already refused while a link is in flight.
+    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+    if (scissor) gl.disable(gl.SCISSOR_TEST);
     let from = this.fb;
     if (this.resolveFb !== null) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, from);
@@ -247,7 +248,6 @@ export class ViewportOffscreen implements OffscreenView {
     gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     this.cache.bindDrawFramebuffer(null);
     if (scissor) gl.enable(gl.SCISSOR_TEST);
-    if (linking) this.cache.invalidate();
   }
 
   /** The context was lost and restored: the objects are gone (not deleted: they belong to the old context); the next use builds them again. */

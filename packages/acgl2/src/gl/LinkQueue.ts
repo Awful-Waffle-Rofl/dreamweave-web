@@ -56,6 +56,8 @@ export interface LinkRequest {
   issue(): void;
   /** The link has finished and nothing is in flight: read the status, the logs, the locations. */
   linked(): void;
+  /** `issue` or `linked` threw: settle as a failed link, so nothing waits for this job for ever. Called with nothing in flight. */
+  failed?(why: string): void;
   /** The job was cancelled after `issue`: delete what it made. Must ask the graphics side nothing. */
   abandon(): void;
   /** False: made ahead of its user (nobody has claimed it yet); `dispose` deletes it unless `claim` was called. Default true. */
@@ -69,6 +71,8 @@ export interface LinkJob {
   readonly seq: number;
   state: 'waiting' | 'linking' | 'done' | 'cancelled';
   owned: boolean;
+  /** What `issue` threw; the job fails when its turn's fence has signalled. */
+  error?: string;
 }
 
 /** The clock and the timer (tests pass their own, so nothing waits). */
@@ -103,6 +107,8 @@ export class LinkQueue {
   private quiet: Array<() => void> = [];
   /** Jobs made ahead of their user (`owned: false`) that nobody has claimed. */
   private readonly unclaimed = new Set<LinkJob>();
+  private missedListener: (() => void) | null = null;
+  private missedPending = false;
   /** Fences made, for tests and reports. */
   groups = 0;
 
@@ -149,12 +155,24 @@ export class LinkQueue {
     this.quiet.push(fn);
   }
 
+  /** Who wants to hear of a readback that was refused (the host redraws its offscreen views). One listener. */
+  onMissedRead(fn: (() => void) | null): void { this.missedListener = fn; }
+
+  /** A readback was refused because of a link in flight: tell the listener at the first moment nothing is, whether or not a frame is ever drawn in between. */
+  missedRead(): void {
+    if (this.missedPending) return;
+    this.missedPending = true;
+    this.whenQuiet(this.tellMissed);
+  }
+
+  private readonly tellMissed = (): void => { this.missedPending = false; this.missedListener?.(); };
+
   /** The context was lost: every job, fence and program is gone. No GL call. */
   reset(): void {
     if (this.timer !== null) { this.timers.clear(this.timer); this.timer = null; }
     for (const j of this.waiting) j.state = 'cancelled';
     for (const j of this.flight) j.state = 'cancelled';
-    this.waiting = []; this.flight = []; this.quiet = []; this.sync = null; this.flightCost = 0;
+    this.waiting = []; this.flight = []; this.quiet = []; this.sync = null; this.flightCost = 0; this.missedPending = false;
     this.unclaimed.clear();
   }
 
@@ -182,7 +200,11 @@ export class LinkQueue {
       for (const job of done) {
         if (job.state !== 'linking') continue; // cancelled meanwhile, maybe by the read of a job before it
         job.state = 'done';
-        try { job.request.linked(); } catch (e) { console.warn(`[acgl2] reading the link of ${job.request.name} threw`, e); }
+        let error = job.error;
+        if (error === undefined) {
+          try { job.request.linked(); } catch (e) { console.warn(`[acgl2] reading the link of ${job.request.name} threw`, e); error = `reading the link of ${job.request.name} threw: ${String(e)}`; }
+        }
+        if (error !== undefined) { try { job.request.failed?.(error); } catch (e) { console.warn(`[acgl2] failing the link of ${job.request.name} threw`, e); } }
       }
       const quiet = this.quiet;
       this.quiet = [];
@@ -202,7 +224,7 @@ export class LinkQueue {
     for (const job of this.waiting.splice(0, n)) {
       job.state = 'linking';
       this.flight.push(job);
-      try { job.request.issue(); } catch (e) { console.warn(`[acgl2] issuing the link of ${job.request.name} threw`, e); }
+      try { job.request.issue(); } catch (e) { console.warn(`[acgl2] issuing the link of ${job.request.name} threw`, e); job.error = `issuing the link of ${job.request.name} threw: ${String(e)}`; }
     }
     this.flightCost = cost;
     this.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
