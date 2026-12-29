@@ -74,7 +74,8 @@ runs on every state change, so patch the DOM in place rather than rebuilding it 
   file's `"frontDoor": true` or `ACJS_FRONT_DOOR=1` in `deploy/web/entrypoint.sh`; `?frontDoor=1` in dev builds).
   Absent = today's first-run screen, unchanged. A throw while mounting falls back to the first-run screen.
   The same way, `ACJS_PORTAL_WORKER=0` turns off the worker that draws the portal tunnel (config.json `"portalWorker": false`, which an env file can
-  also say). It takes effect on the next page load after the container restarts.
+  also say). A changed compose variable takes effect when the service is recreated
+  (`docker compose up -d dw-web`; a plain `docker restart` keeps the old value), then at the next page load.
 - **The old auto-login is OFF while the door is up.** `createFrontDoor` calls `setFrontDoorActive(true)`
   (`return/wiring.ts`): `returnTakeAutoLogin()` then returns null and `returnRefreshBanner()` does nothing, so the
   stored login cannot fire underneath and collide with Continue. `suspend()` (the world is up) clears it and `resume()`
