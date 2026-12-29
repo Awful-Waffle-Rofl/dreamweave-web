@@ -3,7 +3,8 @@
  * worker draws into (tunnel.worker.ts), so the tunnel keeps moving while the main thread is busy.
  *
  * The one rule: THE MAIN THREAD DRAWS THE TUNNEL until the worker reports the first frame drawn FOR THIS TUNNEL (`drawn` with this mount's number); from then
- * on the main thread does not. A report for an earlier tunnel is ignored. On any failure (no OffscreenCanvas or worker, a start error, a lost context, a thrown
+ * on the main thread stops, after WORKER_OVERLAP_PASSES more of its own frames under the overlay (the worker's picture is not on screen the moment it is
+ * shown). A report for an earlier tunnel is ignored. On any failure (no OffscreenCanvas or worker, a start error, a lost context, a thrown
  * error) the overlay is hidden and the main thread draws on; it is hidden in the same task as the main thread's next tunnel frame, so no frame shows neither.
  * No timer guesses at anything: a worker that never answers is simply never handed the tunnel.
  *
@@ -77,6 +78,8 @@ const FRAMES_KEPT = 1200;
 export const WORKER_SILENT_LIMIT_MS = 1000;
 /** A pass counts at most this much of the quiet, so a blocked main thread (no passes, then one) does not read as a quiet worker. */
 export const WORKER_SILENT_STEP_MS = 50;
+/** Passes the main thread still draws after the overlay is shown: the picture under it stays current until the worker's has been composited. */
+export const WORKER_OVERLAP_PASSES = 3;
 
 export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   private port: TunnelWorkerPort | null = null;
@@ -102,6 +105,8 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   /** The tunnel was taken back from a quiet worker; `resumed` counts its frames since. */
   private stalled = false;
   private resumed = 0;
+  /** Main-thread frames still owed under the shown overlay. */
+  private overlap = 0;
   private width = 0;
   private height = 0;
   /** Main-context restores so far, and the count when this worker was made: a loss reported after the restore restarts at once. */
@@ -208,6 +213,7 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
     this.workerShows = true;
     this.stalled = false;
     this.silentMs = 0;
+    this.overlap = WORKER_OVERLAP_PASSES;
     this.lastPassMs = this.deps.now();
     if (this.canvas) this.canvas.style.opacity = '1';
   }
@@ -245,17 +251,20 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
     if (!main.isOpen) return false;
     if (!this.deps.wanted()) { this.workerShows = false; this.hide(); }
     else this.handOver();
-    if (this.workerShows) {
-      if (!this.workerSilent()) return false;
+    if (this.workerShows && this.workerSilent()) {
       this.workerShows = false;
       this.stalled = true;
       this.resumed = 0;
       this.deps.log('[acgl2] portal tunnel worker: no frame for a second; the main thread draws until its frames come again');
     }
+    if (this.workerShows) {
+      if (this.overlap === 0) return false;
+      this.overlap--;
+    }
     const drew = main.draw();
     if (drew) this.stamp(this.deps.now(), 'main');
     // The worker's picture comes down AFTER this thread's own frame, in the same task: no presented frame has neither.
-    if (this.canvas && this.canvas.style.opacity !== '0') this.canvas.style.opacity = '0';
+    if (!this.workerShows && this.canvas && this.canvas.style.opacity !== '0') this.canvas.style.opacity = '0';
     this.sweep();
     return drew;
   }

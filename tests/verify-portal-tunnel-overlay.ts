@@ -11,7 +11,7 @@ import type { TunnelFilesFunction, TunnelViewSnapshot } from '../packages/acgl2/
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { PortalTunnelHost } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelHost.ts';
-import { PortalTunnelOverlay } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlay.ts';
+import { PortalTunnelOverlay, WORKER_OVERLAP_PASSES } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlay.ts';
 import { portalTunnelDrawer } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelDrawer.ts';
 import { mountOverlayCanvas } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlayPage.ts';
 import { ZLayer, zLayer } from '../packages/renderer/src/ui/ZIndexRegistry.ts';
@@ -57,7 +57,7 @@ async function handedOver(options: Partial<RigOptions> = {}): Promise<Rig> {
   r.overlay.prime();
   await r.loaded();
   openTunnel(r);
-  for (let i = 0; i < 3; i++) frame(r);
+  for (let i = 0; i < 3 + WORKER_OVERLAP_PASSES; i++) frame(r);
   expect(r.overlay.drawer).toBe('worker');
   return r;
 }
@@ -315,6 +315,24 @@ describe('the drawer reading and the overlay canvas', () => {
     expect(canvas.style.pointerEvents).toBe('none');
     expect(canvas.style.zIndex).toBe(String(zLayer(ZLayer.PORTAL_TUNNEL)));
     expect([canvas.style.position, canvas.style.display, canvas.style.opacity]).toEqual(['fixed', 'none', '0']);
+    expect([canvas.style.background, canvas.style.backgroundColor]).toEqual(['', '']); // a shown canvas with no frame yet must not hide the main thread's picture
+  });
+
+  it('the main thread draws under the shown overlay for a few passes, then stops', async () => {
+    const r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    for (let i = 0; i < 10 && r.overlay.drawer !== 'worker'; i++) frame(r);
+    const before = r.mainRenders();
+    for (let i = 0; i < WORKER_OVERLAP_PASSES; i++) {
+      frame(r);
+      expect(r.canvas().onScreen).toBe(true);
+    }
+    expect(r.mainRenders()).toBe(before + WORKER_OVERLAP_PASSES);
+    for (let i = 0; i < 5; i++) frame(r);
+    expect(r.mainRenders()).toBe(before + WORKER_OVERLAP_PASSES);
+    expect(r.canvas().onScreen).toBe(true);
   });
 });
 

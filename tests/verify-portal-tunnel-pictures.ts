@@ -34,6 +34,14 @@ describe('judgePictures', () => {
     expect(judgePictures(white, 0, 200)).toMatchObject({ white: [4], blips: [4] });
   });
 
+  it('a black page under a white toolbar, as Firefox pictures it, is black', () => {
+    const data = new Uint8Array(WIDTH * HEIGHT * 4);
+    for (let i = 3; i < data.length; i += 4) data[i] = 255;
+    data.fill(255, 0, Math.round(HEIGHT * 0.12) * WIDTH * 4);
+    const p = pictureStat(0, Buffer.from(jpeg.encode({ data, width: WIDTH, height: HEIGHT }, 50).data).toString('base64'));
+    expect(judgePictures([p], 0, 1).black).toEqual([0]);
+  });
+
   it('a stale picture from elsewhere, held for two pictures, is flagged', () => {
     const p = moving();
     p[4] = picture(64, 0.8);

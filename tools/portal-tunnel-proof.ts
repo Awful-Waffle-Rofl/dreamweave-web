@@ -35,7 +35,8 @@ const arg = (name: string, dflt: string): string => { const i = argv.indexOf(nam
 
 /**
  * Page hooks: state changes, main-thread blocks, the injected block, the hand-over. Installed by a preload script as soon as the page has a tunnel, already
- * recording, so the login tunnel is in. `?proofearly=1` (the positive control) puts the overlay into view while the main thread still draws. Times are epoch ms.
+ * recording, so the login tunnel is in. `?proofearly=1` (the positive control) puts the overlay, on a black background, into view while the main thread still
+ * draws: what a build that showed a black-backed overlay before the first frame did. Times are epoch ms.
  */
 const HOOKS = `(() => {
   if (window.top !== window || window.__tpTimer) return;
@@ -60,7 +61,7 @@ const HOOKS = `(() => {
       // not before the tunnel has been up 150 ms: a block before the worker's first frame is the start of a tunnel, which the main thread draws (reported as handOverMs)
       if (i && ui.portalSpaceState === i.state && H.upAt !== null && epoch() - H.upAt >= 150) { H.inject = null; const s = epoch(); const from = performance.now(); while (performance.now() - from < i.ms) { /* positive control */ } H.injected.push({ state: i.state, from: s, to: epoch(), drawer: pt.drawer || 'main' }); }
       const drew = draw.apply(this, a);
-      if (early && pt.isOpen && pt.drawer !== 'worker' && pt.canvas) { pt.canvas.style.display = 'block'; pt.canvas.style.opacity = '1'; }
+      if (early && pt.isOpen && pt.drawer !== 'worker' && pt.canvas) { pt.canvas.style.display = 'block'; pt.canvas.style.background = '#000'; pt.canvas.style.opacity = '1'; }
       return drew;
     };
     let last = epoch();

@@ -2,17 +2,20 @@
  * Judge the pictures of a screen recording around a portal tunnel (tools/portal-tunnel-proof.ts): is there a black, white or stale picture?
  * Mean brightness finds black and white. A stale (or otherwise wrong) picture is a short excursion: a run of up to BLIP_RUN pictures that differs from the
  * picture before it AND the one after it while those two agree (A-B-A). Motion does not score: there the two ends differ more than the middle does.
+ * Only the middle of each picture is judged (CROP): Firefox's profiler pictures the whole window, whose white toolbar kept a black page above BLACK_LUMA.
  */
 import jpeg from 'jpeg-js';
 
 export const THUMB_WIDTH = 48;
 export const THUMB_HEIGHT = 27;
 /** Mean brightness (0-255) at or under which a picture reads as black, and at or over which as white. */
-export const BLACK_LUMA = 10;
+export const BLACK_LUMA = 5;
 export const WHITE_LUMA = 245;
 /** An excursion of this many grey levels (mean over the thumbnail) is a wrong picture. */
 export const BLIP_LEVEL = 12;
 export const BLIP_RUN = 3;
+/** The part of a picture that is judged, as fractions: clear of the browser's toolbar and the HUD along the top. */
+export const CROP = { left: 0.05, right: 0.95, top: 0.2, bottom: 0.9 };
 
 /** One picture, reduced: `t` in epoch ms, its mean brightness and a small grey thumbnail. */
 export interface PictureStat { t: number; luma: number; thumb: Uint8Array }
@@ -21,18 +24,19 @@ export function pictureStat(t: number, jpegBase64: string): PictureStat {
   const img = jpeg.decode(Buffer.from(jpegBase64, 'base64'), { useTArray: true });
   const sum = new Float64Array(THUMB_WIDTH * THUMB_HEIGHT), count = new Uint32Array(THUMB_WIDTH * THUMB_HEIGHT);
   let total = 0;
-  for (let y = 0; y < img.height; y++) {
-    const row = Math.floor((y * THUMB_HEIGHT) / img.height) * THUMB_WIDTH;
-    for (let x = 0; x < img.width; x++) {
+  const x0 = Math.floor(img.width * CROP.left), x1 = Math.floor(img.width * CROP.right), y0 = Math.floor(img.height * CROP.top), y1 = Math.floor(img.height * CROP.bottom);
+  for (let y = y0; y < y1; y++) {
+    const row = Math.floor(((y - y0) * THUMB_HEIGHT) / (y1 - y0)) * THUMB_WIDTH;
+    for (let x = x0; x < x1; x++) {
       const i = (y * img.width + x) * 4;
       const luma = 0.2126 * img.data[i]! + 0.7152 * img.data[i + 1]! + 0.0722 * img.data[i + 2]!;
-      const cell = row + Math.floor((x * THUMB_WIDTH) / img.width);
+      const cell = row + Math.floor(((x - x0) * THUMB_WIDTH) / (x1 - x0));
       sum[cell]! += luma;
       count[cell]!++;
       total += luma;
     }
   }
-  return { t, luma: total / (img.width * img.height), thumb: Uint8Array.from(sum, (s, c) => Math.round(s / Math.max(1, count[c]!))) };
+  return { t, luma: total / ((x1 - x0) * (y1 - y0)), thumb: Uint8Array.from(sum, (s, c) => Math.round(s / Math.max(1, count[c]!))) };
 }
 
 export function thumbDistance(a: Uint8Array, b: Uint8Array): number {
