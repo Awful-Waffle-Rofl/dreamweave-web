@@ -1,0 +1,350 @@
+/**
+ * The portal tunnel's page side with `?portalworker=1`: `PortalTunnelHost` (the main thread's tunnel, unchanged) wrapped with an opaque overlay canvas that a
+ * worker draws into (tunnel.worker.ts), so the tunnel keeps moving while the main thread is busy.
+ *
+ * The one rule: THE MAIN THREAD DRAWS THE TUNNEL until the worker reports the first frame drawn FOR THIS TUNNEL (`drawn` with this mount's number); from then
+ * on the main thread does not. A report for an earlier tunnel is ignored. On any failure (no OffscreenCanvas or worker, a start error, a lost context, a thrown
+ * error) the overlay is hidden and the main thread draws on; it is hidden in the same task as the main thread's next tunnel frame, so no frame shows neither.
+ * No timer guesses at anything: a worker that never answers is simply never handed the tunnel.
+ *
+ * A lost context: a new worker once the main context is restored. Any other failure: the main thread for the rest of the session.
+ *
+ * The worker gets copies of the tunnel's own files (`tunnelFiles`), transferred once; nothing of them is stored or logged.
+ */
+import type { TunnelFiles, TunnelFilesDat, TunnelFilesFunction, TunnelViewSnapshot } from '@ac/acgl2/world/tunnelTypes.js';
+import type { Acgl2PortalTunnel } from './portalTunnelHost.js';
+import type { TunnelPageMessage, TunnelSettings, TunnelWorkerMessage } from './tunnelWorkerCore.js';
+
+/** The worker as the page holds it (a `Worker` satisfies it). */
+export interface TunnelWorkerPort {
+  postMessage(message: TunnelPageMessage, transfer?: Transferable[]): void;
+  terminate(): void;
+  onmessage: ((event: MessageEvent<TunnelWorkerMessage>) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  onmessageerror: ((event: unknown) => void) | null;
+}
+
+/** The slice of the overlay's canvas element the page side touches. */
+export interface OverlayCanvas {
+  readonly style: { display: string; opacity: string; width: string; height: string };
+  transferControlToOffscreen?(): unknown;
+  remove(): void;
+}
+
+/** The main thread's tunnel (`PortalTunnelHost`). */
+export interface MainTunnel extends Acgl2PortalTunnel {
+  forget(): void;
+  release(): void;
+}
+
+export interface TunnelOverlayDeps {
+  main: MainTunnel;
+  /** A new worker (null: the page has none). Throws like `new Worker`. */
+  makeWorker(): TunnelWorkerPort | null;
+  /** A new overlay canvas, mounted in the page and hidden (null: the page has no document). */
+  makeCanvas(): OverlayCanvas | null;
+  /** The game canvas's drawing-buffer size in device pixels, and its CSS size. */
+  drawingBufferSize(): { width: number; height: number } | null;
+  cssSize(): { width: string; height: string };
+  /** The game canvas's antialias setting. */
+  antialias(): boolean;
+  /** acgl2 is switched on and has not failed. */
+  wanted(): boolean;
+  /** The texture settings now, and the high-resolution dat while that setting is on. */
+  settings(): { textures: TunnelSettings; highRes: TunnelFilesDat['highRes'] };
+  /** The interface portal the tunnel's files are read from, once the game files are attached (null before). */
+  portal(): TunnelFilesDat['portal'] | null;
+  /** The file walk (loaded with the acgl2 module). */
+  loadCollect(): Promise<TunnelFilesFunction>;
+  /** Missing files have arrived (a streamed dat). Returns the unsubscribe. */
+  onFilesArrived(listener: () => void): () => void;
+  /** `performance.now()` and `performance.timeOrigin`. */
+  now(): number;
+  timeOrigin: number;
+  log(message: string, err?: unknown): void;
+}
+
+/** A tunnel frame, as the perf tools read them (`tools/lib/perf-measure-lib.ts`). */
+export interface TunnelFrameStamp { t: number; source: 'worker' | 'main' }
+
+/** Frames kept for the tools: the oldest half is dropped when twice this many are held. */
+const FRAMES_KEPT = 1200;
+
+export class PortalTunnelOverlay implements Acgl2PortalTunnel {
+  private port: TunnelWorkerPort | null = null;
+  private canvas: OverlayCanvas | null = null;
+  /** 'idle': a worker may be made; 'lost': wait for the main context's restore; 'failed': the main thread for the session. */
+  private phase: 'idle' | 'lost' | 'failed' | 'disposed' = 'idle';
+  private collect: TunnelFilesFunction | null = null;
+  private collectLoading = false;
+  /** The high-resolution setting the worker's files were collected with (null: none sent). */
+  private sentHighRes: boolean | null = null;
+  /** The setting whose walk answered "not yet" (null: none): asked again when files arrive, not every frame. */
+  private pendingHighRes: boolean | null = null;
+  private mount = 0;
+  private startMs = 0;
+  private snapshot: TunnelViewSnapshot | null = null;
+  /** The mount the worker was told to draw (0: none). */
+  private started = 0;
+  /** The worker's picture is the tunnel on screen. */
+  private workerShows = false;
+  private width = 0;
+  private height = 0;
+  /** Main-context restores so far, and the count when this worker was made: a loss reported after the restore restarts at once. */
+  private restores = 0;
+  private restoresAtSpawn = 0;
+  private readonly stamps: TunnelFrameStamp[] = [];
+  private readonly retired: OverlayCanvas[] = [];
+  private fromWorker = 0;
+  private readonly unsubscribe: () => void;
+
+  constructor(private readonly deps: TunnelOverlayDeps) {
+    this.unsubscribe = deps.onFilesArrived(() => {
+      if (this.pendingHighRes === null) return;
+      this.pendingHighRes = null;
+      this.prime();
+    });
+  }
+
+  get isOpen(): boolean { return this.deps.main.isOpen; }
+  /** Tunnel frames the MAIN thread drew. */
+  get drawCount(): number { return this.deps.main.drawCount; }
+  /** Frames the worker reported drawn. */
+  get workerFrames(): number { return this.fromWorker; }
+  /** Who draws the tunnel now. */
+  get drawer(): 'main' | 'worker' | null { return !this.deps.main.isOpen ? null : this.workerShows ? 'worker' : 'main'; }
+  /** The tunnel frames drawn, by whom and when (page clock, ms). */
+  get frames(): TunnelFrameStamp[] { return this.stamps; }
+
+  /** Make the worker and send it the tunnel's files, as far as both can be had now. Called when the game files attach, and again when missing files arrive. */
+  prime(): void {
+    if (this.phase !== 'idle') return;
+    if (!this.collect) {
+      if (this.collectLoading) return;
+      this.collectLoading = true;
+      this.deps.loadCollect().then((collect) => { this.collect = collect; this.prime(); }, (err) => this.fail('the file walk did not load', err));
+      return;
+    }
+    const portal = this.deps.portal();
+    if (!portal || !this.spawn()) return;
+    const { textures, highRes } = this.deps.settings();
+    const wantHighRes = highRes !== null;
+    if (this.sentHighRes === wantHighRes || this.pendingHighRes === wantHighRes) return;
+    try {
+      const files = this.collect({ portal, highRes });
+      if (!files) { this.pendingHighRes = wantHighRes; return; }
+      this.pendingHighRes = null;
+      this.port!.postMessage({ t: 'files', files, settings: textures }, buffersOf(files));
+      this.sentHighRes = wantHighRes;
+    } catch (err) {
+      this.fail('the files could not be sent', err);
+    }
+  }
+
+  private spawn(): boolean {
+    if (this.port) return true;
+    try {
+      const canvas = this.deps.makeCanvas();
+      this.canvas = canvas;
+      if (!canvas || !canvas.transferControlToOffscreen) { this.fail('no OffscreenCanvas'); return false; }
+      const port = this.deps.makeWorker();
+      if (!port) { this.fail('no worker'); return false; }
+      this.port = port;
+      port.onmessage = (e) => { if (this.port === port) this.receive(e.data); };
+      port.onerror = (e) => { if (this.port === port) this.fail('the worker errored', e); };
+      port.onmessageerror = (e) => { if (this.port === port) this.fail('a message from the worker could not be read', e); };
+      const offscreen = canvas.transferControlToOffscreen() as OffscreenCanvas;
+      port.postMessage({ t: 'init', canvas: offscreen as never, antialias: this.deps.antialias(), pageTimeOrigin: this.deps.timeOrigin }, [offscreen]);
+      this.restoresAtSpawn = this.restores;
+      return true;
+    } catch (err) {
+      this.fail('the worker could not be started', err);
+      return false;
+    }
+  }
+
+  private receive(m: TunnelWorkerMessage): void {
+    switch (m.t) {
+      case 'drawn':
+        // A report for an earlier tunnel, or one already over, changes nothing.
+        if (m.mount !== this.mount || this.started !== this.mount || !this.deps.main.isOpen || !this.deps.wanted()) return;
+        this.workerShows = true;
+        if (this.canvas) this.canvas.style.opacity = '1';
+        return;
+      case 'frame':
+        this.fromWorker++;
+        this.stamp(m.at, 'worker');
+        return;
+      case 'lost':
+        this.lose();
+        return;
+      case 'error':
+        this.fail(`the worker reported: ${m.message}`);
+        return;
+    }
+  }
+
+  open(nowMs: number): void {
+    this.deps.main.open(nowMs);
+    this.mount++;
+    this.startMs = nowMs;
+    this.snapshot = null; // a tunnel nobody sends a snapshot for (a pinned still) stays on the main thread
+    this.workerShows = false; // the overlay, if up, is hidden with the main thread's first frame of this tunnel
+    this.prime();
+  }
+
+  setView(nowMs: number, rollDeg: number, viewDistanceRatio: number | null, gameFovDeg: number | undefined): void {
+    this.deps.main.setView(nowMs, rollDeg, viewDistanceRatio, gameFovDeg);
+  }
+
+  /** This pass's state for the worker to carry forward (`TeleportAnimation.snapshot`). */
+  setSnapshot(snapshot: TunnelViewSnapshot): void {
+    this.snapshot = snapshot;
+    if (this.started === this.mount) this.post({ t: 'view', mount: this.mount, snapshot });
+  }
+
+  draw(): boolean {
+    const main = this.deps.main;
+    if (!main.isOpen) return false;
+    if (!this.deps.wanted()) { this.workerShows = false; this.hide(); }
+    else this.handOver();
+    if (this.workerShows) return false;
+    const drew = main.draw();
+    if (drew) this.stamp(this.deps.now(), 'main');
+    // The worker's picture comes down AFTER this thread's own frame, in the same task: no presented frame has neither.
+    if (this.canvas && this.canvas.style.opacity !== '0') this.canvas.style.opacity = '0';
+    this.sweep();
+    return drew;
+  }
+
+  /** Start the worker on this tunnel once everything it needs is there, and follow the game canvas's size. */
+  private handOver(): void {
+    if (!this.port || !this.canvas || !this.snapshot) return;
+    const size = this.deps.drawingBufferSize();
+    if (!size || !(size.width > 0 && size.height > 0)) return;
+    if (this.started !== this.mount) {
+      const { textures, highRes } = this.deps.settings();
+      if (this.sentHighRes !== (highRes !== null)) { this.prime(); if (this.sentHighRes !== (highRes !== null)) return; }
+      if (!this.port) return;
+      this.width = size.width;
+      this.height = size.height;
+      this.fit();
+      this.canvas.style.opacity = '0'; // on the page (so its frames are presented) but unseen until `drawn`
+      this.canvas.style.display = 'block';
+      this.started = this.mount;
+      this.post({ t: 'start', mount: this.mount, startMs: this.startMs, width: size.width, height: size.height, settings: textures, snapshot: this.snapshot });
+      return;
+    }
+    this.fit();
+    if (size.width !== this.width || size.height !== this.height) {
+      this.width = size.width;
+      this.height = size.height;
+      this.post({ t: 'resize', mount: this.mount, width: size.width, height: size.height });
+    }
+  }
+
+  private fit(): void {
+    const canvas = this.canvas;
+    if (!canvas) return;
+    const css = this.deps.cssSize();
+    if (canvas.style.width !== css.width) canvas.style.width = css.width;
+    if (canvas.style.height !== css.height) canvas.style.height = css.height;
+  }
+
+  close(): void {
+    this.endWorker();
+    this.deps.main.close();
+  }
+
+  forget(): void {
+    this.endWorker();
+    this.deps.main.forget();
+  }
+
+  release(): void {
+    this.endWorker();
+    this.deps.main.release();
+  }
+
+  /** The tunnel is gone from the screen at once: the overlay comes down, and the worker stops and shrinks its canvas. */
+  private endWorker(): void {
+    if (this.started !== 0) this.post({ t: 'end', mount: this.started });
+    this.started = 0;
+    this.workerShows = false;
+    this.hide();
+    this.sweep();
+  }
+
+  private hide(): void {
+    if (!this.canvas) return;
+    this.canvas.style.opacity = '0';
+    this.canvas.style.display = 'none';
+  }
+
+  /** `webglcontextrestored` on the game canvas. */
+  contextRestored(): void {
+    this.restores++;
+    if (this.phase !== 'lost') return;
+    this.phase = 'idle';
+    this.prime();
+  }
+
+  private lose(): void {
+    this.drop();
+    if (this.restores > this.restoresAtSpawn) { this.prime(); return; } // the main context is already back
+    this.phase = 'lost';
+  }
+
+  private fail(reason: string, err?: unknown): void {
+    if (this.phase === 'failed' || this.phase === 'disposed') return;
+    this.phase = 'failed';
+    this.deps.log(`[acgl2] portal tunnel worker: ${reason}; the main thread draws the tunnel for this session`, err);
+    this.drop();
+  }
+
+  /** The worker and its canvas are gone (a canvas is transferred once). The main thread draws from its next frame, and the overlay goes with that frame. */
+  private drop(): void {
+    const port = this.port;
+    this.port = null;
+    try { port?.terminate(); } catch { /* already gone */ }
+    this.sentHighRes = null;
+    this.pendingHighRes = null;
+    this.started = 0;
+    this.workerShows = false;
+    const canvas = this.canvas;
+    this.canvas = null;
+    if (!canvas) return;
+    // With no tunnel open nothing else will draw: take it down now. Open: the main thread's frame is due, and the canvas goes with it.
+    if (!this.deps.main.isOpen) { canvas.remove(); return; }
+    this.retired.push(canvas);
+  }
+
+  /** Remove the canvases of workers that are gone. */
+  private sweep(): void {
+    for (const c of this.retired.splice(0)) c.remove();
+  }
+
+  /** Page teardown. */
+  dispose(): void {
+    if (this.phase === 'disposed') return;
+    this.drop();
+    this.sweep();
+    this.phase = 'disposed';
+    this.unsubscribe();
+  }
+
+  private post(message: TunnelPageMessage): void {
+    if (!this.port) return;
+    try { this.port.postMessage(message); } catch (err) { this.fail('a message could not be sent', err); }
+  }
+
+  private stamp(t: number, source: 'worker' | 'main'): void {
+    this.stamps.push({ t, source });
+    if (this.stamps.length >= FRAMES_KEPT * 2) this.stamps.splice(0, FRAMES_KEPT);
+  }
+}
+
+/** Every buffer of the collected files, to transfer: `tunnelFiles` made each a private copy. */
+function buffersOf(files: TunnelFiles): ArrayBuffer[] {
+  return [...files.portal.values(), ...(files.highRes?.values() ?? [])];
+}

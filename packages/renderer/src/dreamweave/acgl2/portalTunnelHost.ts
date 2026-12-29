@@ -7,6 +7,8 @@
  * The tunnel is built lazily, on the first `draw` that finds the instance ready (the dats attach after the first login tunnel is asked for, and a streamed Setup or
  * Animation retries inside `PortalTunnel.render`), so `open` never throws and never needs the instance.
  */
+import type { TunnelViewSnapshot } from '@ac/acgl2/world/tunnelTypes.js';
+
 export interface PortalTunnelViewportLike {
   setRect(rect: { x: number; y: number; width: number; height: number }): void;
 }
@@ -43,8 +45,17 @@ export interface Acgl2PortalTunnel {
   draw(): boolean;
   /** Wanted by `open` and not yet closed. */
   readonly isOpen: boolean;
-  /** Tunnel frames drawn so far (tooling: tools/acgl2-portal-tunnel-probe.ts). */
+  /** Tunnel frames drawn so far by the main thread (tooling: tools/acgl2-portal-tunnel-probe.ts). */
   readonly drawCount: number;
+  // Only with the worker overlay (tunnelOverlay.ts, `?portalworker=1`):
+  /** This pass's animation state, for the worker to carry forward while the main thread is busy. */
+  setSnapshot?(snapshot: TunnelViewSnapshot): void;
+  /** Who draws the tunnel now (null: no tunnel). */
+  readonly drawer?: 'main' | 'worker' | null;
+  /** Frames the worker reported drawn. */
+  readonly workerFrames?: number;
+  /** The tunnel frames drawn, by whom and when (page clock, ms): tools/lib/perf-measure-lib.ts. */
+  readonly frames?: ReadonlyArray<{ t: number; source: 'worker' | 'main' }>;
 }
 
 /** Consecutive failed builds before the host logs once and backs off, and the frames between asks after that. */

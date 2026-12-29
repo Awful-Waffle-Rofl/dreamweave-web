@@ -1,0 +1,557 @@
+/**
+ * The page side of the worker-drawn portal tunnel (dreamweave/acgl2/tunnelOverlay.ts) joined to the real worker logic through a fake port
+ * (tests/_harness/portalTunnelWorkerRig.ts). The rule under test: the main thread draws the tunnel until the worker reports the first frame drawn FOR THIS
+ * TUNNEL. Also the hand-overs, the failures, the switch (`?portalworker=`, off by default), install.ts's wiring and GameUI's snapshots.
+ */
+import { existsSync } from 'node:fs';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createTunnelCore } from '../packages/acgl2/src/world/TunnelCore.ts';
+import { tunnelFiles } from '../packages/acgl2/src/world/tunnelFiles.ts';
+import type { TunnelFilesFunction, TunnelViewSnapshot } from '../packages/acgl2/src/world/tunnelTypes.ts';
+import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
+import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
+import { PortalTunnelHost } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelHost.ts';
+import { PortalTunnelOverlay } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlay.ts';
+import { PORTAL_WORKER_DREAMWEAVE_DEFAULT, perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.ts';
+import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.ts';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
+import { TestCamera } from './_harness/testNode.js';
+import { recordOfCamera } from './_harness/cameraRecordOf.js';
+import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { FakeOverlayCanvas, FakeWorker, FakeClock, FakeCores, fakePortal, overlayRig, type RigOptions } from './_harness/portalTunnelWorkerRig.ts';
+
+type Rig = ReturnType<typeof overlayRig>;
+
+function snapshot(state: TeleportAnimState): TunnelViewSnapshot {
+  const anim = new TeleportAnimation(() => 0.5);
+  anim.begin(TeleportAnimState.Tunnel, 20);
+  anim.update(20, 0);
+  return { ...anim.snapshot(90), state };
+}
+
+function rig(options: Partial<RigOptions> = {}): Rig {
+  return overlayRig({ collect: tunnelFiles, ...options });
+}
+
+/** GameUI's order on one teleport pass: the tunnel mounts, then the pass feeds it. */
+function openTunnel(r: Rig, state = TeleportAnimState.Tunnel): void {
+  r.overlay.open(r.clock.page);
+  r.overlay.setView(r.clock.page, 10, null, 90);
+  r.overlay.setSnapshot(snapshot(state));
+}
+
+/** One page frame (main.ts calls draw once), then one worker frame. */
+function frame(r: Rig): void {
+  r.overlay.draw();
+  r.workerFrame();
+}
+
+/** A primed rig with the worker drawing the open tunnel. */
+async function handedOver(options: Partial<RigOptions> = {}): Promise<Rig> {
+  const r = rig(options);
+  r.overlay.prime();
+  await r.loaded();
+  openTunnel(r);
+  for (let i = 0; i < 3; i++) frame(r);
+  expect(r.overlay.drawer).toBe('worker');
+  return r;
+}
+
+describe('the main thread draws until the worker reports this tunnel\'s first frame', () => {
+  it('hands over on the report, not before, and shows the overlay only then', async () => {
+    const r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    expect(r.canvas().onScreen).toBe(false);
+    r.overlay.draw();
+    expect(r.mainRenders()).toBe(1);
+    expect(r.canvas().style).toMatchObject({ display: 'block', opacity: '0' }); // presented but unseen
+    r.workerFrame(); // the worker's first frame: drawn, not reported
+    expect(r.cores.draws).toHaveLength(1);
+    r.overlay.draw();
+    expect(r.mainRenders()).toBe(2);
+    expect(r.canvas().onScreen).toBe(false);
+    r.workerFrame(); // the report
+    expect(r.canvas().onScreen).toBe(true);
+    expect(r.overlay.drawer).toBe('worker');
+    expect(r.overlay.draw()).toBe(false);
+    expect(r.mainRenders()).toBe(2);
+    expect(r.overlay.drawCount).toBe(2);
+    expect(r.overlay.workerFrames).toBe(2);
+    expect(r.overlay.frames.map((f) => f.source)).toEqual(['main', 'worker', 'main', 'worker']);
+    expect(r.overlay.frames.every((f, i, all) => i === 0 || f.t >= all[i - 1].t)).toBe(true);
+  });
+
+  it('a worker that never answers is never handed the tunnel', async () => {
+    const r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    for (let i = 0; i < 600; i++) { r.clock.page += 16; r.overlay.draw(); }
+    expect(r.mainRenders()).toBe(600);
+    expect(r.overlay.drawer).toBe('main');
+    expect(r.canvas().onScreen).toBe(false);
+  });
+
+  it('ignores a report for an earlier tunnel', async () => {
+    const r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    r.overlay.draw();
+    r.worker().toWorker();
+    r.worker().animationFrame();
+    r.worker().animationFrame(); // `drawn` for tunnel 1 is on its way
+    r.overlay.close();
+    openTunnel(r);
+    r.overlay.draw();
+    r.worker().toPage(); // ... and arrives during tunnel 2
+    expect(r.overlay.drawer).toBe('main');
+    expect(r.canvas().onScreen).toBe(false);
+    for (let i = 0; i < 3; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker');
+  });
+
+  it('a tunnel with no snapshot (a pinned still) never uses the worker', async () => {
+    const r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    for (let i = 0; i < 3; i++) frame(r);
+    r.overlay.close();
+    r.overlay.open(r.clock.page);
+    r.overlay.setView(r.clock.page, 0, null, 90);
+    const starts = r.worker().sent.filter((t) => t === 'start').length;
+    for (let i = 0; i < 5; i++) frame(r);
+    expect(r.worker().sent.filter((t) => t === 'start')).toHaveLength(starts);
+    expect(r.overlay.drawer).toBe('main');
+  });
+});
+
+describe('hand-overs', () => {
+  it('end of the tunnel: the overlay goes at once, the worker stops and shrinks its canvas', async () => {
+    const r = await handedOver();
+    r.overlay.close();
+    expect(r.canvas().onScreen).toBe(false);
+    expect(r.canvas().style.display).toBe('none');
+    r.worker().toWorker();
+    expect(r.worker().animating).toBe(false);
+    expect([r.worker().canvas.width, r.worker().canvas.height]).toEqual([1, 1]);
+    expect(r.overlay.drawer).toBeNull();
+  });
+
+  it('a second portal right after the first: main draws it until the worker has ITS first frame, on the same worker with the files sent once', async () => {
+    const r = await handedOver();
+    r.overlay.close();
+    const before = r.mainRenders();
+    openTunnel(r);
+    r.overlay.draw();
+    expect(r.mainRenders()).toBe(before + 1);
+    expect(r.canvas().onScreen).toBe(false);
+    for (let i = 0; i < 3; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker');
+    expect(r.workers).toHaveLength(1);
+    expect(r.worker().sent.filter((t) => t === 'files')).toHaveLength(1);
+  });
+
+  it('a tunnel restarted without closing: the worker\'s picture stays up until the main thread has drawn the new one', async () => {
+    const r = await handedOver();
+    openTunnel(r);
+    expect(r.canvas().onScreen).toBe(true); // nothing has drawn the new tunnel yet
+    const before = r.mainRenders();
+    r.overlay.draw();
+    expect(r.mainRenders()).toBe(before + 1);
+    expect(r.canvas().onScreen).toBe(false);
+  });
+
+  it('a new teleport during the zoom-out keeps the worker drawing, at the new state', async () => {
+    const r = await handedOver();
+    r.overlay.setSnapshot({ ...snapshot(TeleportAnimState.TunnelFadeOut), transitionStart: r.clock.page / 1000 - 0.9 });
+    r.workerFrame();
+    expect(r.cores.draws.at(-1)!.view.viewDistanceRatio).toBeGreaterThan(2);
+    r.overlay.setSnapshot(snapshot(TeleportAnimState.Tunnel));
+    r.workerFrame();
+    expect(r.cores.draws.at(-1)!.view.viewDistanceRatio).toBeNull();
+    expect(r.overlay.drawer).toBe('worker');
+  });
+
+  it('a teleport aborted before the report: the late report does nothing', async () => {
+    const r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    r.overlay.draw();
+    r.worker().toWorker();
+    r.worker().animationFrame();
+    r.worker().animationFrame();
+    r.overlay.close();
+    r.worker().toPage();
+    expect(r.canvas().onScreen).toBe(false);
+    expect(r.overlay.drawer).toBeNull();
+    r.worker().toWorker();
+    expect(r.worker().animating).toBe(false);
+  });
+
+  it('a login tunnel before the files attach: main draws, and the worker takes over once primed', async () => {
+    const r = rig();
+    r.state.attached = false;
+    openTunnel(r);
+    await r.loaded();
+    r.overlay.draw();
+    expect(r.workers).toHaveLength(0);
+    r.state.attached = true;
+    r.overlay.prime(); // install.ts, after attachDats
+    for (let i = 0; i < 3; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker');
+  });
+
+  it('a resize in the middle reaches the worker and the overlay follows the game canvas\'s CSS size', async () => {
+    const r = await handedOver();
+    r.state.size = { width: 800, height: 600 };
+    r.state.css = { width: '800px', height: '600px' };
+    frame(r);
+    expect([r.worker().canvas.width, r.worker().canvas.height]).toEqual([800, 600]);
+    expect(r.canvas().style).toMatchObject({ width: '800px', height: '600px' });
+    expect(r.cores.draws.at(-1)).toMatchObject({ width: 800, height: 600 });
+    expect(r.overlay.drawer).toBe('worker');
+  });
+
+  it('acgl2 switched off during a tunnel: the overlay goes', async () => {
+    const r = await handedOver();
+    r.state.wanted = false;
+    r.overlay.draw();
+    expect(r.canvas().onScreen).toBe(false);
+    expect(r.overlay.drawer).toBe('main');
+  });
+});
+
+describe('failures: the main thread draws on', () => {
+  async function staysOnMain(r: Rig): Promise<void> {
+    openTunnel(r);
+    const before = r.mainRenders();
+    for (let i = 0; i < 4; i++) { r.overlay.draw(); r.clock.page += 16; }
+    expect(r.mainRenders()).toBe(before + 4);
+    expect(r.overlay.drawer).toBe('main');
+    expect(r.canvases.filter((c) => !c.removed)).toEqual([]);
+  }
+  const broken: Array<[string, (r: Rig) => void]> = [
+    ['no OffscreenCanvas', (r) => { r.state.offscreen = false; }],
+    ['no Worker', (r) => { r.state.hasWorker = false; }],
+    ['a worker the page may not create', (r) => { r.state.workerThrows = true; }],
+  ];
+  for (const [name, breakIt] of broken) {
+    it(name, async () => {
+      const r = rig();
+      breakIt(r);
+      r.overlay.prime();
+      await r.loaded();
+      await staysOnMain(r);
+      expect(r.logs.filter((l) => String(l[0]).includes('portal tunnel worker'))).toHaveLength(1);
+      // for the session: nothing is tried again
+      r.state.offscreen = true; r.state.hasWorker = true; r.state.workerThrows = false;
+      r.overlay.close();
+      r.overlay.contextRestored();
+      openTunnel(r);
+      r.overlay.draw();
+      expect(r.workers).toHaveLength(0);
+    });
+  }
+
+  const during: Array<[string, (r: Rig) => void]> = [
+    ['an error the worker reports', (r) => { r.cores.throwOnDraw = true; r.workerFrame(); }],
+    ['the worker\'s error event', (r) => { r.worker().onerror!(new Event('error')); }],
+    ['a message that cannot be read', (r) => { r.worker().onmessageerror!(new Event('messageerror')); }],
+  ];
+  for (const [name, fail] of during) {
+    it(`${name}: the overlay stays until the main thread's next frame, then goes; no second worker`, async () => {
+      const r = await handedOver();
+      const canvas = r.canvas(), worker = r.worker();
+      const before = r.mainRenders();
+      fail(r);
+      expect(worker.terminated).toBe(true);
+      expect(canvas.removed).toBe(false); // nothing has drawn under it yet
+      r.overlay.draw();
+      expect(r.mainRenders()).toBe(before + 1);
+      expect(canvas.removed).toBe(true);
+      r.overlay.close();
+      openTunnel(r);
+      r.overlay.draw();
+      r.overlay.prime();
+      expect(r.workers).toHaveLength(1);
+    });
+  }
+
+  it('a lost context: a new worker only once the main context is restored', async () => {
+    const r = await handedOver();
+    r.worker().canvas.loseContext();
+    r.worker().toPage();
+    r.overlay.draw();
+    expect(r.overlay.drawer).toBe('main');
+    r.overlay.close();
+    openTunnel(r);
+    r.overlay.draw();
+    expect(r.workers).toHaveLength(1);
+    r.overlay.contextRestored();
+    expect(r.workers).toHaveLength(2);
+    for (let i = 0; i < 3; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker');
+    expect(r.canvas()).not.toBe(r.canvases[0]); // a canvas is transferred once
+    expect(r.worker().sent.slice(0, 2)).toEqual(['init', 'files']);
+  });
+
+  it('a loss reported after the restore already happened restarts at once', async () => {
+    const r = await handedOver();
+    r.worker().canvas.loseContext();
+    r.overlay.contextRestored();
+    r.worker().toPage();
+    expect(r.workers).toHaveLength(2);
+  });
+
+  it('a message from a terminated worker changes nothing', async () => {
+    const r = await handedOver();
+    const old = r.worker();
+    old.canvas.loseContext();
+    old.toPage();
+    r.overlay.contextRestored();
+    r.overlay.close();
+    openTunnel(r);
+    r.overlay.draw();
+    old.outbox.push({ t: 'drawn', mount: 2 }, { t: 'error', message: 'late' });
+    old.toPage();
+    expect(r.overlay.drawer).toBe('main');
+    for (let i = 0; i < 3; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker');
+  });
+});
+
+describe('the files', () => {
+  it('are sent as copies: the worker gets the bytes and the page\'s readers keep theirs', async () => {
+    const portal = fakePortal();
+    const r = rig({ portal: portal.dat });
+    r.overlay.prime();
+    await r.loaded();
+    r.worker().toWorker();
+    expect([...r.cores.files[0].portal.keys()].sort()).toEqual([...portal.buffers.keys()].sort());
+    for (const [id, buffer] of portal.buffers) {
+      expect(buffer.byteLength, `0x${id.toString(16)} is still readable`).toBe(4);
+      expect([...new Uint8Array(r.cores.files[0].portal.get(id)!)]).toEqual([1, 2, 3, 4]);
+    }
+    expect(r.logs).toEqual([]);
+  });
+
+  it('that are not all there yet: asked again when files arrive, not every frame; the main thread draws meanwhile', async () => {
+    let ready = false;
+    const collect: TunnelFilesFunction = (dat) => (ready ? tunnelFiles(dat) : null);
+    const r = rig({ collect });
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    for (let i = 0; i < 20; i++) frame(r);
+    expect(r.collects).toBe(1);
+    expect(r.mainRenders()).toBe(20);
+    ready = true;
+    for (const l of r.arrivals) l();
+    expect(r.collects).toBe(2);
+    for (let i = 0; i < 3; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker');
+    for (const l of r.arrivals) l(); // later arrivals are not ours
+    expect(r.collects).toBe(2);
+  });
+
+  it('are collected and sent again when the high-resolution setting changes', async () => {
+    const r = await handedOver();
+    r.overlay.close();
+    r.state.highRes = fakePortal([]).dat;
+    openTunnel(r);
+    for (let i = 0; i < 3; i++) frame(r);
+    expect(r.worker().sent.filter((t) => t === 'files')).toHaveLength(2);
+    expect(r.cores.files.at(-1)!.highRes).not.toBeNull();
+    expect(r.overlay.drawer).toBe('worker');
+  });
+});
+
+describe('teardown', () => {
+  it('dispose ends the worker, removes the canvas, stops listening, and nothing starts again', async () => {
+    const r = await handedOver();
+    r.overlay.dispose();
+    expect(r.worker().terminated).toBe(true);
+    expect(r.canvas().removed).toBe(true);
+    expect(r.arrivals.size).toBe(0);
+    r.overlay.prime();
+    r.overlay.contextRestored();
+    expect(r.workers).toHaveLength(1);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------- the switch and install.ts
+
+describe('the switch', () => {
+  const on = (search: string, urlOverrides: boolean): boolean => perfSwitchOn('portalworker', { search, urlOverrides, dreamWeave: true, dreamWeaveDefault: PORTAL_WORKER_DREAMWEAVE_DEFAULT });
+  it('is off by default; ?portalworker=1 turns it on where URL overrides are', () => {
+    expect(on('', true)).toBe(false);
+    expect(on('?portalworker=1', true)).toBe(true);
+    expect(on('?portalworker=1', false)).toBe(false);
+    expect(on('?portalworker=0', true)).toBe(false);
+  });
+});
+
+async function install(portalWorker?: Parameters<typeof installAcgl2>[0]['portalWorker']) {
+  const a = {
+    health: { ok: true }, programsReady: () => true, finishPrograms: () => null, stats: {}, profile: false, dispose: () => undefined,
+    invalidateGlState: () => undefined, beginFrame: () => undefined, drawOpaque: () => undefined, drawAlpha: () => undefined,
+    attachDats: () => null, loadBlock: () => true, setFocus: () => undefined, unloadBlock: () => undefined, setObjectsLoaded: () => undefined,
+    restoreContext: () => undefined, viewports: { create: () => ({ dispose: () => undefined }) },
+  } as unknown as Acgl2Instance;
+  const canvas = Object.assign(new EventTarget(), { width: 640, height: 480, style: { width: '640px', height: '480px' } });
+  const gl = new Proxy({} as Record<string, unknown>, { get: () => () => undefined });
+  const host: Acgl2SceneHost = {
+    cameraRecord: recordOfCamera(new TestCamera()), worldDrawHook: null,
+    renderer: { autoClear: true, info: { autoReset: true, reset() {} }, render() {}, getContext: () => gl, domElement: canvas } as unknown as WorldCanvas,
+  };
+  const inst = installAcgl2({
+    host, search: '?acgl2=1', debugBag: () => ({}), hub: new Acgl2FeedHub(), roots: { skyPresent: () => false },
+    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 8 },
+    dats: () => ({ cell: { getFileData: () => null }, portal: fakePortal().dat, region: {} }) as never, outdoors: () => true,
+    load: () => Promise.resolve(() => a), log: () => undefined, now: () => 0,
+    ...(portalWorker ? { portalWorker } : {}),
+  });
+  inst.setEnabled(true);
+  await new Promise<void>((r) => setTimeout(r, 0));
+  return { inst, canvas };
+}
+
+describe('install.ts', () => {
+  it('switch off: the tunnel is the main thread\'s host as before, and no worker is made', async () => {
+    let made = 0;
+    const had = (globalThis as { Worker?: unknown }).Worker;
+    (globalThis as { Worker?: unknown }).Worker = class { constructor() { made++; } };
+    try {
+      const { inst } = await install();
+      expect(inst.portalTunnel).toBeInstanceOf(PortalTunnelHost);
+      expect(inst.portalTunnel.setSnapshot).toBeUndefined();
+      inst.portalTunnel.open(0);
+      inst.portalTunnel.draw();
+      inst.dispose();
+      expect(made).toBe(0);
+    } finally { (globalThis as { Worker?: unknown }).Worker = had; }
+  });
+
+  it('switch on: primed when the game files attach, told of a restored context, disposed with the install', async () => {
+    const clock = new FakeClock();
+    const workers: FakeWorker[] = [];
+    const canvases: FakeOverlayCanvas[] = [];
+    const { inst, canvas } = await install({
+      makeWorker: () => { const w = new FakeWorker(clock, new FakeCores()); workers.push(w); return w; },
+      makeCanvas: () => { const c = new FakeOverlayCanvas(); canvases.push(c); return c; },
+      now: () => clock.page, timeOrigin: 0, onFilesArrived: () => () => {}, loadCollect: () => Promise.resolve(tunnelFiles),
+    });
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(inst.portalTunnel).toBeInstanceOf(PortalTunnelOverlay);
+    expect(workers).toHaveLength(1);
+    expect(workers[0].sent).toEqual(['init', 'files']);
+    expect(workers[0].inbox[1]).toMatchObject({ t: 'files', settings: { anisotropy: 8, mipFilter: 'linear', mipBias: 0, filterSpace: 'gamma' } });
+    workers[0].onmessage!({ data: { t: 'lost' } } as never);
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(workers).toHaveLength(2);
+    inst.dispose();
+    expect(workers[1].terminated).toBe(true);
+    expect(canvases.every((c) => c.removed)).toBe(true);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------- GameUI's side
+
+describe('GameUI feeds the overlay', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let H: any;
+  let r: Rig;
+  let now = 0;
+  const host = (tunnel: unknown) => ({ gameFov: 90, setViewDistanceRatio: () => {}, portalTunnel: tunnel, portalTunnelHold: () => false });
+  beforeAll(async () => {
+    const { mountGameUI } = await import('./_harness/gameui.js');
+    H = await mountGameUI();
+    H.ui.playUISound = () => {};
+    H.ui.startTeleportLoop = () => {}; // the test calls the passes itself
+  });
+  afterAll(() => H?.teardown());
+  beforeEach(async () => {
+    r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    H.ui.setUIHost(host(r.overlay));
+    now = r.clock.page;
+    H.ui.portalClock = () => now / 1000; // hidePortalSpace puts the live clock back
+  });
+  afterEach(() => { H.ui.hidePortalSpace(); H.ui.setUIHost(host(null)); });
+
+  /** A browser frame: the game loop's draw, the worker's frame, then the teleport loop's pass. */
+  function pass(ms = 16): void {
+    r.overlay.draw();
+    r.workerFrame(ms);
+    now = r.clock.page;
+    H.ui.teleportTick(now / 1000);
+  }
+
+  it('a whole teleport: the worker draws the tunnel through the zoom-out, and the overlay goes on the pass that uncovers the world', () => {
+    H.ui.showPortalSpace();
+    for (let i = 0; i < 6; i++) pass();
+    expect(r.overlay.drawer).toBe('worker');
+    H.ui.endPortalSpace();
+    let seen5 = false;
+    for (let i = 0; i < 200 && H.ui.portalSpaceState !== TeleportAnimState.WorldFadeIn; i++) {
+      pass();
+      if (H.ui.portalSpaceState === TeleportAnimState.TunnelFadeOut) { seen5 = true; expect(r.canvas().onScreen).toBe(true); }
+    }
+    expect(seen5).toBe(true);
+    expect(r.canvas().onScreen).toBe(false);
+    expect(r.worker().inbox.at(-1)).toMatchObject({ t: 'end' });
+    expect(r.cores.draws.some((d) => (d.view.viewDistanceRatio ?? 0) > 100)).toBe(true);
+  });
+
+  it('a logoff: state 2\'s zoom-in is on the main thread until the worker\'s first frame, then the worker\'s', () => {
+    H.ui.noteLogOffRequested(false);
+    r.clock.page += 3100; now = r.clock.page;
+    expect(H.ui.pollLogOffRequest(now / 1000)).toBe(true);
+    pass(); // state 1: the world fades, nothing is mounted
+    expect(r.overlay.isOpen).toBe(false);
+    for (let i = 0; i < 70 && !r.overlay.isOpen; i++) pass();
+    expect(H.ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeIn);
+    const before = r.mainRenders();
+    pass();
+    expect(r.mainRenders()).toBeGreaterThan(before);
+    for (let i = 0; i < 4; i++) pass();
+    expect(r.overlay.drawer).toBe('worker');
+    H.ui.hidePortalSpace();
+    expect(r.canvas().onScreen).toBe(false);
+  });
+
+  it('a pinned still sends no snapshot', () => {
+    H.ui.pinPortalSpace(0.5);
+    H.ui.teleportTick(1000.5);
+    for (let i = 0; i < 5; i++) { r.overlay.draw(); r.worker().toWorker(); }
+    expect(r.worker().sent).not.toContain('start');
+  });
+});
+
+// ------------------------------------------------------------------------------------------------- the real core
+
+const HAS_DATS = existsSync(DAT_PATHS.portal);
+
+describe.skipIf(!HAS_DATS)('with the real files and the real tunnel core', { timeout: 120_000 }, () => {
+  it('the worker builds from the transferred copies and draws; the page\'s dat still reads', async () => {
+    const portal = openDat(DAT_PATHS.portal);
+    const fake = createFakeGl();
+    const r = rig({ portal, createCore: (_gl, files, opts) => createTunnelCore(fake.gl, files, opts) });
+    const before = portal.getFileData(0x02000306)!.byteLength;
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    for (let i = 0; i < 3; i++) frame(r);
+    expect(r.logs).toEqual([]);
+    expect(r.overlay.drawer).toBe('worker');
+    expect(r.overlay.workerFrames).toBeGreaterThan(0);
+    expect(portal.getFileData(0x02000306)!.byteLength).toBe(before);
+  });
+});

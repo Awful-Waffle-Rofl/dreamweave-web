@@ -26,7 +26,7 @@ import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate, getPlayerRunRate } from
 import { LandblockLoadScheduler, type LoadPolicy, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import {
   ArrivalRing, arrivalSliceOn, distanceToBlock, distanceToReach, listedBlocksReaching, type ArrivalRingStreamer,
-  ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SAFETY_CAP_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
+  arrivalMainBudgetMs, ARRIVAL_MAIN_THREAD_BUDGET_MS, ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SAFETY_CAP_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
   FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT, firstPumpSkipOn, COLLISION_FIRST_DREAMWEAVE_DEFAULT, collisionFirstOn,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
@@ -1193,5 +1193,30 @@ describe('(p) collision-first: the arrival ring', () => {
     expect(on('?collisionfirst=0', true, false)).toBe(false);
     expect(on('?collisionfirst=0', false, true)).toBe(false);
     expect(collisionFirstOn()).toBe(false);
+  });
+});
+
+describe('the pump budget depends on who draws the portal tunnel', () => {
+  const policy = (options: ConstructorParameters<typeof ArrivalRing>[2]) => {
+    const ring = new ArrivalRing(fakeStreamer(), () => true, options);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    return ring;
+  };
+
+  it('a worker: the full budget; the main thread: its own, asked at every pump', () => {
+    let worker = false;
+    const ring = policy({ workerDrawsTunnel: () => worker, mainThreadBudgetMs: () => 9 });
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(9);
+    worker = true; // the hand-over happens mid arrival
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    worker = false;
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(9);
+  });
+
+  it('?arrivalbudget= sets the main thread\'s, only where URL overrides are, 1 to 40', () => {
+    expect(arrivalMainBudgetMs('?arrivalbudget=10', true)).toBe(10);
+    for (const [search, overrides] of [['?arrivalbudget=10', false], ['', true], ['?arrivalbudget=0', true], ['?arrivalbudget=41', true], ['?arrivalbudget=x', true]] as const) {
+      expect(arrivalMainBudgetMs(search, overrides), search).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+    }
   });
 });

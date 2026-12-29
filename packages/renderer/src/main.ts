@@ -2975,7 +2975,7 @@ async function main() {
     loadRadius: initialLandscapeDrawDistance,
   });
   // DreamWeave perf (arrival ring, on by default in DreamWeave; ?arrivalslice=0 turns it off) - every arrival's object ring goes through here; off: loadAround as before.
-  const arrivalRing = createArrivalRing(landblockObjects);
+  const arrivalRing = createArrivalRing(landblockObjects, () => acgl2PortalTunnel?.drawer === 'worker');
   // Owner distance rule (P2): the terrain grid is decided by the CHARACTER's distance anchor (a coarse block with hysteresis), never the camera; Map View streams
   // around the raw player position as before. The object ring stays on the character's own block (loading is never later than before); only its hiding has hysteresis.
   const streamingStep = new StreamingStep({

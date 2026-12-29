@@ -21,9 +21,10 @@
  *
  * While ring blocks are pending, each pump passes `pumpPolicy`: blocks within
  * MARGIN_M of the player's CURRENT position finish at once (walking is
- * covered), only ring blocks may start, and the budget is ARRIVAL_BUDGET_MS
- * (the DreamWeave tunnel is drawn by a worker, so a 40 ms slice does not
- * stutter it). Partial builds stay owned by the scheduler: this class never
+ * covered), only ring blocks may start, and the budget depends on who draws the
+ * portal tunnel: ARRIVAL_BUDGET_MS while a worker does (`?portalworker=1`, a
+ * slice cannot stutter it), ARRIVAL_MAIN_THREAD_BUDGET_MS while the main thread
+ * does (each slice delays the next tunnel frame). Partial builds stay owned by the scheduler: this class never
  * drives a block's steps itself. loadNow on a block the scheduler half-built
  * finishes that build first (LandblockLoadScheduler.complete), so the
  * deadline flush cannot leave a block half-built.
@@ -86,8 +87,10 @@ export const BODY_ALLOWANCE_M = 2;
  * those builds every block at once (begin), as loadAround did.
  */
 export const MARGIN_M = OVERHANG_ALLOWANCE_M + BODY_ALLOWANCE_M + ONE_FRAME_RUN_M;
-/** Per-pump budget while ring blocks are pending, ms (tuned in the measurement PR). */
+/** Per-pump budget while ring blocks are pending and a worker draws the portal tunnel, ms (tuned in the measurement PR). */
 export const ARRIVAL_BUDGET_MS = 40;
+/** The budget while the MAIN thread draws the tunnel, ms: each slice delays the next tunnel frame by about as long. */
+export const ARRIVAL_MAIN_THREAD_BUDGET_MS = ARRIVAL_BUDGET_MS;
 /** The tunnel waits for the ring at most this long after CONTINUE begins (continueBegan), ms. */
 export const ARRIVAL_DEADLINE_MS = 4500;
 /**
@@ -126,6 +129,17 @@ export interface ArrivalRingOptions {
   firstPumpSkip?: () => boolean;
   /** Candidate 2 (`?collisionfirst=`): a held arrival's sync set builds with the streamer's loadCollisionNow. */
   collisionFirst?: () => boolean;
+  /** A worker draws the portal tunnel now (tunnelOverlay.ts): a long slice cannot stutter it. Asked at every pump. */
+  workerDrawsTunnel?: () => boolean;
+  /** The pump budget while the main thread draws it, ms (createArrivalRing's is `?arrivalbudget=`, else ARRIVAL_MAIN_THREAD_BUDGET_MS). */
+  mainThreadBudgetMs?: () => number;
+}
+
+/** `?arrivalbudget=<ms>`: the main-thread tunnel's pump budget, for measurement (honoured only where URL overrides are; 1 to 40). */
+export function arrivalMainBudgetMs(search: string, urlOverrides: boolean): number {
+  const raw = new URLSearchParams(search).get('arrivalbudget');
+  const v = raw === null || !urlOverrides ? NaN : Number(raw);
+  return v >= 1 && v <= ARRIVAL_BUDGET_MS ? v : ARRIVAL_MAIN_THREAD_BUDGET_MS;
 }
 
 /** The streamer surface ArrivalRing uses (LandblockObjectStreamer; tests pass fakes). */
@@ -363,7 +377,7 @@ export class ArrivalRing {
         return reach !== undefined && distanceToReach(x, y, reach, playerX, playerZ) < MARGIN_M;
       },
       eligible: (x, y) => ring.has(keyOf(x, y)),
-      budgetMs: skip ? 0 : ARRIVAL_BUDGET_MS,
+      budgetMs: skip ? 0 : this.options.workerDrawsTunnel?.() ? ARRIVAL_BUDGET_MS : this.options.mainThreadBudgetMs?.() ?? ARRIVAL_MAIN_THREAD_BUDGET_MS,
     };
   }
 
@@ -483,8 +497,9 @@ export class ArrivalRing {
  * main.ts's one constructor call: the real switch (URL, edition, URL-override gate), read once and kept,
  * and the release-frame split's page switches (C3-tr: no deferred-terrain dependency: the terrain meshes it waited for are gone).
  */
-export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
+export function createArrivalRing(streamer: ArrivalRingStreamer, workerDrawsTunnel?: () => boolean): ArrivalRing {
   let on: boolean | null = null;
+  let mainBudget: number | null = null;
   return new ArrivalRing(streamer, () => {
     on ??= arrivalSliceOn({
       search: typeof location !== 'undefined' ? location.search : '',
@@ -493,6 +508,8 @@ export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
     });
     return on;
   }, {
+    workerDrawsTunnel,
+    mainThreadBudgetMs: () => (mainBudget ??= arrivalMainBudgetMs(typeof location !== 'undefined' ? location.search : '', urlOverridesEnabled())),
     firstPumpSkip: firstPumpSkipOn,
     collisionFirst: collisionFirstOn,
   });
