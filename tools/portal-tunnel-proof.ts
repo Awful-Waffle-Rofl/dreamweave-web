@@ -169,6 +169,7 @@ async function run(): Promise<number> {
   const log = (s: string): void => console.log(`[proof +${((Date.now() - T0) / 1000).toFixed(0)}s] ${s}`);
   const rounds = Number(arg('--rounds', '2'));
   const only = arg('--arms', 'off,on,off10').split(',');
+  const throttle = Number(arg('--throttle', '1'));
   const arms: Array<{ name: string; params: Array<[string, string]> }> = [
     { name: 'off', params: [['portalworker', '0']] },
     { name: 'on', params: [['portalworker', '1']] },
@@ -285,6 +286,8 @@ async function run(): Promise<number> {
           await cdp?.detach().catch(() => undefined);
           cdp = await page.context().newCDPSession(page); // a session per arm: its frame listener goes with it
           cast = await screencast(cdp);
+          // `--throttle N`: the page's main thread N times slower (Edge only), for the arrival-budget trade on a slow machine.
+          if (throttle > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle });
         }
         result.gpu ??= await ev(`(() => { const gl = window.__ac.sceneManager.renderer.getContext(); const e = gl.getExtension('WEBGL_debug_renderer_info'); return { gpu: e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : null, canvas: gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight, ua: navigator.userAgent }; })()`);
         const n = round * arms.length + arms.indexOf(arm);
@@ -292,12 +295,13 @@ async function run(): Promise<number> {
           await hop(arm.name, n, town, i < 2 ? 'first' : 'return');
           await hop(arm.name, n, home, 'home');
         }
-        if (round === 0 && arm.name !== 'off10') {
+        if (round === 0 && arm.name !== 'off10' && throttle === 1) {
           for (const state of [4, 5]) {
             await hop(arm.name, n, towns[0]!, `control${state}`, state);
             await hop(arm.name, n, home, 'home');
           }
         }
+        if (throttle > 1 && !firefox) await cdp!.send('Emulation.setCPUThrottlingRate', { rate: 1 });
         await cast.stop();
         cast = null;
         if (round === 0 && arm.name === 'on' && !firefox) await stills();
