@@ -134,14 +134,14 @@ export function setIndoorClipCellsOverride(on: boolean | null): void { indoorCli
 export const indoorClipCellsOn: () => boolean = () => indoorClipCellsOverride ?? indoorClipCellsPage();
 
 /**
- * `?indoorclipdoors=`: in an indoor view, an outside doorway whose door is shut and opaque is a landscape opening only where the leaf does not cover it (world-geom
- * backdropDoors.ts). On in DreamWeave; `=0` keeps every doorway a whole opening.
+ * `?indoormask=`: in an indoor view, the landscape side of the frame (sky, terrain and everything drawn with them, before the depth clear) draws only inside the openings'
+ * screen rectangles (acgl2 BackdropClip.openingPixels). On in DreamWeave; `=0` draws it over the whole frame.
  */
-export const INDOOR_CLIP_DOORS_DREAMWEAVE_DEFAULT = true;
-const indoorClipDoorsPage: () => boolean = pagePerfSwitch('indoorclipdoors', INDOOR_CLIP_DOORS_DREAMWEAVE_DEFAULT);
-let indoorClipDoorsOverride: boolean | null = null;
-export function setIndoorClipDoorsOverride(on: boolean | null): void { indoorClipDoorsOverride = on; }
-export const indoorClipDoorsOn: () => boolean = () => indoorClipDoorsOverride ?? indoorClipDoorsPage();
+export const INDOOR_MASK_DREAMWEAVE_DEFAULT = true;
+const indoorMaskPage: () => boolean = pagePerfSwitch('indoormask', INDOOR_MASK_DREAMWEAVE_DEFAULT);
+let indoorMaskOverride: boolean | null = null;
+export function setIndoorMaskOverride(on: boolean | null): void { indoorMaskOverride = on; }
+export const indoorMaskOn: () => boolean = () => indoorMaskOverride ?? indoorMaskPage();
 
 /**
  * `?portalfastexit=`: an ARRIVAL's portal-space exit leaves TunnelContinue as soon as the destination is ready instead of after retail's 2-5 s of padding

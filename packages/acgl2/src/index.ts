@@ -2457,6 +2457,7 @@ export class Acgl2 {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
     else if (splitAt < 0) this.drawOpaqueSpan(depthPass, w, list, from, count, ctx);
     else {
+      this.maskOutsideOpenings(t); // the landscape side draws inside the openings only (BackdropClip.openingPixels); the depth clear below ends it
       this.drawOpaqueSpan(depthPass, w, list, 0, splitAt, ctx);
       this.horizon?.draw(this.frameCamera); // the horizon ring belongs to the landscape: before the depth clear, or through a door it would overdraw the nearer hills and trees
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
@@ -2548,6 +2549,10 @@ export class Acgl2 {
     // (cell mode 2, `landscapeDraws` false) therefore has no sky at all: the backdrop stays the clear colour (2026-12-13: the dusk-and-rain sky showed above a sealed hub's walls).
     if (!skyDrawnThisFrame(this.world)) return 0;
     let drawn = 0;
+    // An indoor view's sky before the world is landscape: it draws inside the openings only. The sky pipelines do not depth test, so the hold is a scissor round all of the
+    // openings. Pass 1 follows the cells' depth clear and is left alone.
+    const masked = pass === 0 && this.scissorToOpenings(t);
+    try {
     // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
     const grad = pass === 0 ? this.skyGradient : null;
     if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) { drawn++; if (this.world) this.world.stats.skyGradientDrawn = 1; } } // an inactive gradient only runs its idle bookkeeping
@@ -2556,8 +2561,52 @@ export class Acgl2 {
     // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
     const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
     if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
-    if (pass === 0 && this.skyProbes.length > 0) this.stepSkyProbes(t);
+    } finally { if (masked) this.cache.setScissorTest(false); }
+    if (pass === 0 && this.skyProbes.length > 0) this.stepSkyProbes(t); // the probe draws its own cube faces, whole
     return drawn;
+  }
+
+  /** The openings of this frame's indoor view in `t`'s pixels (`openingPx`), -1 for no mask. Only a frame whose cells draw after a depth clear has a landscape side to hold. */
+  private openingRects(t: DrawTarget): number {
+    const w = this.world;
+    if (!w || !w.cellFrameActive || w.cellFrameMode !== 1 || !w.landscapeDraws || w.opaqueCount <= w.opaqueSplit) return -1;
+    return w.backdrop.openingPixels(t.width, t.height, this.openingPx);
+  }
+  private readonly openingPx = new Int32Array(64);
+
+  /** Scissor to the one rectangle round every opening (nothing with no opening). True when the scissor test was turned on. */
+  private scissorToOpenings(t: DrawTarget): boolean {
+    const n = this.openingRects(t);
+    if (n < 0) return false;
+    const r = this.openingPx;
+    let x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    for (let i = 0; i < n * 4; i += 4) {
+      if (i === 0 || r[i] < x0) x0 = r[i];
+      if (i === 0 || r[i + 1] < y0) y0 = r[i + 1];
+      if (i === 0 || r[i] + r[i + 2] > x1) x1 = r[i] + r[i + 2];
+      if (i === 0 || r[i + 1] + r[i + 3] > y1) y1 = r[i + 1] + r[i + 3];
+    }
+    this.cache.scissorBox(x0, y0, x1 - x0, y1 - y0);
+    this.cache.setScissorTest(true);
+    return true;
+  }
+
+  /**
+   * Hold the indoor view's landscape to its openings: depth 0 (nearest) everywhere and 1 again inside each opening's rectangle, so every depth-tested landscape draw fails
+   * outside them, at no cost per draw. The depth clear before the cells removes it. Leaves the scissor test off and the clear depth at 1.
+   */
+  private maskOutsideOpenings(t: DrawTarget): void {
+    const n = this.openingRects(t);
+    if (n < 0) return;
+    const gl = this.gl, c = this.cache, r = this.openingPx;
+    c.setScissorTest(false);
+    c.depthMask(true);
+    gl.clearDepth(0);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.clearDepth(1);
+    c.setScissorTest(true);
+    for (let i = 0; i < n * 4; i += 4) { c.scissorBox(r[i], r[i + 1], r[i + 2], r[i + 3]); gl.clear(gl.DEPTH_BUFFER_BIT); }
+    c.setScissorTest(false);
   }
 
   /**

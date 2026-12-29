@@ -62,7 +62,6 @@ import { elidePartsOn } from '../dreamweave/perf/perfSwitch.js';
 import { setPartFramePublisher } from '../models/PartRecordLink.js';
 import { dropHeldRecordsOf, findHeldCopy, setHeldCopyScale } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
-import { MOTION_OFF_LOW } from '@ac/world-geom/closedDoorGates.js';
 import { HeldCopyPoses, type HeldBase } from './HeldCopyPose.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
@@ -1250,16 +1249,8 @@ export class ServerObjectManager {
       p.pos = rec.pos; p.quat = rec.quat; p.scale = rec.objScale;
       p.geometry = geometryOf(obj.setupId);
       p.liveSeeThrough = live;
-      // The pose of a door that may read closed: the backdrop clip reads its leaf where it stands (only then is the pose a resting one, and worth asking for).
-      p.setupId = obj.setupId;
-      p.pose = !p.moving && p.substate === MOTION_OFF_LOW ? this.doorPose(guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING) : null;
     }
     out.length = n;
-  }
-
-  /** The part frames a door at rest is drawn with, or null when its parts stand at the Resting placement. */
-  private doorPose(guid: number, setupId: number, placement: number): readonly Frame[] | null {
-    return this.partFramesOf(guid) ?? (placement === PLACEMENT_RESTING ? null : this.restFramesOf(setupId, placement));
   }
 
   getObject(guid: number): ServerObject | undefined {

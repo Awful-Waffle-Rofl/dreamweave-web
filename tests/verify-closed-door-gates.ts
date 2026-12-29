@@ -23,7 +23,6 @@ import {
 import { resolveDoorGeometry, type DoorGeometrySource } from '@ac/world-geom/doorGeometry.js';
 import { ClosedDoorGates, gateFootprintOf } from '../packages/renderer/src/dreamweave/world/closedDoorGate.js';
 import type { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { poseMatches } from '../packages/renderer/src/world/PartFrameWriter.js';
 import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { makeSom } from './_harness/somFixture.js';
 import { judgeHeading, sampleDoorcloseTask, type DcSample } from '../tools/acgl2-doorclose-twin.ts';
@@ -271,76 +270,6 @@ describe('resolveDoorGeometry reads a door Setup from the dat lookups', () => {
   });
 });
 
-describe('the leaf\'s `cover` rectangle: where drawn faces looking both ways fill the door\'s face (the indoor view\'s backdrop clip)', () => {
-  const setup = {
-    parts: [0x01000001], defaultScale: [], parentIndex: [], holdingLocations: new Map(), connectionPoints: new Map(),
-    placementFrames: new Map([[0x65, { frames: [{ origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] }]]),
-  } as never;
-  /** A flat face at x = `x` over y 0..h(z), z z0..z1 (renderer axes), two triangles; `flip` reverses the winding. */
-  function face(x: number, z0: number, z1: number, y0: number, y1: number, flip: boolean, topAtZ1 = y1): number[][] {
-    const a = [x, y0, z0], b = [x, y0, z1], c = [x, topAtZ1, z1], d = [x, y1, z0];
-    return flip ? [[...a, ...c, ...b], [...a, ...d, ...c]] : [[...a, ...b, ...c], [...a, ...c, ...d]];
-  }
-  function coverOf(tris: number[][], doubleSided = false): number[] | null {
-    const positions = tris.flat(), indices = tris.flatMap((_t, i) => [i * 3, i * 3 + 1, i * 3 + 2]);
-    const xs = positions.filter((_v, i) => i % 3 === 0), ys = positions.filter((_v, i) => i % 3 === 1), zs = positions.filter((_v, i) => i % 3 === 2);
-    const g = resolveDoorGeometry(1, {
-      setupOf: () => setup,
-      gfxBox: (_id, out) => { [Math.min(...xs), Math.min(...ys), Math.min(...zs), Math.max(...xs), Math.max(...ys), Math.max(...zs)].forEach((v, i) => { out[i] = v; }); return true; },
-      gfxSurfaces: () => [0x08000001], surfaceType: () => 0x2,
-      gfxMesh: () => ({ positions, indices, doubleSided: tris.map(() => doubleSided) }),
-    })!;
-    return g.cover ? Array.from(g.cover, (v) => Math.round(v * 1000) / 1000) : null;
-  }
-  it('a leaf with both faces filled: the whole face, thickness axis x', () => {
-    expect(coverOf([...face(-0.05, 0, 2, 0, 3, false), ...face(0.05, 0, 2, 0, 3, true)])).toEqual([0, 0, 2, 0, 3, -0.05, 0.05]);
-  });
-  it('a knob in front of the leaf does not widen the depth range', () => {
-    expect(coverOf([...face(-0.05, 0, 2, 0, 3, false), ...face(0.05, 0, 2, 0, 3, true), ...face(0.3, 0.8, 1, 1, 1.2, true)])!.slice(5)).toEqual([-0.05, 0.05]);
-  });
-  it('a face drawn from one side only hides nothing from the other: no rectangle', () => {
-    expect(coverOf(face(0, 0, 2, 0, 3, false))).toBeNull();
-    expect(coverOf(face(0, 0, 2, 0, 3, false), true)).toEqual([0, 0, 2, 0, 3, 0, 0]); // unless it draws from both sides
-  });
-  it('a gap in the middle of the leaf is left out of the rectangle', () => {
-    const parts = [[0, 0.8], [1.2, 2]].flatMap(([z0, z1]) => [...face(-0.05, z0, z1, 0, 3, false), ...face(0.05, z0, z1, 0, 3, true)]);
-    const c = coverOf(parts)!;
-    expect(c[2] - c[1]).toBeLessThanOrEqual(0.8);
-    expect(c[2] - c[1]).toBeGreaterThan(0.7);
-  });
-  it('a slanted top: the rectangle stops under the low corner side, never reaching outside the leaf', () => {
-    const c = coverOf([...face(-0.05, 0, 2, 0, 3, false, 2), ...face(0.05, 0, 2, 0, 3, true, 2)])!;
-    const [, , a1, , b1] = c;
-    expect(c).toHaveLength(7);
-    expect(b1).toBeLessThanOrEqual(3 - a1 / 2 + 1e-6);
-    expect(b1).toBeGreaterThan(1.9);
-  });
-  it('a see-through leaf, or a source without triangles, has none', () => {
-    expect(resolveDoorGeometry(1, { setupOf: () => setup, gfxBox: (_i, o) => { [0, 0, 0, 0.1, 3, 2].forEach((v, k) => { o[k] = v; }); return true; }, gfxSurfaces: () => [1], surfaceType: () => 0x2 })!.cover).toBeNull();
-  });
-});
-
-describe('the tracker lists the doors of blocked gates for the indoor view', () => {
-  it('a shut door of a blocked gate is listed once; an open one is not', () => {
-    const gate = gateFor(doorwayAt(5), 0x0100, [0x0101]);
-    const t = new DoorTracker<BuildingGate>();
-    const door = probe();
-    run([gate], [door], t); run([gate], [door], t);
-    expect(t.blockedDoors.slice(0, t.blockedDoorCount)).toEqual([door]);
-    door.moving = true;
-    run([gate], [door], t);
-    expect(t.blockedDoorCount).toBe(0);
-  });
-  it('poseMatches: the resting frames, or none, match; a swung part does not', () => {
-    const at = (x: number, w = 1) => ({ origin: { x, y: 0, z: 0 }, orientation: { w, x: 0, y: 0, z: Math.sqrt(1 - w * w) } });
-    expect(poseMatches(null, [at(0)])).toBe(true);
-    expect(poseMatches([at(0.005)], [at(0)])).toBe(true);
-    expect(poseMatches([at(0.1)], [at(0)])).toBe(false);
-    expect(poseMatches([at(0, 0.9)], [at(0)])).toBe(false);
-    expect(poseMatches([at(0)], [])).toBe(false);
-  });
-});
-
 describe('the gate pass: a blocked gate keeps the doorway and its entry cell, drops the rooms behind it', () => {
   function block(gates: BuildingGate[], cells: number[]): { block: SurfaceCellBlock; reg: Map<number, SurfaceCellBlock> } {
     const meshes = new Map(cells.map((c) => [c, { visible: false }] as const));
@@ -481,7 +410,7 @@ describe('the host read of the doors: ServerObjectManager.collectDoors', () => {
   /** An entity whose motion manager is the few fields the door read takes. */
   function entity(mm: { stance: number; motionsPending?: boolean; isHoldingForAnimation?: boolean; animationMissed?: boolean; activeMotionTable?: object | null }): AnimatedEntity {
     const e = new AnimatedEntity({} as DatDatabase);
-    Object.defineProperty(e, 'motionManager', { value: { motionsPending: false, isHoldingForAnimation: false, animationMissed: false, activeMotionTable: {}, getPartTransforms: () => [], ...mm } });
+    Object.defineProperty(e, 'motionManager', { value: { motionsPending: false, isHoldingForAnimation: false, animationMissed: false, activeMotionTable: {}, ...mm } });
     return e;
   }
   const geom: DoorGeometry = { box: [0, 0, 0, 1, 1, 1], seeThrough: false };
@@ -504,8 +433,6 @@ describe('the host read of the doors: ServerObjectManager.collectDoors', () => {
     expect(p.pos).toBe(som.getObject(10)!.record!.pos);
     expect(p.geometry).toBe(geom);
     expect(doorRawClosed(p)).toBe(true);
-    expect(p.setupId).toBe(0x02000abc);
-    expect(p.pose).toEqual([]); // the pose a door at rest is drawn with; a door that reads open hands none
   });
   it('an On door, a moving door, an ethereal door and a door with no animation read open', () => {
     const { som } = makeSom({ numParts: 1 });

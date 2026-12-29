@@ -1,6 +1,5 @@
 import type { Vec3Like } from './gatePortalPoly.js';
 import { PORTAL_PLANE_EPSILON, portalClipRect, FULL_VIEW, type CellPortalView, type ClipRect, type PortalGraph } from './portalFlood.js';
-import { DoorOpeningList, addDoorOpening, type DoorLeafList } from './backdropDoors.js';
 
 /**
  * The indoor view's landscape OPENINGS (DreamWeave perf, the backdrop clip of pre-acgl2 build fdf0e334: `scene/IndoorView.ts openingsFor` and
@@ -54,8 +53,6 @@ export interface OpeningInput {
   eye: Vec3Like;
   /** `?backdropbackportals`: a portal seen from its closed side whose twin the flood looked through is not an opening. */
   backPortals: boolean;
-  /** The shut doors' leaves (backdropDoors.ts), or null / absent: an outside portal in one of their doorways opens only what the leaf leaves uncovered. */
-  doors?: DoorLeafList | null;
 }
 
 /** The openings of one frame, reused: `rects[0 .. count)` is the merged list; `raw` counts them before the merge. */
@@ -65,8 +62,6 @@ export class OpeningList {
   raw = 0;
   /** Back portals skipped because their twin is open and flooded (a perf-ablate control counts it). */
   backPortalsSkipped = 0;
-  /** The outside portals held by a shut door: NOT in `rects` (each is tested on its own, backdropDoors.ts). */
-  readonly doors = new DoorOpeningList();
 }
 
 const openRects: ClipRect[] = [];
@@ -152,8 +147,7 @@ function hasOpenTwin(graph: PortalGraph, p: CellPortalView, cell: number, ex: nu
  * through from its open side (that cell draws there); every other portal is, clipped to the rectangle its cell is seen in. With `backPortals`, a portal seen from its
  * closed side whose twin is open and flooded is skipped too (the doorway the flood came through, seen from the other cell). Each drawn cell of the viewer adds its hole boxes
  * and its see-through boxes (flooded or not, as fdf0e334 read them off every drawn inside group). False (and `out` untouched) when the openings cannot be bounded: the viewer's cell is not in the graph or has no drawn mesh, or a flooded
- * cell has no portal list (a portal into such a cell shows the landscape in the unclipped frame, so the frame draws it whole). With `inp.doors`, an outside portal in a shut
- * door's doorway goes to `out.doors` instead of `rects`.
+ * cell has no portal list (a portal into such a cell shows the landscape in the unclipped frame, so the frame draws it whole).
  */
 export function openingsFor(inp: OpeningInput, out: OpeningList): boolean {
   const graph = inp.graph, viewer = inp.viewerCell;
@@ -162,13 +156,11 @@ export function openingsFor(inp: OpeningInput, out: OpeningList): boolean {
   const vp = inp.viewProj;
   openUsed = 0;
   let skippedBack = 0;
-  out.doors.reset();
-  const doors = inp.doors && inp.doors.count > 0 ? inp.doors : null;
   for (let k = 0; k < inp.floodN; k++) {
     const cell = inp.floodCells[k];
     const rect = rectOf(inp.floodRects, k);
     const portals = graph.get(cell);
-    if (!portals) { out.doors.reset(); return false; }
+    if (!portals) return false;
     for (const p of portals) {
       let d = 0;
       let open = true;
@@ -184,8 +176,6 @@ export function openingsFor(inp: OpeningInput, out: OpeningList): boolean {
         if (hasOpenTwin(graph, p, cell, ex, ey, ez)) { skip = true; skippedBack++; }
       }
       if (skip) continue;
-      // A shut door's doorway (AC eye -> the portal's Y-up frame).
-      if (doors !== null && p.other === 0xffff && p.plane && Math.abs(d) > PORTAL_PLANE_EPSILON && addDoorOpening(out.doors, doors, p.verts, ex, ez, ey, vp, rect)) continue;
       const o = nextOpening();
       if (!p.plane || p.verts.length < 3 || Math.abs(d) <= PORTAL_PLANE_EPSILON) { o.x0 = rect.x0; o.y0 = rect.y0; o.x1 = rect.x1; o.y1 = rect.y1; continue; }
       if (!portalClipRect(p.verts, vp, rect, o)) openUsed--;

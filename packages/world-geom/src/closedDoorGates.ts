@@ -45,11 +45,6 @@ export interface DoorGeometry {
   box: ArrayLike<number>;
   /** Any drawn part's surface is blended, alpha-tested or clip-mapped (see `surfaceSeeThrough`). */
   seeThrough: boolean;
-  /**
-   * [axis (0 x, 2 z: the leaf's thickness), a0, a1, b0 (y), b1, d0, d1]: a rectangle of the leaf's face filled by surfaces looking both ways, and the depths (along the axis)
-   * those surfaces lie between (doorGeometry.ts). Null / absent: not known.
-   */
-  cover?: ArrayLike<number> | null;
 }
 
 /** What the host reads of one door (all raw; the classification is here). `pos` / `quat` / `scale` are the root's pose in the renderer's Y-up frame (an ObjectRecord's), read at update time. */
@@ -75,9 +70,6 @@ export interface DoorProbe {
   geometry: DoorGeometry | null;
   /** The door's live look is see-through (a translucency written on it, a hidden part): it never blocks. */
   liveSeeThrough: boolean;
-  /** The door's Setup, and the part frames it is posed with (AC axes, model-local; read only while it reads closed). Null / absent: the parts stand at the Resting placement. */
-  setupId?: number;
-  pose?: ArrayLike<{ origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } } | null | undefined> | null;
 }
 
 /** A door at rest in Off with nothing pending, playing or holding it open (the raw state, before hysteresis). */
@@ -198,8 +190,6 @@ interface DoorEntry<G> {
   pairs: G[];
   pairGeneration: number;
   seeThrough: boolean;
-  /** `updates` of the latest update that listed this door in `blockedDoors`. */
-  listedAt: number;
 }
 
 /** The tracker's counters for the latest update (stats and the live reports). */
@@ -229,16 +219,11 @@ export class DoorTracker<G extends DoorGateKey = DoorGateKey> {
   private readonly live = new Set<number>();
   /** The gates blocked by the latest update. */
   readonly blocked = new Set<G>();
-  /** The doors of the blocked gates (each once): the indoor view's backdrop clip reads their leaves (backdropDoors.ts). */
-  readonly blockedDoors: DoorProbe[] = [];
-  /** Entries of `blockedDoors` in use (the array is not shortened, so a steady frame allocates nothing for it). */
-  blockedDoorCount = 0;
-  private updates = 0;
   /** Per blocked gate: the worst doorway vertex's distance (m) outside the closed doors' boxes (0 = fully inside; at most DOOR_COVER_MARGIN). The live reports read it: the pixels a gap lets through. */
   readonly gaps = new Map<G, number>();
 
   clear(): void {
-    this.entries.clear(); this.gateDoors.clear(); this.blocked.clear(); this.gaps.clear(); this.blockedDoorCount = 0;
+    this.entries.clear(); this.gateDoors.clear(); this.blocked.clear(); this.gaps.clear();
     const st = this.stats;
     st.doors = 0; st.closedDoors = 0; st.pairedDoors = 0; st.seeThroughDoors = 0; st.blockedGates = 0;
   }
@@ -246,7 +231,7 @@ export class DoorTracker<G extends DoorGateKey = DoorGateKey> {
   update(
     probes: readonly DoorProbe[], gatesOf: () => Iterable<G>, generation: number, footprintOf: (g: G) => GateFootprint | null,
   ): void {
-    this.blocked.clear(); this.gaps.clear(); this.blockedDoorCount = 0; this.updates++;
+    this.blocked.clear(); this.gaps.clear();
     const st = this.stats;
     st.doors = probes.length; st.closedDoors = 0; st.pairedDoors = 0; st.seeThroughDoors = 0; st.blockedGates = 0;
     // 1. Hysteresis: open at once, closed after the raw state has held.
@@ -254,7 +239,7 @@ export class DoorTracker<G extends DoorGateKey = DoorGateKey> {
     for (const p of probes) {
       live.add(p.guid);
       let e = this.entries.get(p.guid);
-      if (!e) { e = { probe: p, closedFrames: 0, pairs: [], pairGeneration: -1, seeThrough: false, listedAt: 0 }; this.entries.set(p.guid, e); }
+      if (!e) { e = { probe: p, closedFrames: 0, pairs: [], pairGeneration: -1, seeThrough: false }; this.entries.set(p.guid, e); }
       e.probe = p;
       if (doorRawClosed(p)) e.closedFrames++; else e.closedFrames = 0;
     }
@@ -308,7 +293,6 @@ export class DoorTracker<G extends DoorGateKey = DoorGateKey> {
       }
       if (!covered) continue;
       this.blocked.add(g); this.gaps.set(g, worst);
-      for (const e of list) if (e.listedAt !== this.updates) { e.listedAt = this.updates; this.blockedDoors[this.blockedDoorCount++] = e.probe; }
       st.blockedGates++;
     }
   }

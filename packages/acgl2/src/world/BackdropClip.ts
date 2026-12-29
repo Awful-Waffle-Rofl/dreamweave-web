@@ -16,14 +16,14 @@
  * Two things past fdf0e334's rule, both set by the host on its indoor record:
  *  - `clipOtherCells` (`?indoorclipcells=`, a check fdf0e334 had and the port lost): the parts of OTHER buildings' cells, which draw with the landscape, are tested like any
  *    other landscape part (`otherCells`, `World.cullCells`);
- *  - `doorLeaves` (`?indoorclipdoors=`): an outside portal in a shut, opaque door's doorway opens only what the leaf does not cover, for a bound wholly beyond the door
- *    (world-geom backdropDoors.ts).
+ *  - `maskOpenings` (`?indoormask=`): what is listed still draws only INSIDE the openings' screen rectangles (`openingPixels`; `Acgl2` applies them to the landscape side of
+ *    the frame), so a landscape draw that is partly behind the walls costs only its visible part.
  *
  * Shadows are not read from the lists this clip trims (`ShadowPass.build` walks the world's casters itself), so a hidden caster still shadows the cells.
  *
  * Pure of GL and of three. The per-frame path allocates nothing once the scratch has grown (the doubles go through typed arrays, as `World.cull` does).
  */
-import { BACKDROP_CLIP_PAD, DoorLeafList, MAX_DOOR_OPENINGS, OpeningList, PortalViews, openingsFor, writeFrameViewProj, type CellOpeningBoxes, type OpeningInput, type PortalGraph } from '@ac/world-geom';
+import { BACKDROP_CLIP_PAD, OpeningList, PortalViews, openingsFor, writeFrameViewProj, type CellOpeningBoxes, type OpeningInput, type PortalGraph } from '@ac/world-geom';
 import { nearPlaneInsideCell, type CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import { CellIdLookup } from './ObjectLights.js';
 
@@ -46,8 +46,8 @@ export interface BackdropIndoorInput {
   readonly cells?: { has(index: number): boolean };
   /** Also test the parts of other buildings' cells (absent: yes). */
   readonly clipOtherCells?: boolean;
-  /** The shut doors' leaves this frame; null or absent: every doorway is a whole opening. */
-  readonly doorLeaves?: DoorLeafList | null;
+  /** Also hold the landscape's pixels to the openings' rectangles (absent: yes). */
+  readonly maskOpenings?: boolean;
 }
 
 /** The slice of a cell frame this class reads (`CellFrameInput`). */
@@ -76,13 +76,10 @@ export interface BackdropClipStats {
   blocksCulled: number;
   /** Bounded frames with no opening at all (every landscape bound was outside). */
   framesEmpty: number;
-  /** Latest bounded frame: the outside portals held by a shut door, and their uncovered strips. */
-  doorOpenings: number;
-  doorStrips: number;
 }
 
 export function zeroBackdropStats(): BackdropClipStats {
-  return { frames: 0, framesBounded: 0, unbounded: '', openings: 0, openingsRaw: 0, backPortalsSkipped: 0, partsTested: 0, partsCulled: 0, blocksTested: 0, blocksCulled: 0, framesEmpty: 0, doorOpenings: 0, doorStrips: 0 };
+  return { frames: 0, framesBounded: 0, unbounded: '', openings: 0, openingsRaw: 0, backPortalsSkipped: 0, partsTested: 0, partsCulled: 0, blocksTested: 0, blocksCulled: 0, framesEmpty: 0 };
 }
 
 interface CellBoxes extends CellOpeningBoxes { world: Float64Array }
@@ -96,6 +93,8 @@ export class BackdropClip {
   skipEmpty = true;
   /** This frame's parts of other buildings' cells are tested too (`BackdropIndoorInput.clipOtherCells`). */
   otherCells = true;
+  /** This frame's landscape is also held to the openings' rectangles (`BackdropIndoorInput.maskOpenings`). */
+  private maskOn = true;
   readonly stats: BackdropClipStats = zeroBackdropStats();
 
   // ---- the cells' boxes ----------------------------------------------------------------------------------------------------------------------------------
@@ -136,7 +135,6 @@ export class BackdropClip {
   private snapGraph: PortalGraph | null = null;
   private snapOutside: BackdropIndoorInput['outsidePortals'] = null;
   private snapCellAt: BackdropIndoorInput['cellAt'] = undefined;
-  private readonly doorLeaves = new DoorLeafList();
 
   /** This frame's cell frame (called by `Acgl2.setCellFrame`, before `cull`): the flood's rectangles and drawn ids are COPIED, the host reuses its sets. */
   setFrame(frame: BackdropFrameInput): void {
@@ -145,8 +143,7 @@ export class BackdropClip {
     this.input = this.modeIndoor ? iv : null;
     if (!this.modeIndoor) return;
     this.otherCells = iv!.clipOtherCells !== false;
-    const leaves = iv!.doorLeaves;
-    if (leaves) this.doorLeaves.copyFrom(leaves); else this.doorLeaves.reset();
+    this.maskOn = iv!.maskOpenings !== false;
     this.prefix = ((iv!.blockKey & 0xffff) << 16) >>> 0;
     this.snapViewer = (iv!.viewerCell ?? 0) & 0xffff; this.snapGraph = iv!.portalGraph ?? null; this.snapOutside = iv!.outsidePortals ?? null; this.snapCellAt = iv!.cellAt;
     const nr = frame.rects.count;
@@ -192,11 +189,6 @@ export class BackdropClip {
   private rad: Float32Array = new Float32Array(0);
   private nIds = 0;
   private empty = false;
-  /** The shut-door openings of this frame (`OpeningList.doors`): the view id of the whole portal, then `doorStripN[k]` ids from `doorStripFrom[k]` for its strips. */
-  private readonly doorWholeId = new Int32Array(MAX_DOOR_OPENINGS);
-  private readonly doorStripFrom = new Int32Array(MAX_DOOR_OPENINGS);
-  private readonly doorStripN = new Int32Array(MAX_DOOR_OPENINGS);
-  private nDoors = 0;
 
   private readonly inputFor: { -readonly [K in keyof OpeningInput]: OpeningInput[K] };
   private readonly isFlooded = (cell: number): boolean => this.floodLookup.has((this.prefix | cell) | 0);
@@ -207,7 +199,7 @@ export class BackdropClip {
     this.inputFor = {
       graph: new Map(), viewerCell: 0, floodN: 0, floodCells: this.floodCells, floodRects: this.floodRects,
       drawnN: 0, drawnCells: this.drawnLow, flooded: this.isFlooded, drawn: this.isDrawn, boxes: this.boxesOf,
-      viewProj: this.viewProj, eye: this.eye, backPortals: true, doors: this.doorLeaves,
+      viewProj: this.viewProj, eye: this.eye, backPortals: true,
     };
   }
 
@@ -235,25 +227,18 @@ export class BackdropClip {
     const inp = this.inputFor;
     inp.graph = graph; inp.viewerCell = this.snapViewer; inp.floodN = this.floodN; inp.floodCells = this.floodCells; inp.floodRects = this.floodRects; inp.backPortals = this.backPortals; inp.drawnN = this.drawnLowN; inp.drawnCells = this.drawnLow;
     if (!openingsFor(this.inputFor, this.list)) { st.unbounded = 'openings not bounded'; return false; }
-    const n = this.list.count, door = this.list.doors, nd = door.count;
-    if (n === 0 && nd === 0 && !this.skipEmpty) { st.unbounded = 'no openings (skip-empty off)'; return false; }
+    const n = this.list.count;
+    if (n === 0 && !this.skipEmpty) { st.unbounded = 'no openings (skip-empty off)'; return false; }
     st.unbounded = '';
     st.framesBounded++;
     st.openings = n; st.openingsRaw = this.list.raw; st.backPortalsSkipped = this.list.backPortalsSkipped;
-    if (n === 0 && nd === 0) st.framesEmpty++;
-    st.doorOpenings = nd; st.doorStrips = door.stripCount;
+    if (n === 0) st.framesEmpty++;
     const views = this.views, ids = this.ids;
     views.clear();
     ids.length = 0;
     for (let i = 0; i < n; i++) ids.push(views.addRect(this.viewProj, this.list.rects[i], BACKDROP_CLIP_PAD));
     this.nIds = n;
-    this.nDoors = nd;
-    for (let k = 0; k < nd; k++) {
-      this.doorWholeId[k] = views.addRect(this.viewProj, door.whole[k], BACKDROP_CLIP_PAD);
-      this.doorStripN[k] = door.n[k];
-      for (let i = 0; i < door.n[k]; i++) { const id = views.addRect(this.viewProj, door.strips[door.from[k] + i], BACKDROP_CLIP_PAD); if (i === 0) this.doorStripFrom[k] = id; } // ids are consecutive
-    }
-    this.empty = n === 0 && nd === 0;
+    this.empty = n === 0;
     this.cx = cx; this.cy = cy; this.cz = cz; this.rad = rad;
     this.active = true;
     return true;
@@ -295,43 +280,36 @@ export class BackdropClip {
   /** The k-th merged opening of this frame (NDC; tests and diagnostics). */
   openingRect(k: number): { x0: number; y0: number; x1: number; y1: number } { return this.list.rects[k]; }
 
+  /**
+   * This frame's openings as pixel rectangles of a `width` x `height` target: (x, y, w, h) quads in GL window coordinates (origin bottom left) written to `out`. Each is
+   * the opening's NDC rectangle grown by BACKDROP_CLIP_PAD (the margin the bounds are culled with) and rounded OUTWARDS to whole pixels. Returns the number written (0: no
+   * outdoor pixel shows), or -1 when there is no mask: the switch is off, the openings are not bounded this frame (the clip stands aside), they do not fit `out`, or one is
+   * not a finite rectangle. Allocation free.
+   */
+  openingPixels(width: number, height: number, out: Int32Array): number {
+    if (!this.active || !this.maskOn) return -1;
+    const n = this.nIds;
+    if (n * 4 > out.length) return -1;
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const r = this.list.rects[i];
+      const x0 = Math.floor((r.x0 - BACKDROP_CLIP_PAD + 1) * 0.5 * width), x1 = Math.ceil((r.x1 + BACKDROP_CLIP_PAD + 1) * 0.5 * width);
+      const y0 = Math.floor((r.y0 - BACKDROP_CLIP_PAD + 1) * 0.5 * height), y1 = Math.ceil((r.y1 + BACKDROP_CLIP_PAD + 1) * 0.5 * height);
+      if (!(x0 <= x1 && y0 <= y1)) return -1; // a NaN edge: nothing is guessed
+      const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(width, x1), cy1 = Math.min(height, y1);
+      if (cx1 <= cx0 || cy1 <= cy0) continue; // wholly off the target
+      out[k] = cx0; out[k + 1] = cy0; out[k + 2] = cx1 - cx0; out[k + 3] = cy1 - cy0;
+      k += 4;
+    }
+    return k / 4;
+  }
+
   /** Whether the part `i` (its world sphere in the arrays bound by `prepare`) lies wholly outside every opening: the landscape walk does not list it. */
   partOut(i: number): boolean {
     this.stats.partsTested++;
-    const out = this.active && (this.empty || (this.views.sphereOutsideAll(this.ids, this.nIds, this.cx[i], this.cy[i], this.cz[i], this.rad[i])
-      && (this.nDoors === 0 || this.doorsMissSphere(this.cx[i], this.cy[i], this.cz[i], this.rad[i]))));
+    const out = this.active && (this.empty || this.views.sphereOutsideAll(this.ids, this.nIds, this.cx[i], this.cy[i], this.cz[i], this.rad[i]));
     if (out) this.stats.partsCulled++;
     return out;
-  }
-
-  /** Whether the sphere shows through no shut-door opening: wholly beyond the door, none of the strips; else not the portal's rectangle. */
-  private doorsMissSphere(x: number, y: number, z: number, r: number): boolean {
-    const planes = this.list.doors.planes;
-    for (let k = 0; k < this.nDoors; k++) {
-      const o = k * 4;
-      const beyond = planes[o] * x + planes[o + 1] * y + planes[o + 2] * z + planes[o + 3] > r;
-      const from = beyond ? this.doorStripFrom[k] : this.doorWholeId[k], n = beyond ? this.doorStripN[k] : 1;
-      for (let id = from; id < from + n; id++) if (!this.views.sphereOutside(id, x, y, z, r)) return false;
-    }
-    return true;
-  }
-
-  /** The same for a point cloud (`n` points): beyond the door only when every point is. */
-  private doorsMissCorners(pts: Float64Array, n: number): boolean {
-    const planes = this.list.doors.planes;
-    for (let k = 0; k < this.nDoors; k++) {
-      const o = k * 4;
-      let beyond = true;
-      for (let i = 0; i < n && beyond; i++) beyond = planes[o] * pts[i * 3] + planes[o + 1] * pts[i * 3 + 1] + planes[o + 2] * pts[i * 3 + 2] + planes[o + 3] > 0;
-      const from = beyond ? this.doorStripFrom[k] : this.doorWholeId[k], count = beyond ? this.doorStripN[k] : 1;
-      for (let id = from; id < from + count; id++) if (!this.views.cornersOutside(id, pts, n)) return false;
-    }
-    return true;
-  }
-
-  /** Whether the point cloud (8 world box corners of a cell mesh) lies wholly outside every opening. */
-  cornersOut(pts: Float64Array): boolean {
-    return this.active && (this.empty || (this.views.cornersOutsideAll(this.ids, this.nIds, pts, pts.length / 3) && (this.nDoors === 0 || this.doorsMissCorners(pts, pts.length / 3))));
   }
 
   /**
@@ -345,6 +323,11 @@ export class BackdropClip {
     return out;
   }
 
+  /** Whether the point cloud (8 world box corners of a cell mesh) lies wholly outside every opening. */
+  cornersOut(pts: Float64Array): boolean {
+    return this.active && (this.empty || this.views.cornersOutsideAll(this.ids, this.nIds, pts, pts.length / 3));
+  }
+
   /** Whether the axis-aligned box lies wholly outside every opening: its bounding sphere first (fdf0e334's sphere test), then its eight corners (its box test). */
   boxOut(minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number): boolean {
     return this.active && (this.empty || this.boxCulled(minX, minY, minZ, maxX, maxY, maxZ));
@@ -354,10 +337,9 @@ export class BackdropClip {
     const b = this.bound;
     const hx = (maxX - minX) * 0.5, hy = (maxY - minY) * 0.5, hz = (maxZ - minZ) * 0.5;
     b[0] = minX + hx; b[1] = minY + hy; b[2] = minZ + hz; b[3] = Math.sqrt(hx * hx + hy * hy + hz * hz);
-    const sphereOut = this.views.sphereOutsideAll(this.ids, this.nIds, b[0], b[1], b[2], b[3]) && (this.nDoors === 0 || this.doorsMissSphere(b[0], b[1], b[2], b[3]));
-    if (sphereOut) return true;
+    if (this.views.sphereOutsideAll(this.ids, this.nIds, b[0], b[1], b[2], b[3])) return true;
     const c = this.corners;
     for (let k = 0; k < 8; k++) { c[k * 3] = (k & 1) ? maxX : minX; c[k * 3 + 1] = (k & 2) ? maxY : minY; c[k * 3 + 2] = (k & 4) ? maxZ : minZ; }
-    return this.views.cornersOutsideAll(this.ids, this.nIds, c, 8) && (this.nDoors === 0 || this.doorsMissCorners(c, 8));
+    return this.views.cornersOutsideAll(this.ids, this.nIds, c, 8);
   }
 }
