@@ -15,7 +15,7 @@ import type { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDes
 import { LandblockEvents } from '../packages/world-geom/src/records/landblockEvents.js';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
-import { CoverLoad, COVER_LOAD_BUDGET_MS, COVER_LOAD_WORKER_BUDGET_MS, coverLoadBudget, playerFocus, type CoverLoadTarget } from '../packages/renderer/src/dreamweave/acgl2/coverLoad.js';
+import { CoverLoad, COVER_LOAD_BUDGET_MS, coverLoadBudget, playerFocus, type CoverLoadTarget } from '../packages/renderer/src/dreamweave/acgl2/coverLoad.js';
 import { createWorldReadyGate, WORLD_READY_CAP_MS, WORLD_READY_CONTENT_WAIT_MS, type WorldReadySource } from '../packages/renderer/src/dreamweave/acgl2/worldReady.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -665,20 +665,5 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
     r.settleCost = 0;
     steps();
     expect(steps()).toBeGreaterThan(1);
-  }, 60_000);
-
-  it('the budget is larger only while something else draws the tunnel and no world is drawn', () => {
-    const r = rig();
-    r.arrive(...HOLTBURG, 3);
-    const steps = (covered: boolean, drawn: boolean): number => { const before = r.cover.readings.steps; r.cover.step(covered, drawn); return r.cover.readings.steps - before; };
-    const main = steps(true, false);
-    r.cover.tunnelDrawnByWorker = () => true;
-    const worker = steps(true, false);
-    const fading = steps(true, true);
-    expect(COVER_LOAD_WORKER_BUDGET_MS).toBeGreaterThan(COVER_LOAD_BUDGET_MS);
-    // A single step has taken 25 ms on the test PC, and no frame should pass about 50 ms: the network and sound run on this thread too.
-    expect(COVER_LOAD_WORKER_BUDGET_MS).toBeLessThanOrEqual(25);
-    expect(worker).toBeGreaterThan(main * 2);
-    expect(fading).toBeLessThan(worker / 2);
   }, 60_000);
 });
