@@ -2976,7 +2976,7 @@ async function main() {
     loadRadius: initialLandscapeDrawDistance,
   });
   // DreamWeave perf (arrival ring, on by default in DreamWeave; ?arrivalslice=0 turns it off) - every arrival's object ring goes through here; off: loadAround as before.
-  const arrivalRing = createArrivalRing(landblockObjects, () => acgl2PortalTunnel?.drawer === 'worker');
+  const arrivalRing = createArrivalRing(landblockObjects);
   // Owner distance rule (P2): the terrain grid is decided by the CHARACTER's distance anchor (a coarse block with hysteresis), never the camera; Map View streams
   // around the raw player position as before. The object ring stays on the character's own block (loading is never later than before); only its hiding has hysteresis.
   const streamingStep = new StreamingStep({
@@ -24181,6 +24181,8 @@ async function main() {
   const autoPlayDebugRun = createAutoPlayDebugRun({ diag: apOn, controller: () => autoPlay, threadState: () => threadZoneFeed.state });
   // Expose for debugging
   exposeDebugGlobal('__ac', {
+    /** The portal tunnel acgl2 draws; with `?portalworker=1` its `frames` are what tools/lib/perf-measure-lib.ts reads. */
+    get portalTunnel() { return acgl2PortalTunnel; },
     /** C0w: the tunnel's acgl2 hold (armed at an arrival, released when acgl2 reports its world ready or the cap passes). */
     get worldReadyGate() { return acgl2WorldReady; },
     /** DreamWeave perf (arrival ring) - the last arrival's sync count, flush and hold length. */

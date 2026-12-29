@@ -26,9 +26,10 @@ import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate, getPlayerRunRate } from
 import { LandblockLoadScheduler, type LoadPolicy, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import {
   ArrivalRing, arrivalSliceOn, distanceToBlock, distanceToReach, listedBlocksReaching, type ArrivalRingStreamer,
-  arrivalMainBudgetMs, ARRIVAL_MAIN_THREAD_BUDGET_MS, ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SAFETY_CAP_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
+  arrivalBudgetMs, createArrivalRing, arrivalMainBudgetMs, ARRIVAL_MAIN_THREAD_BUDGET_MS, ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SAFETY_CAP_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
   FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT, firstPumpSkipOn, COLLISION_FIRST_DREAMWEAVE_DEFAULT, collisionFirstOn,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
+import { setPortalTunnelDrawerSource } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelDrawer.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { TeleportAnimation, TeleportAnimState, TELEPORT_ANIM_CONTINUE_FLOOR_TIME } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { boxOverhang, diskOverhang, heightVerdict, bspZRange, reachCeil } from '../tools/probe-block-overhang.js';
@@ -357,7 +358,7 @@ describe('(d) the tunnel hold waits for the ring', () => {
     ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
     // The player walked to near block B's high corner.
     const p = ring.pumpPolicy(B * 192 + 192 - MARGIN_M / 2, B * 192 + 192 - MARGIN_M / 2)!;
-    expect(p.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+    expect(p.budgetMs).toBe(ARRIVAL_BUDGET_MS);
     expect(p.mandatory(B + 1, B + 1)).toBe(true);
     expect(p.mandatory(B - 1, B - 1)).toBe(false);
     expect(p.eligible(B + 1, B - 1)).toBe(true);
@@ -866,12 +867,12 @@ describe('(o) first pump skip (?firstpumpskip=, release-frame split candidate 4)
     expect(ring.debugReadings.firstPumpSkipped).toBe(true);
     // The same mandatory / eligible rules as the normal policy.
     const second = ring.pumpPolicy(NEAR_X, NEAR_Z)!;
-    expect(second.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+    expect(second.budgetMs).toBe(ARRIVAL_BUDGET_MS);
     for (const [x, y] of [[B + 1, B + 1], [B - 1, B - 1], [B + 2, B], [B, B]]) {
       expect(first.mandatory(x, y)).toBe(second.mandatory(x, y));
       expect(first.eligible(x, y)).toBe(second.eligible(x, y));
     }
-    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
     expect(ring.debugReadings.firstPumpSkipped).toBe(true);
   });
 
@@ -904,12 +905,12 @@ describe('(o) first pump skip (?firstpumpskip=, release-frame split candidate 4)
     const ring = skipRing(st);
     ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
     expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(0);
-    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
     ring.arrive(B + 5, B, (B + 5) * 192 + 96, B * 192 + 96, 100);
     expect(ring.debugReadings.firstPumpSkipped).toBe(false);
     expect(ring.pumpPolicy((B + 5) * 192 + 96, B * 192 + 96)!.budgetMs).toBe(0);
     expect(ring.debugReadings.firstPumpSkipped).toBe(true);
-    expect(ring.pumpPolicy((B + 5) * 192 + 96, B * 192 + 96)!.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+    expect(ring.pumpPolicy((B + 5) * 192 + 96, B * 192 + 96)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
   });
 
   it('a whole-ring arrival (no policy) consumes the skip without reporting one', () => {
@@ -926,7 +927,7 @@ describe('(o) first pump skip (?firstpumpskip=, release-frame split candidate 4)
       const st = fakeStreamer();
       const ring = new ArrivalRing(st, () => true, opts);
       ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
-      expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+      expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
       expect(ring.debugReadings.firstPumpSkipped).toBe(false);
     }
     const st = fakeStreamer();
@@ -1203,14 +1204,47 @@ describe('the pump budget depends on who draws the portal tunnel', () => {
     return ring;
   };
 
-  it('a worker: the full budget; the main thread: its own, asked at every pump', () => {
-    let worker = false;
-    const ring = policy({ workerDrawsTunnel: () => worker, mainThreadBudgetMs: () => 9 });
-    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(9);
-    worker = true; // the hand-over happens mid arrival
+  it('smaller only while the main thread draws a worker tunnel in a page that can be seen', () => {
+    const nine = () => 9;
+    expect(arrivalBudgetMs('main', 'visible', nine)).toBe(9);
+    for (const [drawer, visibility] of [['main', 'hidden'], ['worker', 'visible'], ['worker', 'hidden'], [null, 'visible'], [null, 'hidden']] as const) {
+      expect(arrivalBudgetMs(drawer, visibility, nine), `${drawer} ${visibility}`).toBe(ARRIVAL_BUDGET_MS);
+    }
+  });
+
+  it('asked at every pump', () => {
+    let drawer: 'main' | 'worker' | null = null;
+    const ring = policy({ tunnelDrawer: () => drawer, mainThreadBudgetMs: () => 9 });
     expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
-    worker = false;
+    drawer = 'main';
     expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(9);
+    drawer = 'worker'; // the hand-over happens mid arrival
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+  });
+
+  it('main.ts\'s ring reads the registered drawer and the page\'s visibility', () => {
+    const page = { visibilityState: 'visible' };
+    let drawer: 'main' | 'worker' | null = 'main';
+    const remove = setPortalTunnelDrawerSource(() => drawer);
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('location', { search: '?arrivalslice=1&firstpumpskip=0' });
+    try {
+      const ring = createArrivalRing(fakeStreamer());
+      ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+      const budget = () => ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs;
+      expect(budget()).toBe(ARRIVAL_MAIN_THREAD_BUDGET_MS);
+      page.visibilityState = 'hidden';
+      expect(budget()).toBe(ARRIVAL_BUDGET_MS);
+      page.visibilityState = 'visible';
+      drawer = 'worker';
+      expect(budget()).toBe(ARRIVAL_BUDGET_MS);
+      drawer = 'main';
+      remove(); // no overlay: the switch is off
+      expect(budget()).toBe(ARRIVAL_BUDGET_MS);
+    } finally {
+      remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('?arrivalbudget= sets the main thread\'s, only where URL overrides are, 1 to 40', () => {

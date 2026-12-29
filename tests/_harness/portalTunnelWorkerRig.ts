@@ -95,7 +95,12 @@ export class FakeWorker implements TunnelWorkerPort {
   postMessage(message: TunnelPageMessage, transfer: Transferable[] = []): void {
     if (this.terminated) return;
     this.sent.push(message.t);
-    if (message.t === 'init') { this.inbox.push({ ...message, canvas: this.canvas }); return; }
+    if (message.t === 'init') {
+      // A real Worker refuses to clone an OffscreenCanvas that is not in the transfer list.
+      if (!transfer?.includes(message.canvas as unknown as Transferable)) throw new DOMException('An OffscreenCanvas could not be cloned because it was not transferred.', 'DataCloneError');
+      this.inbox.push({ ...message, canvas: this.canvas });
+      return;
+    }
     this.inbox.push(structuredClone(message, { transfer }));
   }
   terminate(): void { this.terminated = true; this.frame = null; }

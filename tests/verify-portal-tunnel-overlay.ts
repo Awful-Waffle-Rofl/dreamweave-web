@@ -12,6 +12,10 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { PortalTunnelHost } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelHost.ts';
 import { PortalTunnelOverlay } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlay.ts';
+import { portalTunnelDrawer } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelDrawer.ts';
+import { mountOverlayCanvas } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlayPage.ts';
+import { ZLayer, zLayer } from '../packages/renderer/src/ui/ZIndexRegistry.ts';
+import { loadDomWindow } from './_harness/dom.js';
 import { PORTAL_WORKER_DREAMWEAVE_DEFAULT, perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.ts';
 import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.ts';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
@@ -233,6 +237,84 @@ describe('hand-overs', () => {
     r.overlay.draw();
     expect(r.canvas().onScreen).toBe(false);
     expect(r.overlay.drawer).toBe('main');
+  });
+});
+
+describe('a worker that goes quiet after the hand-over', () => {
+  /** Page passes with nothing from the worker. */
+  const quiet = (r: Rig, passes: number, ms = 16): void => { for (let i = 0; i < passes; i++) { r.clock.page += ms; r.overlay.draw(); } };
+
+  it('after about a second of main passes the main thread draws again and the overlay comes down', async () => {
+    const r = await handedOver();
+    const before = r.mainRenders();
+    quiet(r, 55);
+    expect(r.overlay.drawer).toBe('worker');
+    expect(r.mainRenders()).toBe(before);
+    quiet(r, 10);
+    expect(r.overlay.drawer).toBe('main');
+    expect(r.mainRenders()).toBeGreaterThan(before);
+    expect(r.canvas().onScreen).toBe(false);
+    expect(r.logs.filter((l) => String(l[0]).includes('no frame for a second'))).toHaveLength(1);
+  });
+
+  it('frames again: the second one hands the tunnel back', async () => {
+    const r = await handedOver();
+    quiet(r, 70);
+    r.workerFrame();
+    expect(r.overlay.drawer).toBe('main');
+    r.workerFrame();
+    expect(r.overlay.drawer).toBe('worker');
+    expect(r.canvas().onScreen).toBe(true);
+    const renders = r.mainRenders();
+    for (let i = 0; i < 80; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker');
+    expect(r.mainRenders()).toBe(renders);
+  });
+
+  it('a blocked main thread is not a quiet worker, and neither is a fast display', async () => {
+    const r = await handedOver();
+    r.clock.page += 30_000;
+    r.overlay.draw();
+    expect(r.overlay.drawer).toBe('worker');
+    quiet(r, 200, 4); // 240 Hz: 0.8 s of passes
+    expect(r.overlay.drawer).toBe('worker');
+  });
+
+  it('the next tunnel starts with no quiet counted', async () => {
+    const r = await handedOver();
+    quiet(r, 70);
+    r.overlay.close();
+    openTunnel(r);
+    for (let i = 0; i < 3; i++) frame(r);
+    expect(r.overlay.drawer).toBe('worker');
+  });
+});
+
+describe('the drawer reading and the overlay canvas', () => {
+  it('the overlay answers portalTunnelDrawer until it is disposed', async () => {
+    const r = await handedOver();
+    expect(portalTunnelDrawer()).toBe('worker');
+    r.overlay.close();
+    expect(portalTunnelDrawer()).toBeNull();
+    r.overlay.open(r.clock.page);
+    expect(portalTunnelDrawer()).toBe('main');
+    r.overlay.dispose();
+    expect(portalTunnelDrawer()).toBeNull();
+  });
+
+  it('a lost context in the worker alone is logged', async () => {
+    const r = await handedOver();
+    r.worker().onmessage!({ data: { t: 'lost' } } as never);
+    expect(r.logs.filter((l) => String(l[0]).includes('context was lost'))).toHaveLength(1);
+  });
+
+  it('mounts at the tunnel\'s layer, hidden, and never takes the mouse', async () => {
+    const win = await loadDomWindow();
+    const canvas = mountOverlayCanvas(win.document as Document);
+    expect(canvas.parentElement).toBe(win.document.body);
+    expect(canvas.style.pointerEvents).toBe('none');
+    expect(canvas.style.zIndex).toBe(String(zLayer(ZLayer.PORTAL_TUNNEL)));
+    expect([canvas.style.position, canvas.style.display, canvas.style.opacity]).toEqual(['fixed', 'none', '0']);
   });
 });
 

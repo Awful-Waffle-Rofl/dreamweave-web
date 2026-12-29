@@ -128,6 +128,19 @@ describe('messages during a tunnel', () => {
     expect(r.cores.draws).toHaveLength(2);
   });
 
+  it('files while a tunnel is up: the new core takes the tunnel\'s clock', () => {
+    const r = mounted();
+    r.run(40);
+    r.w.core.handle({ t: 'files', files: FILES, settings: { anisotropy: 4 } });
+    expect([r.cores.made, r.cores.disposed]).toEqual([2, 1]);
+    expect(r.cores.starts).toEqual([r.startMs, r.startMs]);
+    r.run(40);
+    expect(r.cores.draws).toHaveLength(4);
+    r.w.core.handle({ t: 'end', mount: 1 });
+    r.w.core.handle({ t: 'files', files: FILES, settings: { anisotropy: 4 } });
+    expect(r.cores.starts).toHaveLength(2); // no tunnel: nothing to start
+  });
+
   it('resizes the canvas and the core and draws in the same task, so no cleared canvas is presented', () => {
     const r = mounted();
     r.run(40);

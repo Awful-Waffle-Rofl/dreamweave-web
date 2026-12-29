@@ -61,6 +61,8 @@ const SETTING_KEYS = ['filterSpace', 'anisotropy', 'mipFilter', 'mipBias', 'envi
 
 interface Mounted {
   mount: number;
+  /** The animation's frame 0, kept for a core built while this tunnel is up. */
+  startMs: number;
   snapshot: TunnelViewSnapshot;
   /** A frame of this mount was drawn (by an earlier callback: it has been presented). */
   drew: boolean;
@@ -105,12 +107,13 @@ export class TunnelWorkerCore {
         this.files = m.files;
         this.dropCore();
         this.ensureCore(m.settings);
+        if (this.mounted) this.core!.start(this.mounted.startMs); // a tunnel is up: the new core takes its clock
         return;
       case 'start': {
         this.stopFrames();
         this.resize(m.width, m.height);
         this.ensureCore(m.settings);
-        this.mounted = { mount: m.mount, snapshot: m.snapshot, drew: false, reported: false };
+        this.mounted = { mount: m.mount, startMs: m.startMs, snapshot: m.snapshot, drew: false, reported: false };
         this.core!.start(m.startMs);
         this.requestFrame();
         return;
