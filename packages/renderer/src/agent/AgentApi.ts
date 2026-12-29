@@ -25,7 +25,7 @@ import { WalkRouteTracker } from './walkRoute.js';
 import { judgeLeapLanding, leapWalkOn, makeLeapAdvance } from './leapAdvance.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, BODY_HEIGHT_M, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { walkMemoOver } from './straightWalkMemo.js';
-import { DoorUnlocker, doorLock, ITEM_TYPE_KEY, OBJECT_DESC_LOCKPICK, UNLOCK_TOTAL_MS, type UnlockEnv, type UnlockStatus } from './doorUnlock.ts';
+import { DoorUnlocker, doorLock, ITEM_TYPE_KEY, OBJECT_DESC_LOCKPICK, UNLOCK_TOTAL_MS, type UnlockEnv, type UnlockStatus, UNLOCK_STEP_SETTLE_MS, USE_NEVER_ANSWERED } from './doorUnlock.ts';
 import { blockersText, planLocal, type LocalPlan, type PlanBody } from './localPlanner.js';
 import { BUFF_LOW_S, buffTimeText, compassPoint, filterInventory, isJunk, isSellable, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
 import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, shieldRefusal } from './gear.ts';
@@ -4780,7 +4780,17 @@ export class AgentApi {
       useWithTarget: (source, target) => this.host.useWithTarget(source, target),
       seq: () => this.seqN,
       texts: (since) => this.eventsSince(since).filter((e) => (e.type === 'chat' && !AgentApi.spokenEvent(e)) || e.type === 'use-failed').map((e) => e.text),
+      shortStep: () => this.shortStep(),
     };
+  }
+
+  /** A use the unlock gave up on as never answered, and the client still waits for it: the next loot says so instead of waiting out its time. */
+  private useUnanswered = false;
+
+  /** A step back, a key held a moment: a movement ends a walk or turn the server left hanging for a use it never answered. */
+  private shortStep(): void {
+    this.key('KeyS', true);
+    setTimeout(() => this.key('KeyS', false), 300);
   }
   /** Which side of door `g` (its heading, AgentHostObject.facing) point `p` (global) is on; null when the host can't say. */
   private doorSide(g: number, p: { x: number; y: number }): 'front' | 'back' | null {
@@ -14290,6 +14300,7 @@ export class AgentApi {
           }
           // Nothing opened it: said once, the door is a wall for the rest of this walk and the walk ends at once if it was the only way.
           ladderEnded.set(u.guid, st);
+          if (st.kind === 'failed' && st.unanswered) this.useUnanswered = true;
           keysTried.add(u.guid);
           this.trace(`walk: ${st.message}`);
         }
@@ -14372,7 +14383,7 @@ export class AgentApi {
               doorsLocked.add(used.guid);
               const ended = ladderEnded.get(used.guid);
               const noFit = this.eventsSince(doorUsedSeq - 1).some((e) => e.type === 'chat' && /key doesn't fit/i.test(e.text)) || (keysTried.has(used.guid) && !ended);
-              this.noteLockedDoor(used.guid, ended ? ended.missing : noFit ? "the key doesn't fit this lock" : 'locked', ended ? this.unlockKit() : undefined);
+              this.noteLockedDoor(used.guid, ended ? ended.missing : noFit ? "the key doesn't fit this lock" : 'locked', ended && !ended.unanswered ? this.unlockKit() : undefined);
               // A door the ladder could not open and this walk may not need to go through: the walk ends at once when it was the only way
               // (the lockedOnly end below), with what is missing.
               if (ended) lockedAtStart.add(used.guid);
@@ -17983,6 +17994,7 @@ export class AgentApi {
       this.trace(`loot: ${name} ${why}; trying the keys in the pack, then a lockpick`);
       phase = 'unlock';
     };
+    let stuckStepAt: number | null = null;
     const openTimeout = opts.openTimeoutMs ?? 20_000;
     const itemTries = Math.max(1, opts.itemTries ?? 2);
     // VTank closes a finished corpse by using it again (ACE Container.ActOnUse: a Use of the container you view
@@ -18035,6 +18047,14 @@ export class AgentApi {
       if (phase === 'settle') {
         // Already open to you (ac_use opened it): a Use now would close it.
         if (isOpen()) { clock.peace ??= now; clock.use ??= now; phase = 'open'; openedAt = now; return null; }
+        // An earlier use was never answered: if the client still waits for it, one short step, then this loot ends with that reason.
+        if (this.useUnanswered) {
+          if (!this.host.busy()) this.useUnanswered = false;
+          else {
+            if (stuckStepAt === null) { stuckStepAt = now; this.shortStep(); }
+            return now - stuckStepAt < UNLOCK_STEP_SETTLE_MS ? null : { ok: false, ...structure([]), message: `${name}: ${USE_NEVER_ANSWERED}` };
+          }
+        }
         // `unlock`: ask for the chest's appraisal now, so it is there by the time peace is reached (a host that does not look in the background, the AC1999 server, asks nothing and nothing is waited for).
         if (opts.unlock === true && lockLook.at === null) { lockLook.at = now; lockLook.asked = this.backgroundAppraise(guid); }
         // Peace first, really: a mode change asked for mid-swing waits for a ready position (SetCombatMode's
@@ -18167,7 +18187,10 @@ export class AgentApi {
         const st = ladder!.step();
         if (st.kind === 'waiting') return null;
         if (ladder!.lockTakesNoKey) this.doorTakesNoKey.add(guid);
-        if (st.kind === 'failed') return { ok: false, locked: true, message: `${name} won't open: ${st.message}` };
+        if (st.kind === 'failed') {
+          if (st.unanswered) this.useUnanswered = true;
+          return { ok: false, locked: true, message: `${name} won't open: ${st.message}` };
+        }
         // Unlocked (or found unlocked or open): one more Use opens it.
         if (st.by !== null && !st.by.pick) this.doorKeys.set(guid, st.by.guid);
         this.trace(`loot: ${st.message}`);
