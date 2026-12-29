@@ -230,6 +230,8 @@ export interface Acgl2Roots {
 
 export interface Acgl2InstallDeps {
   host: Acgl2SceneHost;
+  /** Covered loading's switch (coverLoad.ts `coverLoadOn`, the default: `?coverload=0`); tests pass their own. */
+  coverLoadOn?: () => boolean;
   /** `location.search` (what `acgl2SearchFor` left of it): the knobs are read from here. acgl2 is always on: there is no URL spelling and no option that turns it off. */
   search: string;
   /**
@@ -487,7 +489,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     settle: coverSettle,
     clock: now,
     onError: (where, err) => log(`[acgl2] covered load ${where} failed`, err),
-  });
+  }, deps.coverLoadOn);
   const worldReady: WorldReadySource = {
     readiness: () => (instance && handle.enabled && !contextLost ? instance.readiness?.() ?? null : null),
     settle: () => {
@@ -602,6 +604,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.forceAllObjects = () => hub.forceObjects();
     handle.worldParticles = () => deps.worldParticles?.adoptedCount ?? 0;
     handle.debugInstance = () => instance;
+    handle.coverLoad = coverLoad;
     handle.gpuPass = a.gpuTimer ? makeGpuPassHandle(a.gpuTimer) : undefined;
     handle.doorwayQuery = makeDoorwayQueryHandle(a, doorwayQueryForced(deps.search, urlOverridesEnabled()));
     handle.objectFeed = () => deps.objects?.feed ?? null;
