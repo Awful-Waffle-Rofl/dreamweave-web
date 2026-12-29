@@ -287,6 +287,22 @@ describe.skipIf(!HAS_DATS)('tunnelFiles on the real dats', () => {
     expectAllFreed(bad);
   });
 
+  it('with `opaqueAlpha` an alpha context is taken: each frame ends by writing alpha 1 only, and `clear` writes nothing but transparent black', () => {
+    const fake = createFakeGl();
+    Object.defineProperty(fake.gl, 'getContextAttributes', { value: () => ({ alpha: true, depth: true }) });
+    const core = createTunnelCore(fake.gl, files, { width: W, height: H, opaqueAlpha: true });
+    const tail = (run: () => void): unknown[] => {
+      const from = fake.log.length;
+      run();
+      return fake.log.slice(from).map((c) => [c.name, ...c.args]).filter(([n]) => n === 'colorMask' || n === 'clearColor' || n === 'clear').slice(-4);
+    };
+    const frame = tail(() => { core.draw(VIEWS[0]); });
+    expect(frame).toEqual([['colorMask', false, false, false, true], ['clearColor', 0, 0, 0, 1], ['clear', fake.gl.COLOR_BUFFER_BIT], ['colorMask', true, true, true, true]]);
+    const cleared = tail(() => { core.clear(); });
+    expect(cleared.slice(-2)).toEqual([['clearColor', 0, 0, 0, 0], ['clear', fake.gl.COLOR_BUFFER_BIT]]);
+    core.dispose();
+  });
+
   it('a context with no depth buffer, or with an alpha channel, is refused before anything is made', () => {
     const build = (attributes: WebGLContextAttributes) => {
       const fake = createFakeGl();

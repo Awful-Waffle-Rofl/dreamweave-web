@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { TELEPORT_ANIM_FADE_TIME, TeleportAnimation, TeleportAnimState, TRANSITION_VIEW_PLANE_DISTANCE } from '../packages/renderer/src/effects/PortalSpaceModel.ts';
 import type { TunnelViewSnapshot } from '../packages/acgl2/src/world/tunnelTypes.ts';
-import { FakeClock, FakeCores, FakeWorker } from './_harness/portalTunnelWorkerRig.ts';
+import { FakeClock, FakeCores, FakeWorker, FakeWorkerCanvas } from './_harness/portalTunnelWorkerRig.ts';
 
 const FILES = { portal: new Map<number, ArrayBuffer>(), highRes: null };
 
@@ -141,6 +141,48 @@ describe('messages during a tunnel', () => {
     expect(r.cores.starts).toHaveLength(2); // no tunnel: nothing to start
   });
 
+  it('end: one frame clears the canvas, the next reports it and shrinks it to 1x1', () => {
+    const r = mounted();
+    r.run(40);
+    r.w.core.handle({ t: 'end', mount: 1 });
+    r.w.outbox.splice(0);
+    expect(r.cores.cleared).toBe(0);
+    r.w.animationFrame();
+    expect([r.cores.cleared, r.w.outbox.length, r.w.canvas.width], 'drawn, not yet presented').toEqual([1, 0, 800]);
+    r.w.animationFrame();
+    expect(r.w.outbox).toEqual([{ t: 'cleared', mount: 1 }]);
+    expect([r.w.canvas.width, r.w.canvas.height]).toEqual([1, 1]);
+    expect(r.w.animating).toBe(false);
+  });
+
+  it('a tunnel started while the clear is pending: cleared first, then drawn', () => {
+    const r = mounted();
+    r.run(40);
+    r.w.core.handle({ t: 'end', mount: 1 });
+    r.w.core.handle({ t: 'start', mount: 2, startMs: r.startMs, width: 640, height: 480, settings: { anisotropy: 4 }, snapshot: r.snapshot });
+    r.w.outbox.splice(0);
+    r.run(100);
+    expect(r.cores.cleared).toBe(1);
+    expect(r.w.outbox.map((m) => m.t).filter((t) => t !== 'frame')).toEqual(['cleared', 'drawn']);
+    expect([r.w.canvas.width, r.w.canvas.height]).toEqual([640, 480]);
+  });
+
+  it('a resize while the clear is pending draws nothing: no frame is counted that the clear would wipe', () => {
+    const r = mounted();
+    r.run(40);
+    r.w.core.handle({ t: 'end', mount: 1 });
+    r.w.core.handle({ t: 'start', mount: 2, startMs: r.startMs, width: 640, height: 480, settings: { anisotropy: 4 }, snapshot: r.snapshot });
+    r.w.outbox.splice(0);
+    const before = r.cores.draws.length;
+    r.w.core.handle({ t: 'resize', mount: 2, width: 800, height: 500 });
+    expect(r.cores.draws).toHaveLength(before);
+    r.w.animationFrame(); // the clear
+    r.w.animationFrame(); // reported, and the first frame of the new tunnel
+    expect(r.w.outbox.map((m) => m.t).filter((t) => t !== 'frame'), 'not presented yet: no `drawn`').toEqual(['cleared']);
+    r.w.animationFrame();
+    expect(r.w.outbox.map((m) => m.t).filter((t) => t !== 'frame')).toEqual(['cleared', 'drawn']);
+  });
+
   it('resizes the canvas and the core and draws in the same task, so no cleared canvas is presented', () => {
     const r = mounted();
     r.run(40);
@@ -155,6 +197,7 @@ describe('messages during a tunnel', () => {
     r.w.core.handle({ t: 'end', mount: 9 });
     expect(r.w.animating).toBe(true);
     r.w.core.handle({ t: 'end', mount: 1 });
+    r.run(40);
     expect(r.w.animating).toBe(false);
     expect([r.w.canvas.width, r.w.canvas.height]).toEqual([1, 1]);
   });
@@ -169,9 +212,10 @@ describe('messages during a tunnel', () => {
     expect(r.cores.settings[1]).toMatchObject({ anisotropy: 16, width: 800, height: 600 });
   });
 
-  it('asks for an opaque context with a depth buffer and the game canvas\'s antialias', () => {
+  it('asks for a context whose tunnel frames are opaque, with a depth buffer and the game canvas\'s antialias', () => {
     const r = mounted();
-    expect(r.w.canvas.attributes).toMatchObject({ alpha: false, depth: true, antialias: true }); // `createTunnelCore` throws on alpha or no depth
+    expect(r.w.canvas.attributes).toMatchObject({ alpha: true, premultipliedAlpha: true, depth: true, antialias: true });
+    expect(r.cores.settings[0]).toMatchObject({ opaqueAlpha: true }); // `createTunnelCore` throws on alpha or no depth
   });
 });
 

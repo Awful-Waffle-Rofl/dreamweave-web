@@ -35,6 +35,8 @@ export interface Drawn { view: PortalTunnelFrame; width: number; height: number 
 export class FakeCores {
   made = 0;
   disposed = 0;
+  /** `clear()` calls (the canvas made transparent). */
+  cleared = 0;
   starts: number[] = [];
   draws: Drawn[] = [];
   settings: Array<Record<string, unknown>> = [];
@@ -60,6 +62,7 @@ export class FakeCores {
       },
       resize: (width, height) => { size.width = width; size.height = height; },
       restore: () => {},
+      clear: () => { this.cleared++; },
       dispose: () => { this.disposed++; },
     };
   };
@@ -140,6 +143,7 @@ export interface RigOptions {
   collect: TunnelFilesFunction;
   portal?: TunnelFilesDat['portal'];
   createCore?: CreateTunnelCore;
+  afterFirstTunnel?: boolean;
 }
 
 export function overlayRig(options: RigOptions) {
@@ -180,6 +184,7 @@ export function overlayRig(options: RigOptions) {
     drawingBufferSize: () => state.size,
     cssSize: () => state.css,
     antialias: () => true,
+    afterFirstTunnel: options.afterFirstTunnel,
     wanted: () => state.wanted,
     settings: () => ({ textures: { anisotropy: state.anisotropy, mipFilter: 'linear' } satisfies TunnelSettings, highRes: state.highRes }),
     portal: () => (state.attached ? options.portal ?? fakePortal().dat : null),

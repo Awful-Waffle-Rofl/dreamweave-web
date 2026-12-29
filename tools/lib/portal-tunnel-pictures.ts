@@ -18,12 +18,12 @@ export const BLIP_RUN = 3;
 export const CROP = { left: 0.05, right: 0.95, top: 0.2, bottom: 0.9 };
 
 /** One picture, reduced: `t` in epoch ms, its mean brightness and a small grey thumbnail. */
-export interface PictureStat { t: number; luma: number; thumb: Uint8Array }
+export interface PictureStat { t: number; luma: number; thumb: Uint8Array; magenta: number }
 
 export function pictureStat(t: number, jpegBase64: string): PictureStat {
   const img = jpeg.decode(Buffer.from(jpegBase64, 'base64'), { useTArray: true });
   const sum = new Float64Array(THUMB_WIDTH * THUMB_HEIGHT), count = new Uint32Array(THUMB_WIDTH * THUMB_HEIGHT);
-  let total = 0;
+  let total = 0, magenta = 0;
   const x0 = Math.floor(img.width * CROP.left), x1 = Math.floor(img.width * CROP.right), y0 = Math.floor(img.height * CROP.top), y1 = Math.floor(img.height * CROP.bottom);
   for (let y = y0; y < y1; y++) {
     const row = Math.floor(((y - y0) * THUMB_HEIGHT) / (y1 - y0)) * THUMB_WIDTH;
@@ -34,9 +34,10 @@ export function pictureStat(t: number, jpegBase64: string): PictureStat {
       sum[cell]! += luma;
       count[cell]!++;
       total += luma;
+      if (img.data[i]! > 180 && img.data[i + 1]! < 80 && img.data[i + 2]! > 180) magenta++;
     }
   }
-  return { t, luma: total / ((x1 - x0) * (y1 - y0)), thumb: Uint8Array.from(sum, (s, c) => Math.round(s / Math.max(1, count[c]!))) };
+  return { t, magenta: magenta / ((x1 - x0) * (y1 - y0)), luma: total / ((x1 - x0) * (y1 - y0)), thumb: Uint8Array.from(sum, (s, c) => Math.round(s / Math.max(1, count[c]!))) };
 }
 
 export function thumbDistance(a: Uint8Array, b: Uint8Array): number {
@@ -88,4 +89,48 @@ export function judgePictures(pictures: readonly PictureStat[], from: number, to
   out.blips = [...blips].sort((a, b) => a - b);
   out.worstBlip = Math.round(out.worstBlip * 10) / 10;
   return out;
+}
+
+/** A picture with more than this fraction of its judged part magenta shows the worker's end-of-tunnel paint (tools/lib/portal-tunnel-hooks.ts). */
+export const MAGENTA_FRACTION = 0.2;
+
+/** One case of the proof, reduced to what the verdict needs. */
+export interface CaseResult { arm: string; case: string; wrong: boolean; magenta: number }
+
+export function caseWrong(start: Judged, whole: Judged, magenta: number): boolean {
+  return start.black.length + start.white.length + start.blips.length + whole.black.length + whole.white.length + magenta > 0;
+}
+
+/**
+ * The tool's verdict. `off`, `on`, `default` and `early` (the overlay forced into view before the worker has drawn) must have no wrong case; `noclear`, the
+ * positive control (forced early, and the worker's clear defeated), must show magenta; and every arm with a worker must have painted its canvas at least once, or
+ * the magenta check saw nothing because there was nothing to see. `on` cases with no `noclear` case prove nothing (`needsControl` false: a measuring run).
+ */
+export function proofVerdict(cases: readonly CaseResult[], painted: Readonly<Record<string, number>>, needsControl = true): { ok: boolean; lines: string[] } {
+  const lines: string[] = [];
+  let ok = true;
+  for (const arm of ['off', 'on', 'default', 'early', 'noclear']) {
+    const all = cases.filter((c) => c.arm === arm);
+    if (!all.length) continue;
+    const bad = all.filter((c) => c.wrong);
+    const magenta = all.filter((c) => c.magenta > 0).length;
+    const painting = arm !== 'off';
+    const failed = arm === 'noclear' ? magenta === 0 : bad.length > 0 || (painting && !(painted[arm]! > 0));
+    ok &&= !failed;
+    lines.push(`${arm}: ${bad.length} of ${all.length} cases wrong (${magenta} with magenta)${bad.length ? ` [${bad.map((c) => c.case).join(', ')}]` : ''}${painting ? `; painted ${painted[arm] ?? 0} times` : ''} -> ${
+      arm === 'noclear' ? (failed ? 'CONTROL PASSED, so the check proves nothing' : 'control fails, as it must') : failed ? 'FAIL' : 'PASS'}`);
+  }
+  if (!cases.some((c) => c.arm === 'on')) { ok = false; lines.push('on: no cases at all'); }
+  else if (needsControl && !cases.some((c) => c.arm === 'noclear')) { ok = false; lines.push('no control run, verdict not proven'); }
+  return { ok, lines };
+}
+
+/** The overlay canvas's one-pixel reading after a case still holds something: its alpha is not 0. Null (no canvas) holds nothing. */
+export function canvasHolds(holds: unknown): boolean {
+  return typeof holds === 'string' && holds.includes(',') && Number(holds.split(',')[3]) !== 0;
+}
+
+/** The `--flags` on a command line that the tool does not know: it refuses to run with one, so a mistyped or missing option is never silently dropped. */
+export function unknownFlags(argv: readonly string[], known: readonly string[]): string[] {
+  return argv.filter((a) => a.startsWith('--') && !known.includes(a));
 }

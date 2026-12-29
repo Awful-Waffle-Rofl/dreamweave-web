@@ -592,7 +592,7 @@ async function main(): Promise<number> {
       if (!opened.ok) return opened.exit;
       const { page, readIdentity } = opened.session;
       // fastboot=0: with own game files a dev page must stop at the first-run screen, not try to download them.
-      const url = gameUrl({ params: [['agent', '1'], ['debug', '1'], ['diag', '1'], ['norender', '1'], ['fastboot', '0']] });
+      const url = gameUrl({ params: [['agent', '1'], ['debug', '1'], ['diag', '1'], ['norender', '1'], ['portalworker', '0'], ['fastboot', '0']] });
       const loginRefused = shardTargetProblem([{ label: 'login URL', value: url }]);
       if (loginRefused) { console.error(loginRefused); return 2; }
       const boot = await bootPage({

@@ -27,12 +27,6 @@ export const coverLoadOn: () => boolean = pagePerfSwitch('coverload', true);
 /** The time a paced frame gives to steps, ms, while the main thread draws the tunnel (or the world). */
 export const COVER_LOAD_BUDGET_MS = 8;
 
-/**
- * The same while something off the main thread draws the tunnel (`tunnelDrawnByWorker`) and no world is drawn: a first visit's work then
- * fits today's hold, and a frame stays short enough for the network and sound that still run here.
- */
-export const COVER_LOAD_WORKER_BUDGET_MS = 24;
-
 /** "Stands in and next to": blocks within this Chebyshev distance of the player's. The tunnel waits for these only. */
 export const COVER_NEAR_RING = 1;
 
@@ -86,9 +80,6 @@ export interface CoverLoadReadings {
 
 export class CoverLoad {
   budgetMs = COVER_LOAD_BUDGET_MS;
-  workerBudgetMs = COVER_LOAD_WORKER_BUDGET_MS;
-  /** Set by the host: true while the tunnel is drawn off the main thread, so a covered frame may take `workerBudgetMs`. */
-  tunnelDrawnByWorker: () => boolean = () => false;
   /** What the last frame's uploads took: the next frame's steps get that much less. */
   private uploadMs = 0;
   private on = false;
@@ -121,7 +112,7 @@ export class CoverLoad {
     }
     const cells = d.cells();
     if (cells) cells.hub.deferLoads = true;
-    const budget = (covered && !drawn && this.tunnelDrawnByWorker() ? this.workerBudgetMs : this.budgetMs) - this.uploadMs;
+    const budget = this.budgetMs - this.uploadMs;
     this.uploadMs = 0;
     const start = d.clock();
     const f = d.focus();

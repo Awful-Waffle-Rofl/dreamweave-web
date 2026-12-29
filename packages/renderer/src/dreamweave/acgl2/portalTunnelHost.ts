@@ -47,7 +47,7 @@ export interface Acgl2PortalTunnel {
   readonly isOpen: boolean;
   /** Tunnel frames drawn so far by the main thread (tooling: tools/acgl2-portal-tunnel-probe.ts). */
   readonly drawCount: number;
-  // Only with the worker overlay (tunnelOverlay.ts, `?portalworker=1`):
+  // Only with the worker overlay (tunnelOverlay.ts; on by default in DreamWeave):
   /** This pass's animation state, for the worker to carry forward while the main thread is busy. */
   setSnapshot?(snapshot: TunnelViewSnapshot): void;
   /** Who draws the tunnel now (null: no tunnel). */

@@ -1,5 +1,5 @@
 /**
- * The portal tunnel's page side with `?portalworker=1`: `PortalTunnelHost` (the main thread's tunnel, unchanged) wrapped with an opaque overlay canvas that a
+ * The portal tunnel's page side with the worker on (the DreamWeave default; `?portalworker=0` or config `"portalWorker": false` turns it off): `PortalTunnelHost` (the main thread's tunnel, unchanged) wrapped with an opaque overlay canvas that a
  * worker draws into (tunnel.worker.ts), so the tunnel keeps moving while the main thread is busy.
  *
  * The one rule: THE MAIN THREAD DRAWS THE TUNNEL until the worker reports the first frame drawn FOR THIS TUNNEL (`drawn` with this mount's number); from then
@@ -8,9 +8,14 @@
  * error) the overlay is hidden and the main thread draws on; it is hidden in the same task as the main thread's next tunnel frame, so no frame shows neither.
  * No timer guesses at anything: a worker that never answers is simply never handed the tunnel.
  *
+ * ONE CANVAS AND ONE CONTEXT for the life of the worker (a new one per tunnel froze Firefox's picture for 130 ms after each tunnel). A canvas keeps its last
+ * committed frame, so when a tunnel ends (or a quiet worker is given up on) the overlay is hidden and the worker clears the canvas to fully transparent and
+ * reports it (`cleared`). Until then the overlay is not shown again. After it, until the next tunnel's frame reaches the screen, the main thread's picture shows
+ * through. A new canvas only with a new worker, after a lost context.
+ *
  * A lost context: a new worker once the main context is restored. Any other failure: the main thread for the rest of the session.
  * A worker that goes quiet after the hand-over without a word is given up on for as long as it stays quiet: the main thread draws, and takes the
- * overlay down, until the worker's frames come again. The quiet is measured in the main thread's own passes, so a blocked main thread is not quiet.
+ * overlay down, until two of the worker's frames come close together again. The quiet is measured in the main thread's own passes, so a blocked main thread is not quiet.
  *
  * The worker gets copies of the tunnel's own files (`tunnelFiles`), transferred once; nothing of them is stored or logged.
  */
@@ -62,6 +67,11 @@ export interface TunnelOverlayDeps {
   loadCollect(): Promise<TunnelFilesFunction>;
   /** Missing files have arrived (a streamed dat). Returns the unsubscribe. */
   onFilesArrived(listener: () => void): () => void;
+  /**
+   * Make no worker until a first tunnel (the login's) has ended: the main thread draws that one. Set for Firefox, where building the worker's context while the
+   * main thread builds its own made the login about 1.5 s longer (tools/portal-tunnel-proof.ts `--logins`, 2026-12-29).
+   */
+  readonly afterFirstTunnel?: boolean;
   /** `performance.now()` and `performance.timeOrigin`. */
   now(): number;
   timeOrigin: number;
@@ -80,6 +90,8 @@ export const WORKER_SILENT_LIMIT_MS = 1000;
 export const WORKER_SILENT_STEP_MS = 50;
 /** Passes the main thread still draws after the overlay is shown: the picture under it stays current until the worker's has been composited. */
 export const WORKER_OVERLAP_PASSES = 3;
+/** A quiet worker has the tunnel back only when two of its frames are this close: one frame every second or two would hand it back and forth. */
+export const WORKER_RESUME_GAP_MS = 100;
 
 export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   private port: TunnelWorkerPort | null = null;
@@ -102,9 +114,16 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   /** Passes' worth of time since the worker's last frame, while it has the tunnel; and when the last pass was. */
   private silentMs = 0;
   private lastPassMs = 0;
-  /** The tunnel was taken back from a quiet worker; `resumed` counts its frames since. */
+  /** The tunnel was taken back from a quiet worker; when its last frame since was drawn (null: none yet). */
   private stalled = false;
-  private resumed = 0;
+  private resumedAt: number | null = null;
+  /** When the overlay was last shown, and whether the main thread's last pass drew a frame of this tunnel. */
+  private takenAt = 0;
+  private mainDrew = false;
+  /** The ended mount the worker has not yet reported cleared (0: none). The overlay is not shown while there is one. */
+  private awaitingClear = 0;
+  /** A tunnel has been closed. */
+  private tunnelEnded = false;
   /** Main-thread frames still owed under the shown overlay. */
   private overlap = 0;
   private width = 0;
@@ -132,14 +151,23 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   get drawCount(): number { return this.deps.main.drawCount; }
   /** Frames the worker reported drawn. */
   get workerFrames(): number { return this.fromWorker; }
-  /** Who draws the tunnel now. */
-  get drawer(): 'main' | 'worker' | null { return !this.deps.main.isOpen ? null : this.workerShows ? 'worker' : 'main'; }
-  /** The tunnel frames drawn, by whom and when (page clock, ms). */
+  /**
+   * Who draws the tunnel now, for work that is budgeted around it. 'main' only while a worker can still take this tunnel (one still building counts). Null: no
+   * tunnel, none that is drawn (a page that draws nothing, a main thread that cannot), or one no worker will take (Firefox's first; after a failure or a lost context).
+   */
+  get drawer(): 'main' | 'worker' | null {
+    if (!this.deps.main.isOpen) return null;
+    if (this.workerShows) return 'worker';
+    return this.mainDrew && this.workerAllowed ? 'main' : null;
+  }
+  /** A worker may exist: `prime`'s gate, and the `drawer`'s. */
+  private get workerAllowed(): boolean { return this.phase === 'idle' && !(this.deps.afterFirstTunnel && !this.tunnelEnded); }
+  /** The tunnel frames that were SEEN, by whom drew them and when (page clock, ms): the overlay's while it is up, else the main thread's. */
   get frames(): TunnelFrameStamp[] { return this.stamps; }
 
   /** Make the worker and send it the tunnel's files, as far as both can be had now. Called when the game files attach, and again when missing files arrive. */
   prime(): void {
-    if (this.phase !== 'idle') return;
+    if (!this.workerAllowed) return;
     if (!this.collect) {
       if (this.collectLoading) return;
       this.collectLoading = true;
@@ -176,6 +204,7 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
       port.onmessageerror = (e) => { if (this.port === port) this.fail('a message from the worker could not be read', e); };
       const offscreen = canvas.transferControlToOffscreen() as OffscreenCanvas;
       port.postMessage({ t: 'init', canvas: offscreen as never, antialias: this.deps.antialias(), pageTimeOrigin: this.deps.timeOrigin }, [offscreen]);
+      this.awaitingClear = 0;
       this.restoresAtSpawn = this.restores;
       return true;
     } catch (err) {
@@ -187,17 +216,26 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   private receive(m: TunnelWorkerMessage): void {
     switch (m.t) {
       case 'drawn':
-        // A report for an earlier tunnel, or one already over, changes nothing.
-        if (m.mount !== this.mount || this.started !== this.mount || !this.deps.main.isOpen || !this.deps.wanted()) return;
+        // A report for an earlier tunnel, or one already over, changes nothing. After a quiet spell the frames decide, not this report.
+        if (m.mount !== this.mount || this.started !== this.mount || this.stalled || this.awaitingClear !== 0 || !this.deps.main.isOpen || !this.deps.wanted()) return;
         this.take();
+        return;
+      case 'cleared':
+        if (m.mount !== this.awaitingClear) return;
+        this.awaitingClear = 0;
+        if (this.started === 0 && this.canvas) this.canvas.style.display = 'none';
         return;
       case 'frame':
         this.fromWorker++;
-        this.stamp(m.at, 'worker');
         if (m.mount !== this.mount || this.started !== this.mount) return;
         this.silentMs = 0;
-        // The second frame after a quiet spell: the first has been presented, so the overlay holds no picture from before it.
-        if (this.stalled && ++this.resumed >= 2 && this.deps.main.isOpen && this.deps.wanted()) this.take();
+        if (this.workerShows && m.at >= this.takenAt) this.stamp(m.at, 'worker');
+        if (this.stalled) {
+          // Two close frames after a quiet spell: the worker is drawing again, and the first of the two has been presented.
+          const close = this.resumedAt !== null && m.at - this.resumedAt <= WORKER_RESUME_GAP_MS;
+          this.resumedAt = m.at;
+          if (close && this.awaitingClear === 0 && this.deps.main.isOpen && this.deps.wanted()) this.take();
+        }
         return;
       case 'lost':
         this.lose();
@@ -214,7 +252,7 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
     this.stalled = false;
     this.silentMs = 0;
     this.overlap = WORKER_OVERLAP_PASSES;
-    this.lastPassMs = this.deps.now();
+    this.takenAt = this.lastPassMs = this.deps.now();
     if (this.canvas) this.canvas.style.opacity = '1';
   }
 
@@ -233,6 +271,7 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
     this.snapshot = null; // a tunnel nobody sends a snapshot for (a pinned still) stays on the main thread
     this.workerShows = false; // the overlay, if up, is hidden with the main thread's first frame of this tunnel
     this.stalled = false;
+    this.mainDrew = false;
     this.prime();
   }
 
@@ -252,9 +291,12 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
     if (!this.deps.wanted()) { this.workerShows = false; this.hide(); }
     else this.handOver();
     if (this.workerShows && this.workerSilent()) {
+      // The canvas holds a picture at least a second old: the worker is to clear it, and goes on as a tunnel of its own number.
       this.workerShows = false;
       this.stalled = true;
-      this.resumed = 0;
+      this.resumedAt = null;
+      this.endMount();
+      this.mount++;
       this.deps.log('[acgl2] portal tunnel worker: no frame for a second; the main thread draws until its frames come again');
     }
     if (this.workerShows) {
@@ -262,7 +304,8 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
       this.overlap--;
     }
     const drew = main.draw();
-    if (drew) this.stamp(this.deps.now(), 'main');
+    this.mainDrew = drew;
+    if (drew && !this.workerShows) this.stamp(this.deps.now(), 'main'); // under the shown overlay nobody sees it
     // The worker's picture comes down AFTER this thread's own frame, in the same task: no presented frame has neither.
     if (!this.workerShows && this.canvas && this.canvas.style.opacity !== '0') this.canvas.style.opacity = '0';
     this.sweep();
@@ -304,8 +347,12 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   }
 
   close(): void {
+    const first = !this.tunnelEnded && this.deps.main.isOpen;
     this.endWorker();
     this.deps.main.close();
+    if (!first) return;
+    this.tunnelEnded = true;
+    if (this.deps.afterFirstTunnel) this.prime(); // the world is up: the worker is made now, for the next tunnel
   }
 
   forget(): void {
@@ -318,14 +365,29 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
     this.deps.main.release();
   }
 
-  /** The tunnel is gone from the screen at once: the overlay comes down, and the worker stops and shrinks its canvas. */
+  /**
+   * The tunnel is gone from the screen at once (opacity 0), and the worker stops and clears the canvas. It stays in the page's layout until the clear is
+   * reported, so that the cleared frame is presented.
+   */
   private endWorker(): void {
-    if (this.started !== 0) this.post({ t: 'end', mount: this.started });
-    this.started = 0;
     this.workerShows = false;
     this.stalled = false;
-    this.hide();
+    if (this.started === 0) {
+      if (this.awaitingClear === 0) this.hide();
+    } else if (this.canvas) {
+      this.canvas.style.opacity = '0';
+      this.canvas.style.display = 'block'; // also after `hide` (acgl2 switched off)
+      this.endMount();
+    }
     this.sweep();
+  }
+
+  /** Tell the worker its mount is over, and wait for the clear. */
+  private endMount(): void {
+    if (this.started === 0) return;
+    this.awaitingClear = this.started;
+    this.started = 0;
+    this.post({ t: 'end', mount: this.awaitingClear });
   }
 
   private hide(): void {
@@ -364,6 +426,7 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
     try { port?.terminate(); } catch { /* already gone */ }
     this.sentHighRes = null;
     this.pendingHighRes = null;
+    this.awaitingClear = 0;
     this.started = 0;
     this.workerShows = false;
     this.stalled = false;

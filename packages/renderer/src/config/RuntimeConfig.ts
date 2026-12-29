@@ -98,6 +98,12 @@ export interface RuntimeConfig {
    */
   shadowIndoorSkip?: false;
   /**
+   * DreamWeave fork: the worker-drawn portal tunnel's deployment kill switch (dreamweave/perf/perfSwitch.ts `portalWorkerOn`, handed over by setEdition). config.json
+   * `"portalWorker": false` leaves the tunnel to the main thread for every player (the same as `?portalworker=0`, and not overridable by `?portalworker=1`). Absent
+   * means the code default. Present only when false.
+   */
+  portalWorker?: false;
+  /**
    * DreamWeave fork: where the front door's character preview fetches the hosted character-creation set
    * (docs/chargen-set.md): a same-origin path ending `/chargen/v1/`. config.json only. Absent = `/chargen/v1/` on the
    * page's own origin. Same-origin only on purpose: the CSP's connect-src needs no new host for it.
@@ -214,6 +220,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (dreamweave && (file as Record<string, unknown>).showFramerate === true) cfg.showFramerate = true;
     if (dreamweave && (file as Record<string, unknown>).telemetry === true) cfg.telemetry = true;
     if (dreamweave && (file as Record<string, unknown>).shadowIndoorSkip === false) cfg.shadowIndoorSkip = false;
+    if (dreamweave && (file as Record<string, unknown>).portalWorker === false) cfg.portalWorker = false;
     const setUrl = (file as Record<string, unknown>).chargenSetUrl;
     if (dreamweave && typeof setUrl === 'string' && CHARGEN_SET_PATH.test(setUrl)) cfg.chargenSetUrl = setUrl;
     const mapUrl = (file as Record<string, unknown>).worldMapUrl;
