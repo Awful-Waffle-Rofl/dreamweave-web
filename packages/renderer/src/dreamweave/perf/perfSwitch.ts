@@ -67,8 +67,8 @@ export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 /** `?drainslice=`: the session gate's backlog drains in budgeted frame slices (dreamweave/perf/DrainSlice.ts). */
 export const drainSliceOn: () => boolean = pagePerfSwitch('drainslice', DRAIN_SLICE_DREAMWEAVE_DEFAULT);
 
-/** The portal tunnel drawn from a worker (dreamweave/acgl2/tunnelOverlay.ts): on in the DreamWeave edition. A browser that cannot (no OffscreenCanvas, no worker animation frames) keeps the main thread's tunnel. */
-export const PORTAL_WORKER_DREAMWEAVE_DEFAULT = true;
+/** The portal tunnel drawn from a worker (dreamweave/acgl2/tunnelOverlay.ts): off until the live proof. */
+export const PORTAL_WORKER_DREAMWEAVE_DEFAULT = false;
 
 const portalWorkerPage = pagePerfSwitch('portalworker', PORTAL_WORKER_DREAMWEAVE_DEFAULT);
 /**

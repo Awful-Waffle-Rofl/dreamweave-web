@@ -243,7 +243,7 @@ export interface Acgl2InstallDeps {
    * creature views here: a listener of the host's on the same canvas would run before this one, while the views still refuse (`contextLost`), and blank them for good.
    */
   onRestored?: () => void;
-  /** The page's worker and overlay canvas for the portal tunnel (tunnelOverlayPage.ts). Absent: the page's own while `portalWorkerOn()`, else none. */
+  /** The page's worker and overlay canvas for the portal tunnel (tunnelOverlayPage.ts). Absent: the page's own while `?portalworker=1`, else none. */
   portalWorker?: PortalWorkerPage;
   /**
    * Where `acgl2` is set (main.ts: `debugBag`, i.e. `window.__ac`). A function, read at every use: `__ac` is REPLACED by a later
@@ -476,7 +476,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     },
     log,
   });
-  // `portalWorkerOn()` (on by default in DreamWeave): the same tunnel, drawn from a worker on an overlay canvas once the worker has a frame up (tunnelOverlay.ts). Off: none of it exists.
+  // `?portalworker=1`: the same tunnel, drawn from a worker on an overlay canvas once the worker has a frame up (tunnelOverlay.ts). Off: none of it exists.
   const page = deps.portalWorker ?? (portalWorkerOn() ? pagePortalWorker() : null);
   const overlay: PortalTunnelOverlay | null = page === null ? null : new PortalTunnelOverlay({
     ...page,

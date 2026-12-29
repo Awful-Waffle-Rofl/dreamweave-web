@@ -22,7 +22,7 @@
  * While ring blocks are pending, each pump passes `pumpPolicy`: blocks within
  * MARGIN_M of the player's CURRENT position finish at once (walking is
  * covered), only ring blocks may start, and the budget is ARRIVAL_BUDGET_MS,
- * except while the worker tunnel is on, the page is visible and the MAIN thread
+ * except while `?portalworker=1` is on, the page is visible and the MAIN thread
  * still draws the portal tunnel: ARRIVAL_MAIN_THREAD_BUDGET_MS, since each slice
  * delays the next tunnel frame (`arrivalBudgetMs`). Partial builds stay owned by the scheduler: this class never
  * drives a block's steps itself. loadNow on a block the scheduler half-built
@@ -130,7 +130,7 @@ export interface ArrivalRingOptions {
   firstPumpSkip?: () => boolean;
   /** Candidate 2 (`?collisionfirst=`): a held arrival's sync set builds with the streamer's loadCollisionNow. */
   collisionFirst?: () => boolean;
-  /** Who draws the portal tunnel now (portalTunnelDrawer.ts; null: no tunnel drawn, or the worker tunnel is off). Asked at every pump. */
+  /** Who draws the portal tunnel now (portalTunnelDrawer.ts; null: no tunnel, or `?portalworker` is off). Asked at every pump. */
   tunnelDrawer?: () => TunnelDrawer;
   /** `document.visibilityState` (absent: visible). */
   visibility?: () => string;
