@@ -209,8 +209,9 @@ async function run(): Promise<number> {
     for (let round = 0; round < rounds; round++) {
       for (const arm of arms) {
         await openArm(arm);
-        if (!cast) { cdp = await page.context().newCDPSession(page); }
-        cast = await screencast(cdp!);
+        await cdp?.detach().catch(() => undefined);
+        cdp = await page.context().newCDPSession(page); // a session per arm: its frame listener goes with it
+        cast = await screencast(cdp);
         result.gpu ??= await ev(`(() => { const gl = window.__ac.sceneManager.renderer.getContext(); const e = gl.getExtension('WEBGL_debug_renderer_info'); return { gpu: e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : null, canvas: gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight, ua: navigator.userAgent }; })()`);
         const n = round * arms.length + arms.indexOf(arm);
         for (const [i, town] of [towns[0]!, towns[1]!, towns[0]!].entries()) {
@@ -224,7 +225,7 @@ async function run(): Promise<number> {
           }
         }
         await cast.stop();
-        cdp!.removeAllListeners('Page.screencastFrame');
+        cast = null;
         if (round === 0 && arm.name === 'on') await stills();
       }
     }
