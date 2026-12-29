@@ -583,7 +583,7 @@ async function run(): Promise<number> {
         cast = null;
       }
     }
-    const verdict = proofVerdict(casesOf(result.seen), result.painted);
+    const verdict = proofVerdict(casesOf(result.seen), result.painted, !measure);
     return verdict.ok ? 0 : 1;
   } catch (e) {
     note((e as Error).stack ?? String(e));

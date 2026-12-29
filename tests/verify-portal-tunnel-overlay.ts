@@ -263,6 +263,19 @@ describe('a worker that goes quiet after the hand-over', () => {
     expect(r.logs.filter((l) => String(l[0]).includes('no frame for a second'))).toHaveLength(1);
   });
 
+  it('frames of the new tunnel do not take it back while the clear is not reported', async () => {
+    const r = await handedOver();
+    quiet(r, 70);
+    r.worker().toWorker();
+    for (let i = 0; i < 6; i++) { r.clock.page += 16; r.worker().animationFrame(); }
+    const held = r.worker().outbox.splice(0);
+    expect(held.filter((m) => m.t === 'frame').length, 'two close frames of the new tunnel').toBeGreaterThanOrEqual(2);
+    r.worker().outbox.push(...held.filter((m) => m.t !== 'cleared'));
+    r.worker().toPage();
+    expect(r.overlay.drawer).toBe('main');
+    expect(r.canvas().onScreen).toBe(false);
+  });
+
   it('frames again: the second one hands the tunnel back', async () => {
     const r = await handedOver();
     quiet(r, 70);

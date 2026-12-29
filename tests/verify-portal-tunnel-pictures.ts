@@ -86,6 +86,10 @@ describe('the magenta paint and the verdict', () => {
     expect(proofVerdict([c('off', false), c('on', false), early, c('noclear', true, 0)], painted).ok, 'a control with no magenta proves nothing').toBe(false);
     expect(proofVerdict(good, { ...painted, on: 0 }).ok).toBe(false);
     expect(proofVerdict([c('off', false)], {}).ok).toBe(false);
+    const noControl = [c('off', false), c('on', false)];
+    expect(proofVerdict(noControl, painted).lines, 'nothing showed that the check can fail').toContain('no control run, verdict not proven');
+    expect(proofVerdict(noControl, painted).ok).toBe(false);
+    expect(proofVerdict(noControl, painted, false).ok, 'a measuring run judges without one').toBe(true);
   });
 
   it('a canvas holds something after a case only if its alpha is not 0', () => {

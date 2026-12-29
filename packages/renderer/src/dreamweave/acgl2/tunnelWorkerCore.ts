@@ -124,7 +124,8 @@ export class TunnelWorkerCore {
       case 'resize':
         if (this.mounted?.mount !== m.mount) return;
         this.resize(m.width, m.height);
-        this.drawNow(); // resizing cleared the canvas: a frame in this same task, so no blank one is presented
+        // Resizing cleared the canvas: a frame in this same task, so no blank one is presented. Not while a clear is pending: that frame would be wiped yet counted.
+        if (!this.clearing) this.drawNow();
         return;
       case 'end':
         if (this.mounted?.mount !== m.mount) return;

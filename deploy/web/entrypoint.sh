@@ -49,7 +49,7 @@ if [ -n "${ACJS_ENV:-}" ]; then
   grep -q '^ *"telemetry": *true' "$ENV_FILE" && TELEMETRY_ON=1 || true
   # The indoor sun-shadow skip (packages/renderer/src/dreamweave/acgl2/shadowHost.ts) is on by default; its kill switch is written only from an env file saying `"shadowIndoorSkip": false` (no ACJS_* variable).
   grep -q '^ *"shadowIndoorSkip": *false' "$ENV_FILE" && SHADOW_INDOOR_SKIP_OFF=1 || true
-  # The worker-drawn portal tunnel (packages/renderer/src/dreamweave/acgl2/tunnelOverlay.ts): its kill switch is written only from an env file saying `"portalWorker": false` (no ACJS_* variable).
+  # The worker-drawn portal tunnel (packages/renderer/src/dreamweave/acgl2/tunnelOverlay.ts): its kill switch is written only from an env file saying `"portalWorker": false` (or from ACJS_PORTAL_WORKER=0, below).
   grep -q '^ *"portalWorker": *false' "$ENV_FILE" && PORTAL_WORKER_OFF=1 || true
   # Search engines may index the page only where the env file says `"searchIndexing": true` (prod); no ACJS_* variable.
   grep -q '^ *"searchIndexing": *true' "$ENV_FILE" && SEARCH_INDEXING=1 || true
@@ -146,6 +146,8 @@ SHOW_FRAMERATE_JSON=""
 SHADOW_INDOOR_SKIP_JSON=""
 [ "${SHADOW_INDOOR_SKIP_OFF:-}" != "1" ] || SHADOW_INDOOR_SKIP_JSON=',"shadowIndoorSkip":false'
 PORTAL_WORKER_JSON=""
+# ACJS_PORTAL_WORKER=0 (set in the server's compose file) turns the worker off with a container restart, no rebuild; any other value changes nothing.
+[ "${ACJS_PORTAL_WORKER:-}" != "0" ] || PORTAL_WORKER_OFF=1
 [ "${PORTAL_WORKER_OFF:-}" != "1" ] || PORTAL_WORKER_JSON=',"portalWorker":false'
 TELEMETRY_JSON=""
 [ "${TELEMETRY_ON:-}" != "1" ] || TELEMETRY_JSON=',"telemetry":true'

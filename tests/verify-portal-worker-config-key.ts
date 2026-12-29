@@ -1,9 +1,11 @@
 /**
  * DreamWeave fork: the worker-drawn portal tunnel's deployment kill switch, config.json `"portalWorker": false` (the shape of `shadowIndoorSkip`). Off, no worker
- * draws the tunnel for any player of that deployment, with no rebuild; absent, the code default decides.
+ * draws the tunnel for any player of that deployment; absent, the code default decides. The env file is baked into the image, so the switch that needs no rebuild is
+ * the container's ACJS_PORTAL_WORKER=0.
  *
  * - RuntimeConfig parses the key in the DreamWeave edition only, present only when exactly `false`.
- * - The release builder and the Caddy image's entrypoint write it only from an env file that says so, never from an ambient variable, and agree.
+ * - The release builder and the Caddy image's entrypoint write it from an env file that says so, and agree. The entrypoint also writes it for ACJS_PORTAL_WORKER=0;
+ *   no other variable or value does.
  * - The flag rides setEdition; the chain config -> setEdition -> portalWorkerOn is run here.
  * - The committed env files do not carry it.
  */
@@ -63,12 +65,12 @@ describe('config.json portalWorker', () => {
       return d;
     };
 
-    it('an env file saying "portalWorker": false writes it, identical to the static release; the committed env files and an ambient variable never do', () => {
+    it('an env file saying "portalWorker": false writes it, identical to the static release; the committed env files and a stray variable never do', () => {
       const off = run({ ACJS_ENV: 'dw-off' }, envDirWith('dw-off', { portalWorker: false }));
       expect(off.config.portalWorker).toBe(false);
       expect(off.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), portalWorker: false }));
       for (const name of ['dreamweave', 'dreamweave-stage']) expect(run({ ACJS_ENV: name }).config, name).not.toHaveProperty('portalWorker');
-      expect(run({ ACJS_ENV: 'dreamweave', PORTAL_WORKER_OFF: '1', ACJS_PORTAL_WORKER: '0' }).config).not.toHaveProperty('portalWorker');
+      expect(run({ ACJS_ENV: 'dreamweave', PORTAL_WORKER_OFF: '1' }).config).not.toHaveProperty('portalWorker');
       // true is not the kill switch
       expect(run({ ACJS_ENV: 'dw-on' }, envDirWith('dw-on', { portalWorker: true })).config).not.toHaveProperty('portalWorker');
     });
@@ -77,6 +79,12 @@ describe('config.json portalWorker', () => {
       const both = run({ ACJS_ENV: 'dw-both' }, envDirWith('dw-both', { portalWorker: false, telemetry: true }));
       expect([both.config.portalWorker, both.config.telemetry]).toEqual([false, true]);
       expect(both.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), portalWorker: false, telemetry: true }));
+    });
+
+    it('ACJS_PORTAL_WORKER=0 writes it with no env file key; any other value changes nothing, and the env file key still works beside it', () => {
+      for (const name of ['dreamweave', 'dreamweave-stage']) expect(run({ ACJS_ENV: name, ACJS_PORTAL_WORKER: '0' }).config.portalWorker, name).toBe(false);
+      for (const v of ['1', '', 'false', 'off', '00']) expect(run({ ACJS_ENV: 'dreamweave', ACJS_PORTAL_WORKER: v }).config, `value "${v}"`).not.toHaveProperty('portalWorker');
+      expect(run({ ACJS_ENV: 'dw-off1', ACJS_PORTAL_WORKER: '1' }, envDirWith('dw-off1', { portalWorker: false })).config.portalWorker).toBe(false);
     });
   });
 });

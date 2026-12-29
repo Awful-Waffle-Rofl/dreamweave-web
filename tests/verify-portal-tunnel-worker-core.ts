@@ -167,6 +167,22 @@ describe('messages during a tunnel', () => {
     expect([r.w.canvas.width, r.w.canvas.height]).toEqual([640, 480]);
   });
 
+  it('a resize while the clear is pending draws nothing: no frame is counted that the clear would wipe', () => {
+    const r = mounted();
+    r.run(40);
+    r.w.core.handle({ t: 'end', mount: 1 });
+    r.w.core.handle({ t: 'start', mount: 2, startMs: r.startMs, width: 640, height: 480, settings: { anisotropy: 4 }, snapshot: r.snapshot });
+    r.w.outbox.splice(0);
+    const before = r.cores.draws.length;
+    r.w.core.handle({ t: 'resize', mount: 2, width: 800, height: 500 });
+    expect(r.cores.draws).toHaveLength(before);
+    r.w.animationFrame(); // the clear
+    r.w.animationFrame(); // reported, and the first frame of the new tunnel
+    expect(r.w.outbox.map((m) => m.t).filter((t) => t !== 'frame'), 'not presented yet: no `drawn`').toEqual(['cleared']);
+    r.w.animationFrame();
+    expect(r.w.outbox.map((m) => m.t).filter((t) => t !== 'frame')).toEqual(['cleared', 'drawn']);
+  });
+
   it('resizes the canvas and the core and draws in the same task, so no cleared canvas is presented', () => {
     const r = mounted();
     r.run(40);

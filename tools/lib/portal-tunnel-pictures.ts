@@ -104,9 +104,9 @@ export function caseWrong(start: Judged, whole: Judged, magenta: number): boolea
 /**
  * The tool's verdict. `off`, `on`, `default` and `early` (the overlay forced into view before the worker has drawn) must have no wrong case; `noclear`, the
  * positive control (forced early, and the worker's clear defeated), must show magenta; and every arm with a worker must have painted its canvas at least once, or
- * the magenta check saw nothing because there was nothing to see.
+ * the magenta check saw nothing because there was nothing to see. `on` cases with no `noclear` case prove nothing (`needsControl` false: a measuring run).
  */
-export function proofVerdict(cases: readonly CaseResult[], painted: Readonly<Record<string, number>>): { ok: boolean; lines: string[] } {
+export function proofVerdict(cases: readonly CaseResult[], painted: Readonly<Record<string, number>>, needsControl = true): { ok: boolean; lines: string[] } {
   const lines: string[] = [];
   let ok = true;
   for (const arm of ['off', 'on', 'default', 'early', 'noclear']) {
@@ -121,6 +121,7 @@ export function proofVerdict(cases: readonly CaseResult[], painted: Readonly<Rec
       arm === 'noclear' ? (failed ? 'CONTROL PASSED, so the check proves nothing' : 'control fails, as it must') : failed ? 'FAIL' : 'PASS'}`);
   }
   if (!cases.some((c) => c.arm === 'on')) { ok = false; lines.push('on: no cases at all'); }
+  else if (needsControl && !cases.some((c) => c.arm === 'noclear')) { ok = false; lines.push('no control run, verdict not proven'); }
   return { ok, lines };
 }
 
