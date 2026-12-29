@@ -37,6 +37,7 @@ import { gunzipSync } from 'node:zlib';
 import type { CDPSession, Page } from 'playwright';
 import { PNG } from 'pngjs';
 import type { FirefoxWorld } from './lib/game-session-firefox.ts';
+import { stopProfile } from './lib/firefox-profile.ts';
 import { PAGE_WORKER_HOOK } from './lib/portal-tunnel-hooks.ts';
 import { MAGENTA_FRACTION, caseWrong, judgePictures, pictureStat, proofVerdict, type CaseResult, type Judged, type PictureStat, canvasHolds, unknownFlags } from './lib/portal-tunnel-pictures.ts';
 
@@ -234,9 +235,11 @@ export function profileScreenshots(profile: unknown): Picture[] {
 
 /** Firefox: the Gecko profiler's compositor screenshots, taken outside the content process's thread (BiDi has no screencast). */
 function profilerCast(send: (method: string, params: object, timeoutMs?: number) => Promise<unknown>): Cast {
+  let running = false;
   return {
-    start: async () => { await send('moz:profiler.start', { features: ['screenshots'], threads: ['GeckoMain', 'Compositor', 'Renderer'], interval: 10, entries: 8_000_000 }); },
+    start: async () => { await send('moz:profiler.start', { features: ['screenshots'], threads: ['GeckoMain', 'Compositor', 'Renderer'], interval: 10, entries: 8_000_000 }); running = true; },
     take: async () => {
+      running = false;
       const { path } = await send('moz:profiler.stop', {}, 120_000) as { path: string };
       const local = path.startsWith('/') ? path : execFileSync('wslpath', ['-u', path]).toString().trim();
       let raw = readFileSync(local);
@@ -244,7 +247,8 @@ function profilerCast(send: (method: string, params: object, timeoutMs?: number)
       rmSync(local, { force: true });
       return profileScreenshots(JSON.parse(raw.toString('utf8')));
     },
-    stop: async () => undefined,
+    // a recording left running (a failed load) would refuse the next run's start; the profile file, which holds page URLs, is removed
+    stop: async () => { if (!running) return; running = false; await stopProfile(send).catch(() => undefined); },
   };
 }
 
@@ -614,7 +618,7 @@ async function run(): Promise<number> {
         if (arg('--still', '') && !stilled.has(name)) writeFileSync(join(out, `select-${name}.png`), await page.screenshot());
         playAt = await ev<number>('performance.timeOrigin + performance.now()');
       };
-      const drive = await session.driveDoor(driver, { account, password, character: arg('--character', session.PERF_CHARACTER), selectDwellMs: 0, beforePlay, log });
+      const drive = await session.driveDoor(driver, { account, password, character: arg('--character', ''), selectDwellMs: 0, beforePlay, log });
       if (!firefox && !(await waitForWorld(page, { timeoutMs: 240_000, log }))) throw new Error(`door arm ${name}: not in the world after Play`);
       for (let i = 0; i < 960 && !(await ev<boolean>('!!window.__tp && window.__tp.upAt !== null && window.__ac.gameUI.portalSpaceState === 0')); i++) await page.waitForTimeout(250);
       await page.waitForTimeout(5000);
@@ -655,7 +659,11 @@ async function run(): Promise<number> {
       if (!chosen.length) { note('--arms names no door arm (early, early-off)'); return 2; }
       for (let n = 0; n < each * chosen.length; n++) {
         const [name, params] = chosen[(n + (n >> 1)) % chosen.length]!;
-        const r = await doorLogin(name, params, n, doorSeconds * 1000);
+        const r = await doorLogin(name, params, n, doorSeconds * 1000).catch(async (e: unknown) => {
+          await cast?.stop().catch(() => undefined);
+          cast = null;
+          throw new Error(`door login ${n} (${name}) failed, run ended: ${(e as Error).message}`);
+        });
         (result.door ??= []).push(r);
         log(`door ${JSON.stringify(r)}`);
         save();

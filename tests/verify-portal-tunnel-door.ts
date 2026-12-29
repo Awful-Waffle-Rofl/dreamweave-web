@@ -1,6 +1,7 @@
 /** tools/lib/portal-tunnel-door.ts: the Node parts of portal-tunnel-proof `--door`, and the page probe run on a happy-dom document with an injected clock. */
 import { describe, it, expect } from 'vitest';
 import { Window } from 'happy-dom';
+import { doorAction } from '../tools/lib/game-session.ts';
 import { DOOR_PROBE, doorControlHolds, doorCredentials, doorFacts, doorMore, doorPage, type DoorProbe } from '../tools/lib/portal-tunnel-door.ts';
 
 describe('the door probe in the page', () => {
@@ -121,5 +122,15 @@ describe('what the door screens and the arrival measured', () => {
     expect(more.playBlock5Ms).toBe(400);
     expect(more.playFreeze5Ms).toBe(1800);
     expect(more.playToMovingMs).toBe(3100);
+  });
+});
+
+describe('which character a door login plays', () => {
+  const card = (guid: string, name: string, deleted = false) => ({ guid, name, selected: false, deleted });
+  const snap = { startForm: false, continueEnabled: false, errorMsg: null, playEnabled: false, cards: [card('1', 'Gone', true), card('2', '+Simb Six'), card('3', 'Other')] };
+  it('takes the first card that can be played when no name is asked for, and the named one otherwise', () => {
+    expect(doorAction(snap, { character: '' }, { submitted: true })).toEqual({ kind: 'pick', guid: '2' });
+    expect(doorAction(snap, { character: 'Other' }, { submitted: true })).toEqual({ kind: 'pick', guid: '3' });
+    expect(doorAction(snap, { character: 'Perf Bench' }, { submitted: true }).kind).toBe('fail');
   });
 });

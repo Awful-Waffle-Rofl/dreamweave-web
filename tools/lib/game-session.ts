@@ -1193,7 +1193,8 @@ export function doorAction(s: DoorSnapshot, want: { character: string }, st: { s
   if (s.cards.length > 0) {
     // An admin character is listed with a leading '+' ("+Perf Bench"): match the name with or without it.
     const bare = (n: string): string => n.replace(/^\+/, '');
-    const card = s.cards.find((c) => bare(c.name) === bare(want.character));
+    // No name asked for: the first card that can be played (a pool account has characters of its own names).
+    const card = want.character ? s.cards.find((c) => bare(c.name) === bare(want.character)) : s.cards.find((c) => !c.deleted);
     if (!card) return { kind: 'fail', reason: `character "${want.character}" is not on the door's list (saw: ${s.cards.map((c) => c.name).join(', ')})` };
     if (card.deleted) return { kind: 'fail', reason: `character "${want.character}" is marked for deletion` };
     if (!card.selected) return { kind: 'pick', guid: card.guid };
@@ -1251,7 +1252,7 @@ async function driveDoorSteps(page: Page, o: DoorDriveOptions): Promise<DoorDriv
     const snap = await page.evaluate(DOOR_SNAPSHOT_JS).catch(() => null) as DoorSnapshot | null;
     const act: DoorAction = snap ? doorAction(snap, { character: o.character }, st) : { kind: 'wait' };
     if (act.kind === 'fail') throw new Error(act.reason);
-    if (act.kind === 'ready') break;
+    if (act.kind === 'ready') { log(`character "${snap!.cards.find((c) => c.selected)?.name ?? '?'}" selected, ${snap!.cards.length} on the list`); break; }
     if (act.kind === 'submit') {
       attempts++;
       st.submitted = true;
