@@ -7,12 +7,13 @@
 import { describe, expect, it } from 'vitest';
 import { softProgramSources, SOFT_FADE_M } from '../packages/acgl2/src/shaders/softDepth.ts';
 import { programSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.ts';
-import { hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.ts';
+import { gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.ts';
 import { PIPE_CELL_ADD_ONE, PIPE_CELL_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.ts';
 import { GRADE_PRESETS } from '../packages/world-geom/src/records/grade.ts';
 import type { Acgl2Init, ProgramSet } from '../packages/acgl2/src/index.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 import type { FakeGlOptions } from './_harness/acgl2FakeGl.ts';
+import { lookOfProgram } from './_harness/acgl2Looks.ts';
 
 interface Want { soft?: boolean; sway?: boolean }
 type Priv = { softSet: ProgramSet | null; shaderParams: Parameters<typeof programSources>[0] };
@@ -56,30 +57,30 @@ function session(opts: { grade?: boolean; multi?: boolean; fake?: FakeGlOptions;
   return { r, a, priv, step, run, linked, softLinked, mark, table };
 }
 
-/** The plain soft programs a form needs, as `vertex\0fragment`, from the shader builders (the grade and vivid copies have other fragments). */
-function expected(priv: Priv, multi: boolean, sway: boolean): string[] {
+/** The soft programs a form needs, as `vertex\0fragment`, from the shader builders: the plain text, or with `vivid` the one copy a vivid session holds. */
+function expected(priv: Priv, multi: boolean, sway: boolean, vivid = false): string[] {
   const src = softProgramSources(programSources({ ...priv.shaderParams, multiDraw: multi }));
   if (sway) src.push(...softProgramSources(swayProgramSources(priv.shaderParams, { single: true, multi, fadeSingle: false, fadeMulti: false })));
-  return src.map((s) => `${s.vertex}\0${s.fragment}`);
+  return src.map((s) => (vivid && hasGradeTwin(s.name) ? gradeTwinVivid(s) : s)).map((s) => `${s.vertex}\0${s.fragment}`);
 }
 
-const names = (m: Map<string, unknown>): string[] => [...m.keys()].sort();
-
 describe('sway becoming ready after the soft glow', () => {
-  it('links only the sway programs: 1 more with no grade, 3 more (plain, grade, vivid) with the vivid grade; the kept programs are the same GL objects', () => {
-    for (const grade of [false, true]) {
-      const s = session({ grade });
+  it('links only the sway programs: 1 more, with no grade or the vivid one (3 with ?onecopy=0: plain, grade, vivid); the kept programs are the same GL objects', () => {
+    for (const [grade, oneCopy] of [[false, true], [true, true], [true, false]]) {
+      const s = session({ grade, init: { oneCopy } });
       s.run(6);
       expect(s.a.softParticle(), `grade ${grade}: bound before the sway is asked for`).not.toBeNull();
       const first = s.softLinked();
-      expect(first.length).toBe(grade ? 10 : 4); // mesh, cell, particle, marker; grade and vivid copies of all but the marker
+      const copies = !oneCopy;
+      expect(first.length).toBe(copies ? 10 : 4); // mesh, cell, particle, marker, once each; with ?onecopy=0 also grade and vivid copies of all but the marker
       const meshBefore = s.priv.softSet!.programs.get('meshSoft')!.handle;
       const set = s.priv.softSet;
       const at = s.mark();
       s.run(6, { sway: true });
       const added = s.softLinked(at);
-      expect(added.length, `grade ${grade}`).toBe(grade ? 3 : 1);
-      const softSway = expected(s.priv, false, true).filter((t) => !expected(s.priv, false, false).includes(t));
+      expect(added.length, `grade ${grade}`).toBe(copies ? 3 : 1);
+      const vivid = grade && oneCopy;
+      const softSway = expected(s.priv, false, true, vivid).filter((t) => !expected(s.priv, false, false, vivid).includes(t));
       expect(softSway).toHaveLength(1);
       expect(added).toContain(softSway[0]);
       for (const t of added) expect(t.split('\0')[0], 'every added program has a sway vertex shader').toContain('swayCore');
@@ -97,10 +98,9 @@ describe('sway becoming ready after the soft glow', () => {
       s.run(8, { sway: true });
       const all = s.softLinked();
       expect(new Set(all).size, `multi ${multi}: a source linked twice`).toBe(all.length);
-      // plain + grade + vivid; the marker has no graded copy
-      const plain = expected(s.priv, multi, true);
-      expect(all.length).toBe(plain.length * 3 - 2);
-      for (const t of plain) expect(all).toContain(t);
+      // one copy of each, the vivid one (the marker has no graded copy)
+      const held = expected(s.priv, multi, true, true);
+      expect([...all].sort()).toEqual([...held].sort());
       expect(s.table().single[0]).toBe('meshSwaySoft');
     }
   });
@@ -183,18 +183,16 @@ describe('the effect off and on again', () => {
 });
 
 describe('the colour-grade copies after an extension', () => {
-  it('every graded program of the set has its grade and vivid copy, and the vivid ones are what is bound', () => {
+  it('every graded program of the set is held as its vivid copy, and that is what is bound', () => {
     const s = session({ grade: true, multi: true });
     s.run(6);
     s.run(8, { sway: true });
     const m = s.priv.softSet!.programs;
     const graded = [...m.keys()].filter((n) => hasGradeTwin(n)).sort();
     expect(graded).toEqual(['cellMultiSoft', 'cellSoft', 'meshMultiSoft', 'meshMultiSwaySoft', 'meshSoft', 'meshSwaySoft', 'particleSoft']);
-    expect(names(m.twins)).toEqual(graded);
-    expect(names(m.vividTwins)).toEqual(graded);
-    for (const n of graded) expect(m.get(n)!.handle, n).toBe(m.vividTwins.get(n)!.handle);
-    expect(s.a.softParticle()!.handle).toBe(m.vividTwins.get('particleSoft')!.handle);
-    expect(s.a.standardPipelines()![PIPE_MESH_ALPHA_ADD].program.handle).toBe(m.vividTwins.get('meshSwaySoft')!.handle);
+    for (const n of graded) expect(lookOfProgram(s.r.fake, m.get(n)!.handle), n).toBe(2);
+    expect(s.a.softParticle()!.handle).toBe(m.get('particleSoft')!.handle);
+    expect(s.a.standardPipelines()![PIPE_MESH_ALPHA_ADD].program.handle).toBe(m.get('meshSwaySoft')!.handle);
     expect(s.a.gradeInlineState()).toBe('ready');
   });
 });

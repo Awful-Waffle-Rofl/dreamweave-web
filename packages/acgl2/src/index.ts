@@ -1853,7 +1853,7 @@ export class Acgl2 {
     if (missing.length === 0) return false;
     if (this.softBound) { this.softBound = false; this.rebuildTable(); }
     for (const s of missing) this.softNames.add(s.name);
-    if (this.softSet === null) this.softSet = this.newSet(missing); else this.softSet.compile(missing); // `compile` starts the added programs' grade and vivid twins too
+    if (this.softSet === null) this.softSet = this.newSet(missing); else this.softSet.compile(missing); // `compile` builds the added programs at the set's colour look (gl/ProgramSet.ts)
     this.softPending = true;
     return true;
   }
