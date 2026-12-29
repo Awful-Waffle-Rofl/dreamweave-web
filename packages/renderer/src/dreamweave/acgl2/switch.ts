@@ -1,5 +1,6 @@
 import { GRASS_STYLE_COUNT } from '@ac/acgl2/grass/contract.js';
 import type { GpuPassHandle } from './gpuPassHandle.js';
+import type { CoverLoad } from './coverLoad.js';
 /**
  * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) keeps nothing: every `?acgl2*` parameter is a debug knob and is dropped, so the
  * page runs on the defaults (acgl2, three off). `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
@@ -137,6 +138,8 @@ export interface Acgl2Handle {
   worldParticles?(): number;
   /** Debug (the live tools): the built Acgl2 instance, null before the first enable. A debug page only; nothing in the host reads it. */
   debugInstance?(): unknown;
+  /** Covered loading (coverLoad.ts): its books, and `budgetMs`, which a host that draws the tunnel off the main thread may raise. */
+  coverLoad?: CoverLoad;
   /** Debug (tools/acgl2-feed-reject-probe.ts): the host's object feed (`traceWhy`, `whyOf`, `counts.declined`), null while the host feeds no objects. A debug page only; nothing in the host reads it. */
   objectFeed?(): unknown;
   /** The hidden-doorway rule's host surface (acgl2 `DoorwayQueries`), set when the instance is built; absent before the first enable. */

@@ -678,6 +678,15 @@ export class World implements GrassTerrainSource {
     this.cellTex!.setRow(slot, m.words);
   }
 
+  /**
+   * Build (and cache) the mesh a block will draw from viewer block (vbx, vby), without switching to it. A host that feeds blocks while the
+   * world is covered spreads the builds with this; the first frame's LOD plan then finds them in the cache.
+   */
+  prebuildTerrain(slot: number, vbx: number, vby: number): void {
+    const k = this.blockKey[slot];
+    this.buildLod(slot, farLodBlock(this.scheme, (k >> 8) - vbx, (k & 0xff) - vby));
+  }
+
   /** The current terrain mesh of a block (tests, the smoke tool). */
   terrainMesh(slot: number): { rec: MeshRec; side: number } | null { return this.terrain[slot]?.current ?? null; }
   /** The `blockLodKey` of the mesh the block's slot draws now (-1: no mesh yet). For the tests and tools: the LOD the block is actually drawn at. */

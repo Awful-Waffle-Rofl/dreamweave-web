@@ -1462,6 +1462,18 @@ export class Acgl2 {
   /** The landblock "nearest" is measured from when the world is full (the player's block). Optional: the last frame's camera block is the default. */
   setFocus(landblockId: number): void { this.loader?.setFocus(landblockId); }
 
+  // Covered loading (WorldLoader "deferred builds"): for a host whose world is hidden and must not stall.
+  /** On: a block's objects are queued for `stepBuild` instead of built in `loadBlock` / `setObjectsLoaded`. Off finishes what is queued. */
+  setDeferredBuilds(on: boolean): void { this.loader?.setDeferredBuilds(on); }
+  /** One step (about one model) of the queued build nearest the focus, within `maxRing` blocks of it. False when there is none. */
+  stepBuild(maxRing?: number): boolean { return this.loader?.stepBuild(maxRing) ?? false; }
+  /** Queued builds within `maxRing` blocks of the focus. */
+  queuedBuilds(maxRing?: number): number { return this.loader?.queuedBuilds(maxRing) ?? 0; }
+  /** Blocks within `maxRing` of the focus not whole yet: queued builds, and blocks waiting for a file. */
+  owedBlocks(maxRing?: number): number { return this.loader?.owedBlocks(maxRing) ?? 0; }
+  /** Block slots not taken: a host unloads first when fewer are free than it is about to ask for. */
+  get freeBlockSlots(): number { return this.loader && this.world ? this.loader.capacity - this.world.liveBlocks : Infinity; }
+
   /** Move a block in or out of the object ring: its objects load or unload, its terrain stays. */
   setObjectsLoaded(landblockId: number, on: boolean): void {
     if (!this.loader) throw new Error('acgl2: attachDats first');
