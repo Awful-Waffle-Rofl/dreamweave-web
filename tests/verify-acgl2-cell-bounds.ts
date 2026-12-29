@@ -20,7 +20,7 @@ function build(): { r: Rig; w: World; rec: ReturnType<typeof makeRec>; chain: nu
   expect(w.addBlock(blockId(BX, BY))).toBe(0);
   return { r, w, chain, rec: makeRec(0x02000001, [chain]) };
 }
-const drawn = (w: World): number[] => Array.from({ length: w.opaqueCount }, (_, k) => w.opaqueList[k * REC_INTS + 1]).sort((a, b) => a - b);
+const drawn = (w: World): number[] => Array.from({ length: w.opaqueCount }, (_, k) => w.opaqueList[k * REC_INTS + 2]).sort((a, b) => a - b);
 const boxOf = (w: World, h: number): number[] => { const b = new Float64Array(6); expect(w.cellBoundsOf(h, b)).toBe(true); return Array.from(b); };
 /** Looking level along +z from ten metres in front of (X, y, Z): the ground of the cell is far below the view when y is large. */
 const facing = (y: number): ReturnType<typeof frame> => frame([X, y, Z - 10]);

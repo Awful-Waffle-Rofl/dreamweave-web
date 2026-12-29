@@ -214,7 +214,7 @@ describe.skipIf(!HAS_DATS)('acgl2 cell bounds over the real Holtburg scene (need
         const f = frame(cam, yaw, pitch);
         off.cull(f); on.cull(f);
         expect(difference(off, on), `slot ${slot} cell ${c} part ${best}`).toBe('');
-        for (let k = 0; k < on.opaqueCount; k++) if (on.opaqueList[k * REC_INTS + 1] === best) { drawn++; break; }
+        for (let k = 0; k < on.opaqueCount; k++) if (on.opaqueList[k * REC_INTS + 2] === best) { drawn++; break; }
       }
     }
     expect(tried).toBeGreaterThan(100);

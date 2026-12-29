@@ -55,7 +55,7 @@ const FAR_SHADING_KEY = 0x40000000;
 /** Terrain LOD meshes a call to the LOD pick may build for blocks that already draw a mesh (new blocks always build theirs). */
 export const LOD_BUILDS_PER_FRAME = 2;
 import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
-import { Frustum } from './Frustum.js';
+import { Frustum, sphereVisibleIn } from './Frustum.js';
 import type { GrassBlockTerrain, GrassTerrainSource } from '../grass/contract.js';
 import { BackdropClip } from './BackdropClip.js';
 import { colLen, mul4 } from './Math4.js';
@@ -1716,13 +1716,22 @@ export class World implements GrassTerrainSource {
     if (++this.camGen > 0x3fffffff) { this.reuseGen.fill(0); this.camGen = 1; }
   }
 
+  /** Scratch sphere (x, y, z, radius) for the landscape walk's block and cell tests. */
+  private readonly ball = new Float64Array(4);
+
+  /** `cellBounds`: fit block `slot`'s loose boxes on its turn, then true when the box of everything filed in it is off screen. */
+  private blockBoundOut(bounds: CellBounds, slot: number, stampNow: number): boolean {
+    if (bounds.loose[slot] !== 0 && ((stampNow + slot) & (BOUND_TIDY_FRAMES - 1)) === 0) bounds.tidy(slot, this.head, this.nodePart, this.nodeNext, this.cx, this.cy, this.cz, this.rad);
+    return boxOut(bounds.block, slot * 6, this.frustum.planes);
+  }
+
   /**
    * The landscape half of `cull`: every active block's terrain, punch and 24 m grid parts. A method of its own (not inline in `cull`) so the optimizer's inlining
    * budget is spent per half: with both halves in one body a call in the hot loop stopped being inlined and boxed a number per frame (measured, A2.5).
    * A visible part is a candidate in EVERY visited cell that holds it (the planner draws it at the first in ring order); a building part only in its owner cell.
    */
   private cullLandscape(stampNow: number, bd: BackdropClip | null): void {
-    const st = this.stats, fr = this.frustum, fill = this.fill, bounds = this.bounds;
+    const st = this.stats, fr = this.frustum, fill = this.fill, bounds = this.bounds, ball = this.ball;
     for (let a = 0, na = this.activeCount; a < na; a++) {
       const slot = this.activeSlots[a];
       const bx0 = this.blockOrigins[slot * 3], bz0 = this.blockOrigins[slot * 3 + 2];
@@ -1730,22 +1739,23 @@ export class World implements GrassTerrainSource {
       const midY = (minY + maxY) * 0.5;
       const halfH = (maxY - minY) * 0.5;
       const blockR = Math.sqrt(2 * 96 * 96 + (halfH + OBJECT_HEIGHT_PAD) * (halfH + OBJECT_HEIGHT_PAD));
-      if (!fr.sphereVisible(bx0 + 96, midY, bz0 + 96, blockR)) continue;
+      // The block's and cells' spheres go through a typed array: a call with computed doubles that V8 stops inlining boxes them, every block of every frame.
+      ball[0] = bx0 + 96; ball[1] = midY; ball[2] = bz0 + 96; ball[3] = blockR;
+      if (!sphereVisibleIn(fr, ball)) continue;
       st.blocksDrawn++;
       const tr = this.terrain[slot];
       if (tr && tr.current && !(bd !== null && bd.blockOut(bx0, bz0, BLOCK_SIZE, minY, maxY))) { fill.pushPre(PIPE_LAND, -1, slot, 0, tr.current.rec.firstIndex, tr.current.rec.indexCount); st.waterCellsDrawn += this.blockWaterCells[slot]; }
       // Real bounds (`cellBounds`): the terrain record above keeps today's padded-sphere rule; only the parts' cells are cut here.
-      if (bounds !== null) {
-        if (bounds.loose[slot] !== 0 && ((stampNow + slot) & (BOUND_TIDY_FRAMES - 1)) === 0) bounds.tidy(slot, this.head, this.nodePart, this.nodeNext, this.cx, this.cy, this.cz, this.rad);
-        if (boxOut(bounds.block, slot * 6, fr.planes)) continue;
-      }
+      if (bounds !== null && this.blockBoundOut(bounds, slot, stampNow)) continue;
       const cellR = Math.sqrt(2 * 12 * 12 + (halfH + OBJECT_HEIGHT_PAD) * (halfH + OBJECT_HEIGHT_PAD));
+      ball[3] = cellR; // ball[1] is still midY
       for (let c = 0; c < CELLS_PER_BLOCK; c++) {
         let n = this.head[slot * CELLS_PER_BLOCK + c];
         if (n < 0) continue;
         if (bounds !== null && boxOut(bounds.cell, (slot * CELLS_PER_BLOCK + c) * 6, fr.planes)) continue;
         const ccx = bx0 + (c >> 3) * CELL_SIZE + 12, ccz = bz0 + (c & 7) * CELL_SIZE + 12;
-        if (!fr.sphereVisible(ccx, midY, ccz, cellR)) continue;
+        ball[0] = ccx; ball[2] = ccz;
+        if (!sphereVisibleIn(fr, ball)) continue;
         st.cellsWalked++;
         for (; n >= 0; n = this.nodeNext[n]) {
           const i = this.nodePart[n];
