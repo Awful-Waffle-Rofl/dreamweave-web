@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as core from '../packages/acgl2/src/index.js';
-import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, linkCostOf, peekProgramBank, peekLinkQueue, programPlan, readCapabilities } from '../packages/acgl2/src/index.js';
+import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, linkCostOf, peekProgramBank, peekLinkQueue, programBankFor, programPlan, readCapabilities } from '../packages/acgl2/src/index.js';
 import { EARLY_PROGRAMS_SLICE_MS, earlyProgramsInput, earlyProgramsRefusal, startEarlyPrograms, type EarlyProgramsDeps } from '../packages/renderer/src/dreamweave/acgl2/earlyPrograms.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import type { HandoffPhase } from '../packages/renderer/src/dreamweave/frontdoor/handoff.ts';
@@ -297,5 +297,32 @@ describe('at the door, with parallel compile', () => {
       // The first yield, one per plan step, and at the door one per link as well.
       expect(sets, phase).toBe(phase === 'door' ? 1 + steps + n : 1 + steps);
     }
+  });
+});
+
+describe('a bank link whose job throws', () => {
+  const spec = { kind: 'scene' as const, name: 'mesh', vertex: 'void main() { /* v */ }', fragment: 'void main() { /* f */ }' };
+  const broken = async (claimed: boolean) => {
+    const x = fakeContext('queued');
+    const gl = x.fake.gl, create = gl.createProgram.bind(gl);
+    gl.createProgram = () => { throw new Error('no program'); };
+    const bank = programBankFor(gl);
+    bank.add(spec);
+    const said: Array<string | null> = [];
+    const held = claimed ? bank.claim(spec as never, (e) => said.push(e)) : null;
+    const w = console.warn;
+    console.warn = () => undefined;
+    try { await x.c.run(1000); } finally { console.warn = w; gl.createProgram = create; }
+    return { bank, said, held };
+  };
+  it('unclaimed, it is forgotten, so the set makes its own', async () => {
+    const r = await broken(false);
+    expect(r.bank.size).toBe(0);
+    expect(r.said).toEqual([]);
+  });
+  it('claimed, its claimer is told why', async () => {
+    const r = await broken(true);
+    expect(r.held).not.toBeNull();
+    expect(r.said).toEqual([expect.stringContaining('no program')]);
   });
 });
