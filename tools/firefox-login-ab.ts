@@ -151,7 +151,7 @@ async function run(): Promise<number> {
 
     let page: BidiGamePage | null = null;
     const connect = async (o: Parameters<typeof BidiGamePage.connect>[0]): Promise<BidiGamePage> => { page = await BidiGamePage.connect(o); await page.client.send('script.addPreloadScript', { functionDeclaration: HOOK }); return page; };
-    const send = (m: string, p: object, t?: number): Promise<unknown> => page!.client.send(m, p, t);
+    const send = (m: string, p: object, t?: number): Promise<unknown> => page!.client.send(m, p as Record<string, unknown>, t);
     const inWorld = `!!window.__ffab && window.__ffab.trans.some((t) => t[1] >= 2 && t[1] <= 5) && window.__ac.gameUI.portalSpaceState === 0`;
     const gfx = `JSON.stringify({ ...((({ chosen, active }) => ({ chosen, active }))(window.__ac.gfx.get())), detected: (JSON.parse(localStorage.getItem('dw.gfx.tierMeta.v1') || '{}')).detectedTier })`;
     const scripts = `JSON.stringify(performance.getEntriesByType('resource').map((e) => new URL(e.name).pathname).filter((p) => /^\\/assets\\/.*\\.js$/.test(p)))`;
