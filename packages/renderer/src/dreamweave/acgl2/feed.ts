@@ -38,6 +38,12 @@ export class Acgl2FeedHub {
   private readonly objects = new Set<number>();
   /** Blocks whose last loadBlock the target refused (terrain missing in acgl2 until a later request succeeds or the block unloads). */
   private readonly refusedIds = new Set<number>();
+  // Paced mode (coverLoad.ts): while the world is covered, loads and unloads wait here and are handed over one at a time (`stepLoad`, `stepUnload`).
+  private paced = false;
+  /** Blocks the target was asked to load and not since told to unload. */
+  private readonly handed = new Set<number>();
+  private readonly waitLoad = new Set<number>();
+  private readonly waitUnload = new Set<number>();
 
   constructor(
     private readonly onError: (where: string, err: unknown) => void = () => {},
@@ -57,14 +63,73 @@ export class Acgl2FeedHub {
     this.landblocks?.drain(this.drainSink);
   }
 
+  /** On: terrain loads and unloads queue for `stepLoad` / `stepUnload`. Off (the default): whatever is queued is handed over now, unloads first. */
+  setPaced(on: boolean): void {
+    this.paced = on;
+    if (on) return;
+    while (this.stepUnload()) { /* the next one */ }
+    for (const id of [...this.waitLoad]) this.hand(id);
+  }
+
+  /** Queued loads and unloads. */
+  get queuedLoads(): number { return this.waitLoad.size; }
+  get queuedUnloads(): number { return this.waitUnload.size; }
+
+  /** Terrain events the streamer logged and no `sync` has read yet. */
+  get unsynced(): number { return this.landblocks?.pending ?? 0; }
+
+  /** Queued loads within `maxRing` blocks (Chebyshev) of block (bx, by). */
+  queuedNear(bx: number, by: number, maxRing: number): number {
+    let n = 0;
+    for (const id of this.waitLoad) if (Math.max(Math.abs(((id >>> 24) & 0xff) - bx), Math.abs(((id >>> 16) & 0xff) - by)) <= maxRing) n++;
+    return n;
+  }
+
+  /** Hand over one queued unload. False when none waits. */
+  stepUnload(): boolean {
+    for (const id of this.waitUnload) {
+      this.waitUnload.delete(id);
+      this.handed.delete(id);
+      this.guard('unloadBlock', () => this.target?.unloadBlock(id));
+      return true;
+    }
+    return false;
+  }
+
+  /** Hand over the queued load nearest block (bx, by), if it is within `maxRing` blocks of it. False when there is none. */
+  stepLoad(bx: number, by: number, maxRing = Infinity): boolean {
+    let best = -1, ring = Infinity, d2 = Infinity;
+    for (const id of this.waitLoad) {
+      const dx = ((id >>> 24) & 0xff) - bx, dy = ((id >>> 16) & 0xff) - by;
+      const r = Math.max(Math.abs(dx), Math.abs(dy)), q = dx * dx + dy * dy;
+      if (r < ring || (r === ring && q < d2)) { best = id; ring = r; d2 = q; }
+    }
+    if (best < 0 || ring > maxRing) return false;
+    this.hand(best);
+    return true;
+  }
+
+  private hand(id: number): void {
+    this.waitLoad.delete(id);
+    this.guard('loadBlock', () => {
+      const had = this.handed.has(id);
+      this.request(id);
+      // A block reloaded before its unload was handed over is still held, possibly with objects it should no longer show.
+      if (had && !this.objects.has(id)) this.target?.setObjectsLoaded(id, false);
+    });
+  }
+
   /** Replay everything loaded so far into `target`, then forward live. A second attach replaces the target (no second replay of the old one). */
   attach(target: Acgl2WorldFeed): void {
     this.sync();
     this.target = target;
-    for (const id of this.terrain) this.guard('replay', () => this.request(id));
+    this.forgetQueues();
+    for (const id of this.terrain) { if (this.paced) this.waitLoad.add(id); else this.guard('replay', () => this.request(id)); }
   }
 
-  detach(): void { this.target = null; }
+  detach(): void { this.target = null; this.forgetQueues(); }
+
+  private forgetQueues(): void { this.handed.clear(); this.waitLoad.clear(); this.waitUnload.clear(); }
 
   get attached(): boolean { return this.target !== null; }
   /** Loaded terrain blocks / blocks with their objects shown, for the debug report and tests. */
@@ -82,18 +147,25 @@ export class Acgl2FeedHub {
 
   terrainLoaded(fileId: number): void {
     this.terrain.add(fileId);
+    if (this.paced && this.target) { this.waitUnload.delete(fileId); this.waitLoad.add(fileId); return; }
     this.guard('loadBlock', () => this.request(fileId));
   }
 
   terrainUnloaded(fileId: number): void {
     this.terrain.delete(fileId);
     this.refusedIds.delete(fileId);
+    if (this.paced && this.target) {
+      this.waitLoad.delete(fileId);
+      if (this.handed.has(fileId)) this.waitUnload.add(fileId);
+      return;
+    }
+    this.handed.delete(fileId);
     this.guard('unloadBlock', () => this.target?.unloadBlock(fileId));
   }
 
   objectsShown(fileId: number, on: boolean): void {
     if (on) this.objects.add(fileId); else this.objects.delete(fileId);
-    if (!this.terrain.has(fileId)) return;
+    if (!this.terrain.has(fileId) || this.waitLoad.has(fileId)) return; // a queued load reads the object state when it is handed over
     this.guard('setObjectsLoaded', () => { if (this.refusedIds.has(fileId) || !this.target) { this.request(fileId); return; } this.target.setObjectsLoaded(fileId, on); });
   }
 
@@ -101,6 +173,7 @@ export class Acgl2FeedHub {
   private request(fileId: number): void {
     const t = this.target;
     if (!t) return;
+    this.handed.add(fileId);
     if (t.loadBlock(fileId, this.objects.has(fileId))) this.refusedIds.delete(fileId); else this.refusedIds.add(fileId);
   }
 
