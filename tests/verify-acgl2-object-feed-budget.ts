@@ -595,6 +595,68 @@ describe('under a crowd', () => {
     });
   }
 
+  /** Thirty creatures out of the crowd, each with a recoloured weapon in hand, all shown. */
+  function armed(budget: number | null): { r: Rig; holders: Fed[]; items: Fed[] } {
+    const holders = crowd(30);
+    const items = holders.map((h, i) => wield(h, 0x80002000 + i));
+    const r = rig([...holders, ...items], { budget, player: meAtOrigin() });
+    r.run(120);
+    expect(r.layer.attached.size).toBe(30);
+    return { r, holders, items };
+  }
+  /** One frame's dresses. */
+  const dressesOfAFrame = (r: Rig): number => { const before = r.dresser.calls.length; r.run(1); return r.dresser.calls.length - before; };
+
+  for (const [name, budget] of [['with the budget', BUDGET], ['as without one', null]] as const) {
+    it(`thirty holders swapping their weapon on one frame, ${name}: DRESSES_PER_FRAME are dressed on it`, () => {
+      const { r, holders, items } = armed(budget);
+      items.forEach((sword, i) => {
+        unwield(sword);
+        r.world.delete(sword.guid);
+        const axe = wield(holders[i]!, 0x80003000 + i);
+        r.world.set(axe.guid, axe);
+      });
+      expect(dressesOfAFrame(r)).toBe(DRESSES_PER_FRAME);
+      for (let f = 0; f < 9; f++) expect(dressesOfAFrame(r)).toBeLessThanOrEqual(DRESSES_PER_FRAME);
+      expect(r.layer.attached.size).toBe(30);
+    });
+
+    it(`thirty shown holders unhiding on one frame, ${name}: DRESSES_PER_FRAME are dressed on it`, () => {
+      const { r, holders } = armed(budget);
+      for (const h of holders) (h as { physicsState: number }).physicsState = PhysicsState.Hidden;
+      r.run(2);
+      expect(r.layer.attached.size).toBe(0);
+      for (const h of holders) (h as { physicsState: number }).physicsState = 0;
+      expect(dressesOfAFrame(r)).toBe(DRESSES_PER_FRAME);
+      for (let f = 0; f < 9; f++) expect(dressesOfAFrame(r)).toBeLessThanOrEqual(DRESSES_PER_FRAME);
+      expect(r.layer.attached.size).toBe(30);
+    });
+
+    it(`thirty held items recoloured on one frame, ${name}: they come back DRESSES_PER_FRAME a frame`, () => {
+      const { r, items } = armed(budget);
+      for (const item of items) relook(r, item);
+      expect(dressesOfAFrame(r)).toBe(DRESSES_PER_FRAME);
+      for (let f = 0; f < 9; f++) expect(dressesOfAFrame(r)).toBeLessThanOrEqual(DRESSES_PER_FRAME);
+      expect(r.layer.attached.size).toBe(30);
+    });
+  }
+
+  it('a shown holder that hides and unhides under a crowd has its weapon in hand on the frame it unhides', () => {
+    const c = creature(0x80000001, 30);
+    const sword = wield(c, 0x80002001);
+    const r = rig([c, sword], { player: meAtOrigin() });
+    r.run(3);
+    for (const o of crowd(30)) r.world.set(o.guid, o);
+    r.run(1);
+    (c as { physicsState: number }).physicsState = PhysicsState.Hidden;
+    r.run(2);
+    const inHand = (): boolean => [...r.layer.attached.values()].includes(r.feed.handleOf(c.guid));
+    expect(inHand()).toBe(false);
+    (c as { physicsState: number }).physicsState = 0;
+    r.run(1);
+    expect(inHand()).toBe(true);
+  });
+
   it('a near object that appears every frame does not hold a waiting stranger back for good', () => {
     const r = rig([], { costs: { build: 7, dress: 0 }, player: meAtOrigin() });
     r.run(1);

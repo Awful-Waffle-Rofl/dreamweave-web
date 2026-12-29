@@ -18,7 +18,7 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
  * its own copy to the holder's holding location (the layer follows the holder from then on).
  *
  * TIME BUDGET (`sources.workBudgetMs`, `?buildbudget=`, `setFrameBudgetMs`): builds and dresses of a crowd are spread over frames by time. The walk poses what is built and queues
- * what is not; `runWork` then does the local player whole, builds the queued bodies (undressed) and dresses them, in the order: selected / attacker, objects that are not characters
+ * what is not; `runWork` then does the local player whole, builds the queued bodies (undressed) and dresses them, in the order: selected / attacker,
  * work that waited FEED_WORK_STARVE_MS (oldest first), objects that are not characters within FEED_WORK_NEAR_M, the rest nearest first. A character that appears alone is never
  * split. Missiles are never queued.
  * 0 / absent: DRESSES_PER_FRAME alone, builds unlimited.
@@ -92,7 +92,8 @@ export const DRESSES_PER_FRAME = 3;
 /**
  * The DreamWeave time budget (ms) for builds and dresses in one frame: queued work is started only while the frame's work is under it, except that a frame always starts one
  * queued body and, when a dress has waited FEED_WORK_STARVE_MS, one such dress: queued work costs at most this plus one body plus one dress. Outside the budget (charged to it,
- * never refused): the local player and a character that appears alone, done whole, and what the walk does at once (missiles, a new look of a drawn object, lit hidden objects).
+ * never refused): the local player and a character that appears alone, done whole, and what the walk does at once (missiles, lit hidden objects, and swapped items and new looks of
+ * drawn objects, whose dresses are at once for DRESSES_PER_FRAME a frame and wait for a later frame past that; the local player's own are never held back).
  * Measured on an RX 570 PC with 30 characters: a first-time build is 2.0 ms (median, 6.0 worst), a dress 6.8 ms (median, 19.8 worst), a repeat build under 0.2 ms.
  */
 export const FEED_WORK_BUDGET_MS = 6;
@@ -1467,11 +1468,11 @@ export class Acgl2ObjectFeed {
     const item = rec.self ? this.player!.heldItem(hr.guid as number) : this.sources.objects().get(hr.guid as number);
     const eligible = this.heldEligible(item, hr);
     let redo = this.rebuilding || rec.lost; // a new look, or something shown was taken from this holder: attached at once, so it never blinks out
-    if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; redo = true; }
+    if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; redo = true; rec.lost = true; }
     // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
     if (hr.failed && hr.missAt >= 0 && hr.missAt !== this.arrivals) this.arrived(hr);
     const due = eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt));
-    if (due && this.dressesNow >= this.dressCap() && recoloured(item!)) { this.copiesRefusedNow++; return false; } // dressed on a later frame
+    if (due && this.dressesNow >= (redo && !rec.self && this.budgetMs > 0 ? this.lookCap() : this.dressCap()) && recoloured(item!)) { this.copiesRefusedNow++; return false; } // dressed on a later frame
     // A recoloured copy is dress work; a plain one is a small model and appears with its holder's body. Either waits when the budget is used up.
     if (due && !redo && ((this.deferDresses && recoloured(item!)) || !this.mayRun())) { // left for `runWork`, or for a later frame: still due then
       if (this.deferDresses) { hr.work = COPY_ATTACH; this.copyWork = true; }
@@ -1497,7 +1498,7 @@ export class Acgl2ObjectFeed {
     return false;
   }
 
-  /** The new looks dressed at once in one frame: the count cap a feed without a budget has. */
+  /** The new looks and swapped items dressed at once in one frame: the count cap a feed without a budget has. */
   private lookCap(): number { const c = this.knobs.dressCap; return c !== undefined && c > 0 ? c : DRESSES_PER_FRAME; }
 
   /** The dresses allowed per frame: `knobs.dressCap` (`?acgl2dresscap=N`, a frame with no three fallback asks for more); else no count with a time budget, DRESSES_PER_FRAME without. */
