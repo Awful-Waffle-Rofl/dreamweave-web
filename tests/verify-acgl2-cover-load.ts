@@ -204,6 +204,25 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
     assertSame(got, want, [one]);
   }, 60_000);
 
+  it('a near block queued while a far one is being built is built next', () => {
+    const [far, near] = [id(...EASTHAM), id(...HOLTBURG)];
+    const got = world();
+    got.setDeferredBuilds(true);
+    got.setFocus(near);
+    got.loadBlock(far, true);
+    expect(got.stepBuild()).toBe(true);
+    got.loadBlock(near, true);
+    expect(got.stepBuild(1), 'the near build is not hidden behind the far one').toBe(true);
+    while (got.stepBuild(1)) { /* the near block */ }
+    expect(got.queuedBuilds(1)).toBe(0);
+    expect(got.queuedBuilds()).toBe(1);
+    // ... and the same when the focus moves to the far block's side.
+    got.setFocus(far);
+    expect(got.stepBuild(1)).toBe(true);
+    while (got.stepBuild()) { /* finish */ }
+    assertSame(got, oneShot([far, near]), [far, near]);
+  }, 60_000);
+
   // ------------------------------------------------------------------------------------------------- the covered frames
 
   interface Rig {

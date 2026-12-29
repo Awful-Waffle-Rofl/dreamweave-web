@@ -269,7 +269,12 @@ export class WorldLoader {
    * The block "nearest" is measured from when the world is full (a landblock id, e.g. the player's). Without it the last frame's
    * camera block is used; before the first frame there is no focus, so a full world refuses (never evicts).
    */
-  setFocus(landblockId: number): void { this.focusX = (landblockId >>> 24) & 0xff; this.focusY = (landblockId >>> 16) & 0xff; }
+  setFocus(landblockId: number): void {
+    const x = (landblockId >>> 24) & 0xff, y = (landblockId >>> 16) & 0xff;
+    if (x === this.focusX && y === this.focusY) return;
+    this.focusX = x; this.focusY = y;
+    this.current = null; // `stepBuild` picks again by the new distances
+  }
 
   /** Chebyshev distance of block (bx, by) from the focus, ties by squared Euclid: `ring * 1e6 + d2`; -1 when there is no focus. */
   private focusDistance(bx: number, by: number): number {
@@ -414,6 +419,7 @@ export class WorldLoader {
     if (!this.defer) { this.finishJob(job); return; }
     this.incompleteBlocks.delete(id); // the job reports what is still on its way when it ends
     this.jobs.set(id, job);
+    this.current = null; // it may be nearer than the one being built
   }
 
   /** True when one of the files a block missed is resident now, or the dat cannot say (a source with no peek: the rebuild finds out). */
