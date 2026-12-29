@@ -168,16 +168,27 @@ export async function runRecall(ctx: NodeCtx, spell: string): Promise<AgentResul
   return { ok: false, message: 'stopped' };
 }
 
-/** The object a use step means: by its recorded id (same name), else the same-named one nearest where it was recorded, else the nearest. */
-export function findStepObject(a: Extract<RoutineAction, { kind: 'use-object' | 'use-portal' }>, nearby: AgentObject[], me: { x: number; y: number }, point: string | null): AgentObject | null {
+/** What can stand in a portal step's place when no portal does: a thing, never a being or a body. */
+const STEP_STAND_IN_KINDS = new Set(['other', 'item', 'door', 'container']);
+
+/**
+ * The object a use step means: by its recorded id (same name), else the same-named one nearest where it was recorded, else the nearest. A portal step takes the
+ * portal nearest its point (within 10 m); with none, and a step's name given, the object of exactly that name there (a trap door, lever or pressure plate that
+ * teleports), never one of another name.
+ */
+export function findStepObject(a: Extract<RoutineAction, { kind: 'use-object' | 'use-portal' }>, nearby: AgentObject[], me: { x: number; y: number }, point: string | null, named?: string): AgentObject | null {
   if (a.kind === 'use-portal') {
     const byId = nearby.find((o) => o.guid === a.id >>> 0);
     if (byId) return byId;
     // The id was another server's: the portal standing nearest the point (within 10 m).
     const pt = point ? parseMapCoords(point) : null;
     if (!pt) return null;
-    const near = nearby.filter((o) => o.kind === 'portal').map((o) => ({ o, d: Math.hypot(objectAt(me, o).x - pt.x, objectAt(me, o).y - pt.y) })).filter((x) => x.d <= 10).sort((x, y) => x.d - y.d)[0];
-    return near?.o ?? null;
+    const nearest = (which: (o: AgentObject) => boolean): AgentObject | null =>
+      nearby.filter(which).map((o) => ({ o, d: Math.hypot(objectAt(me, o).x - pt.x, objectAt(me, o).y - pt.y) })).filter((x) => x.d <= 10).sort((x, y) => x.d - y.d)[0]?.o ?? null;
+    const portal = nearest((o) => o.kind === 'portal');
+    const want = named?.trim().toLowerCase();
+    if (portal || !want) return portal;
+    return nearest((o) => STEP_STAND_IN_KINDS.has(o.kind) && o.name.toLowerCase() === want);
   }
   const name = a.name.trim().toLowerCase();
   const same = nearby.filter((o) => o.name.toLowerCase() === name);
@@ -201,7 +212,7 @@ export function findStepObject(a: Extract<RoutineAction, { kind: 'use-object' | 
  * NODE_TIMEOUT_MS outside portal space the step gives up and the route goes on.
  * Anything else is used once, as before.
  */
-export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind: 'use-object' | 'use-portal' }>, opts: { point: string | null; usePortalDistance: number }): Promise<AgentResult> {
+export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind: 'use-object' | 'use-portal' }>, opts: { point: string | null; usePortalDistance: number; named?: string }): Promise<AgentResult> {
   const { api } = ctx;
   // A plain use by name (UtilityBelt's /ub use in a Chat point, no VTank record): one use, as a rule's (the name may be partial).
   if (a.kind === 'use-object' && !a.vt) return api.use(a.name);
@@ -213,7 +224,7 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
   let o: AgentObject | null = null;
   while (ctx.alive()) {
     const me = myPos(api);
-    if (me) o = findStepObject(a, api.nearby(120), me, opts.point);
+    if (me) o = findStepObject(a, api.nearby(120), me, opts.point, opts.named);
     if (o) break;
     if (elapsed() >= NODE_TIMEOUT_MS) {
       // Nothing of exactly that name in 30 s: the best name match, used once (a route from another server's data).
@@ -240,6 +251,8 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
     return { ok: false, message: 'stopped' };
   }
   if (!portal) return api.use(guid);
+  // Found by name in a portal's place: it is used as a portal is, and walked right onto (a pressure plate takes no use).
+  const standIn = a.kind === 'use-portal' && opts.named !== undefined && o.kind !== 'portal';
   // A portal: walk to UsePortalDistance of it (VTank clamps it to 0.5–50 m), then use it until you go through.
   const reach = Math.min(50, Math.max(0.5, opts.usePortalDistance));
   if (o.dist > reach) {
@@ -274,7 +287,7 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
     const gotIn = entered(api, mark);
     const dist = portalDist(api, guid);
     traceUse({ ev: 'use', n: tries, ok: r.ok, reply: lastReply.slice(0, 200), distM: dist === null ? null : Math.round(dist * 100) / 100, portalSpace: gotIn });
-    if (!r.ok && !gotIn && /couldn't reach|can't use|refused/i.test(r.message) && tries >= 3) return { ok: false, message: `${o.name}: ${r.message.split('\n')[0]}; the route goes on` };
+    if (!standIn && !r.ok && !gotIn && /couldn't reach|can't use|refused/i.test(r.message) && tries >= 3) return { ok: false, message: `${o.name}: ${r.message.split('\n')[0]}; the route goes on` };
     if (!(await until(ctx, () => entered(api, mark), Math.max(0, Math.min(2000, NODE_TIMEOUT_MS - elapsed()))))) {
       // No portal space. A use that did not bring the body nearer is a stall; after PORTAL_STALLED_USES of them the body is walked into the portal on purpose
       // (the sentinel lets a walk sent into the portal through), once. A second stall after that ends the step: asking again for 30 s changes nothing.
@@ -285,7 +298,7 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
         if (walkedIn) return { ok: false, message: `${o.name}: still no portal space after ${tries} uses and a walk into it, ${dist === null ? 'distance unknown' : `${dist.toFixed(1)} m off`}${said()}; the route goes on` };
         walkedIn = true;
         const walkMark = api.currentSeq();
-        const w = await api.walkTo(guid, { within: 0.5, enterPortal: true, timeoutMs: NODE_TIMEOUT_MS, flee: true });
+        const w = await api.walkTo(guid, { within: standIn ? 0.1 : 0.5, enterPortal: true, timeoutMs: NODE_TIMEOUT_MS, flee: true });
         const after = portalDist(api, guid);
         traceUse({ ev: 'walk-in', ok: w.ok, reply: w.message.split('\n')[0]?.slice(0, 200) ?? '', distM: after === null ? null : Math.round(after * 100) / 100, teleported: w.teleported === true });
         if (w.teleported || entered(api, walkMark)) {

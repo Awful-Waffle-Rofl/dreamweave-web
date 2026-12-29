@@ -468,6 +468,16 @@ describe('travel host: where the gem\'s cooldown id comes from', () => {
 describe('travel host: portal and talk', () => {
   const portalObj = { guid: 0x5000_0001, name: 'Portal to Holtburg', kind: 'portal', dist: 2, bearing: 0, relBearing: 0, dz: 0 };
 
+  it('no portal at the step\'s place: the object of the step\'s own name there is used, a being or another name never', async () => {
+    const door = { ...portalObj, name: 'Trap Door', kind: 'other' };
+    const h = host({ nearby: [door], portalOnUse: true });
+    expect(await h.host.usePortal({ ...portalAction(), name: 'Trap Door', label: 'Take Trap Door' }, ALIVE)).toMatchObject({ result: 'ok' });
+    for (const wrong of [{ ...door, name: 'Old Sign' }, { ...door, kind: 'monster' }]) {
+      const w = host({ nearby: [wrong], portalOnUse: true });
+      expect(await w.host.usePortal({ ...portalAction(), name: 'Trap Door', label: 'Take Trap Door' }, ALIVE)).toMatchObject({ result: 'missing' });
+    }
+  });
+
   it('a portal at the step\'s place is found by position and used until the character is through', async () => {
     const h = host({ nearby: [portalObj], portalOnUse: true });
     const r = await h.host.usePortal(portalAction(), ALIVE);
