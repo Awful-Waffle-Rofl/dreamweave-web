@@ -1,3 +1,4 @@
+import type { DoorLeafList } from '../backdropDoors.js';
 import { surfaceCellDrawn, type SurfaceCellBlock } from '../buildingGates.js';
 import type { Vec3Like } from '../gatePortalPoly.js';
 import { floodIndoorView, type ClipRect, type FloodView, type PortalGraph } from '../portalFlood.js';
@@ -107,6 +108,10 @@ export class IndoorViewRecord {
   outsidePortals: readonly (readonly Vec3Like[])[] | null = null;
   /** The interior cell (full id) holding an AC world point (x, y, z), 0 for none. */
   cellAt: (acX: number, acY: number, acZ: number) => number = NO_CELL_AT;
+  /** The landscape backdrop clip also holds the OTHER buildings' cells to the openings (`?indoorclipcells=`). Written by the host each frame. */
+  clipOtherCells = true;
+  /** The shut doors' leaves this frame (`?indoorclipdoors=`), null: every doorway is a whole opening. Written by the host after `set`, which forgets the last frame's. */
+  doorLeaves: DoorLeafList | null = null;
 
   set(
     blockKey: number, cells: ReadonlySet<number>, viewerCell: number, portalGraph: PortalGraph | null,
@@ -120,8 +125,10 @@ export class IndoorViewRecord {
     this.portalGraph = portalGraph;
     this.outsidePortals = outsidePortals;
     this.cellAt = cellAt;
+    this.doorLeaves = null;
   }
   clear(): void {
+    this.doorLeaves = null;
     this.active = false;
     this.blockKey = 0;
     this.viewerCell = 0;

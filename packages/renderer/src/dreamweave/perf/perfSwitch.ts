@@ -123,6 +123,27 @@ export const doorwayPlanesOverrideValue = (): boolean | null => doorwayPlanesOve
 export const doorwayPlanesOn: () => boolean = () => doorwayPlanesOverride ?? doorwayPlanesPage();
 
 /**
+ * `?indoorclipcells=`: in an indoor view, the parts of OTHER buildings' cells (drawn with the landscape) are held to the landscape openings like the rest of the landscape
+ * (acgl2 BackdropClip; the pre-acgl2 client did). On in DreamWeave; `=0` lists them all.
+ */
+export const INDOOR_CLIP_CELLS_DREAMWEAVE_DEFAULT = true;
+const indoorClipCellsPage: () => boolean = pagePerfSwitch('indoorclipcells', INDOOR_CLIP_CELLS_DREAMWEAVE_DEFAULT);
+let indoorClipCellsOverride: boolean | null = null;
+/** As `setDoorwayCullOverride`: tools flip it between captures of one frame. */
+export function setIndoorClipCellsOverride(on: boolean | null): void { indoorClipCellsOverride = on; }
+export const indoorClipCellsOn: () => boolean = () => indoorClipCellsOverride ?? indoorClipCellsPage();
+
+/**
+ * `?indoorclipdoors=`: in an indoor view, an outside doorway whose door is shut and opaque is a landscape opening only where the leaf does not cover it (world-geom
+ * backdropDoors.ts). On in DreamWeave; `=0` keeps every doorway a whole opening.
+ */
+export const INDOOR_CLIP_DOORS_DREAMWEAVE_DEFAULT = true;
+const indoorClipDoorsPage: () => boolean = pagePerfSwitch('indoorclipdoors', INDOOR_CLIP_DOORS_DREAMWEAVE_DEFAULT);
+let indoorClipDoorsOverride: boolean | null = null;
+export function setIndoorClipDoorsOverride(on: boolean | null): void { indoorClipDoorsOverride = on; }
+export const indoorClipDoorsOn: () => boolean = () => indoorClipDoorsOverride ?? indoorClipDoorsPage();
+
+/**
  * `?portalfastexit=`: an ARRIVAL's portal-space exit leaves TunnelContinue as soon as the destination is ready instead of after retail's 2-5 s of padding
  * (effects/PortalSpaceModel.ts, PR #853). On in EVERY edition (the default is true whatever isDreamWeave() says, unlike the switches above); `=0` is the
  * kill switch and the A/B tools' retail arm (retail's CONTINUE timing, with the warm/ring hold still honoured as on origin/main), honoured on every build

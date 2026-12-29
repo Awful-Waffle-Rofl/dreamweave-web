@@ -7,12 +7,16 @@
  * and see-through flag from the dats, owns the tracker and hands the pass the blocked set. It acts at the GATE level, like the far-interior rule, and uses nothing of the per-part doorway
  * cull (doorwayCull.ts, `?doorwaycull=`) or its flood: the cull can be off and this rule still holds.
  *
+ * The same tracker also answers the INDOOR view (`takeLeaves`): seen from inside, a shut door's doorway opens the landscape only past the leaf (`?indoorclipdoors=`).
+ *
  * `?doorclose=` : on by default in the DreamWeave edition (it only removes draws behind a door that is shut); `?doorclose=0` turns it off; `=1` is honoured only where URL overrides are.
  */
 import type { SurfaceCellBlock, BuildingGate } from '@ac/world-geom/buildingGates.js';
+import { DoorLeafList } from '@ac/world-geom/backdropDoors.js';
 import { DoorTracker, gateFootprint, type DoorGeometry, type DoorProbe, type DoorStats } from '@ac/world-geom/closedDoorGates.js';
 import { resolveDoorGeometry, type DoorGeometrySource } from '@ac/world-geom/doorGeometry.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
+import { poseMatches } from '../../world/PartFrameWriter.js';
 
 /** The DreamWeave edition's default for `?doorclose=`. */
 export const CLOSED_DOOR_DREAMWEAVE_DEFAULT = true;
@@ -22,6 +26,10 @@ export const closedDoorOn: () => boolean = pagePerfSwitch('doorclose', CLOSED_DO
 
 /** A door whose Setup could not be read yet is asked again after this many updates. */
 const GEOMETRY_RETRY_FRAMES = 60;
+
+/** Closed poses kept per door Setup (they are one in every door seen; the cap only bounds a surprise). */
+const POSES_PER_SETUP = 4;
+interface PosedDoor { pose: NonNullable<DoorProbe['pose']>; geom: DoorGeometry | null; retryAt: number }
 
 /** What the host wiring needs. */
 export interface ClosedDoorDeps {
@@ -41,6 +49,10 @@ export class ClosedDoorGates {
   private readonly probes: DoorProbe[] = [];
   private readonly geometry = new Map<number, { geom: DoorGeometry | null; retryAt: number }>();
   private updates = 0;
+  private readonly leaves = new DoorLeafList();
+  private leavesFresh = false;
+  /** Per Setup: the poses its closed doors have been seen in (copies), each with its geometry. */
+  private readonly posed = new Map<number, PosedDoor[]>();
   /** Debug (the twin's bisect): only the first `limit` blocked gates take effect. Infinity = all. */
   limit = Infinity;
   private gateSource: Map<number, SurfaceCellBlock> | null = null;
@@ -73,11 +85,46 @@ export class ClosedDoorGates {
     this.deps.collectDoors(this.probes, this.geometryOf);
     this.tracker.update(this.probes, this.gatesOf, generation, gateFootprintOf);
     this.gateSource = null;
+    this.leavesFresh = true;
     const blocked = this.tracker.blocked;
     if (this.limit >= blocked.size) return blocked;
     const some = new Set<object>(); let n = 0;
     for (const g of blocked) { if (n++ >= this.limit) break; some.add(g); }
     return some;
+  }
+
+  /** The door's geometry where its parts stand now (a closed door's Off frame may sit off the Resting placement the gate rule's box was read at). */
+  private posedGeometry(p: DoorProbe): DoorGeometry | null {
+    const pose = p.pose, setupId = p.setupId;
+    if (!pose || setupId === undefined) return p.geometry;
+    let seen = this.posed.get(setupId);
+    if (!seen) { seen = []; this.posed.set(setupId, seen); }
+    let at = 0;
+    while (at < seen.length && !poseMatches(pose, seen[at].pose)) at++;
+    const hit = seen[at];
+    if (hit && (hit.geom !== null || this.updates < hit.retryAt)) return hit.geom;
+    // The fields are read by name: a parsed Frame may hold them behind accessors a spread does not copy.
+    const copy = Array.from({ length: pose.length }, (_, i) => {
+      const f = pose[i];
+      return f ? { origin: { x: f.origin.x, y: f.origin.y, z: f.origin.z }, orientation: { w: f.orientation.w, x: f.orientation.x, y: f.orientation.y, z: f.orientation.z } } : null;
+    });
+    const geom = resolveDoorGeometry(setupId, this.deps.source, copy);
+    if (!hit && seen.length >= POSES_PER_SETUP) at = 0;
+    seen[at] = { pose: copy, geom, retryAt: this.updates + GEOMETRY_RETRY_FRAMES };
+    return geom;
+  }
+
+  /**
+   * The leaves of the blocked gates' doors as the latest update read them, ONCE per update: null when no update ran since the last call, so a frame that skipped the update
+   * never draws from a door state that may since have changed (the indoor view's backdrop clip reads it).
+   */
+  takeLeaves(): DoorLeafList | null {
+    if (!this.leavesFresh) return null;
+    this.leavesFresh = false;
+    this.leaves.reset();
+    const doors = this.tracker.blockedDoors;
+    for (let i = 0; i < this.tracker.blockedDoorCount; i++) this.leaves.add(doors[i], this.posedGeometry(doors[i]));
+    return this.leaves;
   }
 
   /** The gates blocked by the latest update, in the order `limit` takes them: their punch centre (renderer frame), cell counts and the worst door gap (m). For the live reports. */
@@ -93,5 +140,5 @@ export class ClosedDoorGates {
   }
 
   /** The rule is off: forget the doors (a door must read closed again for the hysteresis once the rule is back on) and the blocked set. */
-  clear(): void { this.tracker.clear(); this.probes.length = 0; }
+  clear(): void { this.tracker.clear(); this.probes.length = 0; this.leavesFresh = false; }
 }

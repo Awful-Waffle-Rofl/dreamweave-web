@@ -24,3 +24,19 @@ export function writePartFrames(rec: ObjectRecord, frames: ArrayLike<PartFrameLi
   }
   rec.partFrameStamp = stamp;
 }
+
+/** DreamWeave perf (indoor clip, shut doors): whether the pose `now` puts every part where `rest` does (2 cm, about 2 degrees). No pose: the parts stand at rest. */
+export function poseMatches(now: ArrayLike<PartFrameLike | null | undefined> | null, rest: ArrayLike<PartFrameLike | null | undefined> | null): boolean {
+  if (!now) return true;
+  const n = now.length;
+  for (let i = 0; i < n; i++) {
+    const f = now[i];
+    if (!f) continue;
+    const r = rest ? rest[i] : undefined;
+    if (!r) return false;
+    const a = f.origin, b = r.origin, p = f.orientation, q = r.orientation;
+    if (Math.abs(a.x - b.x) > 0.02 || Math.abs(a.y - b.y) > 0.02 || Math.abs(a.z - b.z) > 0.02) return false;
+    if (Math.abs(p.w * q.w + p.x * q.x + p.y * q.y + p.z * q.z) < 0.9998) return false;
+  }
+  return true;
+}

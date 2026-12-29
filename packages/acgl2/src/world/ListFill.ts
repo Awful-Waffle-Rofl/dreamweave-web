@@ -214,7 +214,7 @@ export class ListFill {
   begin(): void {
     this.fr++;
     if (this.fr > 0x3fffffff) { this.blockStamp.fill(0); this.cellStamp.fill(0); this.fr = 1; }
-    this.usedBlockN = 0; this.usedCellN = 0; this.indoorN = 0; this.opN = 0; this.preN = 0;
+    this.usedBlockN = 0; this.usedCellN = 0; this.indoorN = 0; this.earlyN = 0; this.opN = 0; this.preN = 0;
     const s = this.stats;
     s.immediate = s.clip = s.alpha = s.flushes = s.buildingFlushes = s.thresholdFlushes = s.landscapeFlushes = s.frameEndFlushes = 0;
     s.dropped = s.segments = s.landscapeCells = s.landscapeBlocks = s.indoorCells = s.cellsRefused = s.fadeRows = 0;
@@ -362,7 +362,11 @@ export class ListFill {
       this.cellMeshPart[k] = -1; this.cellBatch0[k] = 0;
     }
     this.indoorN = planned;
+    this.earlyN = 0;
   }
+
+  /** Cells of this frame marked `setIndoorWithLandscape`. */
+  private earlyN = 0;
 
   get plannedCells(): number { return this.indoorN; }
 
@@ -374,7 +378,9 @@ export class ListFill {
 
   /** Cell `k` belongs to another building than the viewer's: the plan draws it with the landscape, before the depth clear (`IndoorCell.withLandscape`). */
   setIndoorWithLandscape(k: number): void {
-    if (k < this.indoorN) this.indoor[k].withLandscape = true;
+    if (k >= this.indoorN) return;
+    this.indoor[k].withLandscape = true;
+    this.earlyN++;
   }
 
   /** Cell `k`'s own mesh part is visible: the cell has a structure whose surfaces are the part's. */
@@ -392,7 +398,8 @@ export class ListFill {
    */
   finish(batches: BatchTable, landscape: boolean, cellSplit: boolean): void {
     const plan = this.plan;
-    const useLand = landscape && this.usedBlockN > 0;
+    // A cell drawn WITH the landscape needs the split plan even when no landscape part is filed (the backdrop clip can leave none), or it would draw after the depth clear.
+    const useLand = landscape && (this.usedBlockN > 0 || this.earlyN > 0);
     // trim each filed cell's array to this frame's count (a no-op when it did not shrink by more than V8's slack)
     for (let a = 0; a < this.usedCellN; a++) { const idx = this.usedCells[a], arr = this.cellObjs[idx]!.parts; if (arr.length > this.cellN[idx]) arr.length = this.cellN[idx]; }
     for (let k = 0; k < this.indoorN; k++) { const arr = this.indoor[k].parts; if (arr.length > this.indoorPartN[k]) arr.length = this.indoorPartN[k]; }

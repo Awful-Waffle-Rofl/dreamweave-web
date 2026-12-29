@@ -196,7 +196,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride, indoorClipCellsOn, indoorClipDoorsOn, setIndoorClipCellsOverride, setIndoorClipDoorsOverride } from './dreamweave/perf/perfSwitch.js';
 import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
@@ -3167,6 +3167,7 @@ async function main() {
       setupOf: (id) => { try { return setupModelRenderer.loadSetupModel(id); } catch { return null; } },
       gfxBox: (id, out) => { const g = modelRenderer.getGeometry(id); return g ? gfxObjLocalBox(g, out) : null; },
       gfxSurfaces: (id) => modelRenderer.loadGfxObj(id)?.surfaces ?? null,
+      gfxMesh: (id) => modelRenderer.getGeometry(id),
       surfaceType: (id) => modelRenderer.getSurface(id)?.type ?? null,
     },
   });
@@ -3246,8 +3247,9 @@ async function main() {
     surfaceView.interiorLevel = farInteriorWanted ? farInteriorLevel : undefined;
     surfaceView.interiorLevelBanded = farInteriorWanted ? farInteriorLevelBanded : undefined;
     surfaceView.shellLevel = farInteriorWanted ? farInteriorShellLevel : undefined;
-    if (closedDoorDebug ?? closedDoorOn()) surfaceView.closedDoorGates = closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration);
-    else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
+    const doorRule = closedDoorDebug ?? closedDoorOn(), doorClip = indoorClipDoorsOn(); // one tracker, two readers: the gate rule outside, the backdrop clip inside
+    const shutGates = doorRule || doorClip ? closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration) : (closedDoorGates.clear(), undefined);
+    surfaceView.closedDoorGates = doorRule ? shutGates : undefined;
     const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
     p[0] = cr.pos[0]; p[1] = cr.pos[1]; p[2] = cr.pos[2];
     p[3] = -2 * (q[0] * q[2] + q[3] * q[1]); p[4] = -2 * (q[1] * q[2] - q[3] * q[0]); p[5] = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
@@ -3325,6 +3327,8 @@ async function main() {
       indoorViewCellAt, currentSurfaceCellId,
     );
     else acgl2IndoorViewRecord.clear();
+    acgl2IndoorViewRecord.clipOtherCells = indoorClipCellsOn();
+    acgl2IndoorViewRecord.doorLeaves = acgl2IndoorViewRecord.active && indoorClipDoorsOn() ? closedDoorGates.takeLeaves() : null;
   }
 
   /**
@@ -18489,6 +18493,12 @@ async function main() {
       setDoorwayQueryDry: (on?: boolean) => {
         if (on !== undefined) { doorwayQueryDry = !!on; acgl2Handle?.doorwayQuery?.setDry(doorwayQueryDry); }
         return { dry: doorwayQueryDry };
+      },
+      /** The indoor view's two landscape clips (`?indoorclipcells=`, `?indoorclipdoors=`): true / false override the page's switch, null returns to it, undefined only reports. */
+      setIndoorClip: (cells?: boolean | null, doors?: boolean | null) => {
+        if (cells !== undefined) setIndoorClipCellsOverride(cells);
+        if (doors !== undefined) setIndoorClipDoorsOverride(doors);
+        return { cells: indoorClipCellsOn(), doors: indoorClipDoorsOn() };
       },
       /** The planes stage of that cull (off by default; `?doorwayplanes=1` turns it on); the same contract as `setDoorwayCull`. */
       setDoorwayPlanes: (on?: boolean | null) => {

@@ -382,3 +382,191 @@ describe('World.cull lists what the clip lets through', () => {
     expect(parts.length).toBeGreaterThan(0);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Shut doors (`?indoorclipdoors=`): an outside doorway whose door is shut and opaque is a landscape opening only past the leaf. The real chain: ClosedDoorGates (the real
+// DoorTracker over a real building gate) -> IndoorViewRecord.doorLeaves -> World.cull / BackdropClip. Only the door read (ServerObjectManager) is a plain list.
+//
+// The scene (render axes x, up, z; the camera looks down +z from (100, 1.6, 10)): a doorway x 99.4..100.6, y 0..2.4 in the plane z = 14, and a window x 97..98, y 1..2 in
+// the same plane. The shut leaf covers x 99.4..100.48 of the doorway (a 0.12 m strip is left, as in the live inn), 0.1 m thick. At z = 40 (7.5 times the portal's distance
+// from the eye) the strip is seen at x 103.6..104.5 and the window's middle at x 81.25.
+
+import { DoorTracker, MOTION_OFF_LOW, MOTION_ON_LOW, type DoorProbe } from '@ac/world-geom/closedDoorGates.js';
+import { makeGatePunch } from '@ac/world-geom/doorwayCull.js';
+import { buildBuildingGates, type SurfaceCellBlock, type Vec3 } from '../packages/renderer/src/world/buildingCells.js';
+import { ClosedDoorGates } from '../packages/renderer/src/dreamweave/world/closedDoorGate.js';
+import { REC_INTS, REC_PART } from '../packages/acgl2/src/index.js';
+import type { DoorGeometrySource } from '@ac/world-geom/doorGeometry.js';
+
+const EYE: [number, number, number] = [100, 1.6, 10];
+
+/** An outside portal in the plane z = 14, seen from below it (AC plane y = 14). */
+function outsidePortal(x0: number, x1: number, y0: number, y1: number): CellPortalView {
+  return {
+    other: 0xffff, requirePositive: false, plane: { nx: 0, ny: 1, nz: 0, d: -14 },
+    verts: [{ x: x0, y: y0, z: 14 }, { x: x1, y: y0, z: 14 }, { x: x1, y: y1, z: 14 }, { x: x0, y: y1, z: 14 }],
+  };
+}
+const DOORWAY = outsidePortal(99.4, 100.6, 0, 2.4);
+const WINDOW = outsidePortal(97, 98, 1, 2);
+
+/** The building gate of the doorway, AC coords (x, y north, z up), through the shipped builder (punch and all). */
+function doorGate(x0: number, x1: number): ReturnType<typeof buildBuildingGates>[number] {
+  const poly: Vec3[] = [{ x: x0, y: 14, z: 0 }, { x: x0, y: 14, z: 2.4 }, { x: x1, y: 14, z: 2.4 }, { x: x1, y: 14, z: 0 }];
+  const gates = buildBuildingGates([{ flags: 0x2, otherCellId: 0x100, stabList: [] }], new Map([[0, [poly]]]), 0x200, () => makeGatePunch([poly]) ?? null, () => 1);
+  return gates[0];
+}
+
+/** A shut, opaque door leaf hinged at x, `w` wide, 2.4 high, 0.1 thick, filled edge to edge. */
+function leaf(x: number, w: number, over: Partial<DoorProbe> = {}, guid = 1): DoorProbe {
+  return {
+    guid, ethereal: false, motionKnown: true, pending: false, moving: false, substate: MOTION_OFF_LOW,
+    pos: [x, 0, 14], quat: [0, 0, 0, 1], scale: 1, liveSeeThrough: false,
+    geometry: { box: [0, 0, -0.05, w, 2.4, 0.05], seeThrough: false, cover: [2, 0, w, 0, 2.4, -0.05, 0.05] }, ...over,
+  };
+}
+
+/** The landscape around the doorway: name -> [x, up, z, radius]. */
+const SPOTS = {
+  behind: [100, 1, 40, 0.3], strip: [104, 1, 40, 0.3], atDoor: [100, 1, 14.4, 0.3], poking: [100, 1, 15, 1], justBeyond: [100, 1, 15.4, 0.3],
+  throughWindow: [81.25, 0.85, 40, 0.3], beside: [115, 1, 40, 0.3],
+} as const;
+type Spot = keyof typeof SPOTS;
+const EVERYTHING_OPEN: Spot[] = ['atDoor', 'behind', 'justBeyond', 'poking', 'strip', 'throughWindow'];
+const DOOR_SHUT: Spot[] = ['atDoor', 'poking', 'strip', 'throughWindow'];
+
+const NO_SOURCE: DoorGeometrySource = { setupOf: () => null, gfxBox: () => null, gfxSurfaces: () => null, surfaceType: () => null };
+
+interface DoorWorld { r: WorldRig; gates: ClosedDoorGates; doors: DoorProbe[]; frameOf(eye?: [number, number, number]): Spot[]; rec: IndoorViewRecord }
+
+/** `doorway`: the doorway's x extent (its portal and its building gate). `doorsOff`: the host hands no leaves (the switch off). */
+function doorWorld(doors: DoorProbe[], doorway: CellPortalView = DOORWAY, doorsOff = false, source: DoorGeometrySource = NO_SOURCE): DoorWorld {
+  const r = rig();
+  const slot = r.w.addBlock(blockId(0, 0));
+  const part = new Map<number, Spot>();
+  for (const [name, [x, up, z, radius]] of Object.entries(SPOTS)) {
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius })]);
+    part.set(r.w.addPart(slot, chain, matrix(x, up, z), x, up, z), name as Spot);
+  }
+  const xs = doorway.verts.map((v) => v.x);
+  const blocks = new Map([[0, { gates: [doorGate(Math.min(...xs), Math.max(...xs))] } as unknown as SurfaceCellBlock]]);
+  const gates = new ClosedDoorGates({
+    collectDoors: (out) => { out.length = 0; out.push(...doors); },
+    source,
+  });
+  const rec = new IndoorViewRecord();
+  const graph: PortalGraph = new Map([[0x100, [doorway, WINDOW]]]);
+  const rects = new CellRects(); rects.set(0x100, -1, -1, 1, 1);
+  const drawn = new CellIdSet(); drawn.add(0x100);
+  r.w.backdrop.setCell(0x100, IDENTITY, null, null);
+  const frameOf = (eye: [number, number, number] = EYE): Spot[] => {
+    gates.update(blocks, 1);
+    rec.set(0, new Set([0x100]), 0x100, graph, [], () => 0x100);
+    rec.doorLeaves = doorsOff ? null : gates.takeLeaves();
+    r.a.setCellFrame({ mode: 1, frameNo: 1, landscape: true, drawn, rects, openGate: new CellIdSet(), pool: new CellIdSet(), indoor: rec });
+    r.w.cull(frame(eye));
+    const listed: Spot[] = [];
+    for (let i = 0; i < r.w.opaqueCount; i++) { const n = part.get(r.w.opaqueList[i * REC_INTS + REC_PART]); if (n) listed.push(n); }
+    return listed.sort();
+  };
+  return { r, gates, doors, frameOf, rec };
+}
+
+/** The second frame's listing (a door must read shut on two updates). */
+function secondFrame(d: DoorWorld, eye?: [number, number, number]): Spot[] { d.frameOf(eye); return d.frameOf(eye); }
+
+describe('a shut door in an outside doorway (`?indoorclipdoors=`)', () => {
+  it('with the switch off the whole doorway is an opening: everything but what is beside it draws', () => {
+    expect(secondFrame(doorWorld([leaf(99.4, 1.08)], DOORWAY, true))).toEqual(EVERYTHING_OPEN);
+  });
+
+  it('shut: what lies wholly beyond the door draws only where the leaf leaves a strip; things at the door, things poking at it and the window are kept', () => {
+    const d = doorWorld([leaf(99.4, 1.08)]);
+    expect(secondFrame(d)).toEqual(DOOR_SHUT);
+    expect(d.r.w.backdrop.stats.doorOpenings).toBe(1);
+    expect(d.r.w.backdrop.stats.doorStrips).toBeGreaterThan(0);
+    expect(d.r.w.backdrop.stats.openings).toBe(1); // the window stays a plain opening
+  });
+
+  it('closes on the second update and is an opening again on the very frame it starts to swing', () => {
+    const d = doorWorld([leaf(99.4, 1.08)]);
+    expect(d.frameOf()).toEqual(EVERYTHING_OPEN); // one shut read is not yet shut
+    expect(d.frameOf()).toEqual(DOOR_SHUT);
+    d.doors[0].moving = true;
+    expect(d.frameOf()).toEqual(EVERYTHING_OPEN);
+  });
+
+  it.each([
+    ['open (On)', { substate: MOTION_ON_LOW }],
+    ['unknown: its motion table is not loaded', { motionKnown: false }],
+    ['unknown: a state waits for its animation', { pending: true }],
+    ['ethereal', { ethereal: true }],
+    ['see-through', { geometry: { box: [0, 0, -0.05, 1.08, 2.4, 0.05], seeThrough: true, cover: [2, 0, 1.08, 0, 2.4, -0.05, 0.05] } }],
+    ['see-through live (a hidden part)', { liveSeeThrough: true }],
+    ['without a geometry', { geometry: null }],
+    ['without a cover rectangle', { geometry: { box: [0, 0, -0.05, 1.08, 2.4, 0.05], seeThrough: false, cover: null } }],
+    ['posed, with a geometry that cannot be read for that pose', { setupId: 9, pose: [{ origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] }],
+  ] as Array<[string, Partial<DoorProbe>]>)('a door %s leaves the whole opening', (_n, over) => {
+    expect(secondFrame(doorWorld([leaf(99.4, 1.08, over)]))).toEqual(EVERYTHING_OPEN);
+  });
+
+  it('a strip beside the leaf is as wide as what the leaf leaves: a narrower leaf shows more of the landscape', () => {
+    // A leaf 0.9 m wide leaves 0.3 m (the tracker's coverage margin): at z = 40 the strip runs x 102.25..104.5.
+    const spot = 102.5;
+    const narrow = doorWorld([leaf(99.4, 0.9)]);
+    const wide = doorWorld([leaf(99.4, 1.08)]);
+    for (const d of [narrow, wide]) secondFrame(d);
+    const out = (d: DoorWorld): boolean => d.r.w.backdrop.boxOut(spot - 0.2, 0.8, 39.8, spot + 0.2, 1.2, 40.2);
+    expect(out(narrow)).toBe(false);
+    expect(out(wide)).toBe(true);
+  });
+
+  it('a door whose Off pose sits off its Resting placement is read where it stands: the leaf hides only what it covers there', () => {
+    // The Setup's Resting placement fills the doorway; the live pose stands 0.3 m to the left, so a 0.25 m strip opens at x 100.35..100.6 (the box the gate rule reads is the resting one).
+    const posedAt = (x: number): DoorProbe => leaf(99.4, 1.25, { setupId: 7, pose: [{ origin: { x, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] });
+    const tris = [-0.05, 0.05].flatMap((z, side) => {
+      const c = [[0, 0, z], [1.25, 0, z], [1.25, 2.4, z], [0, 2.4, z]];
+      return (side === 0 ? [0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2]).flatMap((i) => c[i]);
+    });
+    const source = {
+      setupOf: () => ({ parts: [1], defaultScale: [], parentIndex: [], holdingLocations: new Map(), connectionPoints: new Map(), placementFrames: new Map([[0x65, { frames: [{ origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] }]]) }) as never,
+      gfxBox: (_i: number, o: { [k: number]: number }) => { [0, 0, -0.05, 1.25, 2.4, 0.05].forEach((v, k) => { o[k] = v; }); return true; },
+      gfxSurfaces: () => [0x08000001], surfaceType: () => 0x2,
+      gfxMesh: () => ({ positions: tris, indices: tris.map((_v, i) => i).filter((i) => i < 12), doubleSided: [false, false, false, false] }),
+    };
+    const spot: Spot = 'strip';
+    const shut = secondFrame(doorWorld([posedAt(0)], DOORWAY, false, source));
+    const shifted = secondFrame(doorWorld([posedAt(-0.3)], DOORWAY, false, source));
+    expect(shut).not.toContain(spot);
+    expect(shifted).toContain(spot);
+  });
+
+  it('two leaves of a double door together hide what either one alone would leave open', () => {
+    const two = doorWorld([leaf(99.4, 0.6, {}, 1), leaf(100, 0.65, {}, 2)]); // the second reaches past the jamb: no sliver there
+    expect(secondFrame(two)).toEqual(['atDoor', 'poking', 'throughWindow']); // no strip left
+  });
+
+  it('a camera inside the leaf\'s thickness does not trust the leaf: the whole opening', () => {
+    expect(secondFrame(doorWorld([leaf(99.4, 1.08)]), [100, 1.6, 13.95])).toContain('behind');
+  });
+
+  it('a box behind the door is out, one reaching the door plane is in (terrain blocks and cell meshes)', () => {
+    const d = doorWorld([leaf(99.4, 1.08)]);
+    secondFrame(d);
+    const clip = d.r.w.backdrop;
+    expect(clip.boxOut(99.7, 0.5, 30, 100.3, 1.5, 32)).toBe(true);
+    expect(clip.boxOut(99.7, 0.5, 13, 100.3, 1.5, 32)).toBe(false);
+    const corners = (z0: number, z1: number): Float64Array => Float64Array.from([0, 1, 2, 3, 4, 5, 6, 7].flatMap((k) => [(k & 1) ? 100.3 : 99.7, (k & 2) ? 1.5 : 0.5, (k & 4) ? z1 : z0]));
+    expect(clip.cornersOut(corners(30, 32))).toBe(true);
+    expect(clip.cornersOut(corners(13, 32))).toBe(false);
+  });
+
+  it('the leaves are handed over once per update: a frame without an update gets none', () => {
+    const d = doorWorld([leaf(99.4, 1.08)]);
+    secondFrame(d);
+    expect(d.gates.takeLeaves()).toBeNull();
+    const t = new DoorTracker();
+    t.update([leaf(99.4, 1.08)], () => [], 1, () => null); // a door of no gate
+    expect(t.blockedDoorCount).toBe(0);
+  });
+});

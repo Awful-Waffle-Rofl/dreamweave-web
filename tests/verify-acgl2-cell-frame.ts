@@ -19,6 +19,7 @@ import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 import { GLSL_CELL_AMBIENT } from '../packages/acgl2/src/shaders/cell.js';
 import { cellFloodViewInto, type CellCamera } from '../packages/world-geom/src/records/cellVisibility.js';
+import type { CellPortalView } from '../packages/world-geom/src/portalFlood.js';
 import { ParticleEmitterSim } from '../packages/world-geom/src/particleKinematics.js';
 import { DoorwayCull, sphereNdcRect, type NdcRect } from '../packages/world-geom/src/doorwayCull.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -1557,6 +1558,107 @@ describe('BUG.indoor-view-other-building-cells: an indoor frame draws only the v
     r.a.setCellFrame(indoorFrame(true, 0)); // an outdoor frame
     r.a.beginFrame(frameInput(CAM));
     expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(false);
+  });
+});
+
+describe('the indoor view holds the OTHER buildings\' cells to the landscape openings (`?indoorclipcells=`, parity with fdf0e334)', () => {
+  const CELL_IN = CELL_C, CELL_OUT = 0xa9b40104;
+  const CUBE = 0x02000002;
+  /** The viewer's cell A with its own stabs; another building C straight ahead and another, E, off to the side; `eX` places E. */
+  function world(eX = 40, land = true, viewerStabs: StabDef[] = [{ id: CUBE, frame: frameAt(41, 31, 1) }]): Rig {
+    const cells = new Map<number, CellData>([
+      [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0xffff, viewerStabs)],
+      [CELL_IN, cellData({ x: 10, y: 30, z: 0 }, 0xffff, [{ id: CUBE, frame: frameAt(11, 31, 1) }])],
+      [CELL_OUT, cellData({ x: eX, y: 30, z: 0 }, 0xffff, [{ id: CUBE, frame: frameAt(eX + 1, 31, 1) }])],
+    ]);
+    const r = rig(cells);
+    for (const id of [CELL_A, CELL_IN, CELL_OUT]) expect(r.cl.loadCell(id)).toBe(true);
+    if (land) addOutdoorPart(r);
+    return r;
+  }
+  /** The viewer's cell has one outside doorway, 2 m square, 5 m in front of the camera (AC y = OZ - 15): at C and E's distance it shows x 12 +/- about 11. */
+  function doorway(): Map<number, CellPortalView[]> {
+    const y = OZ - 15;
+    return new Map([[0x101, [{ other: 0xffff, requirePositive: false, plane: { nx: 0, ny: 1, nz: 0, d: -y },
+      verts: [{ x: OX + 11, y: 1, z: y }, { x: OX + 13, y: 1, z: y }, { x: OX + 13, y: 3, z: y }, { x: OX + 11, y: 3, z: y }] }]]]);
+  }
+  function clipFrame(clipOtherCells: boolean, drawn = [CELL_A, CELL_IN, CELL_OUT]): CellFrameInput {
+    return {
+      ...cellFrame(1, true, drawn),
+      rects: { ids: Uint32Array.of(CELL_A), vals: Float64Array.of(-1, -1, 1, 1), count: 1 },
+      indoor: { blockKey: (BX << 8) | BY, viewerCell: 0x101, portalGraph: doorway(), outsidePortals: [], cellAt: () => CELL_A, cells: new Set([0x101]), clipOtherCells },
+    };
+  }
+  /** Cell-program and stab records of `part`, before and after the depth split. */
+  function listed(r: Rig, part: number): { before: number; after: number } {
+    const recs = opaqueRecords(r), split = r.w.opaqueSplit;
+    return { before: recs.filter((x, i) => i < split && x.part === part).length, after: recs.filter((x, i) => i >= split && x.part === part).length };
+  }
+  const meshOf = (r: Rig, cell: number): number => r.w.cellOwnedParts(cell).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+  const stabOf = (r: Rig, cell: number): number => r.w.cellOwnedParts(cell).find((i) => !(r.w.flags[i] & PART_CELL_MESH))!;
+  function draw(r: Rig, f: CellFrameInput): void { r.a.setCellFrame(f); r.a.beginFrame(frameInput(CAM)); }
+
+  it('another building\'s structure and stab wholly outside every opening are not listed; the one inside an opening is; with the switch off both are', () => {
+    const r = world();
+    draw(r, clipFrame(true));
+    expect(r.w.backdrop.active).toBe(true);
+    expect(listed(r, meshOf(r, CELL_IN)).before).toBeGreaterThan(0);
+    expect(listed(r, stabOf(r, CELL_IN)).before).toBeGreaterThan(0);
+    expect(listed(r, meshOf(r, CELL_OUT))).toEqual({ before: 0, after: 0 });
+    expect(listed(r, stabOf(r, CELL_OUT))).toEqual({ before: 0, after: 0 });
+    expect(r.w.cellDrawsWithLandscape(CELL_OUT)).toBe(true); // its particle emitters still go to the landscape pass
+    const off = world();
+    draw(off, clipFrame(false));
+    expect(listed(off, meshOf(off, CELL_OUT)).before).toBeGreaterThan(0);
+    expect(listed(off, stabOf(off, CELL_OUT)).before).toBeGreaterThan(0);
+  });
+
+  it('with no landscape part filed, a kept cell of another building still draws before the depth clear, not over what the doorway shows', () => {
+    const r = world(40, false);
+    draw(r, clipFrame(true));
+    expect(listed(r, meshOf(r, CELL_IN)).before).toBeGreaterThan(0);
+    expect(listed(r, meshOf(r, CELL_IN)).after).toBe(0);
+    expect(listed(r, meshOf(r, CELL_A)).after).toBeGreaterThan(0);
+  });
+
+  it('the viewer\'s own cells are untouched: a stab of theirs outside every opening draws, and their records are the same with the switch on or off', () => {
+    const on = world(), off = world();
+    draw(on, clipFrame(true));
+    draw(off, clipFrame(false));
+    for (const of of [meshOf, stabOf]) {
+      expect(listed(on, of(on, CELL_A))).toEqual(listed(off, of(off, CELL_A)));
+      expect(listed(on, of(on, CELL_A)).after).toBeGreaterThan(0);
+    }
+  });
+
+  it('a cell structure whose sphere reaches an opening but whose box does not is not listed', () => {
+    const r = world(24.3);
+    draw(r, clipFrame(true));
+    const mesh = meshOf(r, CELL_OUT);
+    expect(r.w.backdrop.partOut(mesh)).toBe(false); // the sphere alone would keep it
+    expect(listed(r, mesh)).toEqual({ before: 0, after: 0 });
+    const off = world(24.3);
+    draw(off, clipFrame(false));
+    expect(listed(off, meshOf(off, CELL_OUT)).before).toBeGreaterThan(0);
+  });
+
+  it('a part filed in a viewer cell and another building\'s cell, outside every opening, keeps its viewer listing and its light set, whichever cell is walked first', () => {
+    for (const [owner, spill] of [[CELL_A, CELL_OUT], [CELL_OUT, CELL_A]]) {
+      const run = (clip: boolean): { n: { before: number; after: number }; set: number } => {
+        const r = world();
+        const rec = r.lib.objectFor(CUBE, false)!;
+        const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 42, 1, OZ + 32, 1]);
+        const shared = r.w.addCellPart(owner, rec.parts[0].chain, m, OX + 42, 1, OZ + 32, PART_CELL, -1, [spill]);
+        draw(r, clipFrame(clip));
+        return { n: listed(r, shared), set: (r.w as unknown as { parts: { tex: { shadow: ArrayLike<number> } } }).parts.tex.shadow[shared * 16 + 13] };
+      };
+      const on = run(true), off = run(false);
+      expect(off.n.before).toBeGreaterThan(0);
+      expect(on.n.before).toBe(0);
+      expect(on.n.after).toBe(off.n.after);
+      expect(on.n.after).toBeGreaterThan(0);
+      expect(on.set).toBe(off.set);
+    }
   });
 });
 

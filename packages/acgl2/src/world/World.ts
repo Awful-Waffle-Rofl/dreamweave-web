@@ -1552,7 +1552,7 @@ export class World implements GrassTerrainSource {
     else { this.wideDrawn = 0; this.wideNoCell = 0; }
     this.cellClipOn = false; // set by cullCells when this frame's cells draw clipped
     this.earlyFrames++;
-    if (cells) this.cullCells(stampNow, f.cameraPos);
+    if (cells) this.cullCells(stampNow, f.cameraPos, bd);
     fill.cam[0] = camX; fill.cam[1] = camZ;
     fill.finish(this.store.batches, this.landscapeDraws, this.cellMode === 1);
     if (dyn !== null) dyn.endFrame(); // after BOTH walks: a bit a walk set is published here
@@ -1900,7 +1900,7 @@ export class World implements GrassTerrainSource {
    * drawn unclipped (outdoors, the doorway judge above may still skip a part of a held cell). A stab part is flagged as an object of its cell's light set. The outside-portal punch is drawn only outdoors with the landscape (the indoor view's
    * landscape was drawn before the depth clear, a dungeon has none).
    */
-  private cullCells(stampNow: number, cameraPos: Float64Array): void {
+  private cullCells(stampNow: number, cameraPos: Float64Array, bd: BackdropClip | null): void {
     const st = this.stats, fill = this.fill;
     const punchOn = this.cellMode === 0 && this.cellLandscape;
     const clipOn = this.prepareCellClip(cameraPos);
@@ -1919,6 +1919,10 @@ export class World implements GrassTerrainSource {
         const ce = this.cellEntries.get(this.cellDraw[k]);
         if (ce !== undefined) ce.earlyAt = earlyNow;
       }
+      // Another building's cell draws with the landscape, so the backdrop clip judges its parts as it judges the landscape's (a part wholly outside every opening is not listed
+      // there; its visit, its light set and any listing under a viewer cell stay). The cell's structure is judged by its box too.
+      const earlyClip = early && bd !== null && bd.otherCells ? bd : null;
+      const meshBox = earlyClip === null ? null : this.cellEntries.get(this.cellDraw[k])?.box ?? null;
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
       const meshSet = this.drawnCellMeshSet(k); // the cell's mesh part is filed in its own list only, so this is its own cell's set
       // A cell the doorway cull holds to the shown doorways (an outdoor frame): its parts are tested against them below.
@@ -1955,6 +1959,7 @@ export class World implements GrassTerrainSource {
         if (!vis || k >= planned) continue;
         if (dwHeld && this.doorwayHides(dj!, i, isMesh, dwBlock, dwCell, dwBox)) { st.doorwayCulled++; continue; }
         if (clipOn) this.noteCellClip(i, clipGroup);
+        if (earlyClip !== null && (earlyClip.partOut(i) || (isMesh && meshBox !== null && earlyClip.cornersOut(meshBox)))) continue;
         if (isMesh) fill.setIndoorStructure(k, i); else fill.addToIndoorCell(k, i);
       }
     }
