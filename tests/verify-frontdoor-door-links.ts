@@ -7,7 +7,7 @@ import * as core from '../packages/acgl2/src/index.js';
 import { RECOMMENDED_DYNAMIC_PARTS, Acgl2, linkQueueFor, type LinkQueue } from '../packages/acgl2/src/index.js';
 import { startEarlyPrograms, type EarlyProgramsDeps } from '../packages/renderer/src/dreamweave/acgl2/earlyPrograms.ts';
 import { DoorLinks } from '../packages/renderer/src/dreamweave/frontdoor/doorLinks.ts';
-import { createLookPreview } from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.ts';
+import { createCharacterPreview } from '../packages/renderer/src/dreamweave/frontdoor/preview/kit.ts';
 import { buildStage, wrapInstance, type StageHooks } from '../packages/renderer/src/dreamweave/frontdoor/preview/stage.ts';
 import { linkClock, selfCheck, storageWith } from './_harness/earlyProgramsRig.ts';
 import { createFakeGl, type LinkShare } from './_harness/acgl2FakeGl.ts';
@@ -130,13 +130,20 @@ function door(x: ReturnType<typeof contexts>, links: DoorLinks, over: Partial<Ea
   return { state, run };
 }
 
-/** The select screen's preview on the second context: the real kit and the real stage. */
-function preview(x: ReturnType<typeof contexts>, links: DoorLinks) {
-  const canvas = Object.assign(new EventTarget(), { width: 300, height: 150, clientWidth: 300, clientHeight: 150, style: {}, parentElement: null, setPointerCapture: () => undefined, getContext: () => null });
+/** The door's preview on the second context: the real kit and the real stage. */
+function preview(x: ReturnType<typeof contexts>, links: DoorLinks, view?: unknown) {
+  const flat = { drawImage: () => x.preview.ask('drawImage'), clearRect: () => undefined };
+  const canvas = Object.assign(new EventTarget(), { width: 300, height: 150, clientWidth: 300, clientHeight: 150, style: {}, parentElement: null, setPointerCapture: () => undefined, getContext: () => flat });
   const stageCanvas = Object.assign(new EventTarget(), { width: 0, height: 0, getContext: () => x.preview.gl });
-  return createLookPreview(canvas as unknown as HTMLCanvasElement, {
+  return createCharacterPreview(canvas as unknown as HTMLCanvasElement, {
     links, fetch: vi.fn(), env: { setTimer: x.c.timers.set, clearTimer: x.c.timers.clear, intentAllowed: () => false }, ResizeObserver: null, input: false,
-    createStage: (dats, hooks) => buildStage({ createElement: () => stageCanvas as unknown as HTMLCanvasElement }, async () => ({ Acgl2, RECOMMENDED_DYNAMIC_PARTS }) as never, dats, hooks, () => undefined, true),
+    frames: { request: (cb) => x.c.timers.set(() => cb(x.c.timers.now()), 16) as number, cancel: (h) => x.c.timers.clear(h) },
+    createAnimator: () => ({ bindHeritage: () => undefined, frames: () => [], start: () => true, stop: () => true, update: () => false, playing: false, currentMode: null, dispose: () => undefined }) as never,
+    createStage: async (dats, hooks) => {
+      const st = await buildStage({ createElement: () => stageCanvas as unknown as HTMLCanvasElement }, async () => ({ Acgl2, RECOMMENDED_DYNAMIC_PARTS }) as never, dats, hooks, () => undefined, true);
+      // With `view`, the real stage is built and the figure's view is a stand-in (the fake dats hold no figure).
+      return view ? { open: () => view as never, get lost() { return st.lost; }, dispose: () => st.dispose() } : st;
+    },
   });
 }
 
@@ -160,11 +167,46 @@ describe('the preview is built while the world\'s programs link', () => {
     const x = contexts();
     door(x, new DoorLinks());
     await x.c.run(30);
+    expect(() => x.preview.ask('drawImage')).toThrow(/drawImage/); // the copy to the 2D canvas waits too
+    x.preview.violations.length = 0;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const kit = preview(x, new DoorLinks()); // a gate nobody opened
     await x.c.run(120000);
     warn.mockRestore();
     expect(x.preview.violations.length).toBeGreaterThan(0);
+    kit.dispose();
+  });
+
+  it('a figure is shown and copied only between links, and drawn before another link goes out, also for other hair', async () => {
+    const x = contexts(), links = new DoorLinks(), seen: Array<[string, number]> = [];
+    door(x, links);
+    await x.c.run(30);
+    const note = (what: string): void => { seen.push([what, linked(x)]); };
+    const view = {
+      closed: false,
+      setFigure: () => { x.preview.gl.getError(); note('set'); return true; },
+      draw: (canvas: HTMLCanvasElement) => { (canvas.getContext('2d') as CanvasRenderingContext2D).drawImage(canvas, 0, 0); note('draw'); return true; },
+      attachItem: () => true, setPose: () => true, setCamera: () => undefined, setLight: () => undefined, setPartLighting: () => true,
+      startEmitter: () => 0, stopEmitter: () => true, destroyEmitter: () => true, emitterLive: () => false, stepParticles: () => undefined, close: () => undefined,
+    };
+    const kit = preview(x, links, view);
+    Object.assign(kit.debug.controller.figures, {
+      prepareAppearance: async () => undefined, buildAppearance: () => ({ figure: { setupId: 1 }, misses: [] }), sex: () => ({ scale: 100, setup: 1, hairStyleList: [] }),
+    });
+    await x.c.run(600);
+    await kit.debug.ready;
+    for (const hairStyle of [0, 1]) {
+      await x.c.run(500, { stop: () => x.game.linksInFlight() === 1 });
+      expect(x.game.linksInFlight()).toBe(1);
+      const done = kit.setAppearance(1, 1, { hairStyle } as never);
+      await x.c.run(300);
+      await done;
+    }
+    expect(seen.map((s) => s[0])).toEqual(['set', 'draw', 'set', 'draw']);
+    expect([seen[1]![1], seen[3]![1]]).toEqual([seen[0]![1], seen[2]![1]]);
+    expect(seen[2]![1]).toBeGreaterThan(seen[1]![1]); // the links did go on between the two
+    expect(x.game.violations.slice(0, 1).join() + x.preview.violations.slice(0, 1).join()).toBe('');
+    expect(links.remaining()).toBe(true);
     kit.dispose();
   });
 

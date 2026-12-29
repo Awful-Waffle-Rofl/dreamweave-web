@@ -193,9 +193,11 @@ class PreviewView {
   private readonly leases = new Set<DoorLease>();
   private readonly says = new Set<() => void>();
   private assets = false;
-  /** A figure has been asked for, so a preview that has said nothing yet is loading. */
+  /** A figure has been asked for, so there is something to say about it. */
   private asked = false;
   private assetsTimer: unknown = null;
+  /** Looks at the text since there was a figure to show. */
+  private looks = 0;
   private cancelDraw: (() => void) | null = null;
   private disposed = false;
   private frameCount = 0;
@@ -298,28 +300,43 @@ class PreviewView {
 
   /** While the stage waits for its turn behind the world's links, the figure's files are fetched already (the fetcher gives the later ask the same one). */
   fetchAhead(heritage: number, gender: number): void {
-    this.asked = true;
+    this.ask();
     if (this.links.remaining()) void this.fetcher.pack(heritage, gender).catch(() => undefined); // the request that follows reports it
   }
 
-  /** "Loading game assets" from now until the links are done, and for no less than a few looks. */
+  /** There is a figure to show. Without one (an account with no character) there is nothing to say. */
+  private ask(): void {
+    if (this.asked) return;
+    this.asked = true;
+    if (this.assets) this.tellAll();
+  }
+
+  /** "Loading game assets" while the door has links left, and for no less than a few looks. */
   private showAssets(): void {
     if (this.assets) return;
     this.assets = true;
-    let looks = 0;
-    const look = (): void => {
+    this.looks = 0;
+    this.watch();
+    this.tellAll();
+  }
+
+  /** Looks until the links are done: the text leaves once the door has none left, the motion starts once there are none at all. */
+  private watch(): void {
+    if (this.assetsTimer !== null) return;
+    this.assetsTimer = this.timers.setTimer(() => {
       this.assetsTimer = null;
       if (this.disposed) return;
-      looks++;
-      if (!this.links.remaining()) {
+      if (this.assets) {
+        if (this.asked) this.looks++;
+        if (!this.links.remaining() && (!this.asked || this.looks >= ASSETS_MIN_LOOKS)) { this.assets = false; this.tellAll(); }
+      }
+      if (!this.links.linking()) {
         this.dirty = true;
         this.wake(); // the idle animation starts
-        if (looks >= ASSETS_MIN_LOOKS) { this.assets = false; this.tellAll(); return; }
+        if (!this.assets) return;
       }
-      this.assetsTimer = this.timers.setTimer(look, ASSETS_LOOK_MS);
-    };
-    this.assetsTimer = this.timers.setTimer(look, ASSETS_LOOK_MS);
-    this.tellAll();
+      this.watch();
+    }, ASSETS_LOOK_MS);
   }
 
   private tellAll(): void { for (const say of [...this.says]) { try { say(); } catch { /* a listener's failure is its own */ } } }
@@ -329,6 +346,10 @@ class PreviewView {
     if (this.fatal !== null) return;
     this.fatal = reason;
     this.stopLoop();
+    // "Unavailable" is the last word: nothing of the loading text may follow it.
+    this.assets = false;
+    if (this.assetsTimer !== null) this.timers.clearTimer(this.assetsTimer);
+    this.assetsTimer = null;
     this.controller.dispose();
     for (const cb of [...this.subs]) { try { cb({ state: 'unavailable', reason }); } catch { /* a listener's failure is its own */ } }
   }
@@ -350,8 +371,9 @@ class PreviewView {
     if (this.fatal) { cb({ state: 'unavailable', reason: this.fatal }); return () => undefined; }
     let last: PreviewStatus | null = null;
     const say = (): void => {
-      if (this.assets && last?.state !== 'unavailable') cb({ state: 'assets' });
-      else cb(last ?? { state: this.asked ? 'loading' : 'ready' });
+      if (this.assets && this.asked && last?.state !== 'unavailable') cb({ state: 'assets' });
+      else if (last !== null) cb(last);
+      else if (this.asked) cb({ state: this.hasFigure ? 'ready' : 'loading' });
     };
     const off = this.controller.onStatus((s) => { last = s; say(); });
     this.subs.add(cb);
@@ -410,6 +432,7 @@ class PreviewView {
 
   private showFigure(f: ShownFigure): ShowResult {
     if (this.disposed) return { ok: false, misses: [] };
+    this.ask();
     // The new name is already up, so the last character must not stand under it while this one waits for the context.
     if (this.lost) { this.heldFigure = f; this.blank(); return { ok: true, misses: [] }; }
     const view = this.ensureView();
@@ -442,6 +465,8 @@ class PreviewView {
     // A read the view made that missed a file the set names is a coverage hole: the figure is not whole (the controller fetches it and shows once more).
     const misses = this.resident.takeMisses();
     if (ok && misses.some((m) => m.known)) ok = false;
+    // While links remain the queue goes on the moment this turn ends, and a later frame would wait for one more: the picture is drawn now.
+    if (ok && this.links.linking()) { this.dirty = false; this.draw(0); }
     return { ok, misses };
   }
 
@@ -484,9 +509,10 @@ class PreviewView {
     if (this.disposed || this.lost || this.fatal !== null) return;
     const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
     this.last = now;
-    // The world's programs are still linking: one picture when one is wanted, in a turn between two links, and no motion.
-    if (this.links.remaining()) {
-      this.showAssets(); // the links may have been queued after this preview was made
+    // The world's programs are still linking: one picture when one is wanted, in a turn between two links at the door, and no motion.
+    if (this.links.linking()) {
+      if (this.links.remaining()) this.showAssets(); // the links may have been queued after this preview was made
+      this.watch();
       if (this.zoomT !== this.zoomTarget) { this.zoomT = this.zoomTarget; this.dirty = true; }
       if (this.dirty) {
         this.dirty = false;

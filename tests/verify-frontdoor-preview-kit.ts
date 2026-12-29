@@ -799,11 +799,67 @@ describe('while the world\'s programs link (frontdoor/doorLinks.ts)', () => {
     expect(l.free()).toBe(true);
   });
 
-  it('Play ends it at once; with nothing left to link there is no text and the doll moves as ever', async () => {
+  it('after Play the text leaves, and the figure stands still until the last link is done', async () => {
     const t = await shown();
     t.door.at = false;
-    t.looks(ASSETS_MIN_LOOKS);
+    t.kit.rotate(1);
+    t.frames.step();
+    t.frames.step();
+    expect([t.view.draws, t.frames.pending.size, t.updates.mock.calls.length]).toEqual([2, 0, 0]);
+    t.looks(ASSETS_MIN_LOOKS + 2);
+    for (let i = 0; i < 5; i++) t.frames.step();
     expect(t.seen).toEqual(['assets', 'ready']);
+    expect([t.view.draws, t.frames.pending.size, t.updates.mock.calls.length]).toEqual([2, 0, 0]);
+    // No frame is pending: only the looks can notice that the last link is done.
+    t.q.busy = false;
+    t.looks(1);
+    t.frames.step();
+    t.frames.step();
+    expect(t.updates.mock.calls.length).toBeGreaterThan(0);
+    expect(t.seen).toEqual(['assets', 'ready']);
+  });
+
+  it('with no figure to show there is no text; one asked for later gets it for a few looks', async () => {
+    const l = linking(), timers = manualTimers();
+    const kit = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+      links: l.links, fetch: vi.fn(async () => new Response('', { status: 500 })), env: { ...timers, intentAllowed: () => false }, frames: fakeFrames().sched, ResizeObserver: null,
+      createStage: () => new Promise<PreviewStage>(() => undefined),
+    });
+    const seen: string[] = [];
+    kit.onStatus((s) => seen.push(s.state));
+    const looks = (n: number): void => { for (let i = 0; i < n; i++) timers.advance(ASSETS_LOOK_MS); };
+    looks(ASSETS_MIN_LOOKS + 2);
+    expect(seen).toEqual([]);
+    void kit.setAppearance(1, 1, {} as never);
+    expect(seen).toEqual(['assets']);
+    l.q.busy = false;
+    looks(ASSETS_MIN_LOOKS - 1);
+    expect(seen).toEqual(['assets']);
+    looks(1);
+    expect(seen).toEqual(['assets', 'loading']);
+    kit.dispose();
+  });
+
+  it('a preview that fails while links remain stays unavailable, asked for a figure before or after', async () => {
+    for (const asked of ['before', 'after'] as const) {
+      const l = linking(), timers = manualTimers();
+      const kit = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+        links: l.links, fetch: vi.fn(async () => new Response('', { status: 500 })), env: { ...timers, intentAllowed: () => false }, frames: fakeFrames().sched, ResizeObserver: null,
+        createStage: () => Promise.reject(new Error('no WebGL2')),
+      });
+      const seen: string[] = [];
+      kit.onStatus((s) => seen.push(s.state));
+      if (asked === 'before') void kit.setAppearance(1, 1, {} as never);
+      await kit.debug.ready;
+      if (asked === 'after') await kit.setAppearance(1, 1, {} as never);
+      l.q.busy = false;
+      for (let i = 0; i < ASSETS_MIN_LOOKS + 2; i++) timers.advance(ASSETS_LOOK_MS);
+      expect([asked, seen]).toEqual([asked, asked === 'before' ? ['assets', 'unavailable'] : ['unavailable']]);
+      kit.dispose();
+    }
+  });
+
+  it('with nothing left to link there is no text and the doll moves as ever', async () => {
     const idle = await shown(false);
     expect(idle.seen).toEqual([]);
     idle.frames.step();

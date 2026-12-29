@@ -121,7 +121,7 @@ export interface LinkShare { unfinished: Set<unknown>; end: number }
 const ASKS = new Set([
   'getProgramParameter', 'getShaderParameter', 'getProgramInfoLog', 'getShaderInfoLog', 'getUniformLocation', 'getUniformBlockIndex', 'getAttribLocation', 'getIndexedParameter',
   'getError', 'checkFramebufferStatus', 'readPixels', 'getInternalformatParameter', 'getQueryParameter', 'getQuery', 'isEnabled', 'getBufferSubData', 'finish',
-  'getAttachedShaders', 'getShaderSource', 'getActiveUniform', 'getActiveAttrib', 'getSyncParameter', 'getTexParameter', 'getBufferParameter',
+  'drawImage', 'getAttachedShaders', 'getShaderSource', 'getActiveUniform', 'getActiveAttrib', 'getSyncParameter', 'getTexParameter', 'getBufferParameter',
 ]);
 const LOCAL_PARAMS = ['CURRENT_PROGRAM', 'DRAW_FRAMEBUFFER_BINDING', 'READ_FRAMEBUFFER_BINDING', 'VERTEX_ARRAY_BINDING', 'TEXTURE_BINDING_2D', 'COPY_WRITE_BUFFER_BINDING', 'COPY_WRITE_BUFFER'];
 
@@ -157,6 +157,8 @@ export interface FakeGl {
   /** `linkModel`: the calls that asked while a link was unfinished, and how many links are unfinished now. */
   violations: string[];
   linksInFlight(): number;
+  /** `linkModel`: a call outside this context that waits on the driver all the same (a 2D `drawImage` of its canvas). */
+  ask(name: 'drawImage'): void;
   /** `linkModel`: the context was lost: the queued links are gone with it. */
   loseLinks(): void;
   /** Object lists, created/deleted. */
@@ -524,6 +526,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     linkStatusReads: () => linkChecks,
     violations,
     linksInFlight: () => unfinished.size,
+    ask: (name) => { askCheck(name, []); },
     loseLinks: () => { unfinished.clear(); share.end = 0; },
     created: (kind) => createdObjs.get(kind) ?? [],
     deleted: (kind) => deletedObjs.get(kind) ?? [],

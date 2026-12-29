@@ -48,8 +48,11 @@ export class DoorLinks {
     for (const grant of [...this.waiting]) grant();
   }
 
-  /** World programs are still to be linked while the player is at the door. */
-  remaining(): boolean { return this.queue !== null && this.atDoor() && (this.planning || this.queue.busy); }
+  /** World programs are still to be linked, at the door or after Play: the preview stands still. */
+  linking(): boolean { return this.queue !== null && (this.planning || this.queue.busy); }
+
+  /** The same while the player is at the door: the preview says so, and takes turns. */
+  remaining(): boolean { return this.atDoor() && this.linking(); }
 
   lease(): DoorLease {
     let held = true;
