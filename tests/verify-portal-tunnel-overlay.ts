@@ -2,7 +2,7 @@ import { pagePortalWorker } from '../packages/renderer/src/dreamweave/acgl2/tunn
 /**
  * The page side of the worker-drawn portal tunnel (dreamweave/acgl2/tunnelOverlay.ts) joined to the real worker logic through a fake port
  * (tests/_harness/portalTunnelWorkerRig.ts). The rule under test: the main thread draws the tunnel until the worker reports the first frame drawn FOR THIS
- * TUNNEL. Also the hand-overs, the failures, the switch (`?portalworker=`, off by default), install.ts's wiring and GameUI's snapshots.
+ * TUNNEL. Also the hand-overs, the failures, the switch (`?portalworker=`, on by default), install.ts's wiring and GameUI's snapshots.
  */
 import { existsSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -640,11 +640,9 @@ describe('teardown', () => {
 
 describe('the switch', () => {
   const on = (search: string, urlOverrides: boolean): boolean => perfSwitchOn('portalworker', { search, urlOverrides, dreamWeave: true, dreamWeaveDefault: PORTAL_WORKER_DREAMWEAVE_DEFAULT });
-  it('is off by default; ?portalworker=1 turns it on where URL overrides are', () => {
-    expect(on('', true)).toBe(false);
-    expect(on('?portalworker=1', true)).toBe(true);
-    expect(on('?portalworker=1', false)).toBe(false);
-    expect(on('?portalworker=0', true)).toBe(false);
+  it('is on by default in DreamWeave; ?portalworker=0 turns it off on every build', () => {
+    expect(on('', false)).toBe(true);
+    for (const urlOverrides of [true, false]) expect(on('?portalworker=0', urlOverrides)).toBe(false);
   });
 });
 
