@@ -19,7 +19,10 @@ export function hangCopy(part: NodeLike, copy: NodeLike): ObjectRecord {
   const holder = parent === null ? undefined : linkedRecord(parent);
   if (holder === undefined) throw new Error('hangCopy: the part\'s root has no record');
   const placement = copy.userData.acWieldedPlacement;
-  const r = fileHeldCopy(holder, copy.userData.wieldedGuid as number, Number(/^wielded_(\d+)$/.exec(copy.name)?.[1] ?? -1), typeof placement === 'number' ? placement : NaN, { setupId: 0, objScale: 1 });
+  // A name that is not `wielded_<digits>` would file the copy at no location, and it would never attach: a "not attached" assertion would then pass for the wrong reason.
+  const loc = /^wielded_(\d+)$/.exec(copy.name)?.[1];
+  if (loc === undefined) throw new Error(`hangCopy: the copy node's name must be wielded_<decimal location>, got ${copy.name}`);
+  const r = fileHeldCopy(holder, copy.userData.wieldedGuid as number, Number(loc), typeof placement === 'number' ? placement : NaN, { setupId: 0, objScale: 1 });
   recordOf.set(copy, r);
   // The feed still reads a copy record's part slots (a record-side writer may fill them later): the fixture's copy node stands in for that writer, so its parts file into the copy's record.
   linkPartRecord(copy, r);
