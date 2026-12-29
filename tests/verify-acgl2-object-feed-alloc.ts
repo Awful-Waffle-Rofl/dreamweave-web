@@ -58,7 +58,7 @@ class PickTarget extends NullTarget {
   }
 }
 
-function build(variant: 'outdoor' | 'cells' | 'frames' | 'held' | 'kept', low = false, target: Acgl2ObjectTarget = new NullTarget(), offCamera?: () => OffCameraView | null): { step(): void; read(): number; drawn(): number; feed: Acgl2ObjectFeed; world: Map<number, FeedObject> } {
+function build(variant: 'outdoor' | 'cells' | 'frames' | 'held' | 'kept', low = false, target: Acgl2ObjectTarget = new NullTarget(), offCamera?: () => OffCameraView | null, budgetMs = 0): { step(): void; read(): number; drawn(): number; feed: Acgl2ObjectFeed; world: Map<number, FeedObject> } {
   const world = new Map<number, FeedObject>();
   const records: ObjectRecord[] = [];
   for (let i = 0; i < N; i++) {
@@ -90,7 +90,7 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held' | 'kept', low = 
   const fr: FeedFrame[] = [0, 1, 2, 3, 4, 5].map((k) => ({ origin: { x: k, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }));
   const frames = new Map<number, FeedFrame[]>();
   if (variant === 'frames') for (const k of world.keys()) frames.set(k, fr);
-  const feed = new Acgl2ObjectFeed({ objects: () => world, frames: (g) => frames.get(g) ?? null, cellHeld: () => true, cellVersion: () => 1, ...(offCamera ? { offCamera, frameEnds: (_g: number, out: PoseEnds) => { out.from = NO_ENDS; out.to = NO_ENDS; return true; } } : {}) }, () => {});
+  const feed = new Acgl2ObjectFeed({ objects: () => world, frames: (g) => frames.get(g) ?? null, cellHeld: () => true, cellVersion: () => 1, ...(budgetMs > 0 ? { workBudgetMs: () => budgetMs } : {}), ...(offCamera ? { offCamera, frameEnds: (_g: number, out: PoseEnds) => { out.from = NO_ENDS; out.to = NO_ENDS; return true; } } : {}) }, () => {});
   feed.attach(target);
   // The driver: positions from a precomputed table, indexed by frame (no arithmetic that makes a number in the window).
   const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
@@ -143,6 +143,17 @@ describe('server-object feed: bytes per update, isolated', () => {
     expect(control).toBeGreaterThan(800_000);
     // Ceiling (not zero): 8 B per object per frame for every variant (measured 0.04 to 0.09 B).
     for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(8);
+  });
+});
+
+/** DreamWeave perf (`?buildbudget=`): with nothing waiting, the time budget adds no allocation. */
+describe('server-object feed: the time budget costs no allocation once nothing waits', () => {
+  it('80 built objects, 8 with a held copy, stay under the same ceiling', () => {
+    const r = build('held', false, new NullTarget(), undefined, 6);
+    expect(r.drawn()).toBe(N * PARTS);
+    const per = worst(() => r.step()) / (N * FRAMES);
+    console.log(`ALLOC time budget ${per.toFixed(2)} B/object/frame`);
+    expect(per).toBeLessThan(8);
   });
 });
 
