@@ -8,9 +8,11 @@
  * Drain: in arrival order, by time. One budget per frame window (frame() to frame()): 6 ms while the world is visible, 24 ms while the
  * portal tunnel covers it, no limit on a hidden tab; at least one per frame; a create runs at once while the line is empty and budget
  * remains, so a lone arrival behaves as before. A create that has waited 500 ms gets the 24 ms budget: a whole burst turns overdue
- * together, so no limit at all would put the rest of it in one frame. No frame spends more than its budget plus one create.
- * An object that was on screen within the last second (deleted or picked up, now created again) is created at once: waiting, it
- * would blink out.
+ * together, so no limit at all would put the rest of it in one frame.
+ * An object that was on screen within the last second (deleted or picked up, now created again) is created at once, since waiting
+ * it would blink out, until this frame window has spent the 24 ms budget; the rest wait like any other.
+ * The drain and those re-creates stay within a budget plus one create. Two things do not, because order comes first: the objects a
+ * server message names, and everything a teleport (PlayerTeleport, or our own create sent again) creates ahead of itself.
  *
  * Network order: nothing else is delayed. Before a server message is handled, every waiting object it names is created
  * (beforeEvent). "Names" is decided on the raw payload, not per parsed message: the waiting ids are searched for at every byte offset. That
@@ -133,7 +135,8 @@ export class CreateLane {
     const holder = (data.physicsParentId || data.wielderId || 0) >>> 0;
     const leftAt = this.gone.get(guid);
     if (leftAt !== undefined) this.gone.delete(guid);
-    const justSeen = leftAt !== undefined && this.now() - leftAt <= CREATE_LANE_RECENTLY_SEEN_MS;
+    const justSeen = leftAt !== undefined && this.now() - leftAt <= CREATE_LANE_RECENTLY_SEEN_MS
+      && this.spent < CREATE_LANE_COVERED_BUDGET_MS; // a whole place deleted and sent again (another instance) queues past it
     const may = mayWaitInLine(data, this.deps, this.objects.getAllObjects().has(guid));
     if (!may || justSeen) {
       // A held item comes after its holder.

@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { ME, createClient, objectState, wire, worldState, type Client, type CreateSpec } from './_harness/createLaneClient.js';
 import { CREATE_LANE_COVERED_BUDGET_MS } from '../packages/renderer/src/dreamweave/net/createLane.js';
-import { PHASE } from '../packages/renderer/src/telemetry/MainThreadCost.js';
+import { FRAME_PHASES, PHASE } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { parseQuestStatusUpdate } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 import { QuestStatusStore } from '../packages/renderer/src/dreamweave/quests/questStatusStore.js';
 import { parseDebuffUpdate } from '../packages/renderer/src/dreamweave/combat/debuffWire.js';
@@ -285,12 +285,12 @@ describe('create line: lookups, lifecycle, errors', () => {
     expect(present(c)).toContain(A);
   });
 
-  it('create time is its own frame phase, ahead of nav', () => {
+  it('create time is marked into its own phase before nav, and listed last', () => {
     const c = burst(10, 4);
     c.frame();
     expect(c.phases.frameMs[PHASE.creates]).toBe(8);
     expect(c.phases.frameMs[PHASE.nav]).toBe(0);
-    expect(PHASE.creates).toBeLessThan(PHASE.nav);
+    expect(PHASE.creates).toBe(FRAME_PHASES.length - 1);
   });
 
   it.each([['deleted', wire.remove], ['picked up', wire.pickup]] as const)('an object on screen, %s and created again while the budget is spent, is back at once', (_n, leave) => {
@@ -306,6 +306,25 @@ describe('create line: lookups, lifecycle, errors', () => {
     c.clock.t += 1001;
     c.receive(wire.create(creature(A, { instance: 3 })));
     expect(c.lane!.isWaiting(A)).toBe(true);
+  });
+
+  // A switch to another instance of the same place: every object on screen is deleted and created again in one go.
+  it.each(['a direct burst', 'a teleport to another instance', 'a gate release'] as const)('75 objects deleted and created again in %s: one task stays within the budget plus one create', async (how) => {
+    const c = burst(75, 1);
+    for (let i = 0; i < 100 && c.lane!.size; i++) c.frame();
+    c.frame(); // a new frame window
+    const ids = Array.from({ length: 75 }, (_, i) => 0x80001000 + i);
+    const before = c.created.length;
+    const release = how === 'a gate release' ? c.holdGate() : null;
+    if (how === 'a teleport to another instance') c.receive(wire.teleport());
+    for (const g of ids) c.receive(wire.remove(g));
+    for (const g of ids) c.receive(wire.create(creature(g, { instance: 2 })));
+    if (release) { c.clock.t += 3000; await release(); }
+    const inOneTask = c.created.length - before;
+    expect(inOneTask).toBeGreaterThanOrEqual(CREATE_LANE_COVERED_BUDGET_MS);
+    expect(inOneTask).toBeLessThanOrEqual(CREATE_LANE_COVERED_BUDGET_MS + 1);
+    for (let i = 0; i < 100 && c.lane!.size; i++) c.frame();
+    expect(present(c).filter((g) => g !== ME).length).toBe(75);
   });
 
   it('a gate release goes through the line', async () => {

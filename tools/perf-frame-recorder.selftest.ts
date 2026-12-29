@@ -94,6 +94,14 @@ eq('uninstall removed the own render property (prototype method back)', Object.p
 eq('uninstall restored FramePhaseTimer.begin (no own property left)', [Object.prototype.hasOwnProperty.call(p.fp, 'begin'), origBegin === undefined], [false, true]);
 eq('recorder handle removed', p.run('window.__perfRec === undefined'), true);
 eq('uninstall twice is a no-op', p.run(uninstallFrameRecorderTask()), false);
+// An older build has no trailing phases: they read as 0 and the others keep their names.
+{
+  const o = fakePage();
+  o.fp.frameMs = new Float64Array(FRAME_PHASES.length - 1);
+  o.run(installFrameRecorderTask()); o.run(`window.__ac.framePhases.begin()`); o.frame(); o.frame();
+  const c = (o.run(readFrameRecorderTask()) as FrameRecording).frames[1].cost;
+  eq('older build: the missing last phase is 0, the others keep their names', [c.creates, c.anim, c.render], [0, 5, 6]);
+}
 // F2: a disabled FramePhaseTimer would record silent zeros: install throws and wraps nothing.
 {
   const d = fakePage({ enabled: false }); const orig = d.scene.updateMatrixWorld; let msg = '';

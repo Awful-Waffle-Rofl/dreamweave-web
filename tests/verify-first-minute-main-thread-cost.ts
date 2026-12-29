@@ -413,6 +413,10 @@ describe('the bridge keeps the new fields, bounded', () => {
     expect(Object.keys(first(events).phaseMs!)).toEqual(['render', 'nav']);
   });
 
+  it('the phases the relay knows keep their positions: a phase it does not know is listed after them', () => {
+    expect(FRAME_PHASES.slice(0, TELEMETRY_PHASES.length)).toEqual([...TELEMETRY_PHASES]);
+  });
+
   it('the renderer and the bridge agree on the phase names', () => {
     expect([...BRIDGE_PHASES]).toEqual([...TELEMETRY_PHASES]);
   });

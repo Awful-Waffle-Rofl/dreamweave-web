@@ -176,7 +176,7 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
     }
     const cut = () => {
       const f = { cost: {}, context: {} };
-      for (let i = 0; i < PHASES.length; i++) f.cost[PHASES[i]] = fp.frameMs[i];
+      for (let i = 0; i < PHASES.length; i++) f.cost[PHASES[i]] = fp.frameMs[i] ?? 0; // an older build has fewer phases
       f.cost['render.matrix'] = rec.matrix; f.cost['render.submit'] = Math.max(0, rec.submit - rec.matrix);
       // Auto-play Phase 0: the routine parts (still this frame's: begin() resets them after this cut) and the ap:* sums since the last cut, when the page has them.
       const rm = fp.routineMs; if (rm) for (let i = 0; i < ROUTINE_KEYS.length; i++) f.cost[ROUTINE_KEYS[i]] = rm[i] || 0;
