@@ -152,45 +152,40 @@ describe('acgl2 TextureArrays growth copy: the GL side', () => {
     const r = rig();
     add(r, 'a'); add(r, 'b');
     r.arrays.flush();
-    expect(r.fake.created('framebuffer').length).toBe(0); // a first texture has nothing to copy
+    const mark = r.fake.log.length;
     add(r, 'c');
     r.arrays.flush();
-    expect(r.fake.created('framebuffer').length).toBe(1);
-    expect(r.fake.deleted('framebuffer')).toEqual(r.fake.created('framebuffer'));
-    const binds = r.fake.log.filter((call) => call.name === 'bindFramebuffer');
+    const binds = r.fake.since(mark).filter((call) => call.name === 'bindFramebuffer');
     expect(binds.map((call) => call.args[0])).toEqual([r.fake.gl.READ_FRAMEBUFFER, r.fake.gl.READ_FRAMEBUFFER]);
     expect(binds[1].args[1]).toBeNull();
+    expect(r.fake.deleted('framebuffer')).toEqual(r.fake.created('framebuffer'));
     expect(r.fake.deleted('texture').length).toBe(1);
   });
 
-  it('asks whether the framebuffer is complete once per level and context, not once per layer', () => {
+  it('asks whether a framebuffer can read once per context, with the first texture it makes, never in a growth', () => {
     const r = rig();
     add(r, 'a'); add(r, 'b'); r.arrays.flush();
+    expect(count(r, 'checkFramebufferStatus')).toBe(1);
     add(r, 'c'); r.arrays.flush();
-    expect(count(r, 'checkFramebufferStatus')).toBe(LEVELS);
     add(r, 'd'); add(r, 'e'); r.arrays.flush();
-    expect(count(r, 'checkFramebufferStatus')).toBe(LEVELS);
+    r.arrays.acquire('wide', { width: 16, height: 8 }, image('wide', 16, 8)); r.arrays.flush(); // another size, a new texture
+    expect(count(r, 'checkFramebufferStatus')).toBe(1);
     r.arrays.contextLost();
     r.arrays.flush();
-    for (const id of ['f', 'g', 'h', 'i']) add(r, id);
-    r.arrays.flush();
-    expect(count(r, 'checkFramebufferStatus')).toBe(2 * LEVELS);
+    expect(count(r, 'checkFramebufferStatus')).toBe(2);
   });
 
-  it('uploads every live layer instead when a level cannot be read, whichever level it is', () => {
-    for (const badLevel of [0, 2]) {
-      let asked = 0;
-      const r = rig({}, { framebufferStatus: () => (asked++ === badLevel ? 0 : 0x8cd5) });
-      add(r, 'a'); add(r, 'b'); r.arrays.flush();
-      add(r, 'c');
-      const mark = r.fake.log.length;
-      r.arrays.flush();
-      expect(count(r, 'copyTexSubImage3D', mark)).toBe(badLevel); // only the levels already proved
-      const uploaded = r.fake.since(mark).filter((call) => call.name === 'texSubImage3D').map((call) => call.args[4]);
-      expect(new Set(uploaded)).toEqual(new Set([0, 1, 2]));
-      expect(r.fake.deleted('framebuffer').length).toBe(1);
-      expectHeld(r, [['a', 0], ['b', 1], ['c', 2]]);
-    }
+  it('uploads every live layer instead when a framebuffer cannot read the array', () => {
+    const r = rig({}, { incompleteFramebuffer: true });
+    add(r, 'a'); add(r, 'b'); r.arrays.flush();
+    add(r, 'c');
+    const mark = r.fake.log.length;
+    r.arrays.flush();
+    expect(count(r, 'copyTexSubImage3D', mark)).toBe(0);
+    expect(count(r, 'createFramebuffer', mark)).toBe(0);
+    expect(count(r, 'texSubImage3D', mark)).toBe(3 * LEVELS);
+    expect(r.fake.deleted('framebuffer')).toEqual(r.fake.created('framebuffer'));
+    expectHeld(r, [['a', 0], ['b', 1], ['c', 2]]);
   });
 
   it('after a context loss uploads everything from the CPU copies and copies nothing', () => {
@@ -201,7 +196,7 @@ describe('acgl2 TextureArrays growth copy: the GL side', () => {
     const mark = r.fake.log.length;
     r.arrays.flush();
     expect(count(r, 'copyTexSubImage3D', mark)).toBe(0);
-    expect(count(r, 'createFramebuffer', mark)).toBe(0);
+    expect(count(r, 'checkFramebufferStatus', mark)).toBe(1); // a new context is asked again
     expect(count(r, 'texSubImage3D', mark)).toBe(3 * LEVELS);
     expectHeld(r, [['a', 0], ['b', 1], ['c', 2]]);
   });

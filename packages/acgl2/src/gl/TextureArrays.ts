@@ -245,8 +245,8 @@ export class TextureArrays {
   private readonly coverageQueue: LayerRec[] = [];
   /** Build credit in estimated ms (see `coverageCredit`): starts as one full burst, like the old window. */
   private covCredit = COVERAGE_BUDGET_MS;
-  /** Mip levels (one bit each) a framebuffer has proved it can read on this context: the check waits for the GPU process, so each level is asked once. */
-  private copyableLevels = 0;
+  /** Whether a framebuffer can read an array layer on this context (undefined: not asked yet). Asked with the first texture made: the answer waits for the GPU process. */
+  private canCopy: boolean | undefined;
   /** Every live cut-out layer (so a switch can queue them all). */
   private readonly cutouts = new Set<LayerRec>();
   /** Counters of the coverage work (a debug report). */
@@ -481,7 +481,9 @@ export class TextureArrays {
         this.applySampler(b);
         b.texture = tex;
         b.glCapacity = b.capacity;
-        if (!old || !this.copyLayers(b, old, tex)) for (const rec of b.live.values()) this.uploadLayer(b, rec, true);
+        this.canCopy ??= this.probeCopy(tex);
+        if (old && this.canCopy) this.copyLayers(b, old, tex);
+        else for (const rec of b.live.values()) this.uploadLayer(b, rec, true);
         b.pending.length = 0;
         b.fullUpload = false;
         if (old) { gl.deleteTexture(old); this.cache.note(); }
@@ -542,42 +544,50 @@ export class TextureArrays {
   }
 
   /**
-   * Fill a grown bucket's new texture (bound on the array unit) from the old one: a layer the old texture holds current is copied level by level on the GPU
-   * (a framebuffer on the old layer, `copyTexSubImage3D`; the same format on both sides, so the bytes arrive unchanged), every other live layer is uploaded whole.
-   * The old texture's level range is opened first (it is deleted next), so the levels the retail chain cap or the texture detail hides from the sampler are
-   * read like any other; with that, each level is checked once. False when a framebuffer cannot read a level: the caller then uploads every layer.
+   * Whether a framebuffer can read a layer of this array format. `checkFramebufferStatus` makes the main thread wait until the GPU process has run everything
+   * queued, so it is asked once per context, when the first texture is made (world load), and never by a growth. False keeps the full re-upload.
    */
-  private copyLayers(b: Bucket, old: WebGLTexture, tex: WebGLTexture | null): boolean {
+  private probeCopy(tex: WebGLTexture | null): boolean {
     const gl = this.gl;
     const fb = gl.createFramebuffer();
     if (!fb) return false;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, 0, 0);
+    const ok = gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fb);
+    this.cache.note(5);
+    return ok;
+  }
+
+  /**
+   * Fill a grown bucket's new texture (bound on the array unit) from the old one: a layer the old texture holds current is copied level by level on the GPU
+   * (a framebuffer on the old layer, `copyTexSubImage3D`; the same format on both sides, so the bytes arrive unchanged), every other live layer is uploaded whole.
+   * The old texture's level range is opened first (it is deleted next), so the levels the retail chain cap or the texture detail hides from the sampler are
+   * read like any other.
+   */
+  private copyLayers(b: Bucket, old: WebGLTexture, tex: WebGLTexture | null): void {
+    const gl = this.gl;
+    const fb = gl.createFramebuffer();
+    if (!fb) { for (const rec of b.live.values()) this.uploadLayer(b, rec, true); return; }
     this.cache.bindTextureArray(TEX_UNIT_ARRAY, old);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_BASE_LEVEL, 0);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, b.mipLevels - 1);
     this.cache.bindTextureArray(TEX_UNIT_ARRAY, tex); // copies and uploads write to the texture bound here
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
-    let ok = true, calls = 5; // two level parameters, bind, unbind, delete
+    let calls = 5; // two level parameters, bind, unbind, delete
     for (const rec of b.live.values()) {
       if (rec.dirtyFrom < b.mipLevels) { this.uploadLayer(b, rec, true); continue; } // new, or its chain changed since the last upload: the CPU copy wins
-      for (let l = 0; ok && l < b.mipLevels; l++) {
-        gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, old, l, rec.layer);
-        calls++;
-        if ((this.copyableLevels & (1 << l)) === 0) {
-          ok = gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-          calls++;
-          if (!ok) break;
-          this.copyableLevels |= 1 << l;
-        }
+      for (let l = 0; l < b.mipLevels; l++) {
         const [w, h] = mipSize(b.width, b.height, l);
+        gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, old, l, rec.layer);
         gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, l, 0, 0, rec.layer, 0, 0, w, h);
-        calls++;
+        calls += 2;
       }
-      if (!ok) break;
     }
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     gl.deleteFramebuffer(fb); // so nothing keeps the old texture alive once it is deleted
     this.cache.note(calls);
-    return ok;
   }
 
   /**
@@ -704,7 +714,7 @@ export class TextureArrays {
    * re-creates each bucket's texture and re-uploads its live layers (same buckets, same layers, so every handle stays valid).
    */
   contextLost(): void {
-    this.copyableLevels = 0;
+    this.canCopy = undefined;
     for (const b of this.buckets) { b.texture = null; b.glCapacity = 0; b.pending.length = 0; b.fullUpload = true; }
   }
 
