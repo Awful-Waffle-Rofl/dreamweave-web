@@ -139,6 +139,8 @@ export interface DoorMore {
   previewShownMs: number | null; previewGapMs: number; previewGaps100: number; previewPictures: number;
   /** The first and the last link on the game's canvas before the world, against the first card (negative: before it). */
   firstLinkMs: number | null; lastLinkMs: number | null;
+  /** Every link on the game's canvas, ms against the Play click. */
+  linkAtMs: number[];
   /** Play to the tunnel's end (state 6); the longest page block and picture stop from Play to 5 s past it; Play to the end of the last picture stop of 250 ms or more in that span. */
   playToWorldMs: number | null; playBlock5Ms: number | null; playFreeze5Ms: number | null; playToMovingMs: number | null;
   /** The first 4 s of the select screen, both arms alike: preview pictures put up, the longest gap between two, the longest frame gap and picture stop. */
@@ -192,7 +194,7 @@ export function doorMore(probe: DoorProbe, pictures: ReadonlyArray<{ t: number }
     signinFrameGapMs: signin ? clipped(probe.frames, ...signin) : 0, signinBlockMs: signin ? clipped(probe.blocks, ...signin) : 0, signinFreezeMs: signin ? clipped(stops, ...signin) : 0,
     selectFrameGapMs2: select ? clipped(probe.frames, ...select) : 0, selectBlockMs: select ? clipped(probe.blocks, ...select) : 0, selectFreezeMs: select ? clipped(stops, ...select) : 0,
     previewShownMs: preview.length && cards !== null ? Math.round(preview[0]! - cards) : null, previewGapMs: Math.round(Math.max(0, ...gaps)), previewGaps100: gaps.filter((g) => g > 100).length, previewPictures: preview.length,
-    firstLinkMs: game.length && cards !== null ? Math.round(game[0]! - cards) : null, lastLinkMs: game.length && cards !== null ? Math.round(game.at(-1)! - cards) : null,
+    linkAtMs: game.map((t) => Math.round(t - playAt)), firstLinkMs: game.length && cards !== null ? Math.round(game[0]! - cards) : null, lastLinkMs: game.length && cards !== null ? Math.round(game.at(-1)! - cards) : null,
     playToWorldMs: world === null ? null : Math.round(world - playAt), playBlock5Ms: end === null ? null : clipped(probe.blocks, playAt, end),
     playFreeze5Ms: end === null ? null : clipped(stops, playAt, end), playToMovingMs: moving === null ? null : Math.round(moving - playAt),
   };

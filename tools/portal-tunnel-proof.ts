@@ -669,6 +669,9 @@ async function run(): Promise<number> {
         save();
       }
       const first = (name: string): DoorRow => result.door!.find((r) => r.arm === name)!;
+      // a select screen with no character figure says nothing about the preview, and the run must not read as if it did
+      const bare = result.door!.filter((r) => !r.previewPictures);
+      if (bare.length) { note(`no character figure was drawn on the select screen in ${bare.length} of ${result.door!.length} logins (the page serves no preview set, or the preview failed)`); return 1; }
       if (chosen.length === 1) return 0;
       if (doorControlHolds(first('early'), first('early-off'))) return 0;
       note('the ?earlyprograms=0 control linked no differently from the default arm');
