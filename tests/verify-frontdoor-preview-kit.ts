@@ -38,6 +38,11 @@ class FakeCanvas extends EventTarget {
     super.removeEventListener(type, fn, opts);
   }
   setPointerCapture(): void { /* no-op */ }
+  /** Every `clearRect` of the 2D context, as `x y w h`. */
+  cleared: string[] = [];
+  getContext(kind: string): { clearRect(x: number, y: number, w: number, h: number): void } | null {
+    return kind === '2d' ? { clearRect: (x, y, w, h) => { this.cleared.push(`${x} ${y} ${w} ${h}`); } } : null;
+  }
   get listenerCount(): number { return [...this.live.values()].reduce((a, b) => a + b, 0); }
 }
 
@@ -315,6 +320,16 @@ describe('front door preview kit lifecycle', () => {
     view.refuse = false;
     stage.st.hooks!.onRestored();
     expect(view.figures.map((f) => f.setupId)).toEqual([0x02000003]); // the last one asked for
+  });
+
+  it('a figure asked for while the context is lost blanks the view: the last character does not stand under the new name', async () => {
+    const { canvas, stage, showFigure } = await make();
+    showFigure();
+    expect(canvas.cleared).toEqual([]);
+    stage.st.hooks!.onLost();
+    expect(canvas.cleared).toEqual([]); // the loss alone keeps the last good frame
+    showFigure({ figure: { setupId: 0x02000002 } });
+    expect(canvas.cleared).toEqual([`0 0 ${canvas.width} ${canvas.height}`]);
   });
 
   it('a held figure whose stage did not come back is reported, not left answered as shown', async () => {

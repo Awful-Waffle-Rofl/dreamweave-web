@@ -332,7 +332,8 @@ class PreviewView {
 
   private showFigure(f: ShownFigure): ShowResult {
     if (this.disposed) return { ok: false, misses: [] };
-    if (this.lost) { this.heldFigure = f; return { ok: true, misses: [] }; }
+    // The new name is already up, so the last character must not stand under it while this one waits for the context.
+    if (this.lost) { this.heldFigure = f; this.blank(); return { ok: true, misses: [] }; }
     const view = this.ensureView();
     if (!view) return { ok: false, misses: [] };
     this.resident.takeMisses();
@@ -364,6 +365,10 @@ class PreviewView {
     const misses = this.resident.takeMisses();
     if (ok && misses.some((m) => m.known)) ok = false;
     return { ok, misses };
+  }
+
+  private blank(): void {
+    this.canvas.getContext('2d')?.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
 
   private syncAnimation(): void {
