@@ -253,6 +253,27 @@ describe('at the door, without parallel compile', () => {
   });
 });
 
+describe('the front door preview, a viewport instance on its own context', () => {
+  it('takes nothing from the game context\'s bank and has no bank of its own', async () => {
+    const x = fakeContext('queued');
+    const d = door(x);
+    const plan = programPlan(d.input());
+    d.start();
+    await x.c.run(60000);
+    const bank = peekProgramBank(x.fake.gl)!;
+    const preview = fakeContext('queued');
+    const a = new Acgl2({ gl: preview.fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS, family: 'viewport', linkQueue: true });
+    await preview.c.run(60000);
+    a.prepare(d.input().features);
+    await preview.c.run(60000);
+    expect(a.coreReady).toBe(true);
+    expect(linkedTexts(preview).length).toBe(3); // mesh, particle, marker
+    expect(peekProgramBank(preview.fake.gl)).toBeNull();
+    expect([bank.size, bank.claims]).toEqual([plan.length, 0]);
+    expect(preview.fake.violations.slice(0, 1).join()).toBe('');
+  });
+});
+
 describe('at the door, with parallel compile', () => {
   it('every link goes out at the door and the instance claims them all', async () => {
     const x = fakeContext('parallel');
