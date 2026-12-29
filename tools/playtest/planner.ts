@@ -566,6 +566,8 @@ interface Ctx {
 }
 
 interface Leaf {
+  /** The step is already done by an earlier step's own actions, so it cannot read notdone before it (`planStamp`, an `each` hand-in). */
+  doneEarlier?: true;
   mode: StepMode;
   actions: Action[];
   notes: string[];
@@ -759,6 +761,9 @@ const talkedTo = (npc: number): number => -(1_000_000_000 + npc);
 
 /** The held key that counts the unlocks a plan has spent from key `wcid` (below every `talkedTo` key). */
 const usesSpent = (wcid: number): number => -(2_000_000_000 + wcid);
+
+/** The held key that records an `each` hand-in of `item` to `npc` earlier in the plan (below every other marker; wcids stay under 1e8). */
+const eachHanded = (npc: number, item: number): number => -(npc * 100_000_000 + item + 3_000_000_000);
 
 /** What opening a lock with a held `key` does to the pack: a key that is used up leaves it with its last use, so the next lock plans it again. */
 function unlockWith(ctx: Ctx, key: number): Effect[] {
@@ -1364,6 +1369,12 @@ function pickupStampLeaf(ctx: Ctx, name: string): Leaf | null {
 function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
   if (ctx.opts.strict && min !== undefined && min > 1) return leaf('gap', [], [`stamp ${name} >= ${min}: no real path (strict plans never stamp)`]);
   if (min !== undefined && min > 1) return leaf('shortcut', [stampSet(name, min)], [], true, [stampEffect(name, min)]);
+  // Every hand-in that writes this stamp was made by an earlier `each` step (an NPC that stamps once it has all its items): nothing is left to do, and there is
+  // nothing to give again. The step's own check follows.
+  const byHand = ctx.pb.writers[name.toLowerCase()] ?? [];
+  if (ctx.opts.strict && byHand.length > 0 && byHand.every((w) => w.trigger === 'Give' && typeof w.itemWcid === 'number' && ctx.held(eachHanded(w.wcid, w.itemWcid)) >= 1)) {
+    return { ...leaf('real', [], [`stamp ${name}: written by the hand-ins an earlier step made`], true, [stampEffect(name)]), doneEarlier: true };
+  }
   const routes = stampRoutes(ctx.pb, name, ctx.step.npc);
   if (routes.length === 0) {
     const writers = ctx.pb.writers[name.toLowerCase()] ?? [];
@@ -1473,7 +1484,11 @@ function neededLater(ctx: Ctx, wcid: number): boolean {
     src.kind === 'recipe' && (pb.recipes?.[String(src.recipe)]?.pairs ?? []).some((pair) => pair.some((part) => isOrMakes(part, depth + 1)))));
   const claims = (c: Condition): boolean => {
     if ('hasItem' in c) return isOrMakes(c.hasItem);
-    if ('handIn' in c) return (Array.isArray(c.handIn) ? c.handIn : [c.handIn]).every((w) => isOrMakes(w));
+    // Any one of a list is enough for the step, so the item is needed only when every listed one is (or makes) it; with `each` every listed item is needed.
+    if ('handIn' in c) {
+      const list = Array.isArray(c.handIn) ? c.handIn : [c.handIn];
+      return c.each === true ? list.some((w) => isOrMakes(w)) : list.every((w) => isOrMakes(w));
+    }
     if ('stamp' in c) { const w = pb.writers[c.stamp.toLowerCase()] ?? []; return w.length > 0 && w.every((x) => x.itemWcid === wcid); }
     return 'allOf' in c && c.allOf.some(claims);
   };
@@ -1538,6 +1553,44 @@ function planLeaf(ctx: Ctx, c: Condition): Leaf {
   return credits.length === 0 ? leafPlan : { ...leafPlan, effects: [...leafPlan.effects, ...credits] };
 }
 
+/**
+ * A hand-in that takes every listed item (`each`): all of them are got first, each by the routes a single item has, then given one at a time, a wait between.
+ * A gap in any one of them is the step's gap and names the item: no partial plan.
+ */
+function planEachHandIn(ctx: Ctx, items: readonly number[], npcs: WcidOrList): Leaf {
+  const wanted = [...new Set(items)];
+  const npc = first(npcs);
+  const give = (item: number): Action => ({ kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) });
+  const gives = wanted.flatMap((w, i): Action[] => (i === 0 ? [give(w)] : [{ kind: 'wait', ms: SUBSTEP_WAIT_MS }, give(w)]));
+  if (!ctx.opts.strict) {
+    return leaf('real', [...wanted.map((w) => shard(`give ${w}`)), shard(`goto npc ${npc}`), ...gives], [], true, wanted.map((w): Effect => ({ kind: 'item', wcid: w, n: 1, consumed: true })));
+  }
+  // What the items got so far add to the pack, on a copy: the caller notes this leaf's effects itself.
+  const more = new Map<number, number>();
+  const moreCertain = new Map<number, number>();
+  const held: Held = (w) => ctx.held(w) + (more.get(w) ?? 0);
+  const heldCertain: Held | undefined = ctx.heldCertain === undefined ? undefined : (w) => ctx.heldCertain!(w) + (moreCertain.get(w) ?? 0);
+  const addAll = noteInto(more, held);
+  const addCertain = heldCertain === undefined ? undefined : noteInto(moreCertain, heldCertain);
+  const inner: Ctx = { ...ctx, held, ...(heldCertain !== undefined ? { heldCertain } : {}) };
+  const label = (w: number): string => `item ${w}${target(ctx.pb, w).name ? ` "${target(ctx.pb, w).name}"` : ''}`;
+  const gaps: string[] = [];
+  const got = wanted.map((w) => {
+    const a = acquire(inner, w);
+    if (a.gap !== null) { gaps.push(a.gap.startsWith(label(w)) ? `each hand-in: ${a.gap}` : `each hand-in, ${label(w)}: ${a.gap}`); return a; }
+    const effects: Effect[] = [...(a.effects ?? []), ...(a.held ? [] : [{ kind: 'item', wcid: w, n: 1, consumed: false, ifMissing: true } as Effect])];
+    addAll(effects);
+    addCertain?.(effects.filter((e) => !(e.kind === 'item' && e.assumed === true)));
+    return a;
+  });
+  if (gaps.length === 0) gaps.push(...wanted.filter((w) => held(w) < 1).map((w) => `each hand-in, ${label(w)}: used up getting another of the items`));
+  if (gaps.length > 0) return leaf('gap', [], gaps);
+  const handed = got.map((a, i): Effect => ({ kind: 'item', wcid: wanted[i], n: 1, consumed: true, ...(a.held ? { spend: true as const } : {}) }));
+  return leaf('real', [...got.flatMap((a) => a.actions), shard(`goto npc ${npc}`), ...gives], got.flatMap((a) => notesOf(a)), true,
+    [...got.flatMap((a) => a.effects ?? []), ...handed, ...wanted.map((w): Effect => ({ kind: 'item', wcid: eachHanded(npc, w), n: 1, consumed: false, ifMissing: true })),
+      ...wanted.flatMap((w) => giveRewards(ctx, [npc], w))], got.flatMap((a) => setupOf(a)));
+}
+
 function planSingle(ctx: Ctx, c: Condition): Leaf {
   if ('stamp' in c) return planStamp(ctx, c.stamp, c.min);
   if ('stampCount' in c && ctx.opts.strict) return leaf('gap', [], [`stampCount ${c.stampCount} >= ${c.need}: no real path (strict plans never stamp)`]);
@@ -1565,6 +1618,7 @@ function planSingle(ctx: Ctx, c: Condition): Leaf {
     const npc = first(c.talk);
     return leaf('real', [shard(`goto npc ${npc}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, npc) }]);
   }
+  if ('handIn' in c && c.each === true) return planEachHandIn(ctx, Array.isArray(c.handIn) ? c.handIn : [c.handIn], c.npc);
   if ('handIn' in c) {
     const item = ctx.opts.strict ? handInItem(ctx, c.handIn, c.npc) : first(c.handIn);
     const npc = first(c.npc);
@@ -1719,6 +1773,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
   let effects: Effect[] = [];
   let setupItems: SetupItem[] = [];
   let hunts: number | undefined;
+  let doneEarlier = false;
 
   const wrap = gs.guide !== undefined ? expandWrapped(pb, guide, gs, opts, latches, heldHere, note, satisfied, heldHereCertain) : null;
   if (wrap !== null && 'sub' in wrap) {
@@ -1743,10 +1798,11 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
     effects = l.effects;
     setupItems = l.setupItems;
     hunts = l.hunts;
+    doneEarlier = l.doneEarlier === true;
     notes.push(...l.notes);
   }
   if (opts.travel) actions = travelize(actions, opts.strict === true);
-  const step: PlannedStep = { ...base, mode, actions, pre: stepAssert(guide.id, gs.id, 'notdone'), post: stepAssert(guide.id, gs.id, 'done') };
+  const step: PlannedStep = { ...base, mode, actions, pre: doneEarlier ? NO_ASSERT : stepAssert(guide.id, gs.id, 'notdone'), post: stepAssert(guide.id, gs.id, 'done') };
   if (hasAgentOp(actions, 'travel')) step.travel = true;
   if (hasAgentOp(actions, 'pickUp')) step.pickup = true;
   if (sub !== undefined) step.sub = sub;
