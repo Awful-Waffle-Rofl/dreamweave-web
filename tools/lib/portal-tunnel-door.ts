@@ -12,7 +12,10 @@
 export const DOOR_PROBE = `(() => {
   if (window.top !== window || window.__tpd || !new URLSearchParams(location.search).has('frontDoor')) return;
   const epoch = () => performance.timeOrigin + performance.now();
-  const D = window.__tpd = { links: [], frames: [], blocks: [], acctAt: null, cardsAt: null, preview: [], slow: [] };
+  const D = window.__tpd = { links: [], frames: [], blocks: [], acctAt: null, cardsAt: null, preview: [], slow: [], chip: [], linkDur: [] };
+  // each link of the game's canvas from linkProgram until its fence answers (the link queue waits with one), with the shaders' lengths as its name
+  const lens = new WeakMap(), sigs = new WeakMap();
+  let pend = null, chipOn = false;
   const SLOW = 25;
   const timed = (name, f, self, a) => {
     const s = performance.now();
@@ -30,16 +33,24 @@ export const DOOR_PROBE = `(() => {
   const seen = () => {
     const d = window.document;
     if (!d || !d.querySelector) return;
+    const chip = d.querySelector('.dwfs-chip'), on = !!chip && !chip.hidden && chip.textContent === 'Loading game assets';
+    if (on !== chipOn) { chipOn = on; D.chip.push([epoch(), on]); }
     if (D.acctAt === null && d.querySelector('#dwfd-acct')) D.acctAt = epoch();
     if (D.cardsAt === null && d.querySelector('[data-dw-test="select-card"]')) D.cardsAt = epoch();
   };
   const proto = window.WebGL2RenderingContext.prototype, link = proto.linkProgram;
   proto.linkProgram = function (program) { D.links.push([epoch(), !!(this.canvas && this.canvas.isConnected)]); return timed('linkProgram', link, this, [program]); };
+  const after = (name, f) => { const base = proto[name]; if (base) proto[name] = function (...a) { const r = base.apply(this, a); f(this, a, r); return r; }; };
+  after('linkProgram', (gl, a) => { if (gl.canvas && gl.canvas.isConnected) pend = { t: epoch(), sig: typeof a[0] === 'object' ? sigs.get(a[0]) || '?' : '?', sync: null }; });
   for (const name of Object.getOwnPropertyNames(proto)) {
     const d = Object.getOwnPropertyDescriptor(proto, name);
     if (name === 'constructor' || name === 'linkProgram' || !d || typeof d.value !== 'function') continue;
     proto[name] = function (...a) { return timed(name, d.value, this, a); };
   }
+  after('shaderSource', (gl, a) => { lens.set(a[0], a[1].length); });
+  after('attachShader', (gl, a) => { sigs.set(a[0], (sigs.has(a[0]) ? sigs.get(a[0]) + '+' : '') + lens.get(a[1])); });
+  after('fenceSync', (gl, a, r) => { if (pend && !pend.sync && gl.canvas && gl.canvas.isConnected) pend.sync = r; });
+  after('clientWaitSync', (gl, a, r) => { if (pend && pend.sync === a[0] && r !== 37147) { D.linkDur.push([pend.t, Math.round(epoch() - pend.t), pend.sig]); pend = null; } });
   let framed = epoch();
   const frame = () => { seen(); const t = epoch(); if (t - framed > 33) D.frames.push([framed, t]); framed = t; requestAnimationFrame(frame); };
   requestAnimationFrame(frame);
@@ -51,6 +62,7 @@ export const DOOR_PROBE = `(() => {
 export interface DoorProbe {
   links: Array<[number, boolean]>; frames: Array<[number, number]>; blocks: Array<[number, number]>;
   acctAt?: number | null; cardsAt?: number | null; preview?: number[]; slow?: Array<[number, number, string]>;
+  chip?: Array<[number, boolean]>; linkDur?: Array<[number, number, string]>;
 }
 
 /** One trusted input, from the moment the tool sends it: until the browser answered (the page handled it) and until a frame after that. */
@@ -149,6 +161,16 @@ export interface DoorMore {
   first4sPreviewPictures: number; first4sPreviewGapMs: number; first4sFrameGapMs: number; first4sFreezeMs: number;
   /** While the game's programs link before Play (first link to 1 s past the last): how long, preview pictures per second, longest preview gap. Null: no link. */
   linkingMs: number | null; linkingPreviewPerS: number | null; linkingPreviewGapMs: number | null;
+  /** "Loading game assets" against the first card: came up, left (null: never), how long; the preview's pictures while it was up. */
+  textOnMs: number | null; textOffMs: number | null; textMs: number; drawsWhileText: number;
+  /** When the figure starts to move (first of five pictures under 50 ms apart); the longest gap and the gaps over 100 ms from then, or from the text leaving if later, to Play. */
+  moveMs: number | null; movingGapMs: number; movingGaps100: number;
+  /** Page blocks over 150 ms from the account field to Play: [against the first card, length]. */
+  longBlocks: Array<[number, number]>;
+  /** The game's links until their fences answered: [against Play, ms, shader lengths]. */
+  linkDurMs: Array<[number, number, string]>;
+  /** Play to the tunnel's first state, and the longest page block and picture stop in between (the select screen is still up then). */
+  playToTunnelMs: number | null; preTunnelBlockMs: number; preTunnelFreezeMs: number;
   /** Calls before Play that held the page 25 ms or more: by call, [count, total ms, longest ms]. `copyMaxMs`: the longest preview copy among them. */
   slow: Record<string, [number, number, number]>; copyMaxMs: number;
   /** The same from Play to 5 s past the arrival. */
@@ -184,7 +206,21 @@ export function doorMore(probe: DoorProbe, pictures: ReadonlyArray<{ t: number }
     return out;
   };
   const slow = calls(0, playAt);
+  const textOn = (probe.chip ?? []).find(([t, on]) => on && t < playAt)?.[0] ?? null;
+  const textOff = textOn === null ? null : (probe.chip ?? []).find(([t, on]) => !on && t > textOn && t < playAt)?.[0] ?? null;
+  const moveAt = preview.find((t, i) => i + 5 < preview.length && [1, 2, 3, 4, 5].every((k) => preview[i + k]! - preview[i + k - 1]! < 50)) ?? null;
+  const settled = moveAt === null ? null : Math.max(moveAt, textOff ?? moveAt);
+  const moving_ = settled === null ? [] : [...preview.filter((t) => t >= settled), selectEnd];
+  const movingGaps = moving_.slice(1).map((t, i) => t - moving_[i]!);
+  const rel = (t: number | null): number | null => (t === null || cards === null ? null : Math.round(t - cards));
+  const tunnel = trans.find(([t, s]) => t > playAt && s >= 2 && s <= 5)?.[0] ?? null;
   return {
+    textOnMs: rel(textOn), textOffMs: rel(textOff), textMs: textOn === null ? 0 : Math.round((textOff ?? playAt) - textOn),
+    drawsWhileText: textOn === null ? 0 : preview.filter((t) => t >= textOn && t < (textOff ?? playAt)).length,
+    moveMs: rel(moveAt), movingGapMs: Math.round(Math.max(0, ...movingGaps)), movingGaps100: movingGaps.filter((g) => g > 100).length,
+    longBlocks: probe.blocks.filter(([a, b]) => b - a > 150 && b > (acct ?? 0) && a < playAt).map(([a, b]): [number, number] => [Math.round(a - (cards ?? a)), Math.round(b - a)]),
+    linkDurMs: (probe.linkDur ?? []).map(([t, ms, sig]): [number, number, string] => [Math.round(t - playAt), ms, sig]),
+    playToTunnelMs: tunnel === null ? null : Math.round(tunnel - playAt), preTunnelBlockMs: tunnel === null ? 0 : clipped(probe.blocks, playAt, tunnel), preTunnelFreezeMs: tunnel === null ? 0 : clipped(stops, playAt, tunnel),
     first4sPreviewPictures: first4 ? preview.filter((t) => t >= first4[0] && t < first4[1]).length : 0,
     first4sPreviewGapMs: first4 ? previewGapIn(...first4) : 0, first4sFrameGapMs: first4 ? clipped(probe.frames, ...first4) : 0, first4sFreezeMs: first4 ? clipped(stops, ...first4) : 0,
     linkingMs: linkingMs === null ? null : Math.round(linkingMs),

@@ -269,7 +269,7 @@ function compare(a: Buffer, b: Buffer, outDiff: string): { pixels: number; diffe
 }
 
 /** Every option this tool reads. */
-const FLAGS = ['--out', '--label', '--rounds', '--measure', '--arms', '--throttle', '--home', '--browser', '--logins', '--profile', '--go-home', '--towns', '--door', '--character', '--door-inputs', '--still'];
+const FLAGS = ['--out', '--label', '--rounds', '--measure', '--arms', '--throttle', '--home', '--browser', '--logins', '--profile', '--go-home', '--towns', '--door', '--character', '--door-inputs', '--still', '--signin-wait'];
 
 async function run(): Promise<number> {
   const unknown = unknownFlags(argv, FLAGS);
@@ -602,6 +602,8 @@ async function run(): Promise<number> {
         click: (selector: string) => base.click(selector),
         fill: async (selector: string, value: string) => {
           if (probing && !typing && selector === session.DOOR_SELECTORS.account) typing = await typingProbe(plain, input!, selector);
+          // `--signin-wait <s>`: a player who sits on the sign-in screen that long before signing in
+          if (selector === session.DOOR_SELECTORS.account && Number(arg('--signin-wait', '0')) > 0) await page.waitForTimeout(Number(arg('--signin-wait', '0')) * 1000);
           // the browser tool's own error text quotes the value it was filling in: never let the password out in one
           await base.fill(selector, value).catch(() => { throw new Error(`could not fill ${selector}`); });
         },
@@ -609,6 +611,15 @@ async function run(): Promise<number> {
       } as unknown as Page;
       let playAt = 0, selectEnd = 0;
       const beforePlay = async (): Promise<void> => {
+        // `--still`: the select screen while "Loading game assets" is up, with the figure drawn
+        if (arg('--still', '') && !stilled.has(name)) {
+          for (let i = 0; i < 100; i++) {
+            const [up, drawn, ever] = await ev<[boolean, boolean, boolean]>(`(() => { const D = window.__tpd, c = D.chip; return [!!c.length && c[c.length - 1][1], D.preview.length > 0, c.length > 0]; })()`);
+            if (up && drawn) { writeFileSync(join(out, `select-text-${name}.png`), await page.screenshot()); break; }
+            if ((ever && !up) || (drawn && !ever && i > 40)) break;
+            await page.waitForTimeout(100);
+          }
+        }
         if (probing) clicks = await clickProbe(plain, input!, session.DOOR_SELECTORS.card);
         // the wait counts from the first card, as a player's does
         const left = await ev<number>(`(window.__tpd.cardsAt ?? (performance.timeOrigin + performance.now())) + ${dwellMs} - (performance.timeOrigin + performance.now())`);
