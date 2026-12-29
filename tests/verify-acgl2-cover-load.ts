@@ -609,6 +609,28 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
     expect(r.cover.owed()).toBe(1);
   }, 60_000);
 
+  it('a near cell refused for a file is asked again as soon as the file arrives, and the hold releases', () => {
+    let here = false;
+    const c = cellRig(1, 0, () => !here);
+    const r = rig({ cells: c.cells });
+    const { gate } = gateOf(r);
+    gate.arm(0);
+    r.frame(); gate.tick(0);
+    expect(r.cover.owed()).toBe(1);
+    expect(gate.hold(0)).toBe(true);
+    here = true;
+    c.cellHub.noteArrival(); // the streamed file is here at once
+    let released = Infinity;
+    for (let k = 1; k <= 40 && released === Infinity; k++) {
+      const now = k * 16.7;
+      r.frame(); gate.tick(now);
+      if (!gate.hold(now)) released = now;
+    }
+    expect(c.calls, 'the refusal and one retry').toHaveLength(2);
+    expect(r.cover.owed()).toBe(0);
+    expect(released, 'well before the 300 ms content wait').toBeLessThan(100);
+  }, 60_000);
+
   it('a frame both paced and drawn retries a refused cell no more often than the draw alone', () => {
     const retries = (paced: boolean): number => {
       const c = cellRig(1, 0, () => true);

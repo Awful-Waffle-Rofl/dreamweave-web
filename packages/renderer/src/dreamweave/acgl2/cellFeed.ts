@@ -307,7 +307,11 @@ export class Acgl2CellFeedHub {
     this.request(id);
   };
 
-  private readonly restartBackoff = (_n: number, id: number): void => { this.refusedTries.set(id, 1); };
+  private readonly restartBackoff = (_n: number, id: number): void => {
+    this.refusedTries.set(id, 1);
+    // A paced host holds the tunnel on this cell (at most 0.3 s, less than the retry delay): the file it missed may be here, so ask now.
+    if (this.deferLoads && this.refusedMiss.has(id)) this.refused.set(id, this.tick - CELL_REFUSED_RETRY_FRAMES);
+  };
 
   private readonly visitBlock = (block: SurfaceBlockLike, blockKey: number): void => {
     this.curPrefix = ((blockKey & 0xffff) << 16) >>> 0;
