@@ -1,5 +1,5 @@
 import { DatReader } from '../DatReader.js';
-import { decodeWindows1252 } from '@ac/shared/encoding/Windows1252.js';
+import { decodeWindows1252 } from '@ac/shared';
 
 /**
  * LanguageString — portal.dat files starting with 0x31.

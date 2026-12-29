@@ -73,8 +73,7 @@
 import { DatReader } from '../DatReader.js';
 import { DatWriter } from './DatWriter.js';
 import { computeSpellHash } from '../file-types/SpellTable.js';
-import { playScript1999ToEoL } from '@ac/shared/enums/PlayScript1999.js';
-import { inqSpellTargetType, TALISMAN_TARGET_TYPES_1999 } from '@ac/shared/magic/CastTargeting.js';
+import { inqSpellTargetType, playScript1999ToEoL, TALISMAN_TARGET_TYPES_1999 } from '@ac/shared';
 
 /** Reads 1999 bytes and writes EoL bytes in lockstep. */
 class Copier {

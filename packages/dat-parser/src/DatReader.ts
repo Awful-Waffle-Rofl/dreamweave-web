@@ -10,7 +10,7 @@
  * the 0x80-0x9F range correctly, so we use our explicit decodeWindows1252
  * helper from `@ac/network` instead.
  */
-import { decodeWindows1252 } from '@ac/shared/encoding/Windows1252.js';
+import { decodeWindows1252 } from '@ac/shared';
 
 export class DatReader {
   private view: DataView;

@@ -66,7 +66,10 @@ export interface TunnelCore {
   draw(view: PortalTunnelFrame): ViewportDrawStats | null;
   /** The canvas's drawing buffer is this size now. A non-positive size is refused. */
   resize(width: number, height: number): void;
-  /** After `webglcontextrestored`: build everything again from the files; the animation keeps its start time. Throws as `createTunnelCore` does, and may be called again. */
+  /**
+   * After `webglcontextrestored`: build everything again from the files; the animation keeps its start time. Throws as `createTunnelCore` does, and may be called again.
+   * The browser restores a context only if the owner calls `preventDefault()` on `webglcontextlost`; without that no restore comes.
+   */
   restore(): void;
   dispose(): void;
 }

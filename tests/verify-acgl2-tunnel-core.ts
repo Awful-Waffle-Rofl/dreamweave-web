@@ -462,6 +462,30 @@ describe.skipIf(!HAS_DATS)('createTunnelCore draws what the full Acgl2 tunnel dr
     core.dispose();
   });
 
+  it('the canvas holds one loss listener while the core lives, none after dispose, and a refused build never adds one', () => {
+    const live = new Set<unknown>();
+    let added = 0;
+    const canvas = {
+      addEventListener: (type: string, fn: unknown) => { if (type === 'webglcontextlost') { live.add(fn); added++; } },
+      removeEventListener: (type: string, fn: unknown) => { if (type === 'webglcontextlost') live.delete(fn); },
+    };
+    const build = (given: TunnelFiles) => {
+      const fake = createFakeGl();
+      Object.defineProperty(fake.gl, 'canvas', { value: canvas });
+      return createTunnelCore(fake.gl, given, { width: W, height: H });
+    };
+    const short = new Map(files.portal);
+    short.delete(0x030005ac);
+    expect(() => build({ portal: short, highRes: null })).toThrow(/incomplete/);
+    expect(added).toBe(0);
+    const core = build(files);
+    expect(live.size).toBe(1);
+    core.restore();
+    expect(live.size).toBe(1);
+    core.dispose();
+    expect(live.size).toBe(0);
+  });
+
   it('resize moves the rect and the lens aspect; an empty size is refused', () => {
     const d = coreTunnel(files);
     d.core.resize(800, 800);
