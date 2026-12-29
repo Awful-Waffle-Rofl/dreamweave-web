@@ -1,11 +1,11 @@
 /**
  * The inline colour grade as a compiled TWIN of a scene program (the program-variant rule: the grade-off programs are untouched, their source byte for byte what it was). The twin is the same
  * vertex shader and the same fragment shader with its `main` renamed and a new `main` appended that calls it and then grades the colour it wrote (`acGradeCore`, shaders/gradeMath.ts, the
- * maths of the post stage). ProgramSet compiles the twins only when a frame asks for the inline grade; Acgl2 binds them (and only them) while it is on.
+ * maths of the post stage). ProgramSet builds a program as its twin only when the inline grade is wanted, and then holds that ONE copy (in place of the plain program) for graded and ungraded frames.
  *
  * The size of the picture (the vignette) rides in Frame.detail.zw (floats 38, 39: unused by the programs), set by packFrame while the inline grade is on. The grade is skipped
  * where the target does not hold display-encoded values (Frame.fogParams.z, `outputSrgb`), the one colour space the maths is written for, and wherever the Frame block carries no
- * picture size (detail.z below 1): the viewport scenes and the sky probe faces draw with their own Frame block, with the twins bound like every other pass, and must stay ungraded (a size
+ * picture size (detail.z below 1): the viewport scenes and the sky probe faces draw with their own Frame block, with the same programs as every other pass, and must stay ungraded (a size
  * of 0 would divide the vignette by zero, and their targets are graded again inside the main picture).
  */
 import { GLSL_BLOCKS, GLSL_BLOCKS_VIVID } from './common.js';

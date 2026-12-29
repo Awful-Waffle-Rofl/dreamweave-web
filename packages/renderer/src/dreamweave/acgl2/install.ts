@@ -35,6 +35,8 @@ import { portalWorkerOn } from '../perf/perfSwitch.js';
 import { contextAntialias } from '../../scene/RenderScale.js';
 import { doorwayQueryForced } from '../perf/perfSwitch.js';
 import { gpuParticlesInit, gpuParticlesOn } from '../perf/gpuParticles.js';
+import { oneCopyOn } from '../perf/perfSwitch.js';
+import { initGradeLook } from './gradeHost.js';
 import { cellBoundsOn } from '../perf/cellBounds.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import { gateQueryStats } from '@ac/world-geom';
@@ -238,6 +240,10 @@ export interface Acgl2Roots {
 
 export interface Acgl2InstallDeps {
   host: Acgl2SceneHost;
+  /** The graphics effects in force, read once when the instance is built: the colour look its programs are compiled for (gradeHost.ts `initGradeLook`). Absent: none, raised by the first frame that asks. */
+  gfxEffects?: () => { readonly grade: boolean; readonly vividGrade?: boolean } | null | undefined;
+  /** One copy of each program (perfSwitch.ts `oneCopyOn`, the default: `?onecopy=0`); tests pass their own. */
+  oneCopyOn?: () => boolean;
   /** Covered loading's switch (coverLoad.ts `coverLoadOn`, the default: `?coverload=0`); tests pass their own. */
   coverLoadOn?: () => boolean;
   /** The player's block, written into `out` (coverLoad.ts `playerFocus`). "Nearest" is measured from it; without it, from the camera's block. Not read with covered loading off. */
@@ -628,6 +634,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         animatedStatics: deps.statics === true,
         ...gpuParticlesInit(),
         executor: acgl2ExecFromSearch(deps.search),
+        look: initGradeLook(deps.gfxEffects?.()),
+        oneCopy: (deps.oneCopyOn ?? oneCopyOn)(),
       });
     } catch (err) {
       fail(`construction threw: ${err instanceof Error ? err.message : String(err)}`, err);

@@ -22,6 +22,7 @@ import { preGrowGrass } from './_harness/preGrowGrass.ts';
 import { prePatchGrass } from './_harness/prePatchGrass.ts';
 import { preGlowGrass } from './_harness/preGlowGrass.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
+import { lookOfProgram } from './_harness/acgl2Looks.ts';
 
 /** The glow edits (all four vertex stages), then the cards-in-patches edits (only the card vertex carries them): undone before every other helper. */
 const unpatched = (name: string, vertex: string): string => { const v = preGlowGrass(vertex); return name === 'grassCard' ? prePatchGrass(v) : v; };
@@ -251,14 +252,15 @@ describe('what the renderer hands the GL', () => {
     expect(recvOf(r)).toBe(false);
   });
 
-  it('the replacement set is a grade slot: when the inline grade asks while it compiles, its twins start too (the swap does not drop the grade)', () => {
+  it('the replacement set is a grade slot: when the inline grade asks while it compiles, it is raised too (the swap does not drop the grade)', () => {
     const r = ready(grass());
     one(r, grass({ receiveShadow: true }), true);
-    const next = nextOf(r) as { twinsAsked: boolean } | null;
+    const next = nextOf(r) as { holds: number; programs: Map<string, { handle: unknown }> } | null;
     expect(next, 'the replacement is compiling').not.toBeNull();
-    expect(next!.twinsAsked).toBe(false);
+    expect(next!.holds).toBe(0);
     r.a.gradeInlineState();
-    expect(next!.twinsAsked).toBe(true);
+    expect(next!.holds).toBe(1);
+    expect([...next!.programs.values()].map((p) => lookOfProgram(r.fake, p.handle))).toEqual([1]);
   });
 
   it('a look switch to a program the set lacks keeps the live set, the pass and the field while the replacement links (that look draws nothing until then), then swaps and draws', () => {
