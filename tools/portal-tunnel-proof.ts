@@ -19,6 +19,12 @@
  * `perf-firefox.ts start` / `stop`, with `--browser firefox`. Exit 0: every check held and the control failed; 1: a check failed, or the control passed; 2: it
  * could not measure.
  *
+ * `--door <seconds>`: the FRONT DOOR path instead (a URL login skips the door, so none of the above sees it; tools/lib/portal-tunnel-door.ts). Two arms, `early` (no
+ * switch named) and `early-off` (`?earlyprograms=0`), `--logins N` page loads of each (default 1), in turn: open the door, sign in with the lab account, pick
+ * `--character` (default the perf character), wait that long on character select, press Play, record the tunnel. Per load: programs linked on the game's canvas before
+ * and after Play, the longest page block at the door and after Play, the longest gap between door frames, the tunnel's length and its longest picture freeze. The
+ * game files are those of the first (URL login) load of the same browser profile. Exit 1: the `early-off` control did not differ.
+ *
  * MAGENTA (tools/lib/portal-tunnel-hooks.ts): at the end of every tunnel the worker's canvas is painted magenta. Any magenta picture anywhere in any recording
  * is a canvas shown with an earlier tunnel's picture, however short or similar; the run also reads what the hidden overlay canvas holds after each case.
  */
@@ -162,6 +168,9 @@ interface Hop {
   builtAfterMs: number | null; loadedAfterMs: number | null;
 }
 
+/** One `--door` page load. */
+type DoorRow = { arm: string; page: number; dwellMs: number; attempts: number; tunnelMs: number | null; tunnelFreezeMs: number } & import('./lib/portal-tunnel-door.ts').DoorFacts;
+
 /** The distinct pictures: the first appearance of each run of identical ones. */
 export function distinctPictures<T extends { t: number; hash: string }>(pictures: readonly T[]): T[] {
   const out: T[] = [];
@@ -252,7 +261,7 @@ function compare(a: Buffer, b: Buffer, outDiff: string): { pixels: number; diffe
 }
 
 /** Every option this tool reads. */
-const FLAGS = ['--out', '--label', '--rounds', '--measure', '--arms', '--throttle', '--home', '--browser', '--logins', '--profile', '--go-home', '--towns'];
+const FLAGS = ['--out', '--label', '--rounds', '--measure', '--arms', '--throttle', '--home', '--browser', '--logins', '--profile', '--go-home', '--towns', '--door', '--character'];
 
 async function run(): Promise<number> {
   const unknown = unknownFlags(argv, FLAGS);
@@ -270,6 +279,8 @@ async function run(): Promise<number> {
   const only = arg('--arms', measure ? 'off,on' : 'off,on,early,noclear').split(',');
   const logins = Number(arg('--logins', '0'));
   const profiled = Number(arg('--profile', '0'));
+  const doorSeconds = argv.includes('--door') ? Number(arg('--door', '')) : null;
+  if (doorSeconds !== null && !(doorSeconds >= 0)) { console.error('[proof] --door needs the seconds to wait on character select'); return 2; }
   const throttle = Number(arg('--throttle', '1'));
   const arms: Array<{ name: string; params: Array<[string, string]> }> = [
     { name: 'off', params: [['portalworker', '0']] },
@@ -283,7 +294,7 @@ async function run(): Promise<number> {
   const urlOf = (arm: (typeof arms)[number]): Promise<string> => perfLoginUrl('perf-event-view', process.env, [['degmul', '1'], ['renderAdapt', '0'], ...arm.params]);
   const home = loadScenario(arg('--home', 'forest-34da-e'));
   const towns = arg('--towns', 'eastham-square,holtburg-town-view').split(',').map((n) => loadScenario(n));
-  const result: { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; painted: Record<string, number>; cover: Array<{ arm: string; page: number; readings: unknown }>; stills?: unknown; errors: string[] } = { hops: [], seen: [], cases: {}, painted: {}, cover: [], errors: [] };
+  const result: { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; painted: Record<string, number>; cover: Array<{ arm: string; page: number; readings: unknown }>; stills?: unknown; door?: DoorRow[]; errors: string[] } = { hops: [], seen: [], cases: {}, painted: {}, cover: [], errors: [] };
   const note = (s: string): void => { result.errors.push(redactSecrets(s)); };
   const save = (): void => writeFileSync(join(out, 'result.json'), redactSecrets(JSON.stringify(result, null, 2)) + '\n');
 
@@ -534,6 +545,64 @@ async function run(): Promise<number> {
       log(`case logoff-${arm}: ${JSON.stringify(result.cases[`logoff-${arm}`])}`);
       save();
     };
+    /** `--door`: one page load by the front door, measured from Play. */
+    const doorLogin = async (name: string, params: Array<[string, string]>, pageNo: number, dwellMs: number): Promise<DoorRow> => {
+      const session = await import('./lib/game-session.ts');
+      const { doorCredentials, doorFacts, doorPage, DOOR_PROBE } = await import('./lib/portal-tunnel-door.ts');
+      const loginUrl = await urlOf(arms.find((a) => a.name === 'default')!);
+      const { account, password } = doorCredentials(loginUrl, process.env);
+      const bare = session.doorUrl({ door: true, cb: 'portaltunneldoor', params: [] });
+      const url = session.doorUrl({ door: true, cb: 'portaltunneldoor', params: session.withToolDiagnostics(bare, [...session.ownFilesBootParams(process.env), ['debug', '1'], ['degmul', '1'], ['renderAdapt', '0'], ...params]) });
+      if (firefox) {
+        await fox?.close();
+        const { enterWorldFirefox } = await import('./lib/game-session-firefox.ts');
+        fox = await enterWorldFirefox({ url: loginUrl, needsStaff: true, viewport, consoleFilter: /portal tunnel/i }); // the files and the account, then the door
+        page = fox.page as unknown as Page;
+        const client = (fox.page as unknown as { client: { send(m: string, p: object, t?: number): Promise<unknown> } }).client;
+        await client.send('script.addPreloadScript', { functionDeclaration: `() => { ${DOOR_PROBE}; ${HOOKS} }` });
+        cast = profilerCast((m, p, t) => client.send(m, p, t));
+      } else {
+        if (!preloaded) await page.addInitScript(`${DOOR_PROBE};\n${HOOKS}`);
+        preloaded = true;
+        await cdp?.detach().catch(() => undefined);
+        cdp = await page.context().newCDPSession(page);
+        cast = await screencast(cdp);
+      }
+      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      const driver = (firefox ? doorPage({ evaluate: (js) => ev(js), waitForTimeout: (ms) => page.waitForTimeout(ms) }) : page) as unknown as Page;
+      let playAt = 0;
+      // The recording starts right before Play: the profiler would be in the door's own numbers.
+      const drive = await session.driveDoor(driver, { account, password, character: arg('--character', session.PERF_CHARACTER), selectDwellMs: dwellMs, beforePlay: async () => { await cast!.start(); playAt = await ev<number>('performance.timeOrigin + performance.now()'); }, log });
+      if (!firefox && !(await waitForWorld(page, { timeoutMs: 240_000, log }))) throw new Error(`door arm ${name}: not in the world after Play`);
+      for (let i = 0; i < 960 && !(await ev<boolean>('!!window.__tp && window.__tp.upAt !== null && window.__ac.gameUI.portalSpaceState === 0')); i++) await page.waitForTimeout(250);
+      await page.waitForTimeout(5000);
+      if (!(await ev<boolean>('!!window.__tp && !!window.__tpd'))) throw new Error(`door arm ${name}: the page has no portal tunnel seam or no door probe`);
+      const pictures = await cast.take(), r = await ev<Stopped>(STOP);
+      await cast.stop();
+      cast = null;
+      const h = row(name, pageNo, 'door', 'door', r, pictures).h;
+      result.hops.push(h);
+      const probe = await ev<Parameters<typeof doorFacts>[0]>('window.__tpd');
+      const facts = doorFacts(probe, playAt, dwellMs, r.trans.at(-1)?.[0] ?? playAt);
+      const tunnelFreezeMs = Math.max(0, ...Object.entries(h.states).filter(([s]) => Number(s) >= 2 && Number(s) <= 5).map(([, v]) => v.freeze));
+      return { arm: name, page: pageNo, dwellMs, attempts: drive.attempts, tunnelMs: h.tunnelMs, tunnelFreezeMs, ...facts };
+    };
+    if (doorSeconds !== null) {
+      const { doorControlHolds } = await import('./lib/portal-tunnel-door.ts');
+      const pair: Array<[string, Array<[string, string]>]> = [['early', []], ['early-off', [['earlyprograms', '0']]]];
+      const each = Math.max(1, logins);
+      for (let n = 0; n < each * 2; n++) {
+        const [name, params] = pair[(n + (n >> 1)) % 2]!;
+        const r = await doorLogin(name, params, n, doorSeconds * 1000);
+        (result.door ??= []).push(r);
+        log(`door ${JSON.stringify(r)}`);
+        save();
+      }
+      const first = (name: string): DoorRow => result.door!.find((r) => r.arm === name)!;
+      if (doorControlHolds(first('early'), first('early-off'))) return 0;
+      note('the ?earlyprograms=0 control linked no differently from the default arm');
+      return 1;
+    }
     if (argv.includes('--go-home')) { // only: sign in, go home, leave (to put a character back after a cancelled run)
       await openArm(arms[0]!, 0);
       log(`at home: ${home.name}`);
