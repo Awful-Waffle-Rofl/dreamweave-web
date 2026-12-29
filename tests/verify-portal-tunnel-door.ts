@@ -1,7 +1,7 @@
 /** tools/lib/portal-tunnel-door.ts: the Node parts of portal-tunnel-proof `--door`, and the page probe run on a happy-dom document with an injected clock. */
 import { describe, it, expect } from 'vitest';
 import { Window } from 'happy-dom';
-import { DOOR_PROBE, doorControlHolds, doorCredentials, doorFacts, doorPage, type DoorProbe } from '../tools/lib/portal-tunnel-door.ts';
+import { DOOR_PROBE, doorControlHolds, doorCredentials, doorFacts, doorMore, doorPage, type DoorProbe } from '../tools/lib/portal-tunnel-door.ts';
 
 describe('the door probe in the page', () => {
   const run = (search: string) => {
@@ -94,5 +94,32 @@ describe('driveDoor\'s page calls over evaluate', () => {
     await page.waitForFunction('x', undefined, { timeout: 1000, polling: 250 });
     expect(n).toBe(3);
     await expect(doorPage({ evaluate: async () => false, waitForTimeout: async () => undefined }).waitForFunction('x', undefined, { timeout: 500, polling: 250 })).rejects.toThrow('timed out');
+  });
+});
+
+describe('what the door screens and the arrival measured', () => {
+  const probe: DoorProbe = {
+    links: [[1500, true], [2500, true]], acctAt: 1000, cardsAt: 3000, preview: [3200, 3216, 3616, 9000],
+    frames: [[900, 1400], [3100, 3300]], blocks: [[11000, 11400]],
+  };
+  // pictures: a still sign-in screen, a select screen, Play at 8000, the world at 10000 with a 600 ms stop, then moving
+  const pictures = [0, 1000, 2900, 3000, 3900, 8000, 8100, 9900, 10000, 10500, 11100, 11116].map((t) => ({ t }));
+  const more = doorMore(probe, pictures, 8000, [[8050, 3], [10000, 6]]);
+  it('clips every gap to its own window', () => {
+    expect(more.signinMs).toBe(2000);
+    expect(more.cardsToPlayMs).toBe(5000);
+    expect(more.signinFrameGapMs).toBe(400);
+    expect(more.signinFreezeMs).toBe(1900);
+    expect(more.selectFreezeMs).toBe(4100);
+    expect([more.firstLinkMs, more.lastLinkMs]).toEqual([-1500, -500]);
+  });
+  it('reads the preview from its own pictures before Play', () => {
+    expect([more.previewShownMs, more.previewGapMs, more.previewGaps100, more.previewPictures]).toEqual([200, 400, 1, 3]);
+  });
+  it('takes Play to a moving world from the last long stop near the arrival', () => {
+    expect(more.playToWorldMs).toBe(2000);
+    expect(more.playBlock5Ms).toBe(400);
+    expect(more.playFreeze5Ms).toBe(1800);
+    expect(more.playToMovingMs).toBe(3100);
   });
 });
