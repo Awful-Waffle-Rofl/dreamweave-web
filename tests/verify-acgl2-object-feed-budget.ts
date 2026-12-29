@@ -11,16 +11,16 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
-import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
+import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import {
-  Acgl2ObjectFeed, DRESSES_PER_FRAME, FeedWhy, FEED_WORK_STARVE_MS, OBJECT_REFUSED_RETRY_FRAMES,
+  Acgl2ObjectFeed, DRESSES_PER_FRAME, FeedWhy, FEED_WORK_BUDGET_MS, FEED_WORK_STARVE_MS, MISS_ARRIVAL_WINDOW_FRAMES, OBJECT_REFUSED_RETRY_FRAMES,
   type Acgl2ObjectDresser, type Acgl2ObjectTarget, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { TestNode } from './_harness/testNode.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
-import { copyRecord, hangCopy } from './_harness/heldCopyFixture.ts';
+import { copyRecord, hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 
 const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true };
 const BUDGET = 6;
@@ -50,6 +50,10 @@ function creature(guid: number, x: number, over: Partial<Record<keyof FeedObject
   } as unknown as Fed;
 }
 
+/** The node `wield` hung for each item, so a test can take it off again. */
+const copyNodes = new Map<number, TestNode>();
+const unwield = (item: Fed): void => takeCopyOff(copyNodes.get(item.guid)!);
+
 /** A held item (not a world object the feed walks by itself: `wielderId`), hung on its holder's part 1. */
 function wield(holder: Fed, itemGuid: number, setupId = 0x02000009): Fed {
   const item = creature(itemGuid, 0, { itemType: ItemType.MeleeWeapon, wielderId: holder.guid, setupId });
@@ -59,6 +63,7 @@ function wield(holder: Fed, itemGuid: number, setupId = 0x02000009): Fed {
   node.userData.acWieldedPlacement = 3;
   hangCopy(holder.mesh.getObjectByName('part_1')!, node);
   expect(copyRecord(node)!.heldGuid).toBe(itemGuid);
+  copyNodes.set(itemGuid, node);
   return item;
 }
 
@@ -123,6 +128,8 @@ afterEach(() => { for (const f of live.splice(0)) f.dispose(); });
 
 interface Rig {
   clock: Clock; layer: Layer; dresser: Dresser; feed: Acgl2ObjectFeed; world: Map<number, Fed>;
+  /** The fake costs, read at every create and dress: a test may change them. */
+  costs: Costs;
   selected: number; attacker: number; errors: string[];
   /** One frame; the answer is the fake ms its builds and dresses took. */
   frame(): number;
@@ -131,17 +138,17 @@ interface Rig {
   whole(): number;
 }
 
-function rig(objs: Fed[] = [], opts: { budget?: number | null; costs?: Partial<Costs>; player?: Fed; make?: (sources: ObjectFeedSources, onError: (w: string, e: unknown) => void) => Acgl2ObjectFeed } = {}): Rig {
+function rig(objs: Fed[] = [], opts: { budget?: number | null; costs?: Partial<Costs>; player?: Fed; /** The clock moves this far (ms) at every read, as a real one does. */ tick?: number; make?: (sources: ObjectFeedSources, onError: (w: string, e: unknown) => void) => Acgl2ObjectFeed } = {}): Rig {
   const clock = new Clock();
   const costs: Costs = { build: 2.5, dress: 9, ...opts.costs };
   const layer = new Layer(clock, costs);
   const dresser = new Dresser(clock, costs, layer);
   const world = new Map<number, Fed>(objs.map((o) => [o.guid, o]));
   const me = opts.player;
-  const player: FeedPlayer | null = me ? { guid: me.guid, obj: me, frames: null, record: me.record, heldItem: () => undefined } : null;
+  const player: FeedPlayer | null = me ? { guid: me.guid, obj: me, frames: null, record: me.record, heldItem: (g) => world.get(g) } : null;
   let frameNo = 0;
   const r: Rig = {
-    clock, layer, dresser, world, selected: 0, attacker: 0, errors: [], feed: null as unknown as Acgl2ObjectFeed,
+    clock, costs, layer, dresser, world, selected: 0, attacker: 0, errors: [], feed: null as unknown as Acgl2ObjectFeed,
     frame() { const t0 = clock.t; r.feed.update(++frameNo, KNOBS); const spent = clock.t - t0; clock.t += FRAME_MS; return spent; },
     run(n) { for (let i = 0; i < n; i++) r.frame(); },
     drawn() { return [...r.world.values()].filter((o) => !o.wielderId && r.feed.isDrawn(o.guid)).length; },
@@ -152,7 +159,7 @@ function rig(objs: Fed[] = [], opts: { budget?: number | null; costs?: Partial<C
     objects: () => world,
     frames: () => null,
     appearanceOf: () => ({ paletteColors: [1, 2, 3] }),
-    now: () => clock.t,
+    now: () => (clock.t += opts.tick ?? 0),
     ...(budget === null ? {} : { workBudgetMs: () => budget }),
     ...(player ? { player: () => player } : {}),
     selectedGuid: () => r.selected,
@@ -222,6 +229,9 @@ describe('the frame\'s budget', () => {
   });
 });
 
+/** A real clock moves between two reads; the ordering must not hang on by how much. */
+const TICK = 0.001;
+
 describe('order', () => {
   const builtOrder = (r: Rig, guids: number[]): number[] => {
     const at = guids.map((g) => ({ g, h: r.feed.handleOf(g) })).filter((x) => x.h > 0).sort((a, b) => a.h - b.h);
@@ -231,7 +241,7 @@ describe('order', () => {
   it('the local player, then the selected object and the attacker, then nearest first', () => {
     const me = creature(0x50000001, 0, { objectDescFlags: ObjectDescriptionFlag.Player });
     const far = creature(0x80000001, 40), mid = creature(0x80000002, 20), near = creature(0x80000003, 5), sel = creature(0x80000004, 60), atk = creature(0x80000005, 70);
-    const r = rig([far, mid, near, sel, atk], { costs: { build: 50, dress: 0 }, player: me });
+    const r = rig([far, mid, near, sel, atk], { costs: { build: 50, dress: 0 }, player: me, tick: TICK });
     r.selected = sel.guid; r.attacker = atk.guid;
     r.run(6);
     expect(builtOrder(r, [me.guid, far.guid, mid.guid, near.guid, sel.guid, atk.guid])).toEqual([me.guid, sel.guid, atk.guid, near.guid, mid.guid, far.guid]);
@@ -239,7 +249,7 @@ describe('order', () => {
 
   it('dresses follow the same order, after the bodies', () => {
     const objs = crowd(4);
-    const r = rig(objs, { costs: { build: 0.1, dress: 50 }, player: meAtOrigin() });
+    const r = rig(objs, { costs: { build: 0.1, dress: 50 }, player: meAtOrigin(), tick: TICK });
     r.selected = objs[0]!.guid; // the farthest
     const dressed: number[] = [];
     for (let f = 0; f < 4; f++) { r.run(1); expect(r.drawn()).toBe(4); dressed.push(r.dresser.calls[f]!); }
@@ -249,7 +259,7 @@ describe('order', () => {
 
   it('a far character is not starved while nearer ones keep arriving', () => {
     const far = creature(0x80000001, 90);
-    const r = rig([far], { costs: { build: 10, dress: 0 }, player: meAtOrigin() });
+    const r = rig([far], { costs: { build: 10, dress: 0 }, player: meAtOrigin(), tick: TICK });
     r.world.set(0x80000002, creature(0x80000002, 5)); // two bodies: the far one is not "alone"
     let next = 0x80000010, at = -1;
     const t0 = r.clock.t;
@@ -264,7 +274,7 @@ describe('order', () => {
 
   it('a dress is not starved while bodies keep using the budget up', () => {
     const a = creature(0x80000001, 90), b = creature(0x80000002, 91);
-    const r = rig([a, b], { costs: { build: 10, dress: 3 }, player: meAtOrigin() });
+    const r = rig([a, b], { costs: { build: 10, dress: 3 }, player: meAtOrigin(), tick: TICK });
     let next = 0x80000010, at = -1;
     const t0 = r.clock.t;
     for (let f = 0; f < 120 && at < 0; f++) {
@@ -430,6 +440,198 @@ describe('a dress that waits for a streamed texture', () => {
     r.dresser.readsEach = 2;
     expect(framesToWhole(r, 2)).toBeLessThanOrEqual(8);
     expect(r.layer.attached.size).toBe(1);
+  });
+});
+
+describe('under a crowd', () => {
+  /** Run one frame and say whether `holder` has a held item attached after it. */
+  const holding = (r: Rig, holder: Fed): boolean => { r.run(1); return [...r.layer.attached.values()].includes(r.feed.handleOf(holder.guid)); };
+
+  it('a recoloured weapon swapped during an arrival is in the hand on every frame', () => {
+    const c = creature(0x80000001, 30);
+    const sword = wield(c, 0x80002001);
+    const r = rig([c, sword], { player: meAtOrigin() });
+    r.run(3);
+    for (const o of crowd(30)) r.world.set(o.guid, o);
+    expect(holding(r, c)).toBe(true);
+    unwield(sword);
+    r.world.delete(sword.guid);
+    const axe = wield(c, 0x80002002);
+    r.world.set(axe.guid, axe);
+    const missing: number[] = [];
+    for (let f = 0; f < 60; f++) if (!holding(r, c)) missing.push(f);
+    expect(missing).toEqual([]);
+  });
+
+  it('holders that arrived Hidden have shown nothing yet: their recoloured items are still spread when they unhide', () => {
+    const holders = crowd(8).map((h) => { (h as { physicsState: number }).physicsState = PhysicsState.Hidden; return h; });
+    const items = holders.map((h, i) => wield(h, 0x80002000 + i));
+    const r = rig([...holders, ...items], { costs: { build: 0.1, dress: 50 }, player: meAtOrigin() });
+    r.run(20);
+    expect(r.layer.attached.size).toBe(0);
+    for (const h of holders) (h as { physicsState: number }).physicsState = 0;
+    r.run(1);
+    expect(r.layer.attached.size).toBe(1);
+    r.run(20);
+    expect(r.layer.attached.size).toBe(8);
+  });
+
+  it('two look changes on one frame, while other dresses wait, leave both characters dressed', () => {
+    const a = creature(0x80000001, 5), b = creature(0x80000002, 6);
+    const r = rig([a, b], { player: meAtOrigin() });
+    r.run(8);
+    expect(r.whole()).toBe(2);
+    for (const o of crowd(10)) r.world.set(o.guid, o);
+    r.run(1);
+    for (const o of [a, b]) r.world.set(o.guid, { ...o, textureChanges: [{ partIndex: 0, oldTexture: 1, newTexture: 2 }] } as Fed);
+    r.run(1);
+    for (const o of [a, b]) {
+      expect(r.feed.isDrawn(o.guid)).toBe(true);
+      expect(r.dresser.whole.has(r.feed.handleOf(o.guid)), `dressed ${o.guid.toString(16)}`).toBe(true);
+    }
+  });
+
+  it('the local player is dressed, held item and all, before any stranger\'s body', () => {
+    const me = creature(0x50000001, 0, { objectDescFlags: ObjectDescriptionFlag.Player });
+    const sword = wield(me, 0x80002001);
+    const r = rig([...crowd(30), sword], { player: me });
+    r.run(1);
+    const h = r.feed.handleOf(me.guid);
+    expect(r.layer.log[0]).toBe(`create:${h}`);
+    expect(r.layer.log[1]).toBe(`dress:${h}`);
+    expect(r.dresser.whole.has(h)).toBe(true);
+    expect([...r.layer.attached.values()]).toContain(h);
+  });
+
+  it('one newcomer a frame behind a backlog of dresses waits its turn, and the frame stays within the bound', () => {
+    const originals = crowd(20);
+    const r = rig(originals, { costs: { build: 0.01 }, player: meAtOrigin() });
+    r.run(1);
+    expect(r.drawn()).toBe(20);
+    r.costs.build = 2.5;
+    const late: Fed[] = [];
+    let worst = 0;
+    for (let f = 0; f < 22; f++) {
+      const o = creature(0x80004000 + f, 90);
+      late.push(o);
+      r.world.set(o.guid, o);
+      worst = Math.max(worst, r.frame());
+      const waiting = originals.filter((x) => !r.dresser.whole.has(r.feed.handleOf(x.guid))).length;
+      if (waiting > 0) for (const x of late) expect(r.dresser.whole.has(r.feed.handleOf(x.guid)), `newcomer dressed with ${waiting} nearer waiting`).toBe(false);
+    }
+    expect(originals.every((x) => r.dresser.whole.has(r.feed.handleOf(x.guid)))).toBe(true);
+    expect(worst).toBeLessThanOrEqual(FEED_WORK_BUDGET_MS + 2.5 + 9);
+  });
+
+  it('a missile is built on the frame it appears', () => {
+    const r = rig(crowd(30), { player: meAtOrigin() });
+    r.run(1);
+    const bolt = creature(0x80005000, 40, { itemType: ItemType.Misc, subPalettes: [], physicsState: PhysicsState.Missile });
+    r.world.set(bolt.guid, bolt);
+    r.run(1);
+    expect(r.drawn()).toBeLessThan(31);
+    expect(r.feed.isDrawn(bolt.guid)).toBe(true);
+  });
+
+  it('a near object that is not a character (a door, a chest) is built ahead of nearer strangers, a far one in its turn', () => {
+    const door = creature(0x80005000, 19, { itemType: ItemType.Misc, subPalettes: [], objectDescFlags: ObjectDescriptionFlag.Door });
+    const tower = creature(0x80005001, 80, { itemType: ItemType.Misc, subPalettes: [] });
+    const r = rig([], { player: meAtOrigin() });
+    r.run(1);
+    for (const o of [...crowd(30), tower, door]) r.world.set(o.guid, o);
+    r.run(1);
+    expect(r.feed.isDrawn(door.guid)).toBe(true);
+    expect(r.feed.isDrawn(tower.guid)).toBe(false);
+  });
+
+  it('a look change on every frame does not hold the waiting bodies back', () => {
+    const a = creature(0x80000001, 5);
+    const r = rig([a], { costs: { build: 10 }, player: meAtOrigin() });
+    r.run(3);
+    const late = [creature(0x80000002, 30), creature(0x80000003, 31)];
+    for (const o of late) r.world.set(o.guid, o);
+    for (let f = 0; f < 5; f++) {
+      r.world.set(a.guid, { ...a, textureChanges: [{ partIndex: 0, oldTexture: 1, newTexture: 2 + f }] } as Fed);
+      r.run(1);
+    }
+    for (const o of late) expect(r.feed.isDrawn(o.guid)).toBe(true);
+  });
+
+  it('a character that appears with a nearer object is still built on its frame', () => {
+    const r = rig([], { costs: { build: 6 }, player: meAtOrigin() });
+    r.run(1);
+    const c = creature(0x80000001, 8), rock = creature(0x80000002, 3, { itemType: ItemType.Misc, subPalettes: [] });
+    r.world.set(c.guid, c);
+    r.world.set(rock.guid, rock);
+    r.run(1);
+    expect(r.feed.isDrawn(c.guid)).toBe(true);
+    expect(r.dresser.whole.has(r.feed.handleOf(c.guid))).toBe(true);
+  });
+
+  it('the worst frame of a long backlog is the budget plus one body and one dress', () => {
+    const r = rig(crowd(12), { costs: { build: 5.9, dress: 19.8 }, player: meAtOrigin() });
+    r.run(1);
+    let worst = 0;
+    for (let f = 0; f < 80; f++) {
+      if (f < 40) for (const g of [0x80006000 + 2 * f, 0x80006001 + 2 * f]) r.world.set(g, creature(g, 5)); // two a frame: more than the budget starts
+      worst = Math.max(worst, r.frame());
+    }
+    expect(worst).toBeGreaterThan(FEED_WORK_BUDGET_MS + 19.8); // a starved dress did run on top of the bodies
+    expect(worst).toBeLessThanOrEqual(FEED_WORK_BUDGET_MS + 5.9 + 19.8 + 1e-9);
+  });
+
+  it('nearest first also for work that has waited past the starvation time, on a clock that moves between reads', () => {
+    const objs = crowd(60); // walk order: farthest first
+    const r = rig(objs, { player: meAtOrigin(), tick: TICK });
+    const t0 = r.clock.t;
+    for (let f = 0; f < 200 && r.whole() < 60; f++) r.run(1);
+    expect(r.whole()).toBe(60);
+    expect(r.clock.t - t0).toBeGreaterThan(2 * FEED_WORK_STARVE_MS);
+    const at = new Map(objs.map((o) => [r.feed.handleOf(o.guid), o.record.pos[0]]));
+    const dressed = r.dresser.calls.map((h) => at.get(h)!);
+    expect(dressed).toEqual([...dressed].sort((a, b) => a - b));
+  });
+
+  it('a lone drawn character given two recoloured items gets both on the same frame', () => {
+    const c = creature(0x80000001, 8);
+    const r = rig([c], { costs: { dress: 20 }, player: meAtOrigin() });
+    r.run(3);
+    for (const item of [wield(c, 0x80002001), wield(c, 0x80002002)]) r.world.set(item.guid, item);
+    r.run(1);
+    expect(r.layer.attached.size).toBe(2);
+    expect(r.whole()).toBe(3);
+  });
+
+  it('past MISS_ARRIVAL_WINDOW_FRAMES a file that never came is no longer asked for on arrivals', () => {
+    const r = rig([creature(0x80000001, 8), creature(0x80000002, 9)], { costs: { build: 0.1, dress: 1 }, player: meAtOrigin() });
+    r.dresser.readsEach = 1; // and nothing ever arrives
+    const asked = (): number => { const n = r.dresser.calls.length; for (let i = 0; i < 20; i++) { r.feed.filesArrived(); r.run(1); } return r.dresser.calls.length - n; };
+    r.run(2);
+    expect(asked()).toBeGreaterThanOrEqual(20); // inside the window every signal asks
+    r.run(MISS_ARRIVAL_WINDOW_FRAMES);
+    expect(asked()).toBeLessThanOrEqual(2); // the backoff alone
+  });
+});
+
+describe('the host\'s frame budget (setFrameBudgetMs)', () => {
+  it('is honoured from the next frame, and null gives the default back', () => {
+    const r = rig(crowd(), { costs: { build: 2.5, dress: 0 } });
+    r.run(1);
+    expect(r.layer.live.size).toBe(3);
+    r.feed.setFrameBudgetMs(30);
+    r.run(1);
+    expect(r.layer.live.size).toBe(3 + 12);
+    r.feed.setFrameBudgetMs(null);
+    r.run(1);
+    expect(r.layer.live.size).toBe(3 + 12 + 3);
+  });
+
+  it('does not turn the budget on where it is off', () => {
+    const r = rig(crowd(), { budget: 0, costs: { build: 50, dress: 50 } });
+    r.feed.setFrameBudgetMs(6);
+    r.run(1);
+    expect(r.layer.live.size).toBe(30);
+    expect(r.dresser.calls.length).toBe(DRESSES_PER_FRAME);
   });
 });
 

@@ -17,9 +17,10 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
  * transform, `visible` or `userData.objCellId` any more). A held item is a copy the host files on the holder record's `held` list (C1b-1; the feed reads no `wielded_*` node): acgl2 attaches
  * its own copy to the holder's holding location (the layer follows the holder from then on).
  *
- * TIME BUDGET (`sources.workBudgetMs`, `?buildbudget=`): builds and dresses of a crowd are spread over frames by time. The walk poses what is built and queues what is not;
- * `runWork` then builds the queued bodies (undressed) and dresses them, in the order: local player, selected / attacker, then nearest, work that waited FEED_WORK_STARVE_MS
- * before nearer work. At least one item goes through every frame. One character on its own is never split. 0 / absent: DRESSES_PER_FRAME alone, builds unlimited.
+ * TIME BUDGET (`sources.workBudgetMs`, `?buildbudget=`, `setFrameBudgetMs`): builds and dresses of a crowd are spread over frames by time. The walk poses what is built and queues
+ * what is not; `runWork` then does the local player whole, builds the queued bodies (undressed) and dresses them, in the order: selected / attacker, objects that are not characters
+ * within FEED_WORK_NEAR_M, work that waited FEED_WORK_STARVE_MS (oldest first), the rest nearest first. A character that appears alone is never split. Missiles are never queued.
+ * 0 / absent: DRESSES_PER_FRAME alone, builds unlimited.
  *
  * WHAT STAYS ON THREE (never hidden, so never lost):
  *   - an object acgl2 refused (`create` returned -1 or threw: unknown Setup, no drawable part, band full), retried on a backoff (a character's wait is capped at
@@ -88,12 +89,16 @@ export const FAULT_QUIET_FRAMES = 600;
 /** At most this many recoloured objects are dressed per frame (each decodes its palette-indexed textures on first sight); the rest stay on three until a later frame. */
 export const DRESSES_PER_FRAME = 3;
 /**
- * The DreamWeave time budget (ms) for builds and dresses in one frame: an item is started only while the frame's work is under it, so a frame's work is at most this plus one
- * item. Measured on an RX 570 PC with 30 characters: a first-time build is 2.0 ms (median, 6.0 worst), a dress 6.8 ms (median, 19.8 worst), a repeat build under 0.2 ms.
+ * The DreamWeave time budget (ms) for builds and dresses in one frame: queued work is started only while the frame's work is under it, except that a frame always starts one
+ * queued body and, when a dress has waited FEED_WORK_STARVE_MS, one such dress: queued work costs at most this plus one body plus one dress. Outside the budget (charged to it,
+ * never refused): the local player and a character that appears alone, done whole, and what the walk does at once (missiles, a new look of a drawn object, lit hidden objects).
+ * Measured on an RX 570 PC with 30 characters: a first-time build is 2.0 ms (median, 6.0 worst), a dress 6.8 ms (median, 19.8 worst), a repeat build under 0.2 ms.
  */
 export const FEED_WORK_BUDGET_MS = 6;
 /** Work waiting this long (ms) goes before nearer work, and one such dress a frame runs even when the builds used the budget up. */
 export const FEED_WORK_STARVE_MS = 400;
+/** An object that is not a character (door, portal, chest, item on the ground) within this many metres of the local player is built before strangers. */
+export const FEED_WORK_NEAR_M = 20;
 /** What a held copy has queued for `runWork`. */
 const COPY_ATTACH = 1, COPY_REDRESS = 2;
 
@@ -407,6 +412,8 @@ class ObjRec extends PartCache {
   waitSince = 0.5;
   /** Nothing of it waited the frame before it was last queued. */
   qFresh = false;
+  /** It has been shown with every held copy attached: a later change of its copies is attached at once, so nothing blinks out. */
+  settled = false;
 }
 
 /** What `dress` found: the layer refused / threw, dressed some surfaces only, or dressed everything. */
@@ -515,6 +522,10 @@ export class Acgl2ObjectFeed {
   private copiesRefusedNow = 0;
   /** Time budget, this frame: the budget (0 = none), what the work started so far took, how many items, and starved items allowed past the budget. */
   private budgetMs = 0;
+  /** The host's budget in place of the source's (`setFrameBudgetMs`), 0 = none. */
+  private hostBudgetMs = 0;
+  /** The one clock reading that stamps everything that starts waiting this frame, -1 = not read yet. */
+  private frameNow = 0.5;
   private spentMs = 0.5;
   private ranN = 0;
   private forceN = 0;
@@ -525,7 +536,7 @@ export class Acgl2ObjectFeed {
   private readonly dressQ: ObjRec[] = [];
   /** A held copy of the holder being walked has work queued. */
   private copyWork = false;
-  /** The holder being walked is rebuilt for a new look: its copies are attached again at once. */
+  /** The holder being walked has a new look, or has shown all its copies before: a copy is attached at once. */
   private rebuilding = false;
   /** Whether the last `dress` read a streamed file that was not resident. */
   private dressMissed = false;
@@ -665,6 +676,12 @@ export class Acgl2ObjectFeed {
   }
 
   /**
+   * The host's frame budget for builds and dresses (ms) from the next `update`, in place of the source's; null (or not above 0) = the source's again. It changes the size of the
+   * budget only: with the budget off (`workBudgetMs` absent or 0) it does nothing.
+   */
+  setFrameBudgetMs(ms: number | null): void { this.hostBudgetMs = ms !== null && ms > 0 ? ms : 0; }
+
+  /**
    * One frame, BEFORE acgl2's `beginFrame`: create what is new, rebuild what changed its look, pose what is drawn, take out what is gone. A fault in one
    * object takes that object out of acgl2 and leaves it on three (retried later); it never stops the others.
    */
@@ -674,8 +691,8 @@ export class Acgl2ObjectFeed {
     this.frame = frameNo;
     this.knobs = knobs;
     const budget = this.sources.workBudgetMs !== undefined ? this.sources.workBudgetMs() : 0;
-    this.budgetMs = budget > 0 ? budget : 0;
-    this.spentMs = 0; this.ranN = 0; this.forceN = 0;
+    this.budgetMs = budget > 0 ? (this.hostBudgetMs > 0 ? this.hostBudgetMs : budget) : 0;
+    this.spentMs = 0; this.ranN = 0; this.forceN = 0; this.frameNow = -1;
     this.deferBodies = this.deferDresses = this.budgetMs > 0;
     this.clearWork();
     if (!this.target) return;
@@ -706,7 +723,7 @@ export class Acgl2ObjectFeed {
 
   private enqueue(q: ObjRec[], rec: ObjRec, obj: FeedObject, guid: number, kind: ObjectKind, rc: ObjectRecord): void {
     rec.qFresh = rec.qFrame < this.frame - 1; // nothing waited last frame: the wait starts now
-    if (rec.qFresh) rec.waitSince = this.now();
+    if (rec.qFresh) rec.waitSince = this.frameNow < 0 ? (this.frameNow = this.now()) : this.frameNow; // one stamp a frame: what arrived together is ordered by distance
     rec.qFrame = this.frame;
     rec.qObj = obj; rec.qRc = rc; rec.qGuid = guid; rec.qKind = kind;
     q.push(rec);
@@ -718,49 +735,86 @@ export class Acgl2ObjectFeed {
   }
 
   /**
-   * The queued work, after the walk: bodies first (built undressed, so a crowd is drawn soon), then dresses with what is left of the budget. A character that appears alone (the one
-   * body waiting, and new this frame: not the last of a crowd) or a lone dress with no body waiting is done whole: the budget spreads a crowd, it never splits one character.
+   * The queued work, after the walk: the local player whole; then bodies (built undressed, so a crowd is drawn soon); then dresses with what is left of the budget. A character that
+   * appears alone (the one stranger's character body waiting, new this frame, with no dress left over from an earlier frame) is done whole, as is a lone dress with no character body
+   * waiting: the budget spreads a crowd, it never splits one character.
    */
   private runWork(): void {
     this.deferBodies = false;
     const bodies = this.bodyQ, dresses = this.dressQ;
+    for (let i = 0; i < dresses.length; i++) {
+      const rec = dresses[i]!;
+      if (!rec.self) continue;
+      dresses[i] = dresses[dresses.length - 1]!; dresses.pop();
+      this.runWhole(rec, false); // the local player is dressed before any stranger's body
+      break;
+    }
     const n = bodies.length;
-    if (n === 1 && bodies[0]!.qFresh) {
-      const budget = this.budgetMs;
-      this.budgetMs = Infinity; this.deferDresses = false;
-      this.runBody(bodies[0]!);
-      this.budgetMs = budget; this.deferDresses = true;
-    } else if (n > 0) {
+    let characters = 0;
+    let lone: ObjRec | null = null;
+    for (let i = 0; i < n; i++) { const rec = bodies[i]!; if (!rec.self && rec.qKind !== 'item') { characters++; lone = rec; } }
+    if (lone !== null && (characters !== 1 || !lone.qFresh || this.waitingOver(dresses))) lone = null;
+    if (n > 0) {
       this.rank(bodies);
+      if (lone !== null) lone.qClass = 0; // ahead of anything that appeared with it
+      let run = 0;
       for (let i = 0; i < n; i++) {
-        if (!this.mayRun()) {
-          for (let j = i; j < n; j++) { this.refusedNow++; this.decline(FeedWhy.Waiting, bodies[j]!.qGuid); }
-          break;
+        const rec = this.takeBest(bodies, i);
+        if (rec.self || rec === lone) this.runWhole(rec, true);
+        else {
+          if (run > 0 && !this.mayRun()) { // one body a frame whatever the walk's own work took
+            for (let j = i; j < n; j++) { this.refusedNow++; this.decline(FeedWhy.Waiting, bodies[j]!.qGuid); }
+            break;
+          }
+          this.runBody(rec);
         }
-        this.runBody(this.takeBest(bodies, i));
+        run++;
       }
     }
     // Phase two: what was queued by the walk and by the bodies just built.
     this.deferDresses = false;
     const m = dresses.length;
     if (m === 0) return;
-    if (m === 1 && n === 0) this.budgetMs = Infinity;
+    if (m === 1 && characters === 0) this.budgetMs = Infinity;
     else this.rank(dresses);
-    let admitted = false;
     for (let i = 0; i < m; i++) {
-      const rec = this.takeBest(dresses, i);
       if (!this.mayRun()) {
-        if (admitted) break;
-        if (this.now() - rec.waitSince < FEED_WORK_STARVE_MS) continue; // the builds used the budget: only work that has waited long goes past it
-        this.forceN = 1; // this record's first step only
+        if (i === 0) this.dressStarved(dresses); // the builds used the budget: only work that has waited long goes past it
+        break;
       }
-      admitted = true;
-      this.dressWaiting(rec);
-      this.forceN = 0;
+      this.dressWaiting(this.takeBest(dresses, i));
     }
   }
 
-  /** Each queued record's rank: the local player, the selected object and the attacker, what has waited long, then the rest; nearest first within a rank. */
+  /** A body (`body`) or a queued dress done whole, whatever the budget: the local player, and a character on its own. */
+  private runWhole(rec: ObjRec, body: boolean): void {
+    const budget = this.budgetMs, defer = this.deferDresses;
+    this.budgetMs = Infinity; this.deferDresses = false;
+    if (body) this.runBody(rec); else this.dressWaiting(rec);
+    this.budgetMs = budget; this.deferDresses = defer;
+  }
+
+  /** Whether a queued dress was already waiting last frame. */
+  private waitingOver(q: ObjRec[]): boolean {
+    for (let i = 0; i < q.length; i++) if (!q[i]!.qFresh) return true;
+    return false;
+  }
+
+  /** The first step of the best-ranked dress that has waited FEED_WORK_STARVE_MS (one pass: nothing else runs this frame). */
+  private dressStarved(q: ObjRec[]): void {
+    const now = this.now();
+    let best: ObjRec | null = null;
+    for (let i = 0; i < q.length; i++) {
+      const rec = q[i]!;
+      if (now - rec.waitSince >= FEED_WORK_STARVE_MS && (best === null || this.before(rec, best))) best = rec;
+    }
+    if (best === null) return;
+    this.forceN = 1;
+    this.dressWaiting(best);
+    this.forceN = 0;
+  }
+
+  /** Each queued record's rank: the local player, the selected object and the attacker, a near object that is not a character, what has waited long, then the rest. */
   private rank(q: ObjRec[]): void {
     const now = this.now();
     const sel = this.sources.selectedGuid !== undefined ? this.sources.selectedGuid() : 0;
@@ -768,20 +822,28 @@ export class Acgl2ObjectFeed {
     const me = this.player !== null ? this.player.record.pos : null;
     for (let i = 0; i < q.length; i++) {
       const rec = q[i]!;
-      rec.qClass = rec.self ? 0 : rec.qGuid === sel || rec.qGuid === atk ? 1 : now - rec.waitSince >= FEED_WORK_STARVE_MS ? 2 : 3;
-      if (me === null) { rec.qDist = 0; continue; }
-      const p = rec.qRc!.pos, x = p[0] - me[0], y = p[1] - me[1], z = p[2] - me[2];
-      rec.qDist = x * x + y * y + z * z;
+      let near = false;
+      if (me === null) rec.qDist = 0;
+      else {
+        const p = rec.qRc!.pos, x = p[0] - me[0], y = p[1] - me[1], z = p[2] - me[2];
+        rec.qDist = x * x + y * y + z * z;
+        near = rec.qKind === 'item' && rec.qDist <= FEED_WORK_NEAR_M * FEED_WORK_NEAR_M;
+      }
+      rec.qClass = rec.self ? 0 : rec.qGuid === sel || rec.qGuid === atk ? 1 : near ? 2 : now - rec.waitSince >= FEED_WORK_STARVE_MS ? 3 : 4;
     }
+  }
+
+  /** Whether `a` goes before `b`: by rank; among the long-waiting the oldest first; then the nearest. */
+  private before(a: ObjRec, b: ObjRec): boolean {
+    if (a.qClass !== b.qClass) return a.qClass < b.qClass;
+    if (a.qClass === 3 && a.waitSince !== b.waitSince) return a.waitSince < b.waitSince;
+    return a.qDist < b.qDist;
   }
 
   /** The best-ranked of `q[i..]`, swapped to `i` (only as much is ordered as the budget takes). */
   private takeBest(q: ObjRec[], i: number): ObjRec {
     let best = i;
-    for (let j = i + 1; j < q.length; j++) {
-      const a = q[j]!, b = q[best]!;
-      if (a.qClass !== b.qClass ? a.qClass < b.qClass : a.qClass === 2 && a.waitSince !== b.waitSince ? a.waitSince < b.waitSince : a.qDist < b.qDist) best = j;
-    }
+    for (let j = i + 1; j < q.length; j++) if (this.before(q[j]!, q[best]!)) best = j;
     const r = q[best]!;
     q[best] = q[i]!; q[i] = r;
     return r;
@@ -901,7 +963,8 @@ export class Acgl2ObjectFeed {
     let rec = rec0;
     const t = this.target!;
     let rebuild = false;
-    if (rec && rec.h >= 0 && this.changed(rec, obj, rc)) { this.teardown(rec); rec = undefined; rebuild = true; if (self) this.selfRec = null; else this.recs.delete(guid); }
+    let wasWhole = false; // the object being rebuilt was drawn fully dressed: its new look is dressed at once
+    if (rec && rec.h >= 0 && this.changed(rec, obj, rc)) { wasWhole = !rec.partial; this.teardown(rec); rec = undefined; rebuild = true; if (self) this.selfRec = null; else this.recs.delete(guid); }
     const kind = kindOf(obj);
     const take = this.wants(kind, obj, self, rec, rc);
     const mixed = this.wantMixed;
@@ -936,11 +999,12 @@ export class Acgl2ObjectFeed {
     if (rec.h < 0) {
       if (rec.missAt >= 0 && rec.missAt !== this.arrivals) this.arrived(rec);
       if (this.frame < rec.retryAt) { this.refusedNow++; this.decline(FeedWhy.Backoff, guid); return; }
-      // A new body waits for its turn in `runWork`; a look change of an object already in the layer is rebuilt at once, so it never blinks out.
-      if (this.deferBodies && !rebuild) { this.enqueue(this.bodyQ, rec, obj, guid, kind, rc); return; }
+      // A new body waits for its turn in `runWork`; a look change of an object already in the layer is rebuilt at once, so it never blinks out. A missile or spell
+      // projectile never waits: it can be gone before its turn.
+      if (this.deferBodies && !rebuild && (ps0 & PhysicsState.Missile) === 0) { this.enqueue(this.bodyQ, rec, obj, guid, kind, rc); return; }
       if (this.dressesNow >= this.dressCap() && recoloured(obj) && !(self || kind !== 'item')) { this.refusedNow++; this.decline(FeedWhy.DressCap, guid); return; } // an item: later frames (the cap is per frame, not a backoff); a character is created undressed instead
       const at = this.began();
-      const built = this.build(t, rec, obj, kind, rc, this.deferDresses && !(rebuild && this.mayRun()));
+      const built = this.build(t, rec, obj, kind, rc, this.deferDresses && !wasWhole);
       this.charge(at);
       if (!built) { this.refusedNow++; this.decline(FeedWhy.CreateRefused, guid); return; }
     }
@@ -955,9 +1019,11 @@ export class Acgl2ObjectFeed {
     // The held copies first. An ITEM is drawn only when every copy on it is (hiding a part hides the copy under it); a character is always drawn:
     // a copy acgl2 does not take (no desc for the item, a refused attach) is left out, never the creature or player holding it.
     this.copyWork = false;
-    this.rebuilding = rebuild;
-    const complete = this.syncCopies(t, rec, obj, rc);
-    this.rebuilding = false;
+    this.rebuilding = rebuild || rec.settled;
+    let complete = false;
+    try { complete = this.syncCopies(t, rec, obj, rc); } finally { this.rebuilding = false; }
+    // Not while Hidden: its copies are out of the layer then, and counted complete without having been shown (a group portalling in).
+    if (complete && rec.held.length > 0 && (ps0 & PhysicsState.Hidden) === 0) rec.settled = true;
     if (this.deferDresses && (dressWork || this.copyWork)) this.enqueue(this.dressQ, rec, obj, guid, kind, rc);
     // The two opt-outs (held, recolour) are the owner's switches: they keep the holder on three.
     if (!complete && (!rec.character || this.knobs.skipHeld || !this.knobs.recolour)) { this.decline(FeedWhy.CopiesIncomplete, guid); this.unfile(rec); return; }
@@ -1037,8 +1103,7 @@ export class Acgl2ObjectFeed {
     if (!rec.undrawn) { rec.undrawn = true; t.setDrawn(rec.h, false); rec.posed = false; }
     const defer = this.deferDresses;
     this.deferDresses = false; // a lit object that is not drawn is not queued for `runWork`: its copies are dealt with here
-    this.syncCopies(t, rec, obj, rc, true);
-    this.deferDresses = defer;
+    try { this.syncCopies(t, rec, obj, rc, true); } finally { this.deferDresses = defer; }
     this.cellBuf[0] = cell;
     this.writeEntry(rc);
     if (!t.setPose(rec.h, this.entry, this.sources.frames(guid), this.cellBuf, 1)) { this.unfile(rec); return true; }
@@ -1303,7 +1368,7 @@ export class Acgl2ObjectFeed {
     if (t && rec.h >= 0) this.removeFrom(t, rec.h);
     // The layer frees the held copies with their holder (ServerObjects.remove): their handles go too.
     for (let i = 0; i < rec.held.length; i++) if (rec.held[i].h >= 0) this.guidOfHandle.delete(rec.held[i].h);
-    rec.h = -1; rec.posed = false; rec.poseCell = -1; rec.culled = false; rec.undrawn = false; rec.lightsKept = false; rec.held.length = 0;
+    rec.h = -1; rec.posed = false; rec.poseCell = -1; rec.culled = false; rec.undrawn = false; rec.lightsKept = false; rec.settled = false; rec.held.length = 0;
   }
 
   private removeFrom(t: Acgl2ObjectTarget, h: number): void {
@@ -1387,7 +1452,7 @@ export class Acgl2ObjectFeed {
     // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
     const item = rec.self ? this.player!.heldItem(hr.guid as number) : this.sources.objects().get(hr.guid as number);
     const eligible = this.heldEligible(item, hr);
-    let redo = this.rebuilding; // a new look on a copy (or its holder) that is shown: attached again at once, so it never blinks out
+    let redo = this.rebuilding; // a new look or a swap on a holder that is shown: attached at once, so it never blinks out
     if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; redo = true; }
     // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
     if (hr.failed && hr.missAt >= 0 && hr.missAt !== this.arrivals) this.arrived(hr);
