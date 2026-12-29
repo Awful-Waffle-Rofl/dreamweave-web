@@ -370,14 +370,16 @@ describe('while queued', () => {
     });
   }
 
-  it('a new look on a drawn character is rebuilt at once, however busy the frame: it never blinks out', () => {
-    const me = creature(0x80000001, 5);
-    const r = rig([me]);
+  it('a new look on a drawn character is rebuilt at once, held item and all, however busy the frame: nothing blinks out', () => {
+    const me = creature(0x80000001, 30); // farther than the newcomers: queued with them it would wait
+    const item = wield(me, 0x80002001);
+    const r = rig([me, item], { player: meAtOrigin() });
     r.run(2);
     for (const o of crowd(6)) r.world.set(o.guid, o);
     r.world.set(me.guid, { ...me, textureChanges: [{ partIndex: 0, oldTexture: 1, newTexture: 2 }] } as Fed);
     r.run(1);
     expect(r.feed.isDrawn(me.guid)).toBe(true);
+    expect([...r.layer.attached.values()]).toEqual([r.feed.handleOf(me.guid)]);
   });
 });
 

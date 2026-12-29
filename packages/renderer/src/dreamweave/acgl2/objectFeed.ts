@@ -525,6 +525,8 @@ export class Acgl2ObjectFeed {
   private readonly dressQ: ObjRec[] = [];
   /** A held copy of the holder being walked has work queued. */
   private copyWork = false;
+  /** The holder being walked is rebuilt for a new look: its copies are attached again at once. */
+  private rebuilding = false;
   /** Whether the last `dress` read a streamed file that was not resident. */
   private dressMissed = false;
 
@@ -953,7 +955,9 @@ export class Acgl2ObjectFeed {
     // The held copies first. An ITEM is drawn only when every copy on it is (hiding a part hides the copy under it); a character is always drawn:
     // a copy acgl2 does not take (no desc for the item, a refused attach) is left out, never the creature or player holding it.
     this.copyWork = false;
+    this.rebuilding = rebuild;
     const complete = this.syncCopies(t, rec, obj, rc);
+    this.rebuilding = false;
     if (this.deferDresses && (dressWork || this.copyWork)) this.enqueue(this.dressQ, rec, obj, guid, kind, rc);
     // The two opt-outs (held, recolour) are the owner's switches: they keep the holder on three.
     if (!complete && (!rec.character || this.knobs.skipHeld || !this.knobs.recolour)) { this.decline(FeedWhy.CopiesIncomplete, guid); this.unfile(rec); return; }
@@ -1383,7 +1387,7 @@ export class Acgl2ObjectFeed {
     // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
     const item = rec.self ? this.player!.heldItem(hr.guid as number) : this.sources.objects().get(hr.guid as number);
     const eligible = this.heldEligible(item, hr);
-    let redo = false; // a new look on a copy that is shown: attached again at once, so it never blinks out
+    let redo = this.rebuilding; // a new look on a copy (or its holder) that is shown: attached again at once, so it never blinks out
     if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; redo = true; }
     // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
     if (hr.failed && hr.missAt >= 0 && hr.missAt !== this.arrivals) this.arrived(hr);
