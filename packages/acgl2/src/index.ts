@@ -96,6 +96,9 @@ export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type Pose
 export * from './world/Viewports.js';
 export { ViewportOffscreen } from './world/ViewportOffscreen.js';
 export * from './world/PortalTunnel.js';
+export * from './world/tunnelTypes.js';
+export { tunnelFiles, tunnelDats } from './world/tunnelFiles.js';
+export { createTunnelCore } from './world/TunnelCore.js';
 export * from './world/ObjectLights.js';
 export * from './world/GlowLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
