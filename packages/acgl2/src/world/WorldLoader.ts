@@ -40,6 +40,8 @@ interface BuildJob {
   missed: boolean;
   /** What a rebuild of the block was waiting on, to tell progress. */
   readonly prev?: { waits: MissRecord; progressAt: number };
+  /** Files that already queued this build again because they arrived while it ran: each does so once, so a file that reads as resident but never reads cannot loop. */
+  late?: ReadonlySet<number>;
 }
 
 /** The DAT access the loader needs. */
@@ -177,7 +179,12 @@ export class WorldLoader {
   setDeferredBuilds(on: boolean): void {
     this.defer = on;
     if (on) return;
-    for (const job of [...this.jobs.values()]) this.finishJob(job);
+    let failed = false, first: unknown;
+    // One block that throws must not leave the others half built: nothing would step them again.
+    for (const job of [...this.jobs.values()]) {
+      try { this.finishJob(job); } catch (err) { if (!failed) { failed = true; first = err; } }
+    }
+    if (failed) throw first;
   }
 
   /** Chebyshev blocks from the focus (0 without a focus: every block counts as near). */
@@ -233,11 +240,11 @@ export class WorldLoader {
   private advance(job: BuildJob): boolean {
     const missed = structuralMisses();
     startMissRecord();
-    let done = true;
-    try { done = job.steps.next().done === true; } finally {
+    let done = true, threw = true;
+    try { done = job.steps.next().done === true; threw = false; } finally {
       for (const [fileId, src] of takeMissRecord()) job.waits.set(fileId, src);
       if (structuralMisses() !== missed) job.missed = true;
-      if (done) this.endJob(job);
+      if (done) this.endJob(job, threw);
     }
     return done;
   }
@@ -246,14 +253,29 @@ export class WorldLoader {
     while (!this.advance(job)) { /* the next step */ }
   }
 
-  private endJob(job: BuildJob): void {
+  private endJob(job: BuildJob, threw: boolean): void {
     if (this.jobs.get(job.id) === job) this.jobs.delete(job.id);
     const { id, prev, waits } = job;
     if (job.missed) {
       let progressAt = prev?.progressAt ?? missNow();
       if (prev) for (const w of prev.waits.keys()) if (!waits.has(w)) { progressAt = missNow(); break; } // a file it waited on has arrived
       this.incompleteBlocks.set(id, { waits, progressAt });
+      if (this.defer && !threw) this.requeueLate(job, progressAt);
     } else this.incompleteBlocks.delete(id);
+  }
+
+  /**
+   * A file a stepped build missed can arrive while later steps run. The arrival signal then finds the block in no retry list (it is still a
+   * job), so nothing would ask again before the next file or the slow poll: queue the block again here.
+   */
+  private requeueLate(job: BuildJob, progressAt: number): void {
+    let late: Set<number> | null = null;
+    for (const [fileId, src] of job.waits) if (!job.late?.has(fileId) && residentNow(src, fileId) === true) (late ??= new Set(job.late)).add(fileId);
+    if (late === null) return;
+    this.clearBlockObjects(job.id);
+    this.loadObjects(job.id, { waits: job.waits, progressAt });
+    const again = this.jobs.get(job.id);
+    if (again) again.late = late;
   }
 
   /** Block slots the world holds (MAX_BLOCKS). */

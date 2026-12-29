@@ -15,10 +15,11 @@ import type { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDes
 import { LandblockEvents } from '../packages/world-geom/src/records/landblockEvents.js';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
-import { CoverLoad, COVER_LOAD_BUDGET_MS, coverLoadBudget, type CoverLoadTarget } from '../packages/renderer/src/dreamweave/acgl2/coverLoad.js';
+import { CoverLoad, COVER_LOAD_BUDGET_MS, COVER_LOAD_WORKER_BUDGET_MS, coverLoadBudget, playerFocus, type CoverLoadTarget } from '../packages/renderer/src/dreamweave/acgl2/coverLoad.js';
 import { createWorldReadyGate, WORLD_READY_CAP_MS, WORLD_READY_CONTENT_WAIT_MS, type WorldReadySource } from '../packages/renderer/src/dreamweave/acgl2/worldReady.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { blockRecord, worldDigest } from './_harness/acgl2BlockRecord.ts';
 
 const HAS_DATS = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.cell);
 const id = (bx: number, by: number): number => (((bx << 24) | (by << 16) | 0xffff) >>> 0);
@@ -31,13 +32,22 @@ const square = (bx: number, by: number, r: number): number[] => {
 const HOLTBURG = [0xa9, 0xb4] as const;
 const EASTHAM = [0xce, 0x94] as const;
 
+/**
+ * `worldDigest` of the 3x3 blocks round Holtburg and Eastham as main built them BEFORE covered loading (recorded at origin/main f8809c98b
+ * with the same harness): one-shot and sliced loads share one build path now, so comparing them alone cannot show that path is unchanged.
+ * A change that means to alter what a block holds records a new value.
+ */
+const MAIN_DIGEST = '81c305e6b656e12c9d92dbc68605e4e4b3bae38d9a79200d683b0963d3cd8f75';
+
 /** A dat that can hold files back: a held file reads null and counts as a streaming miss until `arrive`. */
 class HeldDat {
   readonly held = new Set<number>();
   readonly read = new Set<number>();
+  /** Reads of a held file. */
+  missed = 0;
   constructor(private readonly db: { getFileData(i: number): ArrayBuffer | null }) {}
   getFileData(i: number): ArrayBuffer | null {
-    if (this.held.has(i)) { noteDatMiss(); return null; }
+    if (this.held.has(i)) { this.missed++; noteDatMiss(); return null; }
     this.read.add(i);
     return this.db.getFileData(i);
   }
@@ -69,31 +79,6 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
     return a;
   }
 
-  /** What the world holds of one block, independent of the order it was built in (part rows and library slots are not). */
-  function blockRecord(a: Acgl2, fileId: number): unknown {
-    const info = a.loader!.blocks.get(fileId);
-    if (!info) return null;
-    const w = a.world! as unknown as Record<string, never> & {
-      blockPartHead: Int32Array; nextInBlock: Int32Array; chainOf: Int32Array; flags: Uint8Array; punchOf: Int32Array;
-      cx: Float64Array; cy: Float64Array; cz: Float64Array; rad: Float64Array; objRad: Float32Array; objH: Float32Array; casterFlags: Uint8Array;
-      terrain: Array<{ src: { heights: ArrayLike<number>; terrain: ArrayLike<number> }; meshes: Map<number, unknown> } | null>;
-      blockMinY: Float32Array; blockMaxY: Float32Array; parts: { tex: { item(i: number): Float32Array } };
-    };
-    const parts: string[] = [];
-    for (let i = w.blockPartHead[info.slot]; i >= 0; i = w.nextInBlock[i]) {
-      const gfx = a.lib!.chains[w.chainOf[i]].gfxId;
-      const m = Array.from(w.parts.tex.item(i).subarray(0, 12), (v) => v.toFixed(4)).join(',');
-      parts.push([gfx, w.flags[i], w.punchOf[i] >= 0, w.cx[i], w.cy[i], w.cz[i], w.rad[i], w.objRad[i], w.objH[i], w.casterFlags[i], m].join('|'));
-    }
-    parts.sort();
-    const t = w.terrain[info.slot];
-    const glow = (a.glow as unknown as { blocks: Map<number, Float64Array> }).blocks.get(fileId);
-    return {
-      statics: info.statics, buildings: info.buildings, scenery: info.scenery, partCount: info.parts, parts,
-      glow: glow ? Array.from(glow) : null,
-      terrain: t ? [Array.from(t.src.heights), Array.from(t.src.terrain), w.blockMinY[info.slot], w.blockMaxY[info.slot]] : null,
-    };
-  }
   const records = (a: Acgl2, ids: number[]): unknown[] => ids.map((i) => blockRecord(a, i));
   const liveParts = (a: Acgl2): number => (a.world as unknown as { liveParts: number }).liveParts;
   const held = (a: Acgl2): number => a.statics!.stats.held;
@@ -223,6 +208,80 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
     assertSame(got, oneShot([far, near]), [far, near]);
   }, 60_000);
 
+  it('one-shot and stepped loads both hold what main held before covered loading', () => {
+    const ids = [...square(...HOLTBURG, 1), ...square(...EASTHAM, 1)];
+    expect(worldDigest(oneShot(ids), ids)).toBe(MAIN_DIGEST);
+    const got = world();
+    got.setDeferredBuilds(true);
+    got.setFocus(id(...HOLTBURG));
+    for (const i of ids) got.loadBlock(i, true);
+    while (got.stepBuild()) { /* every step */ }
+    expect(worldDigest(got, ids)).toBe(MAIN_DIGEST);
+  }, 120_000);
+
+  // ------------------------------------------------------------------------------------------------- files that arrive late
+
+  /** The GfxObj / Setup files a one-shot load of `one` reads. */
+  const modelFiles = (one: number): number[] => {
+    const probe = new HeldDat(portal);
+    oneShot([one], { portal: probe });
+    return [...probe.read].filter((f) => (f >>> 24) === 0x01 || (f >>> 24) === 0x02);
+  };
+
+  it('a file that arrives while its block is still being built is picked up without the poll', () => {
+    const one = id(...HOLTBURG);
+    const want = oneShot([one]);
+    let checked = 0;
+    for (const file of modelFiles(one)) {
+      const hp = new HeldDat(portal);
+      hp.held.add(file);
+      const a = world({ portal: hp });
+      a.setDeferredBuilds(true);
+      a.loadBlock(one, true);
+      while (hp.missed === 0 && a.stepBuild()) { /* up to the step that misses the file */ }
+      if (hp.missed === 0 || a.queuedBuilds() === 0) continue; // the build never missed it, or missed it on its last step
+      hp.held.clear();
+      a.retryAfterArrival(); // the arrival signal: the block is still a job, so it is in no retry list
+      while (a.stepBuild()) { /* finish */ }
+      expect(a.loader!.waitingBlocks, `file ${file.toString(16)}`).toBe(0);
+      expect(blockRecord(a, one), `file ${file.toString(16)}`).toEqual(blockRecord(want, one));
+      if (++checked === 3) break;
+    }
+    expect(checked).toBe(3);
+  }, 120_000);
+
+  it('a file that reads as resident and never reads queues the block again once, not for ever', () => {
+    const one = id(...HOLTBURG);
+    const file = modelFiles(one)[0];
+    const hp = new HeldDat(portal);
+    hp.held.add(file);
+    hp.isResident = () => true; // a lying dat: the peek says yes, the read misses
+    const a = world({ portal: hp });
+    a.setDeferredBuilds(true);
+    a.loadBlock(one, true);
+    let steps = 0;
+    while (steps < 50_000 && a.stepBuild()) steps++;
+    expect(hp.missed).toBeGreaterThan(0);
+    expect(steps).toBeLessThan(5_000);
+    expect(a.queuedBuilds()).toBe(0);
+    expect(a.loader!.waitingBlocks).toBe(1);
+  }, 60_000);
+
+  it('a block that throws when the deferred builds end does not strand the other blocks', () => {
+    const [bad, good] = [id(...HOLTBURG), id(...EASTHAM)];
+    const a = world();
+    a.setDeferredBuilds(true);
+    a.loadBlock(bad, true);
+    a.loadBlock(good, true);
+    const lib = a.lib! as unknown as { objectFor(objId: number, building: boolean): unknown };
+    const real = lib.objectFor.bind(lib);
+    let thrown = false;
+    lib.objectFor = (o, b) => { if (!thrown) { thrown = true; throw new Error('bad record'); } return real(o, b); };
+    expect(() => a.setDeferredBuilds(false)).toThrow('bad record');
+    expect(a.queuedBuilds()).toBe(0);
+    expect(blockRecord(a, good)).toEqual(blockRecord(oneShot([good]), good));
+  }, 60_000);
+
   // ------------------------------------------------------------------------------------------------- the covered frames
 
   interface Rig {
@@ -230,6 +289,8 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
     clock: { t: number; perRead: number };
     focus: { bx: number; by: number };
     settles: number;
+    /** What the next upload call costs on the fake clock, ms. */
+    settleCost: number;
     /** Stands in for a world with no free block slot. */
     full: boolean;
     frame(covered?: boolean): void;
@@ -250,13 +311,13 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
       owedBlocks: (ring) => a.owedBlocks(ring),
       get freeBlockSlots() { return r.full ? 0 : a.freeBlockSlots; },
     };
-    const r = { a, events, hub, log, clock, focus, settles: 0, full: false } as Rig;
+    const r = { a, events, hub, log, clock, focus, settles: 0, settleCost: 0, full: false } as Rig;
     r.cover = new CoverLoad({
       hub,
       target: () => target,
       cells: () => opts.cells ?? null,
       focus: () => focus,
-      settle: () => { r.settles++; a.settleUploads(); },
+      settle: () => { r.settles++; clock.t += r.settleCost; a.settleUploads(); },
       clock: () => (clock.t += clock.perRead),
       onError: (where, err) => { throw new Error(`${where}: ${String(err)}`); },
     }, () => opts.enabled ?? true, '');
@@ -484,5 +545,116 @@ describe.skipIf(!HAS_DATS)('covered loading (needs DAT files)', () => {
     r.frame();
     expect(calls.map((c) => c.split(' ')[0])).toEqual(['unload', 'unload', 'unload', 'load']);
     expect(r.cover.owed(), 'one near cell still to load').toBe(1);
+  }, 60_000);
+
+  // ------------------------------------------------------------------------------------------------------ what "near" means
+
+  it('the focus is the player: the dungeon landblock in a dungeon, whatever the coordinates floor to', () => {
+    const f = { bx: -1, by: -1 };
+    // A dungeon cell of landblock 0x01E9 at local y = -250: its world coordinates floor two blocks away.
+    const z = 0xe9 * 192 - 250;
+    expect(Math.floor(z / 192) & 0xff).toBe(0xe7);
+    playerFocus(f, true, 0x01e90120, 0x01 * 192 + 30, z);
+    expect(f).toEqual({ bx: 0x01, by: 0xe9 });
+    playerFocus(f, false, 0, 0xa9 * 192 + 191, 0xb4 * 192 + 1);
+    expect(f).toEqual({ bx: 0xa9, by: 0xb4 });
+    playerFocus(f, true, 0, 0xa9 * 192, 0xb4 * 192); // flagged but no cell yet: the coordinates
+    expect(f).toEqual({ bx: 0xa9, by: 0xb4 });
+  });
+
+  /** An env cell hub over one landblock of `n` cells (and `far` cells four blocks away), with a load that can be refused. */
+  function cellRig(n: number, far = 0, refuse: (c: number) => boolean = () => false) {
+    const calls: string[] = [];
+    // `update` also builds the draw frame, which needs a real camera: only the load and retry half is under test here.
+    const cellHub = new Acgl2CellFeedHub((where, err) => { if (where !== 'build') throw new Error(`${where}: ${String(err)}`); });
+    cellHub.attach({
+      loadCell: (c) => { calls.push(`load ${c.toString(16)}`); return !refuse(c); }, unloadCell: () => {}, setCellFrame: () => {},
+      lastRefusalWasMiss: () => true,
+    });
+    const block = (bx: number, by: number): number => (bx << 8) | by;
+    const meshes = (k: number): Map<number, { visible: boolean }> => new Map(Array.from({ length: k }, (_, j) => [0x100 + j, { visible: true }]));
+    const surface = new Map([[block(...HOLTBURG), { meshes: meshes(n), stabSet: new Set<number>() }], [block(HOLTBURG[0] + 4, HOLTBURG[1]), { meshes: meshes(far), stabSet: new Set<number>() }]]);
+    const sources = { surface: () => surface, dungeon: { active: () => false, cells: () => new Map() } } as unknown as CellFrameSources;
+    return { calls, cellHub, sources, cells: { hub: cellHub, sources } };
+  }
+
+  it('a frame that shows the world loads the near cells and keeps budgeting the far ones', () => {
+    const c = cellRig(5, 4);
+    const r = rig({ cells: c.cells });
+    r.cover.budgetMs = 0;
+    r.frame();
+    expect(c.calls).toHaveLength(1);
+    r.frame(false);
+    expect(c.calls.filter((l) => l.startsWith('load a9b4')), 'every near cell at once').toHaveLength(5);
+    expect(c.calls.length, 'not the far ones').toBeLessThanOrEqual(6);
+    expect(r.cover.pacing).toBe(true);
+    for (let k = 0; k < 10 && r.cover.pacing; k++) {
+      const before = c.calls.length;
+      r.frame(false);
+      expect(c.calls.length - before).toBeLessThanOrEqual(1);
+    }
+    expect(c.calls).toHaveLength(9);
+    expect(r.cover.pacing).toBe(false);
+    expect(c.cellHub.deferLoads).toBe(false);
+  }, 60_000);
+
+  it('a near cell still waiting for a file is owed, as a near block is', () => {
+    const c = cellRig(3, 0, (id) => (id & 0xffff) === 0x101);
+    const r = rig({ cells: c.cells });
+    r.cover.budgetMs = 1000;
+    r.frame();
+    expect(c.calls).toHaveLength(3);
+    expect(r.cover.owed()).toBe(1);
+    r.frame();
+    expect(r.cover.owed()).toBe(1);
+  }, 60_000);
+
+  it('a frame both paced and drawn retries a refused cell no more often than the draw alone', () => {
+    const retries = (paced: boolean): number => {
+      const c = cellRig(1, 0, () => true);
+      for (let k = 0; k < 300; k++) {
+        if (paced) c.cellHub.syncPaced(c.sources, () => true, () => true, false, true);
+        c.cellHub.update(c.sources, {} as never, k);
+      }
+      return c.calls.length;
+    };
+    const tick = (): number => {
+      const c = cellRig(1, 0, () => true);
+      for (let k = 0; k < 300; k++) c.cellHub.syncPaced(c.sources, () => true, () => true);
+      return c.calls.length;
+    };
+    const drawOnly = retries(false);
+    expect(drawOnly, 'the backoff does retry').toBeGreaterThan(1);
+    expect(retries(true)).toBeLessThanOrEqual(drawOnly);
+    expect(tick(), 'covered and not drawn, the pacer keeps the retry clock').toBeGreaterThan(1);
+  }, 60_000);
+
+  // ------------------------------------------------------------------------------------------------------------ the budget
+
+  it('the uploads of one frame come out of the next frame budget, and a step still runs', () => {
+    const r = rig();
+    r.cover.budgetMs = 8;
+    r.arrive(...HOLTBURG, 1);
+    const steps = (): number => { const before = r.cover.readings.steps; r.frame(); return r.cover.readings.steps - before; };
+    expect(steps()).toBeGreaterThan(1);
+    r.settleCost = 8;
+    steps();
+    expect(steps()).toBe(1);
+    r.settleCost = 0;
+    steps();
+    expect(steps()).toBeGreaterThan(1);
+  }, 60_000);
+
+  it('the budget is larger only while something else draws the tunnel and no world is drawn', () => {
+    const r = rig();
+    r.arrive(...HOLTBURG, 3);
+    const steps = (covered: boolean, drawn: boolean): number => { const before = r.cover.readings.steps; r.cover.step(covered, drawn); return r.cover.readings.steps - before; };
+    const main = steps(true, false);
+    r.cover.tunnelDrawnByWorker = () => true;
+    const worker = steps(true, false);
+    const fading = steps(true, true);
+    expect(COVER_LOAD_WORKER_BUDGET_MS).toBeGreaterThan(COVER_LOAD_BUDGET_MS);
+    expect(worker).toBeGreaterThan(main * 2);
+    expect(fading).toBeLessThan(worker / 2);
   }, 60_000);
 });

@@ -210,6 +210,7 @@ import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOver
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
+import { playerFocus } from './dreamweave/acgl2/coverLoad.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import type { Acgl2SceneViews } from './dreamweave/acgl2/sceneViews.js';
@@ -3518,7 +3519,7 @@ async function main() {
   const holdsOwnItem = (guid: number): boolean => !serverObjectManager?.getObject(guid) && objectRecords.self.held.some((r) => r.heldGuid === guid);
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
-  let acgl2CoverLoad: { step(covered: boolean): void } | null = null; // dreamweave/acgl2/coverLoad.ts
+  let acgl2CoverLoad: { step(covered: boolean, drawn: boolean): void } | null = null; // dreamweave/acgl2/coverLoad.ts
   let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // the portal tunnel acgl2 draws on its canvas (C9); declared here because frameStep reads it from the first animate()
   let tunnelShowedCanvas = false; // C9: the tunnel un-hid the pre-play canvas (see frameStep)
   const acgl2WorldReady = createWorldReadyGate(() => acgl2WorldReadySource);
@@ -24015,7 +24016,7 @@ async function main() {
     framePhases.mark(PHASE.lod);
     // C0w: under the cover nothing draws, so acgl2's pending uploads are issued here (worldReady.ts); not while the tunnel is up but not yet on screen.
     // The destination is fed to acgl2 under the same cover, a few ms a frame (coverLoad.ts), before the gate looks at what is left.
-    if (!gameUI.portalTunnelRevealPending) acgl2CoverLoad?.step(gameUI.portalSpaceCovering);
+    if (!gameUI.portalTunnelRevealPending) acgl2CoverLoad?.step(gameUI.portalSpaceCovering, !skipWorldDraw(draw, sceneManager.capturePending, gameUI.worldHiddenByPortalSpace));
     if (gameUI.portalSpaceCovering && !gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
     framePhases.mark(PHASE.warmup);
 
@@ -24407,6 +24408,7 @@ async function main() {
       // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
       notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showRendererFailureNotice(document, text); },
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
+      coverFocus: (out) => playerFocus(out, playerInDungeon, dungeonLandblockId, playerWorldX, playerWorldZ),
       // The offscreen creature views redraw once acgl2 has restored (GameUI no longer listens on the canvas: it ran first, while the views still refused).
       onRestored: () => gameUI.redrawRendererViews(),
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).

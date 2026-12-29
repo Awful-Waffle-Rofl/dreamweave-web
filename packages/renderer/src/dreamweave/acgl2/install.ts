@@ -1,7 +1,7 @@
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, PostDebugMode, PostFrameApi, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
-import { CoverLoad, type CoverLoadTarget } from './coverLoad.js';
+import { CoverLoad, coverLoadOn, type CoverLoadTarget } from './coverLoad.js';
 import { grassHost } from './grassHost.js';
 import { makeGpuPassHandle, type GpuPassTimerLike } from './gpuPassHandle.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
@@ -235,6 +235,8 @@ export interface Acgl2InstallDeps {
   host: Acgl2SceneHost;
   /** Covered loading's switch (coverLoad.ts `coverLoadOn`, the default: `?coverload=0`); tests pass their own. */
   coverLoadOn?: () => boolean;
+  /** The player's block, written into `out` (coverLoad.ts `playerFocus`). "Nearest" is measured from it; without it, from the camera's block. Not read with covered loading off. */
+  coverFocus?: (out: { bx: number; by: number }) => void;
   /** `location.search` (what `acgl2SearchFor` left of it): the knobs are read from here. acgl2 is always on: there is no URL spelling and no option that turns it off. */
   search: string;
   /**
@@ -483,12 +485,19 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     log,
   });
 
+  const focusBlock = { bx: 0, by: 0 };
+  /** The block "nearest" is measured from: one source for the draw hook and the pacer, so the build order does not flip between them. */
+  const readFocus = (): { bx: number; by: number } => {
+    if (deps.coverFocus && (deps.coverLoadOn ?? coverLoadOn)()) deps.coverFocus(focusBlock);
+    else { const e = host.cameraRecord.pos; focusBlock.bx = Math.floor(e[0] / 192) & 0xff; focusBlock.by = Math.floor(e[2] / 192) & 0xff; }
+    return focusBlock;
+  };
   const coverSettle = (): void => { const r = worldReady.readiness(); if (r && r.uploadDebt > 0) worldReady.settle(); };
   const coverLoad = new CoverLoad({
     hub,
     target: () => (instance && handle.enabled && feedState === 'attached' && instance.stepBuild ? (instance as unknown as CoverLoadTarget) : null),
     cells: () => (cellState === 'attached' && deps.cells ? { hub: deps.cells.hub, sources: deps.cells.sources } : null),
-    focus: () => { const e = host.cameraRecord.pos; return { bx: Math.floor(e[0] / 192) & 0xff, by: Math.floor(e[2] / 192) & 0xff }; },
+    focus: readFocus,
     settle: coverSettle,
     clock: now,
     onError: (where, err) => log(`[acgl2] covered load ${where} failed`, err),
@@ -698,10 +707,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       }
       return;
     }
-    // When the world is full acgl2 keeps the blocks nearest this one: the landblock under the camera (the player's, as the camera follows it).
+    // When the world is full acgl2 keeps the blocks nearest this one: the player's (`readFocus`).
     if (a.setFocus) {
-      const e = host.cameraRecord.pos;
-      const id = (((Math.floor(e[0] / 192) & 0xff) << 24) | ((Math.floor(e[2] / 192) & 0xff) << 16) | 0xffff) >>> 0;
+      const f = readFocus();
+      const id = ((f.bx << 24) | (f.by << 16) | 0xffff) >>> 0;
       if (id !== lastFocus) { lastFocus = id; try { a.setFocus(id); } catch (err) { log('[acgl2] setFocus threw', err); } }
     }
     // The cell frame: the host's visibility rules have run (this is inside the draw); acgl2 gets the snapshot.
