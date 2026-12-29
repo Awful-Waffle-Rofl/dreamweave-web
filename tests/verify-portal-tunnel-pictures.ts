@@ -1,7 +1,7 @@
 /** tools/lib/portal-tunnel-pictures.ts on pictures a real JPEG encoder made: it flags black, white and a stale picture, and does not flag motion. */
 import jpeg from 'jpeg-js';
 import { describe, expect, it } from 'vitest';
-import { judgePictures, pictureStat, type PictureStat } from '../tools/lib/portal-tunnel-pictures.ts';
+import { caseWrong, judgePictures, pictureStat, proofVerdict, type PictureStat } from '../tools/lib/portal-tunnel-pictures.ts';
 
 const WIDTH = 480, HEIGHT = 270;
 
@@ -53,5 +53,35 @@ describe('judgePictures', () => {
     const p = moving();
     p[8] = picture(128, { flat: 0 });
     expect(judgePictures(p, 0, 100)).toMatchObject({ pictures: 7, black: [], blips: [] });
+  });
+});
+
+describe('the magenta paint and the verdict', () => {
+  it('reads a painted canvas as magenta and a tunnel as not', () => {
+    const data = new Uint8Array(WIDTH * HEIGHT * 4).fill(255);
+    for (let i = 1; i < data.length; i += 4) data[i] = 0;
+    const painted = pictureStat(0, Buffer.from(jpeg.encode({ data, width: WIDTH, height: HEIGHT }, 50).data).toString('base64'));
+    expect(painted.magenta).toBeGreaterThan(0.95);
+    expect(picture(0, 0.3).magenta).toBe(0);
+  });
+
+  it('a case is wrong for a black, white or excursion at the start, black or white anywhere, or magenta anywhere', () => {
+    const ok = judgePictures(moving(), 0, 200);
+    expect(caseWrong(ok, ok, 0)).toBe(false);
+    expect(caseWrong(ok, ok, 1)).toBe(true);
+    expect(caseWrong({ ...ok, blips: [1] }, ok, 0)).toBe(true);
+    expect(caseWrong(ok, { ...ok, black: [1] }, 0)).toBe(true);
+    expect(caseWrong(ok, { ...ok, blips: [1] }, 0)).toBe(false);
+  });
+
+  const c = (arm: string, wrong: boolean, magenta = 0) => ({ arm, case: 'x', wrong, magenta });
+  it('passes only when off and on are clean, on painted, and the control failed', () => {
+    const good = [c('off', false), c('on', false), c('early', true)];
+    expect(proofVerdict(good, { on: 3 }).ok).toBe(true);
+    expect(proofVerdict([c('off', false), c('on', true), c('early', true)], { on: 3 }).ok).toBe(false);
+    expect(proofVerdict([c('off', true), c('on', false), c('early', true)], { on: 3 }).ok).toBe(false);
+    expect(proofVerdict([c('off', false), c('on', false), c('early', false)], { on: 3 }).ok).toBe(false);
+    expect(proofVerdict(good, { on: 0 }).ok).toBe(false);
+    expect(proofVerdict([c('off', false)], {}).ok).toBe(false);
   });
 });

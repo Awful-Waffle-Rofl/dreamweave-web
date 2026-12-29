@@ -16,7 +16,11 @@
  *
  * Run it through the queue on a machine with a real GPU: `sim submit --class exclusive --machine alt --source commit:<sha> --pull runs-out --
  * npx tsx tools/portal-tunnel-proof.ts --label <l>`. Firefox runs on the main PC (the lab Firefox): `--class batch --machine main`, the command wrapped in
- * `perf-firefox.ts start` / `stop`, with `--browser firefox`. Exit 0: it measured (read the numbers); 2: it could not.
+ * `perf-firefox.ts start` / `stop`, with `--browser firefox`. Exit 0: every check held and the control failed; 1: a check failed, or the control passed; 2: it
+ * could not measure.
+ *
+ * MAGENTA (tools/lib/portal-tunnel-hooks.ts): at the end of every tunnel the worker's canvas is painted magenta. Any magenta picture anywhere in any recording
+ * is a canvas shown with an earlier tunnel's picture, however short or similar; the run also reads what the hidden overlay canvas holds after each case.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -27,11 +31,15 @@ import { gunzipSync } from 'node:zlib';
 import type { CDPSession, Page } from 'playwright';
 import { PNG } from 'pngjs';
 import type { FirefoxWorld } from './lib/game-session-firefox.ts';
-import { judgePictures, pictureStat, type Judged, type PictureStat } from './lib/portal-tunnel-pictures.ts';
+import { PAGE_WORKER_HOOK } from './lib/portal-tunnel-hooks.ts';
+import { MAGENTA_FRACTION, caseWrong, judgePictures, pictureStat, proofVerdict, type CaseResult, type Judged, type PictureStat } from './lib/portal-tunnel-pictures.ts';
 
 const REPO = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const argv = process.argv.slice(2);
 const arg = (name: string, dflt: string): string => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
+
+/** What the hidden overlay canvas holds, as one averaged pixel (null: no overlay canvas). */
+const HOLDS = `(() => { const c = document.getElementById('portal-tunnel-overlay'); if (!c) return null; try { const o = document.createElement('canvas'); o.width = 1; o.height = 1; const x = o.getContext('2d'); x.drawImage(c, 0, 0, 1, 1); return Array.from(x.getImageData(0, 0, 1, 1).data).join(','); } catch (e) { return e.name; } })()`;
 
 /**
  * Page hooks: state changes, main-thread blocks, the injected block, the hand-over. Installed by a preload script as soon as the page has a tunnel, already
@@ -83,7 +91,7 @@ interface Stopped {
   workerFrames: number; mainFrames: number; upAt: number | null; workerAt: number | null; handOverMs: number | null; arrival: Hop['arrival']; search: string;
 }
 /** The hand-over pictures of one case: the required window (tunnel start to 500 ms past the hand-over) and, for information, the whole tunnel. */
-interface Seen { arm: string; page: number; case: string; handOverMs: number | null; start: Judged; whole: Judged }
+interface Seen { arm: string; page: number; case: string; handOverMs: number | null; start: Judged; whole: Judged; magenta: number; holds: unknown }
 interface Hop {
   arm: string; page: number; dest: string; kind: string;
   /** Tunnel up to tunnel gone (first of states 2-5 to state 6), ms. */
@@ -207,7 +215,7 @@ async function run(): Promise<number> {
   const urlOf = (arm: (typeof arms)[number]): Promise<string> => perfLoginUrl('perf-event-view', process.env, [['degmul', '1'], ['renderAdapt', '0'], ...arm.params]);
   const home = loadScenario(arg('--home', 'forest-34da-e'));
   const towns = [loadScenario('eastham-square'), loadScenario('holtburg-town-view')];
-  const result: { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; stills?: unknown; errors: string[] } = { hops: [], seen: [], cases: {}, errors: [] };
+  const result: { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; painted: Record<string, number>; stills?: unknown; errors: string[] } = { hops: [], seen: [], cases: {}, painted: {}, errors: [] };
   const note = (s: string): void => { result.errors.push(redactSecrets(s)); };
   const save = (): void => writeFileSync(join(out, 'result.json'), redactSecrets(JSON.stringify(result, null, 2)) + '\n');
 
@@ -225,18 +233,28 @@ async function run(): Promise<number> {
   edge?.page.on('console', (m) => { if (/portal tunnel/i.test(m.text())) note(m.text()); });
   try {
     /** Keep a case's hand-over pictures: judged, and the wrong ones written out. */
-    const judge = (arm: string, pageNo: number, name: string, pictures: Picture[], r: Stopped): void => {
+    /** Count what this page's worker has painted magenta so far into its arm's total. */
+    let paintedSeen = 0;
+    const countPaint = async (arm: string): Promise<void> => {
+      const n = await ev<number>('window.__tpw ? window.__tpw.painted : 0');
+      result.painted[arm] = (result.painted[arm] ?? 0) + Math.max(0, n - paintedSeen);
+      paintedSeen = n;
+    };
+    const judge = async (arm: string, pageNo: number, name: string, pictures: Picture[], r: Stopped): Promise<void> => {
+      await countPaint(arm);
       const ups = r.trans.filter(([, s]) => s >= 2 && s <= 5);
       if (!ups.length) { note(`${arm} ${name}: no tunnel was seen`); return; }
       const from = ups[0]![0], gone = r.trans.find(([t, s]) => t > from && (s === 6 || s === 0))?.[0] ?? ups.at(-1)![0];
       const stats: PictureStat[] = pictures.map((p) => pictureStat(p.t, p.data));
       const start = judgePictures(stats, from, (r.workerAt ?? from) + 500), whole = judgePictures(stats, from, gone);
-      const seen: Seen = { arm, page: pageNo, case: name, handOverMs: r.workerAt === null ? null : Math.round(r.workerAt - from), start, whole };
+      // Magenta is looked for in the whole recording, not only in a window: it must never be seen.
+      const magenta = stats.flatMap((s, i) => (s.magenta > MAGENTA_FRACTION ? [i] : []));
+      const seen: Seen = { arm, page: pageNo, case: name, handOverMs: r.workerAt === null ? null : Math.round(r.workerAt - from), start, whole, magenta: magenta.length, holds: await ev(HOLDS) };
       result.seen.push(seen);
-      for (const i of [...new Set([...whole.black, ...whole.white, ...whole.blips, ...start.black, ...start.blips])].slice(0, 6)) {
+      for (const i of [...new Set([...magenta.slice(0, 2), ...whole.black, ...whole.white, ...whole.blips, ...start.black, ...start.blips])].slice(0, 6)) {
         for (const k of [i - 1, i, i + 1]) if (pictures[k]) writeFileSync(join(out, `wrong-${arm}-${name}-${i}-${k - i + 1}-${Math.round(pictures[k]!.t - from)}ms.jpg`), Buffer.from(pictures[k]!.data, 'base64'));
       }
-      log(`${arm} ${name}: hand-over ${seen.handOverMs} ms; start ${JSON.stringify({ ...start, black: start.black.length, white: start.white.length, blips: start.blips.length })}; whole black ${whole.black.length} white ${whole.white.length} blips ${whole.blips.length} worst ${whole.worstBlip}`);
+      log(`${arm} ${name}: hand-over ${seen.handOverMs} ms; start ${JSON.stringify({ ...start, black: start.black.length, white: start.white.length, blips: start.blips.length })}; whole black ${whole.black.length} white ${whole.white.length} blips ${whole.blips.length} worst ${whole.worstBlip}; magenta ${magenta.length}; canvas holds ${String(seen.holds)}`);
       save();
     };
     let preloaded = false;
@@ -247,22 +265,23 @@ async function run(): Promise<number> {
         fox = await enterWorldFirefox({ url: await urlOf(arm), needsStaff: true, viewport, consoleFilter: /portal tunnel/i });
         page = fox.page as unknown as Page;
         const client = (fox.page as unknown as { client: { send(m: string, p: object, t?: number): Promise<unknown> } }).client;
-        await client.send('script.addPreloadScript', { functionDeclaration: `() => { ${HOOKS} }` });
+        await client.send('script.addPreloadScript', { functionDeclaration: `() => { ${PAGE_WORKER_HOOK}; ${HOOKS} }` });
         cast = profilerCast((m, p, t) => client.send(m, p, t));
       } else {
-        if (!preloaded) await page.addInitScript(HOOKS);
+        if (!preloaded) await page.addInitScript(`${PAGE_WORKER_HOOK};\n${HOOKS}`);
         preloaded = true;
         await cdp?.detach().catch(() => undefined);
         cdp = await page.context().newCDPSession(page); // a session per arm: its frame listener goes with it
         cast = await screencast(cdp);
       }
+      paintedSeen = 0; // a new page counts from nothing
       // The login tunnel: the recording runs across the page load.
       await cast.start();
       await page.goto(await urlOf(arm), { waitUntil: 'domcontentloaded' });
       if (firefox) { for (let i = 0; i < 960 && !(await ev<boolean>('!!window.__tp && window.__tp.upAt !== null')); i++) await page.waitForTimeout(250); }
       else if (!(await waitForWorld(page, { timeoutMs: 240_000, log }))) throw new Error(`arm ${arm.name}: not in the world after loading the page`);
       for (let i = 0; i < 160 && !(await ev<boolean>('!!window.__tp && window.__tp.upAt !== null && window.__ac.gameUI.portalSpaceState === 0')); i++) await page.waitForTimeout(250);
-      if (await ev<boolean>('!!window.__tp')) judge(arm.name, pageNo, 'login', await cast.take(), await ev<Stopped>(STOP));
+      if (await ev<boolean>('!!window.__tp')) await judge(arm.name, pageNo, 'login', await cast.take(), await ev<Stopped>(STOP));
       else throw new Error('the page has no portal tunnel seam');
       // `--throttle N`: the page's main thread N times slower (Edge only), for the arrival-budget trade on a slow machine.
       if (throttle > 1 && !firefox) await cdp!.send('Emulation.setCPUThrottlingRate', { rate: throttle });
@@ -283,7 +302,7 @@ async function run(): Promise<number> {
       await settled();
       const r = await ev<Stopped>(STOP);
       const pictures = await cast!.take();
-      judge(arm, pageNo, `${kind}-${scenario.name}`, pictures, r);
+      await judge(arm, pageNo, `${kind}-${scenario.name}`, pictures, r);
       const distinct = distinctPictures(pictures);
       const windows: Window_[] = r.trans.map(([t, s], i) => ({ state: s, from: t, to: r.trans[i + 1]?.[0] ?? t }));
       const up = r.trans.find(([, s]) => s >= 2 && s <= 5), gone = r.trans.find(([, s]) => s === 6);
@@ -319,13 +338,11 @@ async function run(): Promise<number> {
       await ev('window.__ac.gameUI.showPortalSpace()');
       let drawer = '';
       for (let i = 0; i < 80 && drawer !== 'worker'; i++) { await page.waitForTimeout(100); drawer = await ev<string>('window.__ac.gameUI.uiHost.portalTunnel.drawer'); }
-      const worker = page.workers().find((w) => /tunnel\.worker/.test(w.url()));
-      if (drawer !== 'worker' || !worker) throw new Error(`stills: the worker is not drawing (drawer ${drawer}, workers ${page.workers().map((w) => w.url().split('/').pop()).join(' ')})`);
+      if (drawer !== 'worker' || !(await ev<boolean>('!!(window.__tpw && window.__tpw.worker)'))) throw new Error(`stills: the hooked worker is not drawing (drawer ${drawer})`);
       await page.waitForTimeout(2500); // past the first roll segment's start
       const pageOrigin = await ev<number>('performance.timeOrigin');
       const frozen = await ev<number>(`(() => { const ui = window.__ac.gameUI, t = performance.now(); ui.portalClock = () => t / 1000; return t; })()`);
-      const workerOrigin = await worker.evaluate(() => performance.timeOrigin);
-      await worker.evaluate((at) => { performance.now = () => at; }, frozen + pageOrigin - workerOrigin);
+      await ev(`window.__tpw.worker.postMessage({ __proof: 'freeze', pageMs: ${frozen}, pageOrigin: ${pageOrigin} })`);
       await page.waitForTimeout(500);
       const byWorker = await page.screenshot();
       await ev(`(() => { const pt = window.__ac.gameUI.uiHost.portalTunnel; pt.deps.main.draw(); pt.canvas.style.display = 'none'; })()`);
@@ -337,7 +354,7 @@ async function run(): Promise<number> {
       log(`stills: ${JSON.stringify(result.stills)}`);
       save();
       // Leave the page as it was: the worker's own clock back, and the tunnel closed, which restores the portal clock.
-      await worker.evaluate(() => { delete (performance as { now?: unknown }).now; });
+      await ev("window.__tpw.worker.postMessage({ __proof: 'thaw' })");
       await ev('window.__ac.gameUI.hidePortalSpace()');
       await page.waitForTimeout(1000);
     };
@@ -366,9 +383,32 @@ async function run(): Promise<number> {
       const pictures = await cast!.take();
       const distinct = distinctPictures(pictures);
       const ups = r.trans.filter(([, s]) => s >= 2 && s <= 5), from = ups[0]?.[0] ?? 0, to = ups.at(-1)?.[0] ?? 0;
-      judge(arm, pageNo, name, pictures, r);
+      await judge(arm, pageNo, name, pictures, r);
       result.cases[name] = { reached, before, after, later, end: await reading(), states: r.trans.map(([, s]) => s).join(','), longestFreezeMs: Math.round(longestFreeze(distinct, from, to, to)) };
       log(`case ${name}: ${JSON.stringify(result.cases[name])}`);
+      save();
+    };
+    /** A held tunnel whose worker stops reporting for 3 s and then goes on: who draws before, during and after. */
+    const quietCase = async (arm: string, pageNo: number): Promise<void> => {
+      await cast!.start();
+      await ev(START);
+      await ev('window.__ac.gameUI.showPortalSpace()');
+      const reached = await until(`${TUNNEL}.drawer === 'worker'`);
+      await page.waitForTimeout(600);
+      const before = await reading();
+      await ev("window.__tpw.worker.postMessage({ __proof: 'quiet', ms: 3000 })");
+      await page.waitForTimeout(400);
+      const early = await reading();
+      await page.waitForTimeout(1600);
+      const quiet = await reading();
+      await page.waitForTimeout(2500);
+      const resumed = await reading();
+      await ev('window.__ac.gameUI.hidePortalSpace()');
+      await page.waitForTimeout(1000);
+      const r = await ev<Stopped>(STOP);
+      await judge(arm, pageNo, 'quiet-worker', await cast!.take(), r);
+      result.cases['quiet-worker'] = { reached, before, at400ms: early, at2000ms: quiet, at4500ms: resumed, workersMade: await ev('window.__tpw.made') };
+      log(`case quiet-worker: ${JSON.stringify(result.cases['quiet-worker'])}`);
       save();
     };
     const liveCases = async (arm: string, pageNo: number): Promise<void> => {
@@ -376,33 +416,17 @@ async function run(): Promise<number> {
       const teleport = (to: (typeof towns)[number]) => (): Promise<unknown> => chatLine(page, to.teleport);
       // A second portal while the first tunnel is on its way out.
       await liveCase(arm, pageNo, 'portal-during-exit', teleport(town), 'window.__ac.gameUI.portalSpaceState === 5', teleport(home));
-      if (!firefox) {
-        await liveCase(arm, pageNo, 'page-context-lost', teleport(town), `${TUNNEL}.drawer === 'worker'`, () =>
-          ev(`(() => { const e = window.__ac.sceneManager.renderer.getContext().getExtension('WEBGL_lose_context'); e.loseContext(); setTimeout(() => e.restoreContext(), 250); })()`));
-        await liveCase(arm, pageNo, 'after-page-restore', teleport(home), 'window.__ac.gameUI.portalSpaceState === 3', async () => undefined);
-        // A fresh page: after a restore of the page's context a lost worker is replaced at once, and this case is the other one (the worker's loss alone).
-        await cast!.stop();
-        await openArm(arms.find((a) => a.name === arm)!, pageNo);
-        const worker = page.workers().find((w) => /tunnel\.worker/.test(w.url()));
-        if (!worker) { note('no tunnel worker to lose the context of'); return; }
-        // The worker's context is not reachable from outside its module: take it from its next call of a per-frame method (viewport is cached away).
-        await worker.evaluate(() => {
-          const proto = WebGL2RenderingContext.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
-          for (const name of ['clear', 'drawElements', 'drawArrays', 'drawElementsInstanced', 'useProgram']) {
-            const real = proto[name]!;
-            proto[name] = function (this: unknown, ...a: unknown[]) { (globalThis as { __gl?: unknown }).__gl = this; return real.apply(this as never, a); };
-          }
-        });
-        await liveCase(arm, pageNo, 'worker-context-lost', teleport(town), `${TUNNEL}.drawer === 'worker'`, async () => {
-          const lost = await worker.evaluate(() => {
-            const gl = (globalThis as { __gl?: WebGL2RenderingContext }).__gl;
-            gl?.getExtension('WEBGL_lose_context')?.loseContext();
-            return !!gl;
-          }).catch((e: unknown) => String(e));
-          result.cases['worker-context-lost-injected'] = lost;
-        });
-        await liveCase(arm, pageNo, 'after-worker-loss', teleport(home), 'window.__ac.gameUI.portalSpaceState === 3', async () => undefined);
-      }
+      await quietCase(arm, pageNo);
+      await liveCase(arm, pageNo, 'after-quiet', teleport(town), 'window.__ac.gameUI.portalSpaceState === 3', async () => undefined);
+      await liveCase(arm, pageNo, 'page-context-lost', teleport(home), `${TUNNEL}.drawer === 'worker'`, () =>
+        ev(`(() => { const e = window.__ac.sceneManager.renderer.getContext().getExtension('WEBGL_lose_context'); e.loseContext(); setTimeout(() => e.restoreContext(), 250); })()`));
+      await liveCase(arm, pageNo, 'after-page-restore', teleport(town), 'window.__ac.gameUI.portalSpaceState === 3', async () => undefined);
+      // A fresh page: after a restore of the page's context a lost worker is replaced at once, and this case is the other one (the worker's loss alone).
+      await cast!.stop();
+      await openArm(arms.find((a) => a.name === arm)!, pageNo);
+      await liveCase(arm, pageNo, 'worker-context-lost', teleport(town), `${TUNNEL}.drawer === 'worker'`, () => ev("window.__tpw.worker.postMessage({ __proof: 'lose' })"));
+      result.cases['worker-context-lost-injected'] = await ev('({ lost: window.__tpw.lost, errors: window.__tpw.errors })');
+      await liveCase(arm, pageNo, 'after-worker-loss', teleport(home), 'window.__ac.gameUI.portalSpaceState === 3', async () => undefined);
     };
     /** The logoff's tunnel; the page is at character select afterwards. */
     const logoff = async (arm: string, pageNo: number): Promise<void> => {
@@ -413,12 +437,11 @@ async function run(): Promise<number> {
       await page.waitForTimeout(9000);
       const r = await ev<Stopped>(STOP);
       const pictures = await cast!.take();
-      judge(arm, pageNo, 'logoff', pictures, r);
+      await judge(arm, pageNo, 'logoff', pictures, r);
       result.cases[`logoff-${arm}`] = { states: r.trans.map(([, s]) => s).join(','), workerFrames: r.workerFrames, mainFrames: r.mainFrames, end: await reading() };
       log(`case logoff-${arm}: ${JSON.stringify(result.cases[`logoff-${arm}`])}`);
       save();
     };
-
     for (let round = 0; round < rounds; round++) {
       for (const arm of arms.filter((a) => only.includes(a.name))) {
         const n = round * arms.length + arms.indexOf(arm);
@@ -435,7 +458,7 @@ async function run(): Promise<number> {
           }
         }
         if (round === 0 && arm.name === 'on' && throttle === 1) {
-          if (!firefox) await stills();
+          await stills();
           await liveCases(arm.name, n);
         }
         if (throttle > 1 && !firefox) await cdp!.send('Emulation.setCPUThrottlingRate', { rate: 1 });
@@ -449,7 +472,8 @@ async function run(): Promise<number> {
         cast = null;
       }
     }
-    return 0;
+    const verdict = proofVerdict(casesOf(result.seen), result.painted);
+    return verdict.ok ? 0 : 1;
   } catch (e) {
     note((e as Error).stack ?? String(e));
     log(`FAILED ${(e as Error).message}`);
@@ -463,8 +487,12 @@ async function run(): Promise<number> {
   }
 }
 
+function casesOf(seen: readonly Seen[]): CaseResult[] {
+  return seen.map((s) => ({ arm: s.arm, case: s.case, magenta: s.magenta, wrong: caseWrong(s.start, s.whole, s.magenta) }));
+}
+
 function summarize(out: string, redact: (s: string) => string): void {
-  const r = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')) as { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; stills?: unknown; errors: string[] };
+  const r = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')) as { gpu?: unknown; hops: Hop[]; seen: Seen[]; cases: Record<string, unknown>; painted: Record<string, number>; stills?: unknown; errors: string[] };
   const range = (xs: number[]): string => (xs.length ? `${[...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]} (${Math.min(...xs)}-${Math.max(...xs)})` : '-');
   console.log(`\nrenderer ${JSON.stringify(r.gpu)}`);
   console.log('arm | hops | tunnel ms median (range) | freeze s3 | freeze s4 | freeze s5 | freeze s6 | block s5 | s4 ms');
@@ -484,12 +512,9 @@ function summarize(out: string, redact: (s: string) => string): void {
   for (const h of r.hops.filter((q) => q.kind.startsWith('control'))) console.log(`  ${h.arm} state ${h.kind.slice(7)}: ${h.injected?.length ? h.injected.map((i) => `block ${i.ms} ms (drawer ${i.drawer}) -> longest picture freeze over it ${i.freeze} ms`).join(', ') : 'NOT SEEN'}`);
   console.log('\nhand-over pictures (tunnel start to hand-over + 500 ms): arm | case | hand-over ms | pictures | luma min-max | black | white | wrong (excursion) | worst');
   for (const s of r.seen) console.log(`  ${s.arm} | ${s.case} | ${s.handOverMs} | ${s.start.pictures} | ${s.start.minLuma}-${s.start.maxLuma} | ${s.start.black.length} | ${s.start.white.length} | ${s.start.blips.length} | ${s.start.worstBlip} (whole tunnel: black ${s.whole.black.length} white ${s.whole.white.length} wrong ${s.whole.blips.length} worst ${s.whole.worstBlip})`);
-  for (const arm of ['off', 'on', 'early']) {
-    const all = r.seen.filter((s) => s.arm === arm);
-    if (!all.length) continue;
-    const bad = all.filter((s) => s.start.black.length + s.start.white.length + s.start.blips.length > 0);
-    console.log(`  HAND-OVER CHECK ${arm}: ${bad.length ? `FAIL in ${bad.length} of ${all.length} cases (${bad.map((s) => s.case).join(', ')})` : `PASS over ${all.length} cases`}`);
-  }
+  console.log('\nmagenta (the worker canvas painted at each tunnel end): arm | case | magenta pictures | overlay canvas holds (rgba) after the case');
+  for (const s of r.seen.filter((q) => q.arm !== 'off')) console.log(`  ${s.arm} | ${s.case} | ${s.magenta} | ${String(s.holds)}`);
+  for (const line of proofVerdict(casesOf(r.seen), r.painted).lines) console.log(`  HAND-OVER CHECK ${line}`);
   console.log(`\ncases ${JSON.stringify(r.cases)}`);
   console.log(`\nstills ${JSON.stringify(r.stills ?? null)}`);
   console.log(redact(`errors ${JSON.stringify(r.errors.slice(0, 8))}`));
