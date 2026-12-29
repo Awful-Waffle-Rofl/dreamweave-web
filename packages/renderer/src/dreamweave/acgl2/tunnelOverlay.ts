@@ -1,5 +1,5 @@
 /**
- * The portal tunnel's page side with `?portalworker=1`: `PortalTunnelHost` (the main thread's tunnel, unchanged) wrapped with an opaque overlay canvas that a
+ * The portal tunnel's page side with the worker on (the DreamWeave default; `?portalworker=0` or config `"portalWorker": false` turns it off): `PortalTunnelHost` (the main thread's tunnel, unchanged) wrapped with an opaque overlay canvas that a
  * worker draws into (tunnel.worker.ts), so the tunnel keeps moving while the main thread is busy.
  *
  * The one rule: THE MAIN THREAD DRAWS THE TUNNEL until the worker reports the first frame drawn FOR THIS TUNNEL (`drawn` with this mount's number); from then
@@ -151,14 +151,23 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
   get drawCount(): number { return this.deps.main.drawCount; }
   /** Frames the worker reported drawn. */
   get workerFrames(): number { return this.fromWorker; }
-  /** Who draws the tunnel now. Null: no tunnel, or none that is drawn (a page that draws nothing, a main thread that cannot). */
-  get drawer(): 'main' | 'worker' | null { return !this.deps.main.isOpen ? null : this.workerShows ? 'worker' : this.mainDrew ? 'main' : null; }
+  /**
+   * Who draws the tunnel now, for work that is budgeted around it. 'main' only while a worker can still take this tunnel (one still building counts). Null: no
+   * tunnel, none that is drawn (a page that draws nothing, a main thread that cannot), or one no worker will take (Firefox's first; after a failure or a lost context).
+   */
+  get drawer(): 'main' | 'worker' | null {
+    if (!this.deps.main.isOpen) return null;
+    if (this.workerShows) return 'worker';
+    return this.mainDrew && this.workerAllowed ? 'main' : null;
+  }
+  /** A worker may exist: `prime`'s gate, and the `drawer`'s. */
+  private get workerAllowed(): boolean { return this.phase === 'idle' && !(this.deps.afterFirstTunnel && !this.tunnelEnded); }
   /** The tunnel frames that were SEEN, by whom drew them and when (page clock, ms): the overlay's while it is up, else the main thread's. */
   get frames(): TunnelFrameStamp[] { return this.stamps; }
 
   /** Make the worker and send it the tunnel's files, as far as both can be had now. Called when the game files attach, and again when missing files arrive. */
   prime(): void {
-    if (this.phase !== 'idle' || (this.deps.afterFirstTunnel && !this.tunnelEnded)) return;
+    if (!this.workerAllowed) return;
     if (!this.collect) {
       if (this.collectLoading) return;
       this.collectLoading = true;

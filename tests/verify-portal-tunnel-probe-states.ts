@@ -2,7 +2,7 @@
  * tools/acgl2-portal-tunnel-probe.ts `hopStat`: the per-state readings (3 to 6) and the worker's frames. The rows have the shape its page sampler pushes.
  */
 import { describe, expect, it } from 'vitest';
-import { hopStat, type Row } from '../tools/acgl2-portal-tunnel-probe.ts';
+import { hopStat, probeExtraArgs, type Row } from '../tools/acgl2-portal-tunnel-probe.ts';
 
 const row = (t: number, state: number, draws: number, worker: number): Row => ({ t, state, mounted: state >= 3 && state <= 5, open: state >= 3 && state <= 5, draws, worker });
 const ROWS: Row[] = [
@@ -22,5 +22,12 @@ describe('the probe\'s per-state readings', () => {
 
   it('counts the worker\'s frames in the window beside the main thread\'s draws', () => {
     expect([s.drawsInWindow, s.workerFramesInWindow]).toEqual([2, 2]);
+  });
+});
+
+describe('the probe takes its captures from the main thread', () => {
+  it('asks for the worker off, unless the caller names the switch', () => {
+    expect(probeExtraArgs(['--hops', '1'])).toEqual(['--param', 'portalworker=0']);
+    expect(probeExtraArgs(['--param', 'portalworker=1'])).toEqual([]);
   });
 });

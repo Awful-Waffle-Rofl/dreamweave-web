@@ -9,7 +9,8 @@
  * (GameUI), the frames the sampler saw in the tunnel's first TUNNEL_WINDOW_MS, the longest gap between them, the long tasks (>= 50 ms) that started in that
  * window, and how many tunnel frames acgl2 drew (`portalTunnel.drawCount`). A canvas capture is taken ~SHOT_AFTER_MS into the tunnel of each hop
  * (`<label>/tunnel-hop<N>.png`): view it, the verdict does not judge pixels.
- * With `?portalworker=1` a worker draws most of the tunnel: its frames are counted too (`portalTunnel.workerFrames`). Per hop the output also has every
+ * The probe asks for `?portalworker=0` (the capture is read from the main thread's own `draw`, which a worker's tunnel does not make). With
+ * `--param portalworker=1` a worker draws most of the tunnel: its frames are counted too (`portalTunnel.workerFrames`). Per hop the output also has every
  * state up to the world zoom-in (3 to 6): its time, the longest main-thread frame gap, the long tasks that started in it and the worker's frames. These are
  * main-thread readings; whether the PICTURE moved is tools/portal-tunnel-proof.ts.
  * Verdict (exit 0 = pass): every hop mounted a tunnel, acgl2 drew tunnel frames on every hop, and no hop's longest frame gap in the window passed HITCH_MS.
@@ -145,7 +146,13 @@ export function hopStat(hop: number, to: string, rows: readonly Row[], longTasks
   };
 }
 
+/** What the probe adds to its own command line (the page URL is built from it): the main thread's tunnel, unless the caller names the switch. */
+export function probeExtraArgs(argv: readonly string[]): string[] {
+  return argv.some((a) => a.startsWith('portalworker=')) ? [] : ['--param', 'portalworker=0'];
+}
+
 export async function main(argv: string[]): Promise<number> {
+  process.argv.push(...probeExtraArgs(argv));
   const log = (s: string): void => { console.error(s); };
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const from = flag('from', 'a9b4-census'), to = flag('to', 'eastham-square'), label = flag('label', 'acgl2-tunnel');

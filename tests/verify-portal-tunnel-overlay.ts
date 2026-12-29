@@ -374,11 +374,14 @@ describe('Firefox: the main thread draws the first tunnel, the worker starts onc
     openTunnel(r);
     await r.loaded();
     for (let i = 0; i < 4; i++) r.overlay.draw();
-    expect([r.workers.length, r.canvases.length, r.overlay.drawer]).toEqual([0, 0, 'main']);
+    // null: no worker can take this tunnel, so what loads under it keeps the full budget.
+    expect([r.workers.length, r.canvases.length, r.overlay.drawer]).toEqual([0, 0, null]);
     r.overlay.close();
     await r.loaded();
     expect(r.workers).toHaveLength(1);
     openTunnel(r);
+    r.overlay.draw();
+    expect(r.overlay.drawer, 'before the hand-over, with the worker still building: it can take this one').toBe('main');
     for (let i = 0; i < 6; i++) frame(r);
     expect(r.overlay.drawer).toBe('worker');
   });
@@ -484,7 +487,7 @@ describe('failures: the main thread draws on', () => {
     const before = r.mainRenders();
     for (let i = 0; i < 4; i++) { r.overlay.draw(); r.clock.page += 16; }
     expect(r.mainRenders()).toBe(before + 4);
-    expect(r.overlay.drawer).toBe('main');
+    expect(r.overlay.drawer, 'the worker is gone for the session').toBeNull();
     expect(r.canvases.filter((c) => !c.removed)).toEqual([]);
   }
   const broken: Array<[string, (r: Rig) => void]> = [
@@ -539,7 +542,7 @@ describe('failures: the main thread draws on', () => {
     r.worker().canvas.loseContext();
     r.worker().toPage();
     r.overlay.draw();
-    expect(r.overlay.drawer).toBe('main');
+    expect(r.overlay.drawer, 'no worker can take this tunnel until the restore').toBeNull();
     r.overlay.close();
     openTunnel(r);
     r.overlay.draw();

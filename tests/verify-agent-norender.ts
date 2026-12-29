@@ -169,7 +169,9 @@ describe('the tools: AC_NORENDER and --param', () => {
     const env = { ...noTips, AC_NORENDER: '1' };
     expect(withToolNoRender('http://x/?ace', [['norender', '0']], env)).toEqual([['norender', '0']]);
     expect(withToolNoRender('http://x/?ace&norender=0', [], env)).toEqual([]);
-    expect(withToolNoRender('http://x/?ace', [], env)).toEqual([['norender', '1']]);
+    expect(withToolNoRender('http://x/?ace', [], env)).toEqual([['norender', '1'], ['portalworker', '0']]);
+    expect(withToolNoRender('http://x/?ace', [['portalworker', '1']], env)).toEqual([['portalworker', '1'], ['norender', '1']]);
+    expect(withToolNoRender('http://x/?ace&portalworker=1', [], env)).toEqual([['norender', '1']]);
   });
   it('finalPageUrl (hand-built game URLs) and agentPageUrl (the daemon) carry it, once, ahead of any #fragment', () => {
     const env = { ...noTips, AC_NORENDER: '1' };

@@ -872,12 +872,12 @@ describe('the norender param of the pages', () => {
   const base = PLAYTEST_URL_PARAMS.map(([k, v]) => [k, v]);
 
   it('is on by default with more than one session, off for one, and --render sends norender=0', () => {
-    expect(playtestUrlParams(3, null)).toEqual([...base, ['norender', '1']]);
-    expect(playtestUrlParams(2, null)).toEqual([...base, ['norender', '1']]);
+    expect(playtestUrlParams(3, null)).toEqual([...base, ['norender', '1'], ['portalworker', '0']]);
+    expect(playtestUrlParams(2, null)).toEqual([...base, ['norender', '1'], ['portalworker', '0']]);
     expect(playtestUrlParams(1, null)).toEqual(base);
     expect(playtestUrlParams(3, true)).toEqual([...base, ['norender', '0']]);
     expect(playtestUrlParams(1, true)).toEqual([...base, ['norender', '0']]);
-    expect(playtestUrlParams(1, false)).toEqual([...base, ['norender', '1']]);
+    expect(playtestUrlParams(1, false)).toEqual([...base, ['norender', '1'], ['portalworker', '0']]);
   });
 
   it('what gameUrl makes of them: norender=1 reaches the page, norender=0 beats AC_NORENDER, one session adds nothing of its own', () => {

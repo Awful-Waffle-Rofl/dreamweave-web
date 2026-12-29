@@ -1,6 +1,7 @@
 /**
  * Who draws the portal tunnel right now, as one cheap read, for work that is budgeted around it (the arrival ring's pump; the loading under the tunnel).
- * The worker overlay (tunnelOverlay.ts, `?portalworker=1`) registers itself here. Null: no tunnel up, or no overlay at all (the switch is off).
+ * The worker overlay (tunnelOverlay.ts; on by default in DreamWeave, off with `?portalworker=0` or config `"portalWorker": false`) registers itself here.
+ * Null: no tunnel up, a tunnel no worker can take, or no overlay at all.
  */
 export type TunnelDrawer = 'main' | 'worker' | null;
 

@@ -276,8 +276,12 @@ const NORENDER_ON_RE = /^(1|on|true|yes)$/i;
  * A player build and an upstream page ignore the param. Same shape as withToolTipsOff, opposite default.
  */
 export function withToolNoRender(url: string, params: Array<[string, string]>, env: NodeJS.ProcessEnv = process.env): Array<[string, string]> {
-  if (params.some(([k]) => k === 'norender') || /[?&]norender=/.test(url) || !NORENDER_ON_RE.test((env.AC_NORENDER ?? '').trim())) return params;
-  return [...params, ['norender', '1']];
+  const named = params.some(([k]) => k === 'norender') || /[?&]norender=/.test(url);
+  const out: Array<[string, string]> = !named && NORENDER_ON_RE.test((env.AC_NORENDER ?? '').trim()) ? [...params, ['norender', '1']] : params;
+  // A page that draws nothing must not build the portal tunnel worker (a second WebGL context it would never use).
+  const noDraw = out.some(([k, v]) => k === 'norender' && NORENDER_ON_RE.test(v)) || /[?&]norender=(1|true)(&|#|$)/.test(url);
+  if (!noDraw || out.some(([k]) => k === 'portalworker') || /[?&]portalworker=/.test(url)) return out;
+  return [...out, ['portalworker', '0']];
 }
 
 /**

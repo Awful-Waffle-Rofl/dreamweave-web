@@ -476,7 +476,7 @@ export const PLAYTEST_URL_PARAMS: ReadonlyArray<readonly [string, string]> = [['
 export function playtestUrlParams(sessions: number, render: boolean | null): Array<[string, string]> {
   const base = PLAYTEST_URL_PARAMS.map(([k, v]): [string, string] => [k, v]);
   if (render === true) return [...base, ['norender', '0']];
-  if (render === false || (render === null && sessions > 1)) return [...base, ['norender', '1']];
+  if (render === false || (render === null && sessions > 1)) return [...base, ['norender', '1'], ['portalworker', '0']]; // drawing nothing: no tunnel worker either
   return base;
 }
 
