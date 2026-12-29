@@ -196,7 +196,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride, applyIndoorClipSwitches, setIndoorClip } from './dreamweave/perf/perfSwitch.js';
 import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
@@ -204,11 +204,13 @@ import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { offCameraParticlesOn, offCameraParticlesOverride, setOffCameraParticlesOverride } from './dreamweave/perf/offCameraParticles.js';
 import { gpuParticlesReport, setGpuParticlesOverride } from './dreamweave/perf/gpuParticles.js';
 import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
+import { cellBoundsOn, cellBoundsOverride, setCellBoundsOverride } from './dreamweave/perf/cellBounds.js';
 import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
+import { playerFocus } from './dreamweave/acgl2/coverLoad.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
 import type { Acgl2SceneViews } from './dreamweave/acgl2/sceneViews.js';
@@ -3327,6 +3329,7 @@ async function main() {
       indoorViewCellAt, currentSurfaceCellId,
     );
     else acgl2IndoorViewRecord.clear();
+    applyIndoorClipSwitches(acgl2IndoorViewRecord, acgl2Handle?.knobs.gpuProbe);
   }
 
   /**
@@ -3527,6 +3530,7 @@ async function main() {
   const holdsOwnItem = (guid: number): boolean => !serverObjectManager?.getObject(guid) && objectRecords.self.held.some((r) => r.heldGuid === guid);
   // C0w: the portal tunnel holds for acgl2's world (dreamweave/acgl2/worldReady.ts); the source is set where acgl2 is installed.
   let acgl2WorldReadySource: WorldReadySource | null = null;
+  let acgl2CoverLoad: { step(covered: boolean, drawn: boolean): void } | null = null; // dreamweave/acgl2/coverLoad.ts
   let acgl2PortalTunnel: Acgl2PortalTunnel | null = null; // the portal tunnel acgl2 draws on its canvas (C9); declared here because frameStep reads it from the first animate()
   let tunnelShowedCanvas = false; // C9: the tunnel un-hid the pre-play canvas (see frameStep)
   const acgl2WorldReady = createWorldReadyGate(() => acgl2WorldReadySource);
@@ -18466,6 +18470,11 @@ async function main() {
         particleCullStats.frozenView = 0; particleCullStats.frozenDistance = 0; particleCullStats.updates = 0;
         return { on: particleViewFreezeOn(), override: particleViewFreezeOverride(), frozenView, frozenDistance, updates, emitters: spellEffects.activeCount };
       },
+      /** DreamWeave perf - A/B: landscape cells skipped by the real bounds of their parts (dreamweave/perf/cellBounds.ts; `?cellbounds=0` is the page switch). true / false force it, null = the page switch. */
+      setCellBounds: (on?: boolean | null) => {
+        if (on !== undefined) setCellBoundsOverride(on === null ? null : !!on);
+        return { on: cellBoundsOn(), override: cellBoundsOverride() };
+      },
       /** DreamWeave perf - A/B: off-camera limb posing (dreamweave/perf/offCameraPose.ts). true / false force it, null = the page switch. Counts reset per report. */
       setOffCameraPose: (on?: boolean | null) => {
         if (on !== undefined) setOffCameraPoseOverride(on === null ? null : !!on);
@@ -18509,6 +18518,8 @@ async function main() {
         if (on !== undefined) { doorwayQueryDry = !!on; acgl2Handle?.doorwayQuery?.setDry(doorwayQueryDry); }
         return { dry: doorwayQueryDry };
       },
+      /** The indoor view's two landscape rules (`?indoorclipcells=`, `?indoormask=`): true / false override the page's switch, null returns to it, undefined only reports. */
+      setIndoorClip,
       /** The planes stage of that cull (off by default; `?doorwayplanes=1` turns it on); the same contract as `setDoorwayCull`. */
       setDoorwayPlanes: (on?: boolean | null) => {
         if (on !== undefined) setDoorwayPlanesOverride(on === null ? null : !!on);
@@ -24028,6 +24039,8 @@ async function main() {
     // async compile + a 1x1 geometry-upload draw.
     framePhases.mark(PHASE.lod);
     // C0w: under the cover nothing draws, so acgl2's pending uploads are issued here (worldReady.ts); not while the tunnel is up but not yet on screen.
+    // The destination is fed to acgl2 under the same cover, a few ms a frame (coverLoad.ts), before the gate looks at what is left.
+    if (!gameUI.portalTunnelRevealPending) acgl2CoverLoad?.step(gameUI.portalSpaceCovering, !skipWorldDraw(draw, sceneManager.capturePending, gameUI.worldHiddenByPortalSpace));
     if (gameUI.portalSpaceCovering && !gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
     framePhases.mark(PHASE.warmup);
 
@@ -24196,6 +24209,8 @@ async function main() {
   const autoPlayDebugRun = createAutoPlayDebugRun({ diag: apOn, controller: () => autoPlay, threadState: () => threadZoneFeed.state });
   // Expose for debugging
   exposeDebugGlobal('__ac', {
+    /** The portal tunnel acgl2 draws; with `?portalworker=1` its `frames` are what tools/lib/perf-measure-lib.ts reads. */
+    get portalTunnel() { return acgl2PortalTunnel; },
     /** C0w: the tunnel's acgl2 hold (armed at an arrival, released when acgl2 reports its world ready or the cap passes). */
     get worldReadyGate() { return acgl2WorldReady; },
     /** DreamWeave perf (arrival ring) - the last arrival's sync count, flush and hold length. */
@@ -24419,6 +24434,7 @@ async function main() {
       // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
       notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showRendererFailureNotice(document, text); },
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
+      coverFocus: (out) => playerFocus(out, playerInDungeon, dungeonLandblockId, playerWorldX, playerWorldZ),
       // The offscreen creature views redraw once acgl2 has restored (GameUI no longer listens on the canvas: it ran first, while the views still refused).
       onRestored: () => gameUI.redrawRendererViews(),
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
@@ -24514,6 +24530,7 @@ async function main() {
     acgl2SceneViews = acgl2Install.sceneViews;
     acgl2PortalTunnel = acgl2Install.portalTunnel;
     acgl2WorldReadySource = acgl2Install.worldReady;
+    acgl2CoverLoad = acgl2Install.coverLoad;
     acgl2DrewFrame = () => acgl2Install.drewFrame();
     acgl2Handle = acgl2Install.handle;
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;

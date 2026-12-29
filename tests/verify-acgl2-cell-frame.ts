@@ -19,9 +19,14 @@ import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 import { GLSL_CELL_AMBIENT } from '../packages/acgl2/src/shaders/cell.js';
 import { cellFloodViewInto, type CellCamera } from '../packages/world-geom/src/records/cellVisibility.js';
+import type { CellPortalView } from '../packages/world-geom/src/portalFlood.js';
 import { ParticleEmitterSim } from '../packages/world-geom/src/particleKinematics.js';
 import { DoorwayCull, sphereNdcRect, type NdcRect } from '../packages/world-geom/src/doorwayCull.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+import { BACKDROP_CLIP_PAD } from '../packages/world-geom/src/index.js';
+import { OPENING_MASK_FILL } from '../packages/acgl2/src/index.js';
+import { applyIndoorClipSwitches, setIndoorClip } from '../packages/renderer/src/dreamweave/perf/perfSwitch.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 
 const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
@@ -1560,6 +1565,120 @@ describe('BUG.indoor-view-other-building-cells: an indoor frame draws only the v
   });
 });
 
+describe('the indoor view holds the OTHER buildings\' cells to the landscape openings (`?indoorclipcells=`, parity with fdf0e334)', () => {
+  const CELL_IN = CELL_C, CELL_OUT = 0xa9b40104;
+  const CUBE = 0x02000002;
+  /** The viewer's cell A with its own stabs; another building C straight ahead and another, E, off to the side; `eX` places E. */
+  function world(eX = 40, land = true, viewerStabs: StabDef[] = [{ id: CUBE, frame: frameAt(41, 31, 1) }]): Rig {
+    const cells = new Map<number, CellData>([
+      [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0xffff, viewerStabs)],
+      [CELL_IN, cellData({ x: 10, y: 30, z: 0 }, 0xffff, [{ id: CUBE, frame: frameAt(11, 31, 1) }])],
+      [CELL_OUT, cellData({ x: eX, y: 30, z: 0 }, 0xffff, [{ id: CUBE, frame: frameAt(eX + 1, 31, 1) }])],
+    ]);
+    const r = rig(cells);
+    for (const id of [CELL_A, CELL_IN, CELL_OUT]) expect(r.cl.loadCell(id)).toBe(true);
+    if (land) addOutdoorPart(r);
+    return r;
+  }
+  /** The viewer's cell has one outside doorway, 2 m square, 5 m in front of the camera (AC y = OZ - 15): at C and E's distance it shows x 12 +/- about 11. */
+  function doorway(): Map<number, CellPortalView[]> {
+    const y = OZ - 15;
+    return new Map([[0x101, [{ other: 0xffff, requirePositive: false, plane: { nx: 0, ny: 1, nz: 0, d: -y },
+      verts: [{ x: OX + 11, y: 1, z: y }, { x: OX + 13, y: 1, z: y }, { x: OX + 13, y: 3, z: y }, { x: OX + 11, y: 3, z: y }] }]]]);
+  }
+  function clipFrame(clipOtherCells: boolean, drawn = [CELL_A, CELL_IN, CELL_OUT]): CellFrameInput {
+    return {
+      ...cellFrame(1, true, drawn),
+      rects: { ids: Uint32Array.of(CELL_A), vals: Float64Array.of(-1, -1, 1, 1), count: 1 },
+      indoor: { blockKey: (BX << 8) | BY, viewerCell: 0x101, portalGraph: doorway(), outsidePortals: [], cellAt: () => CELL_A, cells: new Set([0x101]), clipOtherCells },
+    };
+  }
+  /** Cell-program and stab records of `part`, before and after the depth split. */
+  function listed(r: Rig, part: number): { before: number; after: number } {
+    const recs = opaqueRecords(r), split = r.w.opaqueSplit;
+    return { before: recs.filter((x, i) => i < split && x.part === part).length, after: recs.filter((x, i) => i >= split && x.part === part).length };
+  }
+  const meshOf = (r: Rig, cell: number): number => r.w.cellOwnedParts(cell).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+  const stabOf = (r: Rig, cell: number): number => r.w.cellOwnedParts(cell).find((i) => !(r.w.flags[i] & PART_CELL_MESH))!;
+  function draw(r: Rig, f: CellFrameInput): void { r.a.setCellFrame(f); r.a.beginFrame(frameInput(CAM)); }
+
+  it('another building\'s structure and stab wholly outside every opening are not listed; the one inside an opening is; with the switch off both are', () => {
+    const r = world();
+    draw(r, clipFrame(true));
+    expect(r.w.backdrop.active).toBe(true);
+    expect(listed(r, meshOf(r, CELL_IN)).before).toBeGreaterThan(0);
+    expect(listed(r, stabOf(r, CELL_IN)).before).toBeGreaterThan(0);
+    expect(listed(r, meshOf(r, CELL_OUT))).toEqual({ before: 0, after: 0 });
+    expect(listed(r, stabOf(r, CELL_OUT))).toEqual({ before: 0, after: 0 });
+    expect(r.w.cellDrawsWithLandscape(CELL_OUT)).toBe(true); // its particle emitters still go to the landscape pass
+    const off = world();
+    draw(off, clipFrame(false));
+    expect(listed(off, meshOf(off, CELL_OUT)).before).toBeGreaterThan(0);
+    expect(listed(off, stabOf(off, CELL_OUT)).before).toBeGreaterThan(0);
+  });
+
+  it('with no landscape part filed, a kept cell of another building still draws before the depth clear, not over what the doorway shows', () => {
+    const r = world(40, false);
+    draw(r, clipFrame(true));
+    expect(listed(r, meshOf(r, CELL_IN)).before).toBeGreaterThan(0);
+    expect(listed(r, meshOf(r, CELL_IN)).after).toBe(0);
+    expect(listed(r, meshOf(r, CELL_A)).after).toBeGreaterThan(0);
+  });
+
+  it('a kept other-building cell is forgotten by the next frame: with none, and no landscape part, no landscape is planned', () => {
+    const r = world(40, false);
+    draw(r, clipFrame(true));
+    expect(listed(r, meshOf(r, CELL_IN)).before).toBeGreaterThan(0);
+    const fill = (r.w as unknown as { fill: { armLandscape(): void } }).fill, real = fill.armLandscape.bind(fill);
+    let armed = 0;
+    fill.armLandscape = () => { armed++; real(); };
+    draw(r, clipFrame(true));
+    expect(armed).toBe(1); // the positive control: the frame with the kept cell plans a landscape
+    draw(r, clipFrame(true, [CELL_A]));
+    expect(armed).toBe(1);
+  });
+
+  it('the viewer\'s own cells are untouched: a stab of theirs outside every opening draws, and their records are the same with the switch on or off', () => {
+    const on = world(), off = world();
+    draw(on, clipFrame(true));
+    draw(off, clipFrame(false));
+    for (const of of [meshOf, stabOf]) {
+      expect(listed(on, of(on, CELL_A))).toEqual(listed(off, of(off, CELL_A)));
+      expect(listed(on, of(on, CELL_A)).after).toBeGreaterThan(0);
+    }
+  });
+
+  it('a cell structure whose sphere reaches an opening but whose box does not is not listed', () => {
+    const r = world(24.3);
+    draw(r, clipFrame(true));
+    const mesh = meshOf(r, CELL_OUT);
+    expect(r.w.backdrop.partOut(mesh)).toBe(false); // the sphere alone would keep it
+    expect(listed(r, mesh)).toEqual({ before: 0, after: 0 });
+    const off = world(24.3);
+    draw(off, clipFrame(false));
+    expect(listed(off, meshOf(off, CELL_OUT)).before).toBeGreaterThan(0);
+  });
+
+  it('a part filed in a viewer cell and another building\'s cell, outside every opening, keeps its viewer listing and its light set, whichever cell is walked first', () => {
+    for (const [owner, spill] of [[CELL_A, CELL_OUT], [CELL_OUT, CELL_A]]) {
+      const run = (clip: boolean): { n: { before: number; after: number }; set: number } => {
+        const r = world();
+        const rec = r.lib.objectFor(CUBE, false)!;
+        const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 42, 1, OZ + 32, 1]);
+        const shared = r.w.addCellPart(owner, rec.parts[0].chain, m, OX + 42, 1, OZ + 32, PART_CELL, -1, [spill]);
+        draw(r, clipFrame(clip));
+        return { n: listed(r, shared), set: (r.w as unknown as { parts: { tex: { shadow: ArrayLike<number> } } }).parts.tex.shadow[shared * 16 + 13] };
+      };
+      const on = run(true), off = run(false);
+      expect(off.n.before).toBeGreaterThan(0);
+      expect(on.n.before).toBe(0);
+      expect(on.n.after).toBe(off.n.after);
+      expect(on.n.after).toBeGreaterThan(0);
+      expect(on.set).toBe(off.set);
+    }
+  });
+});
+
 describe('Multiple Pass Alpha in the indoor split: the depth-only redraw runs once per span, around the depth clear', () => {
   /** A at x 10..14 holds a cube and a clip-map card (a tree); B holds a cube. */
   const withClip = (): Map<number, CellData> => new Map<number, CellData>([
@@ -1675,4 +1794,308 @@ describe('Multiple Pass Alpha in the indoor split: the depth-only redraw runs on
     expect(ev.filter((e) => e === 'clear')).toHaveLength(1);
     expect(r.a.multiPassAlphaStats.depthPasses).toBe(0);
   });
+});
+
+describe('the landscape side of an indoor view draws only inside the openings\' screen rectangles (`?indoormask=`)', () => {
+  const CUBE = 0x02000002;
+  const DOOR_Y = OZ - 15;
+  /** The viewer's cell A has two outside doorways 5 m ahead, at different heights with the eye (y 2) between them: one straight on and above it, one to the right and below. */
+  const portal = (x0: number, x1: number, y0: number, y1: number): CellPortalView => ({ other: 0xffff, requirePositive: false, plane: { nx: 0, ny: 1, nz: 0, d: -DOOR_Y },
+    verts: [{ x: OX + x0, y: y0, z: DOOR_Y }, { x: OX + x1, y: y0, z: DOOR_Y }, { x: OX + x1, y: y1, z: DOOR_Y }, { x: OX + x0, y: y1, z: DOOR_Y }] });
+  const graph = (): Map<number, CellPortalView[]> => new Map([[0x101, [portal(11, 13, 1.2, 3.4), portal(15, 16.5, 0.6, 2.4)]]]);
+  interface Opt { mask?: boolean; landscape?: boolean; mode?: number; drawn?: number[]; cellAt?: (x: number, y: number, z: number) => number }
+  function view(o: Opt = {}): CellFrameInput {
+    return {
+      ...cellFrame(o.mode ?? 1, o.landscape ?? true, o.drawn ?? [CELL_A, CELL_C]),
+      rects: { ids: Uint32Array.of(CELL_A), vals: Float64Array.of(-1, -1, 1, 1), count: 1 },
+      indoor: { blockKey: (BX << 8) | BY, viewerCell: 0x101, portalGraph: graph(), outsidePortals: [], cellAt: o.cellAt ?? (() => CELL_A), cells: new Set([0x101]), maskOpenings: o.mask ?? true },
+    };
+  }
+  /** The viewer's cell A, another building's cell C ahead, and (by default) a landscape part. */
+  function world(land = true): Rig {
+    const cells = new Map<number, CellData>([
+      [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0xffff, [{ id: CUBE, frame: frameAt(11, 11, 1) }])],
+      [CELL_C, cellData({ x: 10, y: 30, z: 0 }, 0xffff, [{ id: CUBE, frame: frameAt(11, 31, 1) }])],
+    ]);
+    const r = rig(cells);
+    for (const id of [CELL_A, CELL_C]) expect(r.cl.loadCell(id)).toBe(true);
+    if (land) addOutdoorPart(r);
+    return r;
+  }
+  function begin(r: Rig, f: CellFrameInput | null): void {
+    if (f) r.a.setCellFrame(f); else r.a.clearCellFrame();
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+  }
+  /** The GL calls of `fn` that matter here, in order. */
+  function trace(r: Rig, fn: () => void): string[] {
+    const from = r.fake.log.length, gl = r.fake.gl;
+    fn();
+    const out: string[] = [];
+    for (const c of r.fake.since(from)) {
+      if (c.name === 'drawElements' || c.name === 'drawArrays') out.push('draw');
+      else if (c.name === 'clear') out.push(c.args[0] === gl.DEPTH_BUFFER_BIT ? 'clear' : 'clear?');
+      else if (c.name === 'clearDepth') out.push(`clearDepth ${c.args[0]}`);
+      else if (c.name === 'scissor') out.push(`box ${c.args.join(' ')}`);
+      else if ((c.name === 'enable' || c.name === 'disable') && c.args[0] === gl.SCISSOR_TEST) out.push(c.name === 'enable' ? 'scissor on' : 'scissor off');
+    }
+    return out;
+  }
+  const opaque = (r: Rig): string[] => trace(r, () => r.a.drawOpaque(TARGET));
+  const boxes = (r: Rig, t: DrawTarget = TARGET): number[][] => {
+    const px = new Int32Array(64), n = r.w.backdrop.openingPixels(t.width, t.height, px);
+    return Array.from({ length: Math.max(0, n) }, (_, i) => Array.from(px.subarray(i * 4, i * 4 + 4)));
+  };
+  const scissorOn = (s: string[]): boolean => s.lastIndexOf('scissor on') > s.lastIndexOf('scissor off');
+
+  /** The boxes of the colour-and-depth clears in a trace (the mask's), as [x, y, w, h]. */
+  const cleared = (s: string[]): number[][] => s.flatMap((x, i) => (x === 'clear?' ? [s[i - 1].split(' ').slice(1).map(Number)] : []));
+  /** Every pixel of a `width` x `height` target: cleared exactly once when it is in no rectangle, never when it is in one. */
+  function expectComplement(boxList: number[][], rects: number[][], width: number, height: number): void {
+    const inside = (b: number[], x: number, y: number): boolean => x >= b[0] && x < b[0] + b[2] && y >= b[1] && y < b[1] + b[3];
+    let wrong = 0;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const n = boxList.filter((b) => inside(b, x, y)).length;
+      if (n !== (rects.some((q) => inside(q, x, y)) ? 0 : 1)) wrong++;
+    }
+    expect(wrong).toBe(0);
+  }
+
+  it('the mask is set before the first landscape draw, and the depth clear removes it before the first cell draw, with no scissor left on', () => {
+    const r = world();
+    begin(r, view());
+    const small: DrawTarget = { framebuffer: null, width: 64, height: 48 };
+    const rects = boxes(r, small);
+    expect(rects).toHaveLength(2);
+    const s = trace(r, () => r.a.drawOpaque(small));
+    const first = s.indexOf('draw'), head = s.slice(0, first);
+    expect(head.filter((x) => x.startsWith('clearDepth'))).toEqual(['clearDepth 0', 'clearDepth 1']);
+    expect(head.indexOf('clearDepth 0')).toBeLessThan(head.indexOf('clear?'));
+    expect(head.indexOf('clearDepth 1')).toBeGreaterThan(head.lastIndexOf('clear?'));
+    expect(scissorOn(head)).toBe(false);
+    expect(head).not.toContain('clear'); // never a depth clear of the whole buffer before the landscape
+    expectComplement(cleared(head), rects, 64, 48);
+    // After it: draws (the landscape), ONE clear of the whole depth buffer (no scissor, depth 1), draws (the cells), and no mask call again.
+    const rest = s.slice(first), at = rest.indexOf('clear');
+    expect(at).toBeGreaterThan(0);
+    expect(rest.filter((x) => x === 'clear')).toHaveLength(1);
+    expect(scissorOn(s.slice(0, first + at))).toBe(false);
+    expect(rest.filter((x) => x.startsWith('clearDepth') || x.startsWith('box') || x === 'scissor on' || x === 'clear?')).toEqual([]);
+    expect(rest.slice(at + 1).filter((x) => x === 'draw').length).toBeGreaterThan(0);
+  });
+
+  it('the cleared area is exactly the outside of the rectangles, however they overlap, nest or touch the edges; with none it is the whole target', () => {
+    const r = world();
+    begin(r, view());
+    const m = r.a as unknown as { openingRects(t: DrawTarget): number; openingPx: Int32Array; maskOutsideOpenings(t: DrawTarget): void };
+    const sets: number[][][] = [
+      [], [[0, 0, 40, 30]], [[5, 5, 10, 10], [10, 8, 12, 4]], [[5, 5, 30, 20], [10, 10, 5, 5]], [[0, 0, 8, 30], [32, 0, 8, 30]],
+      [[3, 3, 4, 4], [3, 3, 9, 2], [3, 20, 4, 4], [20, 1, 2, 28], [18, 10, 10, 3], [39, 29, 1, 1]],
+    ];
+    for (const rects of sets) {
+      m.openingRects = () => { rects.forEach((q, i) => m.openingPx.set(q, i * 4)); return rects.length; };
+      const s = trace(r, () => m.maskOutsideOpenings({ framebuffer: null, width: 40, height: 30 }));
+      expectComplement(cleared(s), rects, 40, 30);
+      expect(scissorOn(s)).toBe(false);
+    }
+  });
+
+  it('what the mask paints outside is the dim fill, and the clear colour is handed back', () => {
+    const r = world();
+    begin(r, view());
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const colours = r.fake.since(from).filter((c) => c.name === 'clearColor').map((c) => c.args);
+    expect(colours).toEqual([[...OPENING_MASK_FILL, 1], [0, 0, 0, 0]]);
+  });
+
+  it('the rectangles are the openings grown by the clip\'s margin and rounded outwards, at any target size, clamped to it', () => {
+    const r = world();
+    begin(r, view());
+    for (const [width, height] of [[640, 480], [1919, 1079], [3, 2], [1568, 775]]) {
+      const px = boxes(r, { framebuffer: null, width, height });
+      expect(px).toHaveLength(2);
+      px.forEach(([x, y, w, h], i) => {
+        const n = r.w.backdrop.openingRect(i);
+        const lo = (v: number, s: number): number => (v - BACKDROP_CLIP_PAD + 1) * 0.5 * s, hi = (v: number, s: number): number => (v + BACKDROP_CLIP_PAD + 1) * 0.5 * s;
+        for (const [got, edge] of [[x, lo(n.x0, width)], [y, lo(n.y0, height)]]) { expect(got).toBeLessThanOrEqual(Math.max(0, edge)); expect(got).toBeGreaterThan(edge - 1); }
+        for (const [got, edge, size] of [[x + w, hi(n.x1, width), width], [y + h, hi(n.y1, height), height]]) { expect(got).toBeGreaterThanOrEqual(Math.min(size, edge)); expect(got).toBeLessThan(edge + 1); }
+      });
+    }
+    expect(r.w.backdrop.openingPixels(640, 480, new Int32Array(4))).toBe(-1); // they do not fit: no mask, never a part of one
+    // Neither box sits in the middle of the target, so the comparison above tells a bottom-left origin (GL's) from a top-left one.
+    const px = boxes(r);
+    for (const [, y, , h] of px) expect(Math.abs(y + h / 2 - 240)).toBeGreaterThan(4);
+    // An opening wholly off the target is left out; an edge that is no number means no mask at all.
+    const rects = (r.w.backdrop as unknown as { list: { rects: { x0: number; y0: number; x1: number; y1: number }[] } }).list.rects;
+    Object.assign(rects[0], { x0: 1.5, y0: -0.5, x1: 1.8, y1: 0.5 });
+    expect(boxes(r)).toEqual([px[1]]);
+    rects[0].x0 = NaN;
+    expect(r.w.backdrop.openingPixels(640, 480, new Int32Array(64))).toBe(-1);
+  });
+
+  /** A sky that draws one call per pass, and a probe that records when it steps: the gating, the scissor and the order are the real `drawSky`. */
+  function withSky(r: Rig, throws = false): void {
+    const gl = r.fake.gl;
+    (r.a as unknown as { sky: unknown }).sky = { hasDraws: () => true, draw: () => { if (throws) throw new Error('sky'); gl.drawArrays(gl.TRIANGLES, 0, 3); return 1; }, beginFrame: () => {} };
+    (r.a as unknown as { skyProbes: unknown[] }).skyProbes = [{ isDisposed: false, step: () => { gl.clearDepth(123); return true; } }];
+  }
+
+  it('when the clip stands aside there is no mask: the camera through a wall, the near plane out of the eye cell, the clip off, and frames that are not an indoor view', () => {
+    const r = world();
+    withSky(r);
+    // The clear depth is the mask's own call; a scissor box can also be the cell clip's (a camera through a wall), so the sky is what shows the scissor is not the mask's.
+    const none = (): void => {
+      expect(opaque(r).filter((x) => x.startsWith('clearDepth'))).toEqual([]);
+      expect(trace(r, () => r.a.drawSky(TARGET, 0)).filter((x) => x.startsWith('box') || x === 'scissor on')).toEqual([]);
+    };
+    /** A bounded indoor frame first, every time: its openings must not mask the frame after it. */
+    const bounded = (): void => {
+      begin(r, view());
+      expect(opaque(r).filter((x) => x === 'clearDepth 0')).toHaveLength(1);
+    };
+    bounded();
+    begin(r, view({ cellAt: () => 0 }));
+    expect(r.w.backdrop.active).toBe(false);
+    none();
+    bounded();
+    begin(r, view({ cellAt: (x, y) => (Math.abs(x - CAM[0]) < 1e-9 && Math.abs(y - CAM[2]) < 1e-9 ? CELL_A : CELL_C) }));
+    expect(r.w.backdrop.active).toBe(false);
+    none();
+    bounded();
+    r.a.setBackdropClip(false);
+    begin(r, view());
+    none();
+    r.a.setBackdropClip(true);
+    for (const f of [view({ mode: 0 }), view({ mode: 2 }), view({ landscape: false }), null]) {
+      bounded();
+      begin(r, f);
+      r.w.opaqueSplit = 1; // the guard is the frame's kind, whatever split the list fill left behind
+      none();
+    }
+  });
+
+  it('with the switch off the frame issues exactly the calls it issues with the clip\'s mask taken away', () => {
+    const on = world(), off = world();
+    begin(on, view());
+    begin(off, view({ mask: false }));
+    const a = opaque(on), b = opaque(off);
+    expect(b.filter((x) => x.startsWith('clearDepth') || x.startsWith('box') || x === 'scissor on')).toEqual([]);
+    expect(a.slice(a.indexOf('draw'))).toEqual(b.slice(b.indexOf('draw')));
+    expect(a.filter((x) => x === 'draw')).toEqual(b.filter((x) => x === 'draw'));
+    expect(a.filter((x) => x === 'clear')).toHaveLength(b.filter((x) => x === 'clear').length); // the same whole-buffer depth clear
+    expect(a.filter((x) => x === 'clear?').length).toBeGreaterThan(0);
+    expect(b.filter((x) => x === 'clear?')).toEqual([]);
+  });
+
+  it('with no landscape record the cells are never masked, and with no cell record nothing is', () => {
+    const r = world(false);
+    begin(r, view({ drawn: [CELL_A] }));
+    expect(r.w.opaqueSplit).toBe(0);
+    expect(r.w.backdrop.active).toBe(true);
+    expect(opaque(r).filter((x) => x.startsWith('clearDepth') || x.startsWith('box') || x.startsWith('clear'))).toEqual([]);
+    withSky(r); // openings that show only sky: no mask, so the sky is not held either
+    expect(trace(r, () => r.a.drawSky(TARGET, 0)).filter((x) => x.startsWith('box') || x === 'scissor on')).toEqual([]);
+    // No cell record: nothing draws after a depth clear, so nothing would cover the outside of the openings, and the sky stays whole too. (A loaded viewer cell
+    // always files records, so the empty list is made by hand.)
+    const only = world();
+    begin(only, view());
+    expect(only.w.backdrop.active).toBe(true);
+    only.w.opaqueCount = only.w.opaqueSplit;
+    withSky(only);
+    expect(opaque(only).filter((x) => x.startsWith('clearDepth') || x.startsWith('box') || x === 'clear')).toEqual([]);
+    expect(trace(only, () => only.a.drawSky(TARGET, 0)).filter((x) => x.startsWith('box') || x === 'scissor on')).toEqual([]);
+  });
+
+  it('a landscape draw that throws leaves no scissor on and the clear depth at 1; a restored context masks the next frame the same way', () => {
+    const r = world();
+    begin(r, view());
+    const real = r.fake.gl.drawElements;
+    (r.fake.gl as { drawElements: unknown }).drawElements = () => { throw new Error('boom'); };
+    const s = trace(r, () => expect(() => r.a.drawOpaque(TARGET)).toThrow('boom'));
+    (r.fake.gl as { drawElements: unknown }).drawElements = real;
+    expect(s.filter((x) => x.startsWith('clearDepth')).at(-1)).toBe('clearDepth 1');
+    expect(scissorOn(s)).toBe(false);
+    begin(r, view());
+    const before = opaque(r);
+    r.a.restoreContext();
+    expect(r.a.finishPrograms()).toBeNull();
+    begin(r, view());
+    const after = opaque(r);
+    expect(after.slice(0, after.indexOf('draw'))).toEqual(before.slice(0, before.indexOf('draw')));
+  });
+
+  it('the sky before the world is scissored to the rectangle round the openings, with the scissor off again before the sky probe; the sky after it is not', () => {
+    const r = world();
+    begin(r, view());
+    withSky(r);
+    const [a, b] = boxes(r);
+    const x0 = Math.min(a[0], b[0]), y0 = Math.min(a[1], b[1]), x1 = Math.max(a[0] + a[2], b[0] + b[2]), y1 = Math.max(a[1] + a[3], b[1] + b[3]);
+    const s = trace(r, () => r.a.drawSky(TARGET, 0));
+    expect(s.filter((x) => x !== 'scissor off')).toEqual([`box ${x0} ${y0} ${x1 - x0} ${y1 - y0}`, 'scissor on', 'draw', 'clearDepth 123']);
+    expect(s.lastIndexOf('scissor off')).toBeGreaterThan(s.indexOf('draw'));
+    expect(s.lastIndexOf('scissor off')).toBeLessThan(s.indexOf('clearDepth 123'));
+    expect(trace(r, () => r.a.drawSky(TARGET, 1)).filter((x) => x.startsWith('box') || x === 'scissor on')).toEqual([]);
+    begin(r, view({ mask: false }));
+    expect(trace(r, () => r.a.drawSky(TARGET, 0)).filter((x) => x.startsWith('box') || x === 'scissor on')).toEqual([]);
+    // Every edge of the union comes from a rectangle that is not the first.
+    begin(r, view());
+    const m = r.a as unknown as { openingRects(t: DrawTarget): number; openingPx: Int32Array };
+    m.openingRects = () => { [[100, 100, 50, 50], [10, 20, 30, 30], [200, 300, 10, 10]].forEach((q, i) => m.openingPx.set(q, i * 4)); return 3; };
+    expect(trace(r, () => r.a.drawSky(TARGET, 0))).toContain('box 10 20 200 290');
+  });
+
+  it('the mask turns depth and colour writes on for its clears: the sky pass before it leaves depth writes off', () => {
+    const r = world();
+    begin(r, view());
+    const gl = r.fake.gl, cache = (r.a as unknown as { cache: { depthMask(on: boolean): void; colorMask(r: boolean, g: boolean, b: boolean, a: boolean): void } }).cache;
+    const from = r.fake.log.length;
+    cache.depthMask(false);
+    cache.colorMask(false, false, false, false);
+    r.a.drawOpaque(TARGET);
+    const calls = r.fake.since(from), first = calls.findIndex((c) => c.name === 'clear' && c.args[0] === (gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT));
+    expect(first).toBeGreaterThan(0);
+    const before = calls.slice(0, first), last = (name: string): unknown[] | undefined => before.filter((c) => c.name === name).at(-1)?.args;
+    expect(last('depthMask')).toEqual([true]);
+    expect(last('colorMask')).toEqual([true, true, true, true]);
+  });
+
+  it('the host writes both switches into the record each frame; a boolean-like override counts, and the scissor GPU probe takes the mask', () => {
+    const rec: { clipOtherCells?: boolean; maskOpenings?: boolean } = {};
+    try {
+      expect(setIndoorClip(0, 0)).toEqual({ cells: false, mask: false });
+      applyIndoorClipSwitches(rec);
+      expect(rec).toEqual({ clipOtherCells: false, maskOpenings: false });
+      expect(setIndoorClip(1, 1)).toEqual({ cells: true, mask: true });
+      applyIndoorClipSwitches(rec, 'none');
+      expect(rec).toEqual({ clipOtherCells: true, maskOpenings: true });
+      applyIndoorClipSwitches(rec, 'scissor');
+      expect(rec).toEqual({ clipOtherCells: true, maskOpenings: false });
+      expect(setIndoorClip(undefined, false)).toEqual({ cells: true, mask: false });
+    } finally { setIndoorClip(null, null); }
+  });
+
+  it('a sky draw that throws leaves no scissor on; a dungeon frame has no sky and touches nothing', () => {
+    const r = world();
+    begin(r, view());
+    withSky(r, true);
+    const s = trace(r, () => expect(() => r.a.drawSky(TARGET, 0)).toThrow('sky'));
+    expect(s).toContain('scissor on');
+    expect(scissorOn(s)).toBe(false);
+    begin(r, view({ mode: 2 }));
+    expect(trace(r, () => r.a.drawSky(TARGET, 0))).toEqual([]);
+  });
+
+  it('the mask and the sky\'s scissor allocate nothing per frame', () => {
+    const r = world();
+    begin(r, view());
+    const m = r.a as unknown as { maskOutsideOpenings(t: DrawTarget): void; scissorToOpenings(t: DrawTarget): boolean };
+    r.fake.setQuiet(true);
+    try {
+      const res = allocPerFrame(() => { m.maskOutsideOpenings(TARGET); m.scissorToOpenings(TARGET); });
+      const control = positiveControl();
+      expect(control.bytesPerFrame).toBeGreaterThan(64);
+      expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+    } finally { r.fake.setQuiet(false); }
+  }, 120_000);
 });

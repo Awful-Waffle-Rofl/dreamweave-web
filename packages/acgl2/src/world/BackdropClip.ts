@@ -13,6 +13,12 @@
  *  - back portals (#386): a portal seen from its closed side whose twin the flood looked through is not an opening.
  * A terrain block is tested by sphere then by its box; a part by its sphere (a part has no box here: sphere only keeps more, never less).
  *
+ * Two things past fdf0e334's rule, both set by the host on its indoor record:
+ *  - `clipOtherCells` (`?indoorclipcells=`, a check fdf0e334 had and the port lost): the parts of OTHER buildings' cells, which draw with the landscape, are tested like any
+ *    other landscape part (`otherCells`, `World.cullCells`);
+ *  - `maskOpenings` (`?indoormask=`): what is listed still draws only INSIDE the openings' screen rectangles (`openingPixels`; `Acgl2` applies them to the landscape side of
+ *    the frame), so a landscape draw that is partly behind the walls costs only its visible part.
+ *
  * Shadows are not read from the lists this clip trims (`ShadowPass.build` walks the world's casters itself), so a hidden caster still shadows the cells.
  *
  * Pure of GL and of three. The per-frame path allocates nothing once the scratch has grown (the doubles go through typed arrays, as `World.cull` does).
@@ -38,6 +44,10 @@ export interface BackdropIndoorInput {
    * is another building's and draws with the landscape (`isViewerCell`). Absent: every drawn cell is taken for the viewer's (a hand-built input).
    */
   readonly cells?: { has(index: number): boolean };
+  /** Also test the parts of other buildings' cells (absent: yes). */
+  readonly clipOtherCells?: boolean;
+  /** Also hold the landscape's pixels to the openings' rectangles (absent: yes). */
+  readonly maskOpenings?: boolean;
 }
 
 /** The slice of a cell frame this class reads (`CellFrameInput`). */
@@ -81,6 +91,10 @@ export class BackdropClip {
   backPortals = true;
   /** `?backdropskipempty` (default on): a bounded frame with no opening hides every landscape bound. Off: that frame draws the landscape whole. */
   skipEmpty = true;
+  /** This frame's parts of other buildings' cells are tested too (`BackdropIndoorInput.clipOtherCells`). */
+  otherCells = true;
+  /** This frame's landscape is also held to the openings' rectangles (`BackdropIndoorInput.maskOpenings`). */
+  private maskOn = true;
   readonly stats: BackdropClipStats = zeroBackdropStats();
 
   // ---- the cells' boxes ----------------------------------------------------------------------------------------------------------------------------------
@@ -128,6 +142,8 @@ export class BackdropClip {
     this.modeIndoor = frame.mode === 1 && iv !== null;
     this.input = this.modeIndoor ? iv : null;
     if (!this.modeIndoor) return;
+    this.otherCells = iv!.clipOtherCells !== false;
+    this.maskOn = iv!.maskOpenings !== false;
     this.prefix = ((iv!.blockKey & 0xffff) << 16) >>> 0;
     this.snapViewer = (iv!.viewerCell ?? 0) & 0xffff; this.snapGraph = iv!.portalGraph ?? null; this.snapOutside = iv!.outsidePortals ?? null; this.snapCellAt = iv!.cellAt;
     const nr = frame.rects.count;
@@ -264,6 +280,30 @@ export class BackdropClip {
   /** The k-th merged opening of this frame (NDC; tests and diagnostics). */
   openingRect(k: number): { x0: number; y0: number; x1: number; y1: number } { return this.list.rects[k]; }
 
+  /**
+   * This frame's openings as pixel rectangles of a `width` x `height` target: (x, y, w, h) quads in GL window coordinates (origin bottom left) written to `out`. Each is
+   * the opening's NDC rectangle grown by BACKDROP_CLIP_PAD (the margin the bounds are culled with) and rounded OUTWARDS to whole pixels. Returns the number written (0: no
+   * outdoor pixel shows), or -1 when there is no mask: the switch is off, the openings are not bounded this frame (the clip stands aside), they do not fit `out`, or one is
+   * not a finite rectangle. Allocation free.
+   */
+  openingPixels(width: number, height: number, out: Int32Array): number {
+    if (!this.active || !this.maskOn) return -1;
+    const n = this.nIds;
+    if (n * 4 > out.length) return -1;
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const r = this.list.rects[i];
+      const x0 = Math.floor((r.x0 - BACKDROP_CLIP_PAD + 1) * 0.5 * width), x1 = Math.ceil((r.x1 + BACKDROP_CLIP_PAD + 1) * 0.5 * width);
+      const y0 = Math.floor((r.y0 - BACKDROP_CLIP_PAD + 1) * 0.5 * height), y1 = Math.ceil((r.y1 + BACKDROP_CLIP_PAD + 1) * 0.5 * height);
+      if (!(x0 <= x1 && y0 <= y1)) return -1; // a NaN edge: nothing is guessed
+      const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(width, x1), cy1 = Math.min(height, y1);
+      if (cx1 <= cx0 || cy1 <= cy0) continue; // wholly off the target
+      out[k] = cx0; out[k + 1] = cy0; out[k + 2] = cx1 - cx0; out[k + 3] = cy1 - cy0;
+      k += 4;
+    }
+    return k / 4;
+  }
+
   /** Whether the part `i` (its world sphere in the arrays bound by `prepare`) lies wholly outside every opening: the landscape walk does not list it. */
   partOut(i: number): boolean {
     this.stats.partsTested++;
@@ -281,6 +321,11 @@ export class BackdropClip {
     const out = this.active && (this.empty || this.boxCulled(x0, minY, z0, x0 + size, maxY, z0 + size));
     if (out) this.stats.blocksCulled++;
     return out;
+  }
+
+  /** Whether the point cloud (8 world box corners of a cell mesh) lies wholly outside every opening. */
+  cornersOut(pts: Float64Array): boolean {
+    return this.active && (this.empty || this.views.cornersOutsideAll(this.ids, this.nIds, pts, pts.length / 3));
   }
 
   /** Whether the axis-aligned box lies wholly outside every opening: its bounding sphere first (fdf0e334's sphere test), then its eight corners (its box test). */
