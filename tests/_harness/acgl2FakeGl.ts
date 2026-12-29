@@ -124,10 +124,10 @@ const ASKS = new Set([
   'drawImage', 'getAttachedShaders', 'getShaderSource', 'getActiveUniform', 'getActiveAttrib', 'getSyncParameter', 'getTexParameter', 'getBufferParameter',
 ]);
 /**
- * The link queue's exception to "ask nothing" (LinkQueue `stir`): state the page set itself, which the browser answers from its own record. NOT measured here: that
- * these answer at once in a browser is taken from the live run of the stir and from how browsers keep this state.
+ * The link queue's exception to "ask nothing" (LinkQueue `stir`): state the page set itself, which Firefox answers from the page's own record. COLOR_WRITEMASK is
+ * NOT here: Firefox asks the GPU process for it, so asking it behind a link stays a violation.
  */
-const LOCAL_STATE = ['COLOR_CLEAR_VALUE', 'COLOR_WRITEMASK'];
+const LOCAL_STATE = ['COLOR_CLEAR_VALUE'];
 const LOCAL_CAPS = ['SCISSOR_TEST', 'RASTERIZER_DISCARD'];
 const LOCAL_PARAMS = ['CURRENT_PROGRAM', 'DRAW_FRAMEBUFFER_BINDING', 'READ_FRAMEBUFFER_BINDING', 'VERTEX_ARRAY_BINDING', 'TEXTURE_BINDING_2D', 'COPY_WRITE_BUFFER_BINDING', 'COPY_WRITE_BUFFER'];
 

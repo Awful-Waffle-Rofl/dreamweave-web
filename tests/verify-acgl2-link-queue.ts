@@ -327,13 +327,14 @@ describe('stir: an unseen canvas is cleared while a link is waited for', () => {
   const K = { DRAW_FRAMEBUFFER: 3, DRAW_FRAMEBUFFER_BINDING: 4, COLOR_CLEAR_VALUE: 5, COLOR_WRITEMASK: 6, SCISSOR_TEST: 7, RASTERIZER_DISCARD: 8 };
   /** A context that only keeps the state a clear depends on; its fence answers once `done` is set. Everything a clear could be spoilt by starts out set. */
   function stateGl(canvas: unknown) {
-    const set = () => ({ target: 'theirs' as string | null, colour: [0.25, 0.5, 0.75, 1], mask: [true, false, false, false], scissor: true, discard: true });
+    const set = () => ({ target: 'theirs' as string | null, colour: [0.25, 0.5, 0.75, 1], mask: [true, true, true, true], scissor: true, discard: true });
     const state = set(), clears: Array<ReturnType<typeof set>> = [], fence = { done: false };
+    const waits = (p: number): never => { throw new Error(`asked ${p}: the browser waits for the GPU process to answer it`); };
     const cap = (c: number, on: boolean): void => { if (c === K.SCISSOR_TEST) state.scissor = on; else if (c === K.RASTERIZER_DISCARD) state.discard = on; };
     const gl = {
       ...K, canvas, SYNC_GPU_COMMANDS_COMPLETE: 1, TIMEOUT_EXPIRED: 2, COLOR_BUFFER_BIT: 9,
       fenceSync: () => ({}), flush: () => undefined, deleteSync: () => undefined, isContextLost: () => false, clientWaitSync: () => (fence.done ? 10 : 2),
-      getParameter: (p: number) => (p === K.DRAW_FRAMEBUFFER_BINDING ? state.target : p === K.COLOR_CLEAR_VALUE ? Float32Array.from(state.colour) : p === K.COLOR_WRITEMASK ? [...state.mask] : null),
+      getParameter: (p: number) => (p === K.DRAW_FRAMEBUFFER_BINDING ? state.target : p === K.COLOR_CLEAR_VALUE ? Float32Array.from(state.colour) : waits(p)),
       isEnabled: (c: number) => (c === K.SCISSOR_TEST ? state.scissor : state.discard),
       enable: (c: number) => cap(c, true), disable: (c: number) => cap(c, false),
       colorMask: (...m: boolean[]) => { state.mask = m; }, clearColor: (...c: number[]) => { state.colour = c; },
@@ -352,7 +353,7 @@ describe('stir: an unseen canvas is cleared while a link is waited for', () => {
   const blue = (w: ReturnType<typeof waiting>): number[] => w.clears.map((x) => Math.round(x.colour[2]! * 100) / 100);
   const detached = { isConnected: false };
 
-  it('the clear changes the whole picture whatever was left set, and every state is put back', () => {
+  it('the clear gets past a scissor test and a discard left on, asks nothing that waits, and puts every state back', () => {
     const w = waiting(detached);
     expect(w.clears.length).toBeGreaterThan(1);
     for (const x of w.clears) expect([x.target, x.mask, x.scissor, x.discard, x.colour[3]]).toEqual([null, [true, true, true, true], false, false, 0]);

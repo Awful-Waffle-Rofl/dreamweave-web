@@ -5,8 +5,9 @@
  * framebuffer check, a readPixels) waits for the WHOLE queue. So the queue keeps one link in flight at a time (cheap programs may go out as one small group): link,
  * `fenceSync`, `flush`, then poll `clientWaitSync(sync, 0, 0)` from a short timer, never a blocking call. Only when the fence has signalled does the job read its results, and
  * only then is the next link issued. THE RULE for everything else on the context: while `linkInFlight(gl)`, ask the graphics side nothing.
- * The one exception is the queue's own `stir`, which must put state back: the clear colour, the colour mask, the draw framebuffer binding and the scissor and
- * rasterizer-discard switches. Those are values the page itself set, which the browser keeps a record of and answers from without waiting.
+ * The one exception is the queue's own `stir`, which must put state back. It asks for the clear colour, the draw framebuffer binding and the scissor and
+ * rasterizer-discard switches: values the page itself set, which Firefox answers from the page's own record (ClientWebGLContext::GetParameter and IsEnabled).
+ * NOT the colour mask: Firefox asks the GPU process for that one, which would wait for the link.
  *
  * `submit` never links synchronously, so whatever runs in the same task after it (building the rest of an instance) still has nothing in flight. Nothing depends on
  * requestAnimationFrame: a hidden tab only throttles the timer.
@@ -234,21 +235,18 @@ export class LinkQueue {
     this.tint = 0; // a canvas shown meanwhile draws over it
   }
 
-  /** Clear the canvas's own buffer whatever state was left set, and put all of it back. */
+  /** Clear the canvas's own buffer past a scissor test or rasterizer discard left on, and put all of it back. A colour mask left off still masks (not asked). */
   private clearCanvas(blue: number): void {
     const gl = this.gl;
     const target = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
     const colour = gl.getParameter(gl.COLOR_CLEAR_VALUE) as Float32Array;
-    const mask = gl.getParameter(gl.COLOR_WRITEMASK) as boolean[];
     const scissor = gl.isEnabled(gl.SCISSOR_TEST), discard = gl.isEnabled(gl.RASTERIZER_DISCARD);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     if (scissor) gl.disable(gl.SCISSOR_TEST);
     if (discard) gl.disable(gl.RASTERIZER_DISCARD);
-    gl.colorMask(true, true, true, true);
     gl.clearColor(0, 0, blue, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.clearColor(colour[0]!, colour[1]!, colour[2]!, colour[3]!);
-    gl.colorMask(mask[0]!, mask[1]!, mask[2]!, mask[3]!);
     if (discard) gl.enable(gl.RASTERIZER_DISCARD);
     if (scissor) gl.enable(gl.SCISSOR_TEST);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target);
