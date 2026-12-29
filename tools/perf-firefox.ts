@@ -274,10 +274,49 @@ export function taskkillArgs(pid: number): string[] { return ['/PID', String(pid
 /** PowerShell single-quoted literal (the values passed here are ASCII-checked or numeric). */
 export const psq = (v: string | number): string => `'${String(v).replace(/'/g, "''")}'`;
 
+/**
+ * PowerShell `Get-LabProc <pid>`: $null when there is no such process, else its command line and parent pid. CIM first; where CIM is denied (the alt PC's standard user,
+ * docs/perf-lab.md section 6) it asks the process itself (NtQueryInformationProcess, which a user may do for their own processes). A live process that cannot be
+ * opened reads as an empty command line (so: not ours), unless it is a firefox, which throws (so: unknown, never stale and never killed).
+ */
+export const PROC_READ_PS = [
+  `function Get-LabProc([int]$n) {`,
+  `  try { $c = Get-CimInstance Win32_Process -Filter "ProcessId=$n"; if (-not $c) { return $null }; return [pscustomobject]@{ commandLine = [string]$c.CommandLine; parentPid = [int]$c.ParentProcessId } } catch {}`,
+  `  $g = Get-Process -Id $n -ErrorAction SilentlyContinue; if (-not $g) { return $null }`,
+  `  if (-not ('LabProc' -as [type])) { Add-Type -TypeDefinition @'`,
+  `using System; using System.Runtime.InteropServices;`,
+  `public static class LabProc {`,
+  `  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int id);`,
+  `  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);`,
+  `  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, IntPtr buf, int len, out int ret);`,
+  `  public static object[] Read(int id) {`,
+  `    IntPtr h = OpenProcess(0x1000, false, id); if (h == IntPtr.Zero) return null;`,
+  `    IntPtr buf = Marshal.AllocHGlobal(65536);`,
+  `    try {`,
+  `      int ret; if (NtQueryInformationProcess(h, 0, buf, IntPtr.Size * 6, out ret) != 0) return null;`,
+  `      int parent = (int)Marshal.ReadIntPtr(buf, IntPtr.Size * 5).ToInt64();`,
+  `      if (NtQueryInformationProcess(h, 60, buf, 65536, out ret) != 0) return null;`,
+  `      int bytes = (ushort)Marshal.ReadInt16(buf);`,
+  `      return new object[] { bytes == 0 ? "" : Marshal.PtrToStringUni(Marshal.ReadIntPtr(buf, IntPtr.Size), bytes / 2), parent };`,
+  `    } finally { Marshal.FreeHGlobal(buf); CloseHandle(h); }`,
+  `  }`,
+  `}`,
+  `'@ }`,
+  `  $f = [LabProc]::Read($n); if ($f) { return [pscustomobject]@{ commandLine = [string]$f[0]; parentPid = [int]$f[1] } }`,
+  `  if ($g.ProcessName -eq 'firefox') { throw "firefox $n cannot be read" }`,
+  `  return [pscustomobject]@{ commandLine = ''; parentPid = 0 }`,
+  `}`,
+].join('\n');
+
 /** The PowerShell that reads one pid: `ABSENT` when there is no such process, else one compact JSON line. Numeric pid only. */
 export function procInfoScript(pid: number): string {
   if (!Number.isInteger(pid) || pid < 1) throw new Error(`bad pid ${pid}`);
-  return `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if (-not $p) { 'ABSENT'; exit 0 }; $q = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); [pscustomobject]@{ commandLine = [string]$p.CommandLine; parentPid = [int]$p.ParentProcessId; parentCommandLine = $(if ($q) { [string]$q.CommandLine } else { $null }) } | ConvertTo-Json -Compress`;
+  return [
+    `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'`,
+    PROC_READ_PS,
+    `$p = Get-LabProc ${pid}; if (-not $p) { 'ABSENT'; exit 0 }; $q = if ($p.parentPid -gt 0) { Get-LabProc $p.parentPid }`,
+    `[pscustomobject]@{ commandLine = $p.commandLine; parentPid = $p.parentPid; parentCommandLine = $(if ($q) { $q.commandLine } else { $null }) } | ConvertTo-Json -Compress`,
+  ].join('\n');
 }
 
 /**
@@ -287,10 +326,11 @@ export function procInfoScript(pid: number): string {
 export function verifyKillScript(pid: number, port: number, profileWin: string): string {
   if (!Number.isInteger(pid) || pid < 1 || !Number.isInteger(port)) throw new Error(`bad pid/port ${pid}/${port}`);
   return [
-    `$ErrorActionPreference = 'Stop'; $prof = ${psq(profileWin.replace(/\\+$/, ''))}; $port = ${port}`,
+    `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $prof = ${psq(profileWin.replace(/\\+$/, ''))}; $port = ${port}`,
+    PROC_READ_PS,
     `$re = '(^|\\s)--remote-debugging-port(=|\\s+)' + $port + '(\\s|$)'; $rp = '(^|\\s)--profile(=|\\s+)"?' + [regex]::Escape($prof) + '\\\\?"?(\\s|$)'`,
-    `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if (-not $p) { 'ABSENT'; exit 0 }`,
-    `$cl = [string]$p.CommandLine; $q = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); $pcl = if ($q) { [string]$q.CommandLine } else { '' }`,
+    `$p = Get-LabProc ${pid}; if (-not $p) { 'ABSENT'; exit 0 }`,
+    `$cl = $p.commandLine; $q = if ($p.parentPid -gt 0) { Get-LabProc $p.parentPid }; $pcl = if ($q) { $q.commandLine } else { '' }`,
     `$ours = ($cl -imatch $re) -and ($cl -imatch $rp); $childOfLab = ($pcl -imatch $re) -and ($pcl -imatch $rp)`,
     `if (-not $ours -or $childOfLab) { 'MISMATCH'; exit 0 }`,
     `& taskkill.exe ${taskkillArgs(pid).join(' ')} | Out-Null; 'KILLED'`,
