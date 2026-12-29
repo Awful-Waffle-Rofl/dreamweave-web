@@ -4,28 +4,17 @@
  *   lose    lose the worker's WebGL context;
  *   quiet   drop everything the worker posts for `ms` (a worker that stops reporting while it goes on drawing);
  *   freeze / thaw  hold the worker's clock at one page time.
- * And at the end of EVERY tunnel (the page's `end` message) it paints the worker's canvas MAGENTA, lets that frame be committed, and only then hands the
- * message on. A canvas that can still be seen later with its old picture is then impossible to miss.
+ * And at the end of EVERY tunnel (the page's `end` message, handled first, and then two rendered frames of the page so the overlay is off the screen) it paints
+ * the worker's canvas MAGENTA and lets that frame be committed before the next message is handled. Whatever a canvas holds after its tunnel is then magenta, and
+ * a canvas that is shown again before its new frame has arrived is impossible to miss.
  */
 
 /** The worker side, as plain JavaScript; `__URL__` is the real worker script. */
 export const WORKER_HOOKS = `
 const queue = [];
-let real = null, painting = false, quietUntil = 0;
+let real = null, holding = false, quietUntil = 0;
 const post = self.postMessage.bind(self);
 self.postMessage = (m, t) => { if (Date.now() >= quietUntil) post(m, t); };
-const raf = self.requestAnimationFrame && self.requestAnimationFrame.bind(self);
-if (raf) {
-  const caf = self.cancelAnimationFrame.bind(self), live = new Map();
-  let n = 0;
-  self.requestAnimationFrame = (cb) => {
-    const id = ++n;
-    const run = (t) => { if (painting) { live.set(id, raf(run)); return; } live.delete(id); cb(t); };
-    live.set(id, raf(run));
-    return id;
-  };
-  self.cancelAnimationFrame = (id) => { if (live.has(id)) { caf(live.get(id)); live.delete(id); } };
-}
 const proto = WebGL2RenderingContext.prototype;
 for (const name of ['clear', 'useProgram', 'drawElements', 'drawArrays', 'drawElementsInstanced']) {
   const f = proto[name];
@@ -52,23 +41,24 @@ const proof = (m) => {
   if (m.__proof === 'thaw') delete performance.now;
 };
 const pump = () => {
-  while (real && !painting && queue.length) {
+  while (real && !holding && queue.length) {
     const m = queue.shift();
     if (m && m.__proof) { proof(m); continue; }
-    const gl = self.__gl;
-    if (m && m.t === 'end' && !m.__painted && gl && !gl.isContextLost()) {
-      painting = true;
-      paint(gl);
-      post({ __proofPainted: true });
-      m.__painted = true;
-      queue.unshift(m);
-      setTimeout(() => { painting = false; pump(); }, 100);
-      return;
-    }
     real.call(self, { data: m });
+    if (m && m.t === 'end') holding = true; // until the page has hidden the overlay and says 'paint'
   }
 };
-self.addEventListener('message', (e) => { e.stopImmediatePropagation(); queue.push(e.data); pump(); });
+const paintAndGo = () => {
+  const gl = self.__gl;
+  if (gl && !gl.isContextLost()) { paint(gl); post({ __proofPainted: true }); }
+  setTimeout(() => { holding = false; pump(); }, 100);
+};
+self.addEventListener('message', (e) => {
+  e.stopImmediatePropagation();
+  if (e.data && e.data.__proof === 'paint') { paintAndGo(); return; }
+  queue.push(e.data);
+  pump();
+});
 import(__URL__).then(() => { real = self.onmessage; pump(); }, (e) => post({ __proofError: String(e) }));
 `;
 
@@ -84,6 +74,12 @@ export const PAGE_WORKER_HOOK = `(() => {
     const worker = new Real(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })), options);
     W.worker = worker;
     W.made++;
+    // A tunnel's end: the worker is told to paint only once the page has rendered the overlay hidden, so the paint itself can never be on screen.
+    const send = worker.postMessage.bind(worker);
+    worker.postMessage = (m, t) => {
+      send(m, t);
+      if (m && m.t === 'end') requestAnimationFrame(() => requestAnimationFrame(() => send({ __proof: 'paint' })));
+    };
     worker.addEventListener('message', (e) => {
       const m = e.data || {};
       if (m.__proofPainted) W.painted++;
