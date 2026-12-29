@@ -96,7 +96,7 @@ export function runSetupActions(cfg: RunSetup): Action[] {
 }
 
 /** Add the run setup's gives to a runner kit (or make a kit of them): `{ extraSetup, kitEquip }` as `ExecOptions` takes them. */
-export function withRunSetup<E>(kit: { extraSetup: Action[]; kitEquip: E[] } | null, cfg: RunSetup): { extraSetup: Action[]; kitEquip: E[]; purse?: RunSetupMoney } | null {
+export function withRunSetup<E>(kit: { extraSetup: Action[]; kitEquip: E[]; kitFallback?: E[] } | null, cfg: RunSetup): { extraSetup: Action[]; kitEquip: E[]; kitFallback?: E[]; purse?: RunSetupMoney } | null {
   const extra = runSetupActions(cfg);
   if (extra.length === 0 && cfg.money === undefined) return kit;
   return { ...kit, extraSetup: [...extra, ...(kit?.extraSetup ?? [])], kitEquip: kit?.kitEquip ?? [], ...(cfg.money !== undefined ? { purse: cfg.money } : {}) };
