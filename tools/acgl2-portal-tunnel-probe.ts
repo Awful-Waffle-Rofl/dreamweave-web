@@ -9,6 +9,9 @@
  * (GameUI), the frames the sampler saw in the tunnel's first TUNNEL_WINDOW_MS, the longest gap between them, the long tasks (>= 50 ms) that started in that
  * window, and how many tunnel frames acgl2 drew (`portalTunnel.drawCount`). A canvas capture is taken ~SHOT_AFTER_MS into the tunnel of each hop
  * (`<label>/tunnel-hop<N>.png`): view it, the verdict does not judge pixels.
+ * With `?portalworker=1` a worker draws most of the tunnel: its frames are counted too (`portalTunnel.workerFrames`). Per hop the output also has every
+ * state up to the world zoom-in (3 to 6): its time, the longest main-thread frame gap, the long tasks that started in it and the worker's frames. These are
+ * main-thread readings; whether the PICTURE moved is tools/portal-tunnel-proof.ts.
  * Verdict (exit 0 = pass): every hop mounted a tunnel, acgl2 drew tunnel frames on every hop, and no hop's longest frame gap in the window passed HITCH_MS.
  * Output: `<runs-dir>/<label>/acgl2-tunnel.json`. Run it through tools/acgl2-live-twin.sh so a debug-build Vite is serving the page.
  */
@@ -65,14 +68,14 @@ const SAMPLER_JS = `(() => {
   const tick = () => {
     const ui = window.__ac && window.__ac.gameUI;
     const pt = ui && ui.uiHost && ui.uiHost.portalTunnel;
-    rows.push({ t: Math.round(performance.now() * 10) / 10, state: ui ? ui.portalSpaceState : null, mounted: ui ? (ui.tunnelMounted !== undefined ? !!ui.tunnelMounted : !!ui.portalSpaceCovering) : null, open: pt ? !!pt.isOpen : null, draws: pt ? pt.drawCount : null });
+    rows.push({ t: Math.round(performance.now() * 10) / 10, state: ui ? ui.portalSpaceState : null, mounted: ui ? (ui.tunnelMounted !== undefined ? !!ui.tunnelMounted : !!ui.portalSpaceCovering) : null, open: pt ? !!pt.isOpen : null, draws: pt ? pt.drawCount : null, worker: pt ? pt.workerFrames || 0 : null });
     if (!window.__tun.stop) requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
   return true;
 })()`;
 
-interface Row { t: number; state: number | null; mounted: boolean | null; open: boolean | null; draws: number | null }
+export interface Row { t: number; state: number | null; mounted: boolean | null; open: boolean | null; draws: number | null; worker?: number | null }
 interface LongTask { start: number; dur: number }
 
 export interface HopStat {
@@ -84,6 +87,10 @@ export interface HopStat {
   meanGapMs: number;
   longTasks: LongTask[];
   drawsInWindow: number;
+  /** Frames the worker reported drawn in the window (0 without `?portalworker=1`). */
+  workerFramesInWindow: number;
+  /** The hop's states 3 to 6, from the sampler rows until the animation is off again. */
+  states: Record<number, StateStat>;
   /** Where the longest gap sits: ms after the tunnel mounted, and the teleport state on the frame that ended it (what dominates the hitch). */
   maxGapAtMs: number;
   maxGapState: unknown;
@@ -91,11 +98,34 @@ export interface HopStat {
   gapsOver40: Array<[number, number]>;
 }
 
+/** One teleport state of a hop: how long, the longest main-thread frame gap ending in it, the long tasks that started in it, and the worker's frames. */
+export interface StateStat { ms: number; maxGapMs: number; longTasks: number[]; workerFrames: number }
+
+/** Pure: states 3 to 6 of the hop that starts at `rows[from]`. A state ends where the next row's state begins. */
+export function stateStats(rows: readonly Row[], longTasks: readonly LongTask[]): Record<number, StateStat> {
+  const out: Record<number, StateStat> = {};
+  let started = false;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!, s = r.state;
+    if (s === null || s === 0) { if (started) break; continue; }
+    started = true;
+    if (s < 3) continue;
+    const next = rows[i + 1], prev = rows[i - 1];
+    const st = (out[s] ??= { ms: 0, maxGapMs: 0, longTasks: [], workerFrames: 0 });
+    const end = next?.t ?? r.t;
+    st.ms = Math.round((st.ms + end - r.t) * 10) / 10;
+    if (prev) st.maxGapMs = Math.max(st.maxGapMs, Math.round((r.t - prev.t) * 10) / 10);
+    st.workerFrames += Math.max(0, (next?.worker ?? r.worker ?? 0) - (r.worker ?? 0));
+    for (const l of longTasks) if (l.start >= r.t && l.start < end) st.longTasks.push(l.dur);
+  }
+  return out;
+}
+
 /** Pure: one hop's numbers from the sampler rows at or after `fromT` (the hop's start). */
 export function hopStat(hop: number, to: string, rows: readonly Row[], longTasks: readonly LongTask[], fromT: number): HopStat {
   const after = rows.filter((r) => r.t >= fromT);
   const up = after.find((r) => r.mounted === true);
-  if (!up) return { hop, to, mountedAt: null, frames: 0, maxGapMs: 0, meanGapMs: 0, longTasks: [], drawsInWindow: 0, maxGapAtMs: 0, maxGapState: null, gapsOver40: [] };
+  if (!up) return { hop, to, mountedAt: null, frames: 0, maxGapMs: 0, meanGapMs: 0, longTasks: [], drawsInWindow: 0, workerFramesInWindow: 0, states: stateStats(after, longTasks), maxGapAtMs: 0, maxGapState: null, gapsOver40: [] };
   const exit = after.find((r) => r.t > up.t && typeof r.state === 'number' && r.state >= TUNNEL_EXIT_STATE);
   const endT = Math.min(up.t + TUNNEL_WINDOW_MS, exit ? exit.t : Infinity);
   const win = after.filter((r) => r.t >= up.t && r.t <= endT && (exit === undefined || r.t < exit.t));
@@ -110,6 +140,7 @@ export function hopStat(hop: number, to: string, rows: readonly Row[], longTasks
   return {
     hop, to, mountedAt: up.t, frames: win.length, maxGapMs: Math.round(max * 10) / 10, meanGapMs: win.length > 1 ? Math.round((sum / (win.length - 1)) * 10) / 10 : 0,
     longTasks: longTasks.filter((l) => l.start >= up.t && l.start <= endT), drawsInWindow: last - first,
+    workerFramesInWindow: (win[win.length - 1]?.worker ?? 0) - (win[0]?.worker ?? 0), states: stateStats(after, longTasks),
     maxGapAtMs: Math.round(maxAt), maxGapState: maxState, gapsOver40: over,
   };
 }
@@ -139,7 +170,7 @@ export async function main(argv: string[]): Promise<number> {
       await page.evaluate(SAMPLER_JS);
       if (!baseMode && !(await page.evaluate(SHOT_HOOK_JS))) { log('[acgl2-tunnel] no UIHost.portalTunnel on the page (acgl2 not installed)'); return 3; }
       // Cold login: the session's own login ran a tunnel before this probe held the page, so the host's draw count already says whether acgl2 drew it (the canvas is hidden until the world starts: C9 un-hides it for the tunnel).
-      const loginDraws = baseMode ? -1 : await page.evaluate(`window.__ac.gameUI.uiHost.portalTunnel.drawCount`) as number;
+      const loginDraws = baseMode ? -1 : await page.evaluate(`window.__ac.gameUI.uiHost.portalTunnel.drawCount + (window.__ac.gameUI.uiHost.portalTunnel.workerFrames || 0)`) as number;
       log(`[acgl2-tunnel] cold login: the tunnel drew ${loginDraws} frames before the first hop`);
       const stats: HopStat[] = [];
       const shots: string[] = [];
@@ -181,12 +212,12 @@ export async function main(argv: string[]): Promise<number> {
       if (!baseMode && !(loginDraws > 0)) failures.push('cold login: acgl2 drew no tunnel frame during the login (the canvas may still be hidden)');
       for (const s of stats) {
         if (s.mountedAt === null) failures.push(`hop ${s.hop}: no tunnel was mounted`);
-        else if (!baseMode && !(s.drawsInWindow > 0)) failures.push(`hop ${s.hop}: acgl2 drew no tunnel frames in the first ${TUNNEL_WINDOW_MS} ms`);
+        else if (!baseMode && !(s.drawsInWindow + s.workerFramesInWindow > 0)) failures.push(`hop ${s.hop}: acgl2 drew no tunnel frames in the first ${TUNNEL_WINDOW_MS} ms`);
         else if (s.maxGapMs > HITCH_MS) failures.push(`hop ${s.hop}: longest frame gap ${s.maxGapMs} ms in the tunnel's first ${TUNNEL_WINDOW_MS} ms (limit ${HITCH_MS})`);
       }
       const out = { from, to, hops, loginDraws, windowMs: TUNNEL_WINDOW_MS, hitchMs: HITCH_MS, stats, shots, failures };
       writeFileSync(join(dir, 'acgl2-tunnel.json'), JSON.stringify(out, null, 2) + '\n');
-      for (const s of stats) log(`[acgl2-tunnel] hop ${s.hop} -> ${s.to}: ${s.frames} frames, max gap ${s.maxGapMs} ms, mean ${s.meanGapMs} ms, at +${s.maxGapAtMs} ms (state ${JSON.stringify(s.maxGapState)}), gaps over 40 ms ${JSON.stringify(s.gapsOver40)}, ${s.longTasks.length} long task(s) ${JSON.stringify(s.longTasks)}, ${s.drawsInWindow} tunnel draws`);
+      for (const s of stats) log(`[acgl2-tunnel] hop ${s.hop} -> ${s.to}: ${s.frames} frames, max gap ${s.maxGapMs} ms, mean ${s.meanGapMs} ms, at +${s.maxGapAtMs} ms (state ${JSON.stringify(s.maxGapState)}), gaps over 40 ms ${JSON.stringify(s.gapsOver40)}, ${s.longTasks.length} long task(s) ${JSON.stringify(s.longTasks)}, ${s.drawsInWindow} tunnel draws, ${s.workerFramesInWindow} worker frames; states ${JSON.stringify(s.states)}`);
       log(failures.length === 0 ? '[acgl2-tunnel] PASS' : `[acgl2-tunnel] FAIL: ${failures.join('; ')}`);
       return failures.length === 0 ? 0 : 1;
     } finally {

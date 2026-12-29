@@ -166,6 +166,15 @@ describe('hand-overs', () => {
     expect(r.canvas().onScreen).toBe(false);
   });
 
+  it('a restart with no snapshot yet (a tunnel mounted ahead of its first pass): the old picture goes with the main thread\'s first frame', async () => {
+    const r = await handedOver();
+    r.overlay.open(r.clock.page);
+    const before = r.mainRenders();
+    r.overlay.draw();
+    expect(r.mainRenders()).toBe(before + 1);
+    expect(r.canvas().onScreen).toBe(false);
+  });
+
   it('a new teleport during the zoom-out keeps the worker drawing, at the new state', async () => {
     const r = await handedOver();
     r.overlay.setSnapshot({ ...snapshot(TeleportAnimState.TunnelFadeOut), transitionStart: r.clock.page / 1000 - 0.9 });
