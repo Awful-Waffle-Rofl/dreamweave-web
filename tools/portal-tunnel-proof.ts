@@ -36,7 +36,7 @@ const HOOKS = `(() => {
   pt.draw = function (...a) {
     const i = H.inject;
     if (H.on && H.upAt !== null && H.workerAt === null && pt.drawer === 'worker') H.workerAt = epoch();
-    // not before the tunnel has been up 150 ms: a block before the worker's first frame is the start of a tunnel, which the main thread draws (reported as `handOverMs`)
+    // not before the tunnel has been up 150 ms: a block before the worker's first frame is the start of a tunnel, which the main thread draws (reported as handOverMs)
     if (i && ui.portalSpaceState === i.state && H.upAt !== null && epoch() - H.upAt >= 150) { H.inject = null; const s = epoch(); const from = performance.now(); while (performance.now() - from < i.ms) { /* positive control */ } H.injected.push({ state: i.state, from: s, to: epoch(), drawer: pt.drawer || 'main' }); }
     return draw.apply(this, a);
   };
