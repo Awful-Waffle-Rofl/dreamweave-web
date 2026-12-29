@@ -1226,6 +1226,20 @@ export interface DoorDriveResult { attempts: number; playClickedWall: number; pa
  * profile). Throws on a refused password, a missing character or a timeout.
  */
 export async function driveDoor(page: Page, o: DoorDriveOptions): Promise<DoorDriveResult> {
+  // A failed `fill` names the typed value in the browser driver's call log: no error leaves here with the password in it, whoever prints or saves it.
+  try { return await driveDoorSteps(page, o); } catch (e) { throw withoutSecret(e, o.password); }
+}
+
+/** `e` as a new Error with `secret` (also as it reads inside quotes) masked in its message and stack. */
+function withoutSecret(e: unknown, secret: string): Error {
+  const forms = secret ? [secret, JSON.stringify(secret).slice(1, -1)] : [];
+  const mask = (text: string): string => forms.reduce((t, f) => t.split(f).join('***'), text);
+  const out = new Error(mask(e instanceof Error ? e.message : String(e)));
+  if (e instanceof Error && e.stack) out.stack = mask(e.stack);
+  return out;
+}
+
+async function driveDoorSteps(page: Page, o: DoorDriveOptions): Promise<DoorDriveResult> {
   const log = o.log ?? ((s: string) => console.log(`[door] ${s}`));
   const releaseMs = o.releaseMs ?? DOOR_RELEASE_MS;
   const deadline = Date.now() + (o.timeoutMs ?? 180_000);
