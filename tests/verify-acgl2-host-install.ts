@@ -11,6 +11,7 @@ import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSp
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { Acgl2FeedHub, fileIdOfBlockKey, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
+import { cellBoundsOn, setCellBoundsOverride } from '../packages/renderer/src/dreamweave/perf/cellBounds.ts';
 import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import type { Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { acgl2FrameCount } from '../packages/renderer/src/dreamweave/acgl2/frameCount.ts';
@@ -1510,6 +1511,23 @@ describe('acgl2 world-ready source (the portal tunnel hold, C0w)', () => {
     const r = rig();
     await r.enable();
     expect(r.inst.worldReady.readiness()).toBeNull();
+  });
+});
+
+describe('?cellbounds: the install frame step hands the switch to the core', () => {
+  afterEach(() => { setCellBoundsOverride(null); });
+
+  it('every drawn frame calls setCellBounds with the switch value of that frame', async () => {
+    const seen: boolean[] = [];
+    const a = fakeAcgl2();
+    a.setCellBounds = (on) => { seen.push(on); };
+    const r = rig({ acgl2: a });
+    expect(await r.enable()).toBe(true);
+    for (const on of [true, false, true]) { setCellBoundsOverride(on); r.frame(); }
+    expect(seen).toEqual([true, false, true]);
+    setCellBoundsOverride(null); // handed back to the page switch
+    r.frame();
+    expect(seen[3]).toBe(cellBoundsOn());
   });
 });
 

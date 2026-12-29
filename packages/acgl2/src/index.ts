@@ -96,6 +96,9 @@ export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type Pose
 export * from './world/Viewports.js';
 export { ViewportOffscreen } from './world/ViewportOffscreen.js';
 export * from './world/PortalTunnel.js';
+export * from './world/tunnelTypes.js';
+export { tunnelFiles, tunnelDats } from './world/tunnelFiles.js';
+export { createTunnelCore } from './world/TunnelCore.js';
 export * from './world/ObjectLights.js';
 export * from './world/GlowLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
@@ -1417,6 +1420,8 @@ export class Acgl2 {
 
   /** H12 (the host default is ON, `?acgl2listfix=0` turns it off): reuse a static landscape part's visit result while the camera state is unchanged (`World.reuseStatic`). Output-identical either way. */
   setListFix(on: boolean): void { const w = this.world; if (w) w.reuseStatic = on; }
+  /** The host default is ON (`?cellbounds=0` turns it off): the landscape walk skips cells and blocks by the real bounds of their parts (`World.cellBounds`). Output-identical either way. */
+  setCellBounds(on: boolean): void { const w = this.world; if (w) w.cellBounds = on; }
   /** The indoor view's landscape backdrop clip (`World.backdrop`, parity with fdf0e334): on by default; false draws the landscape whole in an indoor view (the A/B twin, and what a probe flips live). */
   setBackdropClip(on: boolean): void { const w = this.world; if (w) w.backdrop.enabled = on; }
   /** M6 (the host default is ON, `?acgl2feedfx=0` turns it off): a dynamic part larger than `MAX_DYNAMIC_RADIUS` is drawn from the wide list instead of being refused (`DynamicParts.widePartsOn`). */

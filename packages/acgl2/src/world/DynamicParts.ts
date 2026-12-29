@@ -584,6 +584,8 @@ export class DynamicParts {
     const slot = w.dynBlockSlotAt(w.cx[i], w.cz[i]);
     if (slot < 0 || slot !== this.rowSlot[i]) return false;
     this.writeRow(i, slot);
+    const lists = this.filed[i]!;
+    for (let a = 0, n = this.filedN[i]; a < n; a++) w.boundFiled(lists[a], i); // not re-filed, but it moved
     return true;
   }
 
@@ -872,6 +874,7 @@ export class DynamicParts {
       let had = false;
       for (let a = 0; a < oldN; a++) if (old![a] === h) { had = true; break; }
       if (!had) { w.dynLink(h, i); this.stats.filedNodes++; changed = true; }
+      else w.boundFiled(h, i); // it stays in this list and may have moved
     }
     let rec = old;
     if (n > 0 && (rec === null || rec.length < n)) { rec = new Int32Array(Math.max(8, 1 << (32 - Math.clz32(Math.max(1, n) - 1)))); this.filed[i] = rec; }
