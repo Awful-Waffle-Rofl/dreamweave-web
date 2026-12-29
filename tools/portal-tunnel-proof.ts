@@ -32,7 +32,7 @@ import type { CDPSession, Page } from 'playwright';
 import { PNG } from 'pngjs';
 import type { FirefoxWorld } from './lib/game-session-firefox.ts';
 import { PAGE_WORKER_HOOK } from './lib/portal-tunnel-hooks.ts';
-import { MAGENTA_FRACTION, caseWrong, judgePictures, pictureStat, proofVerdict, type CaseResult, type Judged, type PictureStat } from './lib/portal-tunnel-pictures.ts';
+import { MAGENTA_FRACTION, caseWrong, judgePictures, pictureStat, proofVerdict, type CaseResult, type Judged, type PictureStat, canvasHolds, unknownFlags } from './lib/portal-tunnel-pictures.ts';
 
 const REPO = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const argv = process.argv.slice(2);
@@ -43,8 +43,8 @@ const HOLDS = `(() => { const c = document.getElementById('portal-tunnel-overlay
 
 /**
  * Page hooks: state changes, main-thread blocks, the injected block, the hand-over. Installed by a preload script as soon as the page has a tunnel, already
- * recording, so the login tunnel is in. `?proofearly=1` (the positive control) puts the overlay, on a black background, into view while the main thread still
- * draws: what a build that showed a black-backed overlay before the first frame did. Times are epoch ms.
+ * recording, so the login tunnel is in. `?proofearly=1` puts the overlay into view while the main thread still
+ * draws: whatever the canvas still holds is then on screen (nothing, with the clear). Times are epoch ms.
  */
 const HOOKS = `(() => {
   if (window.top !== window || window.__tpTimer) return;
@@ -81,7 +81,7 @@ const HOOKS = `(() => {
       // not before the tunnel has been up 150 ms: a block before the worker's first frame is the start of a tunnel, which the main thread draws (reported as handOverMs)
       if (i && ui.portalSpaceState === i.state && H.upAt !== null && epoch() - H.upAt >= 150) { H.inject = null; const s = epoch(); const from = performance.now(); while (performance.now() - from < i.ms) { /* positive control */ } H.injected.push({ state: i.state, from: s, to: epoch(), drawer: pt.drawer || 'main' }); }
       const drew = draw.apply(this, a);
-      if (early && pt.isOpen && pt.drawer !== 'worker' && pt.canvas) { pt.canvas.style.display = 'block'; pt.canvas.style.background = '#000'; pt.canvas.style.opacity = '1'; }
+      if (early && pt.isOpen && pt.drawer !== 'worker' && pt.canvas) { pt.canvas.style.display = 'block'; pt.canvas.style.opacity = '1'; }
       return drew;
     };
     let last = epoch();
@@ -90,6 +90,32 @@ const HOOKS = `(() => {
     return true;
   };
   window.__tpTimer = setInterval(() => { if (install()) clearInterval(window.__tpTimer); }, 4);
+})()`;
+
+/** `?proofgl=1`: every WebGL2 call timed, and each main-thread block over half a second kept with the calls that filled it. */
+const GL_PROFILE = `(() => {
+  if (window.top !== window || window.__glp || !new URLSearchParams(location.search).has('proofgl')) return;
+  const P = window.__glp = { blocks: [] };
+  let spent = new Map();
+  const proto = WebGL2RenderingContext.prototype;
+  for (const name of Object.getOwnPropertyNames(proto)) {
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    if (name === 'constructor' || typeof d.value !== 'function') continue;
+    proto[name] = function (...a) {
+      const s = performance.now();
+      try { return d.value.apply(this, a); } finally { const e = spent.get(name) || [0, 0, 0]; const ms = performance.now() - s; e[0]++; e[1] += ms; e[2] = Math.max(e[2], ms); spent.set(name, e); }
+    };
+  }
+  let last = performance.now();
+  const beat = () => {
+    const t = performance.now();
+    if (t - last > 500) {
+      const calls = [...spent].sort((a, b) => b[1][1] - a[1][1]);
+      P.blocks.push({ at: Math.round(last), ms: Math.round(t - last), glMs: Math.round(calls.reduce((n, c) => n + c[1][1], 0)), top: calls.slice(0, 5).map(([n, c]) => n + ' x' + c[0] + ' ' + Math.round(c[1]) + ' ms (longest ' + Math.round(c[2]) + ')') });
+    }
+    spent = new Map(); last = t; setTimeout(beat, 0);
+  };
+  setTimeout(beat, 0);
 })()`;
 
 const START = `(() => { const H = window.__tp, pt = H.pt; H.trans = []; H.blocks = []; H.injected = []; H.built = []; H.upAt = null; H.workerAt = null; H.on = true; return { workerFrames: pt.workerFrames || 0, mainFrames: pt.drawCount }; })()`;
@@ -209,7 +235,12 @@ function compare(a: Buffer, b: Buffer, outDiff: string): { pixels: number; diffe
   return { pixels: x.width * x.height, differing, over8, maxDelta };
 }
 
+/** Every option this tool reads. */
+const FLAGS = ['--out', '--label', '--rounds', '--measure', '--arms', '--throttle', '--home', '--browser', '--logins', '--profile', '--go-home'];
+
 async function run(): Promise<number> {
+  const unknown = unknownFlags(argv, FLAGS);
+  if (unknown.length) { console.error(`[proof] unknown option ${unknown.join(' ')}; known: ${FLAGS.join(' ')}`); return 2; }
   const { chatLine, enterWorld, redactSecrets, sessionArgs, waitForWorld } = await import('./lib/game-session.ts');
   const { gotoScenarioTask, loadScenario } = await import('./lib/perf-scenario.ts');
   const { perfLoginUrl } = await import('./lib/perf-login-url.ts');
@@ -220,13 +251,17 @@ async function run(): Promise<number> {
   const log = (s: string): void => console.log(redactSecrets(`[proof +${((Date.now() - T0) / 1000).toFixed(0)}s] ${s}`));
   const rounds = Number(arg('--rounds', argv.includes('--measure') ? '2' : '1'));
   const measure = argv.includes('--measure');
-  const only = arg('--arms', measure ? 'off,on' : 'off,on,default,early').split(',');
+  const only = arg('--arms', measure ? 'off,on' : 'off,on,early,noclear').split(',');
+  const logins = Number(arg('--logins', '0'));
+  const profiled = Number(arg('--profile', '0'));
   const throttle = Number(arg('--throttle', '1'));
   const arms: Array<{ name: string; params: Array<[string, string]> }> = [
     { name: 'off', params: [['portalworker', '0']] },
     { name: 'on', params: [['portalworker', '1']] },
     { name: 'default', params: [] }, // no switch named: what a player gets
     { name: 'early', params: [['portalworker', '1'], ['proofearly', '1']] },
+    { name: 'noclear', params: [['portalworker', '1'], ['proofearly', '1'], ['proofnoclear', '1']] },
+    { name: 'profile', params: [['portalworker', '0'], ['proofgl', '1']] }, // `--profile N`: the main thread's long blocks at login, by GL call
   ];
   const urlOf = (arm: (typeof arms)[number]): Promise<string> => perfLoginUrl('perf-event-view', process.env, [['degmul', '1'], ['renderAdapt', '0'], ...arm.params]);
   const home = loadScenario(arg('--home', 'forest-34da-e'));
@@ -281,10 +316,10 @@ async function run(): Promise<number> {
         fox = await enterWorldFirefox({ url: await urlOf(arm), needsStaff: true, viewport, consoleFilter: /portal tunnel/i });
         page = fox.page as unknown as Page;
         const client = (fox.page as unknown as { client: { send(m: string, p: object, t?: number): Promise<unknown> } }).client;
-        await client.send('script.addPreloadScript', { functionDeclaration: `() => { ${PAGE_WORKER_HOOK}; ${HOOKS} }` });
+        await client.send('script.addPreloadScript', { functionDeclaration: `() => { ${GL_PROFILE}; ${PAGE_WORKER_HOOK}; ${HOOKS} }` });
         cast = profilerCast((m, p, t) => client.send(m, p, t));
       } else {
-        if (!preloaded) await page.addInitScript(`${PAGE_WORKER_HOOK};\n${HOOKS}`);
+        if (!preloaded) await page.addInitScript(`${GL_PROFILE};\n${PAGE_WORKER_HOOK};\n${HOOKS}`);
         preloaded = true;
         await cdp?.detach().catch(() => undefined);
         cdp = await page.context().newCDPSession(page); // a session per arm: its frame listener goes with it
@@ -477,6 +512,25 @@ async function run(): Promise<number> {
       log(`case logoff-${arm}: ${JSON.stringify(result.cases[`logoff-${arm}`])}`);
       save();
     };
+    if (argv.includes('--go-home')) { // only: sign in, go home, leave (to put a character back after a cancelled run)
+      await openArm(arms[0]!, 0);
+      log(`at home: ${home.name}`);
+      return 0;
+    }
+    if (logins > 0) { // only logins: `--profile N` profiled ones first (worker off), then off and on in turn, all in this browser and profile
+      const profile = arms.find((a) => a.name === 'profile')!;
+      const order = [...Array.from({ length: profiled }, () => profile), ...Array.from({ length: logins * 2 }, (_, i) => arms[(i + (i >> 1)) % 2]!)];
+      for (const [n, arm] of order.entries()) {
+        await openArm(arm, n);
+        const h = result.hops.filter((q) => q.kind === 'login').at(-1)!;
+        const blocks = arm.name === 'profile' ? await ev<unknown>('window.__glp ? window.__glp.blocks : null') : null;
+        log(`login ${n} ${arm.name}: tunnel ${h.tunnelMs} ms, ${Object.entries(h.states).map(([s, v]) => `${s}: freeze ${v.freeze} block ${v.block}`).join(' | ')}${blocks ? `; blocks ${JSON.stringify(blocks)}` : ''}`);
+        await cast!.stop();
+        cast = null;
+        save();
+      }
+      return 0;
+    }
     for (let round = 0; round < rounds; round++) {
       for (const arm of arms.filter((a) => only.includes(a.name))) {
         const n = round * arms.length + arms.indexOf(arm);
@@ -487,7 +541,7 @@ async function run(): Promise<number> {
           await hop(arm.name, n, home, 'home');
         }
         if (measure) await hop(arm.name, n, towns[0]!, 'second', undefined, home);
-        if (!measure && round === 0 && arm.name !== 'early' && throttle === 1) {
+        if (!measure && round === 0 && (arm.name === 'off' || arm.name === 'on' || arm.name === 'default') && throttle === 1) {
           for (const state of [4, 5]) {
             await hop(arm.name, n, towns[0]!, `control${state}`, state);
             await hop(arm.name, n, home, 'home');
@@ -525,7 +579,7 @@ async function run(): Promise<number> {
 }
 
 function casesOf(seen: readonly Seen[]): CaseResult[] {
-  return seen.map((s) => ({ arm: s.arm, case: s.case, magenta: s.magenta, wrong: caseWrong(s.start, s.whole, s.magenta) }));
+  return seen.map((s) => ({ arm: s.arm, case: s.case, magenta: s.magenta, wrong: caseWrong(s.start, s.whole, s.magenta) || (s.arm !== 'off' && s.arm !== 'noclear' && canvasHolds(s.holds)) }));
 }
 
 function summarize(out: string, redact: (s: string) => string): void {
@@ -533,7 +587,7 @@ function summarize(out: string, redact: (s: string) => string): void {
   const range = (xs: number[]): string => (xs.length ? `${[...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]} (${Math.min(...xs)}-${Math.max(...xs)})` : '-');
   console.log(`\nrenderer ${JSON.stringify(r.gpu)}`);
   console.log('arm | hops | tunnel ms median (range) | freeze s3 | freeze s4 | freeze s5 | freeze s6 | block s5 | s4 ms');
-  for (const arm of ['off', 'on', 'default', 'early']) {
+  for (const arm of ['off', 'on', 'default', 'early', 'noclear']) {
     for (const kind of ['first', 'return']) {
       const hops = r.hops.filter((h) => h.arm === arm && (kind === 'first' ? h.kind === 'first' : h.kind === 'return' || h.kind === 'home'));
       const of = (s: string, k: 'freeze' | 'block' | 'ms'): string => range(hops.map((h) => h.states[s]?.[k]).filter((v): v is number => v !== undefined));
@@ -541,13 +595,13 @@ function summarize(out: string, redact: (s: string) => string): void {
     }
   }
   console.log('\narrival ring, first visits: arm | switches | state 3 (hold) ms | ring holdMs | deadline flushes | hand-over ms (all hops)');
-  for (const arm of ['off', 'on', 'default', 'early']) {
+  for (const arm of ['off', 'on', 'default', 'early', 'noclear']) {
     const all = r.hops.filter((h) => h.arm === arm), first = all.filter((h) => h.kind === 'first');
     console.log(`  ${arm} | ${first[0]?.switches ?? '-'} | ${range(first.map((h) => h.states['3']?.ms).filter((v): v is number => v !== undefined))} | ${range(first.map((h) => h.arrival?.holdMs).filter((v): v is number => typeof v === 'number').map(Math.round))} | ${first.filter((h) => h.arrival?.flushFired).length} | ${range(all.map((h) => h.handOverMs).filter((v): v is number => v !== null))}`);
   }
   console.log('\nthe whole trip, median (min-max): arm | kind | n | trip ms | freeze s2 | s3 | s4 | s5 | s6 | block s2 | s3 | s4 | s5 | s6 | built after tunnel ms | loading done after ms');
   for (const kind of ['login', 'first', 'return', 'second', 'logoff']) {
-    for (const arm of ['off', 'on']) {
+    for (const arm of ['off', 'on', 'profile']) {
       const all = r.hops.filter((h) => h.arm === arm && (kind === 'return' ? h.kind === 'return' || h.kind === 'home' : h.kind === kind));
       if (!all.length) continue;
       const num = (xs: Array<number | null | undefined>): string => range(xs.filter((v): v is number => typeof v === 'number'));

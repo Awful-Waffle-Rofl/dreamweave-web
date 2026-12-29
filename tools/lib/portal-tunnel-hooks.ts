@@ -4,17 +4,18 @@
  *   lose    lose the worker's WebGL context;
  *   quiet   drop everything the worker posts for `ms` (a worker that stops reporting while it goes on drawing);
  *   freeze / thaw  hold the worker's clock at one page time.
- * And at the end of EVERY tunnel (the page's `end` message, handled first, and then two rendered frames of the page so the overlay is off the screen) it paints
- * the worker's canvas MAGENTA and lets that frame be committed before the next message is handled. Whatever a canvas holds after its tunnel is then magenta, and
- * a canvas that is shown again before its new frame has arrived is impossible to miss.
+ * And at the end of EVERY tunnel (the page's `end` message, held until two rendered frames of the page have taken the overlay off the screen) it paints the worker's
+ * canvas MAGENTA, lets that frame be committed, and only then hands `end` on: the client's own clear is what has to remove it. The control (`noclear`) defeats
+ * that clear (magenta instead of transparent, and no shrink to 1x1), so a canvas that is shown again before its new frame has arrived is impossible to miss.
  */
 
 /** The worker side, as plain JavaScript; `__URL__` is the real worker script. */
 export const WORKER_HOOKS = `
 const queue = [];
-let real = null, holding = false, quietUntil = 0;
+let real = null, holding = false, held = null, quietUntil = 0, noclear = false;
 const post = self.postMessage.bind(self);
-self.postMessage = (m, t) => { if (Date.now() >= quietUntil) post(m, t); };
+// a quiet worker: frames and reports of them go unsent. 'cleared' is let through, as a real worker's messages are late but never lost.
+self.postMessage = (m, t) => { if (Date.now() >= quietUntil || (m && m.t === 'cleared')) post(m, t); };
 const proto = WebGL2RenderingContext.prototype;
 for (const name of ['clear', 'useProgram', 'drawElements', 'drawArrays', 'drawElementsInstanced']) {
   const f = proto[name];
@@ -33,25 +34,39 @@ const paint = (gl) => {
   if (scissor) gl.enable(gl.SCISSOR_TEST);
   gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
 };
+const defeatClear = () => {
+  if (noclear) return;
+  noclear = true;
+  const wrapped = proto.clear;
+  proto.clear = function (mask) {
+    if ((mask & this.COLOR_BUFFER_BIT) && this.getParameter(this.COLOR_CLEAR_VALUE)[3] === 0) { paint(this); return; }
+    return wrapped.call(this, mask);
+  };
+  for (const side of ['width', 'height']) {
+    const d = Object.getOwnPropertyDescriptor(OffscreenCanvas.prototype, side);
+    Object.defineProperty(OffscreenCanvas.prototype, side, { configurable: true, get: d.get, set(v) { if (v !== 1) d.set.call(this, v); } });
+  }
+};
 const proof = (m) => {
   const gl = self.__gl;
   if (m.__proof === 'lose') { gl && gl.getExtension('WEBGL_lose_context').loseContext(); post({ __proofLost: !!gl }); }
   if (m.__proof === 'quiet') quietUntil = Date.now() + m.ms;
   if (m.__proof === 'freeze') { const at = m.pageMs + m.pageOrigin - performance.timeOrigin; performance.now = () => at; }
   if (m.__proof === 'thaw') delete performance.now;
+  if (m.__proof === 'noclear') defeatClear();
 };
 const pump = () => {
   while (real && !holding && queue.length) {
     const m = queue.shift();
     if (m && m.__proof) { proof(m); continue; }
+    if (m && m.t === 'end') { held = m; holding = true; continue; } // until the page has hidden the overlay and says 'paint'
     real.call(self, { data: m });
-    if (m && m.t === 'end') holding = true; // until the page has hidden the overlay and says 'paint'
   }
 };
 const paintAndGo = () => {
   const gl = self.__gl;
   if (gl && !gl.isContextLost()) { paint(gl); post({ __proofPainted: true }); }
-  setTimeout(() => { holding = false; pump(); }, 100);
+  setTimeout(() => { const m = held; held = null; if (m) real.call(self, { data: m }); holding = false; pump(); }, 100);
 };
 self.addEventListener('message', (e) => {
   e.stopImmediatePropagation();
@@ -76,6 +91,7 @@ export const PAGE_WORKER_HOOK = `(() => {
     W.made++;
     // A tunnel's end: the worker is told to paint only once the page has rendered the overlay hidden, so the paint itself can never be on screen.
     const send = worker.postMessage.bind(worker);
+      if (new URLSearchParams(location.search).has('proofnoclear')) send({ __proof: 'noclear' });
     worker.postMessage = (m, t) => {
       send(m, t);
       if (m && m.t === 'end') requestAnimationFrame(() => requestAnimationFrame(() => send({ __proof: 'paint' })));

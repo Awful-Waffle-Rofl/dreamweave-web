@@ -102,23 +102,34 @@ export function caseWrong(start: Judged, whole: Judged, magenta: number): boolea
 }
 
 /**
- * The tool's verdict. `off`, `on` and `default` must have no wrong case; `early`, the positive control, must have at least one; and `on` and `default` must have painted the worker's
- * canvas at least once, or the magenta check saw nothing because there was nothing to see.
+ * The tool's verdict. `off`, `on`, `default` and `early` (the overlay forced into view before the worker has drawn) must have no wrong case; `noclear`, the
+ * positive control (forced early, and the worker's clear defeated), must show magenta; and every arm with a worker must have painted its canvas at least once, or
+ * the magenta check saw nothing because there was nothing to see.
  */
 export function proofVerdict(cases: readonly CaseResult[], painted: Readonly<Record<string, number>>): { ok: boolean; lines: string[] } {
   const lines: string[] = [];
   let ok = true;
-  for (const arm of ['off', 'on', 'default', 'early']) {
+  for (const arm of ['off', 'on', 'default', 'early', 'noclear']) {
     const all = cases.filter((c) => c.arm === arm);
     if (!all.length) continue;
     const bad = all.filter((c) => c.wrong);
     const magenta = all.filter((c) => c.magenta > 0).length;
     const painting = arm !== 'off';
-    const failed = arm === 'early' ? bad.length === 0 : bad.length > 0 || (painting && !(painted[arm]! > 0));
+    const failed = arm === 'noclear' ? magenta === 0 : bad.length > 0 || (painting && !(painted[arm]! > 0));
     ok &&= !failed;
     lines.push(`${arm}: ${bad.length} of ${all.length} cases wrong (${magenta} with magenta)${bad.length ? ` [${bad.map((c) => c.case).join(', ')}]` : ''}${painting ? `; painted ${painted[arm] ?? 0} times` : ''} -> ${
-      arm === 'early' ? (failed ? 'CONTROL PASSED, so the check proves nothing' : 'control fails, as it must') : failed ? 'FAIL' : 'PASS'}`);
+      arm === 'noclear' ? (failed ? 'CONTROL PASSED, so the check proves nothing' : 'control fails, as it must') : failed ? 'FAIL' : 'PASS'}`);
   }
   if (!cases.some((c) => c.arm === 'on')) { ok = false; lines.push('on: no cases at all'); }
   return { ok, lines };
+}
+
+/** The overlay canvas's one-pixel reading after a case still holds something: its alpha is not 0. Null (no canvas) holds nothing. */
+export function canvasHolds(holds: unknown): boolean {
+  return typeof holds === 'string' && holds.includes(',') && Number(holds.split(',')[3]) !== 0;
+}
+
+/** The `--flags` on a command line that the tool does not know: it refuses to run with one, so a mistyped or missing option is never silently dropped. */
+export function unknownFlags(argv: readonly string[], known: readonly string[]): string[] {
+  return argv.filter((a) => a.startsWith('--') && !known.includes(a));
 }
