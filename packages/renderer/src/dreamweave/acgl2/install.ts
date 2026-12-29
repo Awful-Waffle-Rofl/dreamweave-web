@@ -29,6 +29,7 @@ import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from 
 import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
 import { doorwayQueryForced } from '../perf/perfSwitch.js';
 import { gpuParticlesInit, gpuParticlesOn } from '../perf/gpuParticles.js';
+import { cellBoundsOn } from '../perf/cellBounds.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import { gateQueryStats } from '@ac/world-geom';
 import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle, type DoorwayQueryHandle } from './switch.js';
@@ -135,6 +136,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setDynFeed?(level: number): void;
   /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
   setListFix?(on: boolean): void;
+  /** `?cellbounds` (dreamweave/perf/cellBounds.ts): skip landscape cells by the real bounds of their parts (`World.cellBounds`). */
+  setCellBounds?(on: boolean): void;
   /** The hover highlight (optional: an older core lacks it): mark the objects at `handles[0..n)` (n <= 4; 0 clears). style 0 off, 1 tint (the core treats every nonzero style as tint; the host sends only 0 and 1). */
   setHighlight?(handles: Int32Array, n: number, style: number, r: number, g: number, b: number, strength: number, pulseHz: number): void;
   /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
@@ -679,6 +682,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     // itself takes every object back out of acgl2: they are absent this frame.
     a.setWideParts?.(handle.knobs.objects.feedFx !== false); // M6: read every frame like listFix, so the A/B arm flips it live; before the object update so a part posed this frame is filed under the right mode
     a.setListFix?.(handle.knobs.objects.listFix !== false); // H12: read every frame, so the A/B arm can flip it live; independent of the object feed (static landscape parts only)
+    a.setCellBounds?.(cellBoundsOn()); // read every frame: acDebug.setCellBounds flips it live
     if (objectState === 'attached' && deps.objects && feedState === 'attached') {
       a.setDynFeed?.(handle.knobs.objects.dynFeed ?? 0); // H4: read every frame, so the A/B arm can flip it live
       try { deps.objects.feed.update(++objectFrameNo, handle.knobs.objects); } catch (err) {
