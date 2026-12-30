@@ -71,67 +71,140 @@ const FLOATS = [0, 7, 6, 9] as const;
 
 type Point = readonly [number, number, number];
 
-class Triangles {
-  private readonly groups = new Map<number, { positions: number[]; colors: number[]; indices: number[] }>();
+// DreamWeave: a set is built again at every waypoint RynthAi walks to, and upstream's arrays of numbers took a frame or
+// two for a long route. So the triangles go into typed arrays that grow and are kept, the corners of the shape being added
+// into one of them, and each colour is converted and each ring angle worked out once. What is built is the same.
 
-  add(argb: number, alpha: number, points: readonly Point[]): void {
-    const step = Math.round(Math.min(1, Math.max(0, alpha)) * ALPHA_STEPS);
-    if (step === 0) return;
-    let g = this.groups.get(step);
-    if (!g) this.groups.set(step, g = { positions: [], colors: [], indices: [] });
-    const base = g.positions.length / 3;
-    const [r, green, b] = linearOfHex(argb & 0xffffff);   // DreamWeave: the record's colours are linear
-    for (const p of points) {
-      g.positions.push(p[0], p[1], p[2]);
-      g.colors.push(r, green, b);
-    }
-    for (let i = 2; i < points.length; i++) g.indices.push(base, base + i - 1, base + i);
+/** DreamWeave: one opacity's triangles; `vertices` and `used` are how much of the arrays is filled. */
+interface Bucket { positions: Float32Array; colors: Float32Array; indices: Uint32Array; vertices: number; used: number }
+/** DreamWeave: by opacity step, made on first use and kept for the next set. */
+const buckets: Array<Bucket | undefined> = [];
+/** DreamWeave: the corners of the shape about to be added, x, y, z each. */
+const corners = new Float64Array(12);
+/** DreamWeave: the marker record takes linear colours. Bounded, for a peer that sends ever new ones. */
+const linear = new Map<number, readonly [number, number, number]>();
+const MAX_COLOURS = 1024;
+
+function colourOf(argb: number): readonly [number, number, number] {
+  const rgb = argb & 0xffffff;
+  let c = linear.get(rgb);
+  if (!c) {
+    if (linear.size >= MAX_COLOURS) linear.clear();
+    linear.set(rgb, c = linearOfHex(rgb));
+  }
+  return c;
+}
+
+// DreamWeave: no function is made inside the loops below. A tool that keeps function names (tsx, the dev server) names each
+// one as it is made, and that cost several times the geometry.
+function wider<T extends Float32Array | Uint32Array>(from: T, to: T): T { to.set(from); return to; }
+
+/** DreamWeave: room for `n` more vertices and their triangles. */
+function grow(g: Bucket, n: number): void {
+  if ((g.vertices + n) * 3 > g.positions.length) {
+    g.positions = wider(g.positions, new Float32Array(g.positions.length * 2));
+    g.colors = wider(g.colors, new Float32Array(g.colors.length * 2));
+  }
+  if (g.used + n * 3 > g.indices.length) g.indices = wider(g.indices, new Uint32Array(g.indices.length * 2));
+}
+
+class Triangles {
+  constructor() {
+    for (const g of buckets) if (g) g.vertices = g.used = 0;
   }
 
-  /** A standing wall over the ground line a-b, fading upwards. */
-  wall(argb: number, a: Point, b: Point, height: number): void {
+  /** DreamWeave: the first `n` of `corners`, as a fan. */
+  add(argb: number, alpha: number, n: number): void {
+    const step = Math.round(Math.min(1, Math.max(0, alpha)) * ALPHA_STEPS);
+    if (step === 0) return;
+    let g = buckets[step];
+    if (!g) buckets[step] = g = { positions: new Float32Array(768), colors: new Float32Array(768), indices: new Uint32Array(512), vertices: 0, used: 0 };
+    grow(g, n);
+    const base = g.vertices;
+    const c = colourOf(argb);
+    for (let i = 0; i < n * 3; i += 3) {
+      const at = base * 3 + i;
+      g.positions[at] = corners[i];
+      g.positions[at + 1] = corners[i + 1];
+      g.positions[at + 2] = corners[i + 2];
+      g.colors[at] = c[0];
+      g.colors[at + 1] = c[1];
+      g.colors[at + 2] = c[2];
+    }
+    for (let i = 2; i < n; i++) {
+      g.indices[g.used++] = base;
+      g.indices[g.used++] = base + i - 1;
+      g.indices[g.used++] = base + i;
+    }
+    g.vertices += n;
+  }
+
+  /** A standing wall over the ground line a-b, fading upwards. DreamWeave: the ends are numbers, the corners go to `quad`. */
+  wall(argb: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, height: number): void {
     const alpha = (argb >>> 24) / 255;
     for (let i = 0; i < WALL_BANDS; i++) {
       const low = height * i / WALL_BANDS, high = height * (i + 1) / WALL_BANDS;
       const middle = (i + 0.5) / WALL_BANDS;
-      this.add(argb, alpha + (Math.min(alpha, WALL_TOP_ALPHA) - alpha) * middle, [
-        [a[0], a[1] + low, a[2]], [b[0], b[1] + low, b[2]], [b[0], b[1] + high, b[2]], [a[0], a[1] + high, a[2]],
-      ]);
+      quad(ax, ay + low, az, bx, by + low, bz, bx, by + high, bz, ax, ay + high, az);
+      this.add(argb, alpha + (Math.min(alpha, WALL_TOP_ALPHA) - alpha) * middle, 4);
     }
   }
 
+  /** DreamWeave: copies of exactly what was filled. The record keeps them, and the buckets are written over next time. */
   take(): ShapeGroup[] {
-    return [...this.groups].sort((a, b) => a[0] - b[0]).map(([step, g]) => ({
-      alpha: step / ALPHA_STEPS,
-      positions: Float32Array.from(g.positions),
-      colors: Float32Array.from(g.colors),
-      indices: Uint32Array.from(g.indices),
-    }));
+    const out: ShapeGroup[] = [];
+    for (let step = 1; step <= ALPHA_STEPS; step++) {
+      const g = buckets[step];
+      if (!g || g.vertices === 0) continue;
+      out.push({
+        alpha: step / ALPHA_STEPS,
+        positions: g.positions.slice(0, g.vertices * 3),
+        colors: g.colors.slice(0, g.vertices * 3),
+        indices: g.indices.slice(0, g.used),
+      });
+    }
+    return out;
   }
 }
 
-/** Flat on the ground, `half` to each side, with a low wall along the middle that shows from the side. */
+/** DreamWeave: four corners into `corners`. */
+function quad(
+  ax: number, ay: number, az: number, bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number, dx: number, dy: number, dz: number,
+): void {
+  corners[0] = ax; corners[1] = ay; corners[2] = az;
+  corners[3] = bx; corners[4] = by; corners[5] = bz;
+  corners[6] = cx; corners[7] = cy; corners[8] = cz;
+  corners[9] = dx; corners[10] = dy; corners[11] = dz;
+}
+
+/** Flat on the ground, `half` to each side, with a low wall along the middle that shows from the side. DreamWeave: by `quad`. */
 function line(out: Triangles, argb: number, a: Point, b: Point, half: number): void {
   const dx = b[0] - a[0], dz = b[2] - a[2];
   const length = Math.hypot(dx, dz);
   if (length < 0.001) return;
   const px = -dz / length * half, pz = dx / length * half;
-  out.add(argb, (argb >>> 24) / 255, [
-    [a[0] - px, a[1], a[2] - pz], [a[0] + px, a[1], a[2] + pz], [b[0] + px, b[1], b[2] + pz], [b[0] - px, b[1], b[2] - pz],
-  ]);
-  out.wall(argb, a, b, LINE_WALL_HEIGHT);
+  quad(a[0] - px, a[1], a[2] - pz, a[0] + px, a[1], a[2] + pz, b[0] + px, b[1], b[2] + pz, b[0] - px, b[1], b[2] - pz);
+  out.add(argb, (argb >>> 24) / 255, 4);
+  out.wall(argb, a[0], a[1], a[2], b[0], b[1], b[2], LINE_WALL_HEIGHT);
 }
 
-/** A flat band on the ground, `half` to each side of the radius, and a wall of `height` on it. */
+/** DreamWeave: the directions of a ring's corners. */
+const COS = Float64Array.from({ length: RING_SEGMENTS }, (_, n) => Math.cos(n * 2 * Math.PI / RING_SEGMENTS));
+const SIN = Float64Array.from({ length: RING_SEGMENTS }, (_, n) => Math.sin(n * 2 * Math.PI / RING_SEGMENTS));
+
+/** A flat band on the ground, `half` to each side of the radius, and a wall of `height` on it. DreamWeave: by `quad`. */
 function ring(out: Triangles, argb: number, c: Point, radius: number, half: number, height: number): void {
   const inner = Math.max(0.01, radius - half), outer = radius + half;
+  const x = c[0], y = c[1], z = c[2];
   for (let i = 0; i < RING_SEGMENTS; i++) {
-    const at = (r: number, n: number): Point => {
-      const angle = (n % RING_SEGMENTS) * 2 * Math.PI / RING_SEGMENTS;
-      return [c[0] + r * Math.cos(angle), c[1], c[2] + r * Math.sin(angle)];
-    };
-    out.add(argb, (argb >>> 24) / 255, [at(inner, i), at(outer, i), at(outer, i + 1), at(inner, i + 1)]);
-    out.wall(argb, at(radius, i), at(radius, i + 1), Math.max(height, MIN_RING_WALL));
+    const j = (i + 1) % RING_SEGMENTS;
+    quad(
+      x + inner * COS[i], y, z + inner * SIN[i], x + outer * COS[i], y, z + outer * SIN[i],
+      x + outer * COS[j], y, z + outer * SIN[j], x + inner * COS[j], y, z + inner * SIN[j],
+    );
+    out.add(argb, (argb >>> 24) / 255, 4);
+    out.wall(argb, x + radius * COS[i], y, z + radius * SIN[i], x + radius * COS[j], y, z + radius * SIN[j], Math.max(height, MIN_RING_WALL));
   }
 }
 
@@ -199,24 +272,63 @@ export function sameShapes(a: Int32Array, aUsed: number, b: Int32Array, bUsed: n
   return true;
 }
 
+/**
+ * DreamWeave: the triangles drawn so far in this set, each as ten numbers (its colour, then its corners in order), and a
+ * hash table over them. Made on first use.
+ */
+const SLOTS = 1 << 15;
+let slots: Int32Array | null = null;
+let keys: Int32Array | null = null;
+
+/** DreamWeave: whether the corner at `a` of `shapes` sorts after the one at `b`. */
+function after(shapes: Int32Array, a: number, b: number): boolean {
+  return (shapes[a] - shapes[b] || shapes[a + 1] - shapes[b + 1] || shapes[a + 2] - shapes[b + 2]) > 0;
+}
+
+/** DreamWeave: whether the triangle at `i` of `shapes` has been drawn, in either winding; if not it is noted as number `n`. */
+function repeated(shapes: Int32Array, i: number, n: number, table: Int32Array, kept: Int32Array): boolean {
+  let a = i + 2, b = i + 5, c = i + 8, swap = 0;
+  if (after(shapes, a, b)) { swap = a; a = b; b = swap; }
+  if (after(shapes, b, c)) { swap = b; b = c; c = swap; }
+  if (after(shapes, a, b)) { swap = a; a = b; b = swap; }
+  const k = n * 10;
+  kept[k] = shapes[i + 1];
+  for (let m = 0; m < 3; m++) {
+    kept[k + 1 + m] = shapes[a + m];
+    kept[k + 4 + m] = shapes[b + m];
+    kept[k + 7 + m] = shapes[c + m];
+  }
+  let hash = 0;
+  for (let m = 0; m < 10; m++) hash = Math.imul(hash ^ kept[k + m], 0x9e3779b1);
+  for (let slot = hash >>> 17; ; slot = (slot + 1) & (SLOTS - 1)) {
+    const other = table[slot];
+    if (other === 0) { table[slot] = n + 1; return false; }
+    let m = 0;
+    while (m < 10 && kept[(other - 1) * 10 + m] === kept[k + m]) m++;
+    if (m === 10) return true;
+  }
+}
+
+/** DreamWeave: the number in metres, and the point, at `at` of `shapes`. */
+const metres = (shapes: Int32Array, at: number): number => shapes[at] / 100;
+const point = (shapes: Int32Array, at: number): Point => [metres(shapes, at), metres(shapes, at + 1), metres(shapes, at + 2)];
+
 /** DreamWeave: upstream's shapeSet, the other half: what readShapes wrote, as triangles. */
 export function buildShapes(shapes: Int32Array, used: number): ShapeGroup[] {
   const out = new Triangles();
   /** DreamWeave: Rynth sends a flat ring's triangles in both windings. Both faces are drawn here, so one is enough. */
-  const drawn = new Set<string>();
+  const table = (slots ??= new Int32Array(SLOTS)).fill(0);
+  const kept = (keys ??= new Int32Array(MAX_TRIANGLES * 10));
+  let drawn = 0;
   for (let i = 0; i < used;) {
     const kind = shapes[i], argb = shapes[i + 1] >>> 0;
-    const f = (n: number): number => shapes[i + 2 + n] / 100;
-    const point = (n: number): Point => [f(n), f(n + 1), f(n + 2)];
-    if (kind === LINE) line(out, argb, point(0), point(3), f(6));
-    else if (kind === RING) ring(out, argb, point(0), f(3), f(4), f(5));
-    else {
-      const corner = (n: number): string => `${shapes[i + 2 + n]},${shapes[i + 3 + n]},${shapes[i + 4 + n]}`;
-      const key = `${argb} ${[corner(0), corner(3), corner(6)].sort().join(' ')}`;
-      if (!drawn.has(key)) {
-        drawn.add(key);
-        out.add(argb, (argb >>> 24) / 255, [point(0), point(3), point(6)]);
-      }
+    const at = i + 2;
+    if (kind === LINE) line(out, argb, point(shapes, at), point(shapes, at + 3), metres(shapes, at + 6));
+    else if (kind === RING) ring(out, argb, point(shapes, at), metres(shapes, at + 3), metres(shapes, at + 4), metres(shapes, at + 5));
+    else if (!repeated(shapes, i, drawn, table, kept)) {
+      drawn++;
+      for (let n = 0; n < 9; n++) corners[n] = metres(shapes, at + n);
+      out.add(argb, (argb >>> 24) / 255, 3);
     }
     i += 2 + FLOATS[kind];
   }

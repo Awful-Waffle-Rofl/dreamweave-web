@@ -84,7 +84,7 @@ describe('Rynth\'s route in the world (step M)', () => {
       { draw3d: 0 }, { drawn: null }, { drawn: { ...good.drawn!, shown: false } }, { drawn: { ...good.drawn!, vertices: 0 } },
       { standing: { rebuilds: 1, frames: 1 } }, { running: { ...good.running, rebuilds: 1 } }, { running: { ...good.running, frames: 0 } },
       { running: { ...good.running, movedM: 0 } }, { hidden: { shown: true } }, { shownAgain: { shown: false } }, { atSelect: { reached: false, groups: 0 } },
-      { atSelect: { reached: true, groups: 2 } }, { nextLogin: { shown: false, vertices: 90 } }, { camera: { sent: 0, zero: 2 } }, { pageErrors: 1 },
+      { atSelect: { reached: true, groups: 2 } }, { nextLogin: { shown: false, vertices: 90 } }, { camera: { sent: 0, zero: 2 } }, { camera: { sent: 12, zero: 0 } }, { pageErrors: 1 },
     ]);
   });
 });

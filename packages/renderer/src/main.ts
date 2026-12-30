@@ -22823,7 +22823,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); rynthRuntime()?.route?.emit(markerRecord, sceneManager.cameraRecord); if (DW_AGENT_BUILD) updateAgentRoute(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); if (DW_AGENT_BUILD) updateAgentRoute(now); goArrow?.frame(); }
     updatePinMapIcons(); // DOM (the radar's pin dots), not a 3D overlay: it runs on a norender or hidden-tab beat too
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
@@ -24055,6 +24055,9 @@ async function main() {
     if (gameUI.portalSpaceCovering && !gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
     acgl2WorldReady.noteFrame(now, gameUI.worldHiddenByPortalSpace);
     framePhases.mark(PHASE.warmup);
+    // DreamWeave RynthLink: its route and camera, after this frame's gate and published camera so that Rynth's labels keep
+    // up with the view, and before the world draw that copies the marker record.
+    if (draw) rynthRuntime()?.route?.emit(markerRecord, sceneManager.cameraRecord);
 
     // Render 3D scene — retail SmartBox::Draw @ 00455570 draws nothing while
     // the portal-space tunnel has the SmartBox hidden (gmSmartBoxUI::UseTime

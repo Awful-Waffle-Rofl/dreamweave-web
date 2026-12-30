@@ -194,6 +194,15 @@ describe('where it stands', () => {
     expect(r.stats().builds).toBe(builds + 1);
   });
 
+  it('the same numbers from another landblock are another place', () => {
+    const r = shown();
+    const builds = r.stats().builds;
+    r.rynth.draw3d(0xaab40000, [flat(10), flat(30)]);
+    const [item] = r.next();
+    expect(r.stats().builds).toBe(builds + 1);
+    expect([item.x, item.z]).toEqual([0xaa * 192, 0xb4 * 192]);
+  });
+
   it('an empty set takes the meshes away and keeps their ids for the next', () => {
     const r = shown();
     const id = r.mesh().id;
@@ -575,6 +584,17 @@ describe('the camera', () => {
     r.enterWorld();
     r.next();
     expect(next.cameras()).toHaveLength(1); // the camera has not moved, and this one has not heard of it
+  });
+
+  it('a link that is lost and made again is told the camera, though nothing moved and no world ended', () => {
+    const r = shown();
+    r.rynth.close();
+    const next = new FakeRynth();
+    r.login();
+    r.open(next);
+    next.ack();
+    r.next();
+    expect(next.cameras()).toEqual([r.rynth.cameras().at(-1)]);
   });
 
   it('places a point where our own camera draws it, from the camera\'s landblock or the next', () => {

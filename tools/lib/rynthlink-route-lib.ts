@@ -59,7 +59,8 @@ export function routeDrawnVerdict(s: RouteSeen): StepResult['verdict'] {
     && s.running.rebuilds === 0 && s.running.frames > 0 && s.running.movedM >= MIN_RUN_M
     && !s.hidden.shown && s.shownAgain.shown
     && s.atSelect.reached && s.atSelect.groups === 0 && s.nextLogin.shown && s.nextLogin.vertices > 0
-    && s.camera.sent > 0 && s.pageErrors === 0);
+    // The icon hides the windows once: Rynth is then to be told a camera that places nothing.
+    && s.camera.sent > 0 && s.camera.zero > 0 && s.pageErrors === 0);
 }
 
 export interface RouteRig {
