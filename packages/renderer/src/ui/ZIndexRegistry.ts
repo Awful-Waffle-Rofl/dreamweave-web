@@ -7,8 +7,6 @@
  * Tier design:
  * - Game canvas is at z:0
  * - HUD elements (vitals, radar, chat) are at fixed low tiers
- * - Inside #game-hud, from PANEL_BASE up: the docked windows that stay on screen (quests, kill tasks, pins, floaty chat),
- *   then Rynth's windows (RYNTH_WINDOWS), then the windows the player opens (OPENED_WINDOW and the panel counter)
  * - Floating panels (inventory, character, spellbook) get dynamic z from LayoutRenderer.panelZCounter
  * - Overlays (loading, death, tooltips, context menus) are at high tiers
  * - Modals (confirmation dialogs) are highest
@@ -144,21 +142,21 @@ export const ZLayer = {
    */
   HUD_BOTTOM_BAR: 950,
 
-  /** The docked windows that stay on screen; clicked floaty chat windows climb a few steps above it (dreamweave/ui/raiseDocked.ts). */
+  /** Starting z for floating panels (LayoutRenderer.panelZCounter) */
   PANEL_BASE: 1000,
 
   /**
-   * DreamWeave RynthLink: Rynth's own windows (dreamweave/rynthlink/windows), inside #game-hud. One see-through canvas for
-   * all of them, so they are one layer: over the HUD bars and the docked windows, under every window the player opens.
-   * The steps left above PANEL_BASE are for the floaty chat windows.
+   * DreamWeave RynthLink: our windows' tiers while Rynth's own windows are on the screen (dreamweave/ui/rynthTiers.ts);
+   * without them every window keeps its own. Rynth's windows are one see-through canvas inside #game-hud. From the
+   * bottom: the HUD bars, the docked windows (kill tasks, pins, floaty chat), raised floaty chat windows (RYNTH_DOCKED + 1
+   * to + 5), RYNTH_WINDOWS, the world map and dungeon view, the transaction dock, the panels (PANEL_BASE + 1 and up).
    */
-  RYNTH_WINDOWS: 1010,
-
-  /**
-   * A window the player opens that takes no counter value (DreamWeave: the transaction dock, the world map and dungeon
-   * view windows, the random offer box). LayoutRenderer.panelZCounter counts up from here, so every panel is above it.
-   */
-  OPENED_WINDOW: 1011,
+  RYNTH_DOCKED: 990,
+  RYNTH_WINDOWS: 996,
+  RYNTH_VIEW: 997,
+  RYNTH_DOCK: 998,
+  /** The docked windows on the body (Quests, the Auto Play strip): under the HUD, so Rynth's windows in it paint over them. */
+  RYNTH_BODY_DOCKED: 490,
 
   /** Cap for panel z-ordering */
   PANEL_MAX: 1999,

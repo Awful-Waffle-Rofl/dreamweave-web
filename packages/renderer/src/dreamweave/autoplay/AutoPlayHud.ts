@@ -32,6 +32,7 @@
  * button is blurred right after its click.
  */
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { setRynthTier } from '../ui/rynthTiers.js';
 import type { AutoPlayAssist } from './controller.js';
 import { AUTO_PICK_MODULE, type AssistProblems } from './copy.js';
 import { createLootFilterPicker, createLootFilterStore, memoryFilterBackend, type LootFilterPicker } from './lootFilterStore.js';
@@ -210,6 +211,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   const root = doc.createElement('div');
   root.id = AUTO_HUD_ROOT_ID;
   root.style.zIndex = zLayer(ZLayer.HUD_TOOLBAR);
+  setRynthTier(root, 'body-docked'); // under Rynth's windows while they show
   root.hidden = true;
 
   const slot = doc.createElement('div');
@@ -388,6 +390,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     tray.hidden = !pinned;
     // The Quests window docks just under this row (PANEL_BASE and up); an open tray lifts the row above every panel.
     root.style.zIndex = zLayer(pinned ? ZLayer.PANEL_MAX : ZLayer.HUD_TOOLBAR);
+    setRynthTier(root, pinned ? null : 'body-docked'); // the open tray stays over Rynth's windows
     more.setAttribute('aria-expanded', pinned ? 'true' : 'false');
     if (!pinned) { showFilter(false); hint.hidden = true; }
   };

@@ -9,7 +9,7 @@ import {
   longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
   refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, suiteFiles, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
-import { DRAG, buttonsIn, pictureRects, windowToDrag, windowsVerdict, type WindowsSeen } from '../tools/lib/rynthlink-windows-lib.js';
+import { DRAG, buttonsIn, pictureRects, pointInBoth, windowToDrag, windowsVerdict, type WindowsSeen } from '../tools/lib/rynthlink-windows-lib.js';
 import { draw3dBody, lineShape, ringShape, type FakeShape } from './_harness/fakeRynth.js';
 import { MIN_RUN_M, ROUTE_FRAMES, routeChanges, routeCounts, routeDrawnVerdict, routeEar, setMoved, zeroCamera, type RouteSeen } from '../tools/lib/rynthlink-route-lib.js';
 import { parseUtl } from '../packages/shared/src/routines/vtank.js';
@@ -43,16 +43,26 @@ describe('Rynth\'s own windows (step U)', () => {
     expect(buttonsIn(Uint8Array.from([1, 0, 0, 0x80, 0xbf, 0, 0, 0x80, 0xbf, 2, 0, 1, 2, 0, 0]))).toBe(0);
   });
 
+  it('presses where its window and ours both are, though the title bar never gets there', () => {
+    // The chat at the bottom of a 720 high page, and a window Rynth has stopped at the edge of the screen.
+    const chat = { x: 0, y: 600, w: 500, h: 120 };
+    expect(pointInBoth({ x: 100, y: 418, w: 320, h: 302 }, chat)).toEqual({ x: 106, y: 660 });
+    expect(pointInBoth({ x: 100, y: 100, w: 320, h: 300 }, chat)).toBeNull();
+    expect(pointInBoth({ x: 500, y: 418, w: 320, h: 302 }, chat)).toBeNull();
+  });
+
   it('every one of its parts must hold', () => {
     const good: WindowsSeen = {
       windows: 1, dragged: { movedX: DRAG.x, movedY: DRAG.y, gamePresses: 0, rynthButtons: 2 }, beside: { gamePresses: 1, rynthButtons: 0 },
-      overDocked: { gamePresses: 0, rynthButtons: 2, panelPresses: 0, shielded: true }, underOurs: { gamePresses: 0, rynthButtons: 0 }, hidden: { drawn: false, pictures: 0, gamePresses: 1, rynthButtons: 0 },
+      overDocked: { gamePresses: 0, rynthButtons: 2, panelPresses: 0, shielded: true }, overQuests: { gamePresses: 0, rynthButtons: 2, panelPresses: 0, shielded: true },
+      underOurs: { gamePresses: 0, rynthButtons: 0 }, hidden: { drawn: false, pictures: 0, gamePresses: 1, rynthButtons: 0 },
       shownAgain: { drawn: true, pictures: 1 }, atSelect: { reached: true, drawn: false }, nextLogin: { drawn: true, pictures: 1, status: 'Connected.' }, pageErrors: 0,
     };
     eachBreaks(windowsVerdict, good, [
       { windows: 0 }, { dragged: { ...good.dragged, movedX: 0 } }, { dragged: { ...good.dragged, gamePresses: 1 } }, { beside: { gamePresses: 0, rynthButtons: 2 } },
       { underOurs: { gamePresses: 0, rynthButtons: 2 } }, { overDocked: { ...good.overDocked, rynthButtons: 0 } }, { overDocked: { ...good.overDocked, panelPresses: 1 } },
-      { overDocked: { ...good.overDocked, shielded: false } }, { overDocked: { ...good.overDocked, gamePresses: 1 } }, { hidden: { ...good.hidden, drawn: true } }, { hidden: { ...good.hidden, pictures: 3 } },
+      { overDocked: { ...good.overDocked, shielded: false } }, { overDocked: { ...good.overDocked, gamePresses: 1 } },
+      { overQuests: { ...good.overQuests, rynthButtons: 0 } }, { overQuests: { ...good.overQuests, shielded: false } }, { hidden: { ...good.hidden, drawn: true } }, { hidden: { ...good.hidden, pictures: 3 } },
       { shownAgain: { drawn: true, pictures: 0 } }, { atSelect: { reached: true, drawn: true } }, { atSelect: { reached: false, drawn: false } }, { nextLogin: { ...good.nextLogin, status: 'Not connected.' } }, { pageErrors: 1 },
     ]);
   });

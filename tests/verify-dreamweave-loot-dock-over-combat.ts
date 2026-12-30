@@ -6,6 +6,7 @@
  *
  * Behavioral: the real GameUI in happy-dom, reading the z-index the dock host actually receives.
  */
+import { rynthWindowsUp } from '../packages/renderer/src/dreamweave/ui/rynthTiers.js';
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { ZLayer } from '@ac/renderer/ui/ZIndexRegistry.js';
@@ -49,13 +50,12 @@ describe('DreamWeave: the loot dock draws over the combat window', () => {
     return Number(host!.style.zIndex);
   };
 
-  it('DreamWeave edition: the container dock is above the combat window and Rynth\'s, and below the panels', () => {
+  it('DreamWeave edition: the container dock is above the combat window and below the panels', () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
     ui.showContainerPanel(0x80001234, [{ guid: 1, name: 'Apple', iconDid: 0, stackSize: 1 }]);
     const z = dockZ();
     expect(z).toBeGreaterThan(ZLayer.HUD_COMBAT_BAR);
-    expect(z).toBeGreaterThan(ZLayer.RYNTH_WINDOWS);
-    expect(z).toBeLessThanOrEqual(ZLayer.OPENED_WINDOW); // the panel counter starts here, so every panel is above it
+    expect(z).toBeLessThan(ZLayer.PANEL_BASE);
   });
 
   it('DreamWeave edition: a non-container dock panel (salvage) is above the combat window too', () => {
@@ -64,9 +64,23 @@ describe('DreamWeave: the loot dock draws over the combat window', () => {
     try {
       const z = dockZ('salvage');
       expect(z).toBeGreaterThan(ZLayer.HUD_COMBAT_BAR);
-      expect(z).toBeGreaterThan(ZLayer.RYNTH_WINDOWS);
-      expect(z).toBeLessThanOrEqual(ZLayer.OPENED_WINDOW);
+      expect(z).toBeLessThan(ZLayer.PANEL_BASE);
     } finally { ui.hideSalvagePanel(); }
+  });
+
+  it('DreamWeave edition: above Rynth\'s layer and the map while their windows show, at its own tier without', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    ui.showContainerPanel(0x80001234, [{ guid: 1, name: 'Apple', iconDid: 0, stackSize: 1 }]);
+    const host = domWindow.document.querySelector('[data-dock-panel="container"]') as HTMLElement;
+    const z = (): number => Number(domWindow.getComputedStyle(host).zIndex);
+    const own = ZLayer.HUD_COMBAT_BAR + 10;
+    expect(z()).toBe(own);
+    rynthWindowsUp(domWindow.document, true);
+    expect(z()).toBeGreaterThan(ZLayer.RYNTH_WINDOWS);
+    expect(z()).toBeGreaterThan(ZLayer.RYNTH_VIEW); // still over the world map and the dungeon view
+    expect(z()).toBeLessThan(ZLayer.PANEL_BASE);
+    rynthWindowsUp(domWindow.document, false);
+    expect(z()).toBe(own);
   });
 
   it('upstream edition: the container dock keeps the retail tier, under the combat window', () => {

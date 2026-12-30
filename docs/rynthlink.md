@@ -60,8 +60,9 @@ without sending anything.
 While Rynth is connected and you are in the world, its own windows show over the game.
 
 - Click, drag and scroll in them as in any window. They lie over the things that are always on screen (the Quests,
-  Kill Tasks and Pins windows, chat, radar, toolbar, vitals) and under windows you open, such as your inventory or the
-  map. If one covers what you need, move it.
+  Kill Tasks and Pins windows, chat, radar, toolbar, vitals, the Auto Play icons) and under windows you open, such as
+  your inventory or the map. If one covers what you need, move it. A short list that opens inside one of those, such as
+  the chat's list of who to talk to, can end up under a Rynth window: move the Rynth window then.
 - To make their text larger or smaller, use Interface Text Size in Rynth's own Settings.
 - Click a text box of Rynth's to type in it. Your keys then go to Rynth, so your character stays still. Click the world
   or the chat box to get the keyboard back.

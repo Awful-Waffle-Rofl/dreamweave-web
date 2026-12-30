@@ -421,7 +421,7 @@ export class LayoutRenderer {
   private unsubscribeMediaArrival: (() => void) | null = null;
   /** Streamed DATs: labels painted while their font (or its glyph sheets) was not resident yet → their repaint. */
   private readonly pendingLabels = new Map<HTMLElement, () => void>();
-  private panelZCounter = ZLayer.OPENED_WINDOW;
+  private panelZCounter = ZLayer.PANEL_BASE;
 
   // FAITHFUL.484 — global LockUI state (CharacterOption 0x33). Static
   // so the drag handler can check it without needing a per-instance

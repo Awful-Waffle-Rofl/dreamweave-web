@@ -1024,6 +1024,7 @@ describe('kill tasks window: under the game\'s panels', () => {
     expect(r.root()!.style.pointerEvents).toBe('auto');
     // A game panel takes PANEL_BASE + 1 and up (LayoutRenderer), so this tier is under all of them and over the toolbar.
     expect(Number(r.root()!.style.zIndex)).toBe(ZLayer.PANEL_BASE);
+    expect(r.root()!.dataset.dwTier).toBe('docked'); // makes way for Rynth's windows while they show
   });
 
   it('built while the HUD is hidden, it is placed once it can be measured', () => {

@@ -29,6 +29,9 @@
  * build from the DAT subtree, toggle + flip button states, route messages by
  * type filter, and persist open/position per character scope.
  */
+import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { rynthWindowsUp } from '../packages/renderer/src/dreamweave/ui/rynthTiers.js';
+import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
 import {
@@ -196,6 +199,20 @@ describe('CORE.3.c — floaty chat windows in the real GameUI', () => {
       expect(panel.style.top).toBe(`${def.defaultRect.y}px`);
       expect(ui.isFloatyChatWindowOpen(def.index)).toBe(false);
     }
+  });
+
+  it('a press on a window raises it, and with Rynth\'s windows up it stays under them', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    try {
+      const panel = floatyPanel(2)!;
+      panel.dispatchEvent(new domWindow.MouseEvent('mousedown', { bubbles: true }));
+      expect(Number(panel.style.zIndex)).toBe(ZLayer.PANEL_BASE + 1);
+      expect(panel.dataset.dwTier).toBe('chat-1');
+      expect(floatyPanel(1)!.dataset.dwTier).toBe('docked');
+      expect(Number(domWindow.getComputedStyle(panel).zIndex)).toBe(ZLayer.PANEL_BASE + 1);
+      rynthWindowsUp(domWindow.document, true);
+      expect(Number(domWindow.getComputedStyle(panel).zIndex)).toBe(ZLayer.RYNTH_DOCKED + 1);
+    } finally { rynthWindowsUp(domWindow.document, false); resetEdition(); }
   });
 
   it('sets the retail default title into the title text element', () => {

@@ -23,7 +23,7 @@ import {
   type MapMarker, type MapView as MapViewState, type MarkerKind,
 } from './mapViewModel.ts';
 import type { WorldMapImageStore } from './worldMapImage.ts';
-import { ZLayer } from '../../ui/ZIndexRegistry.js';
+import { setRynthTier } from '../ui/rynthTiers.js';
 
 export const WORLD_MAP_STORAGE_PREFIX = 'dw.worldmap.window';
 export const WORLD_MAP_MIN_W = 480;
@@ -300,8 +300,9 @@ export class WorldMapWindow {
   }
 
   private build(): void {
-    const root = this.el('div', `position:absolute;z-index:${ZLayer.OPENED_WINDOW};pointer-events:auto;box-sizing:border-box;background:${FRAME_FILL};padding:${RADAR_FRAME_WIDTH}px;color:#f1e2b8;font:13px Tahoma,Verdana,sans-serif;user-select:none;`);
+    const root = this.el('div', `position:absolute;z-index:13;pointer-events:auto;box-sizing:border-box;background:${FRAME_FILL};padding:${RADAR_FRAME_WIDTH}px;color:#f1e2b8;font:13px Tahoma,Verdana,sans-serif;user-select:none;`);
     root.id = 'hud-world-map';
+    setRynthTier(root, 'view'); // over Rynth's windows while they show
     // The frame, as the floaty windows draw it: the double bar over the edges, corner knobs.
     const border = this.el('div', `position:absolute;left:1px;top:1px;right:1px;bottom:1px;box-sizing:border-box;pointer-events:none;z-index:14;box-shadow:${frameShadow(FRAME_ROWS_UNLOCKED)};`);
     root.appendChild(border);

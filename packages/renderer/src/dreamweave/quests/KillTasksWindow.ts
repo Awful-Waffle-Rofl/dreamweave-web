@@ -6,6 +6,7 @@
  * textContent and attributes.
  */
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { setRynthTier } from '../ui/rynthTiers.js';
 import { KILL_TASK_PIN_COLOR } from './questPin.js';
 import { KILL_TASKS_WINDOW_ID, clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
@@ -283,6 +284,7 @@ export class KillTasksWindow {
     const root = this.el('div', '');
     root.id = KILL_TASKS_ROOT_ID;
     root.style.zIndex = zLayer(ZLayer.PANEL_BASE); // the floaty windows' tier: every game panel takes a higher one
+    setRynthTier(root, 'docked'); // under Rynth's windows while they show
     root.style.pointerEvents = 'auto'; // the HUD layer it sits in lets the world be clicked through
     root.setAttribute('role', 'group');
     root.setAttribute('aria-label', KILL_TASKS_TITLE);

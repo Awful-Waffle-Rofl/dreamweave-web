@@ -21,15 +21,22 @@ and sends the player's mouse and keys back. Rynth's code does not run in the pag
 
 - **One layer.** All of Rynth's windows are one picture, so they cannot be mixed with ours one by one. The layer is inside
   `#game-hud` (`ZLayer.RYNTH_WINDOWS`): over the world, the HUD bars, the radar and the docked windows (Quests, Kill Tasks,
-  Pins, chat), under every window the player opens (panels, vendor and loot bar, world map and dungeon view), dialogs,
-  tooltips and menus (owner, 2026-12-30). Floaty chat windows raise each other below it (`dreamweave/ui/raiseDocked.ts`).
-  A tooltip or list that a docked window draws inside itself is part of that window, so Rynth's windows lie over it.
+  Pins, chat, the Auto Play strip), under every window the player opens (panels, vendor and loot bar, world map and dungeon
+  view, the Quest List, the random offer box, an open Auto Play tray), dialogs, tooltips and menus (owner, 2026-12-30).
+- **Only while they show.** A player without Rynth's windows on the screen sees no change of order. While they show, a
+  style sheet moves the windows that have to, each marked with `data-dw-tier` (`dreamweave/ui/rynthTiers.ts`): the docked
+  windows go below the layer (those on the body go under the whole HUD, so the HUD's bars and windows lie over them then),
+  and the world map, dungeon view and vendor and loot bar come above it. Floaty chat windows keep their order among
+  themselves under it.
+- **Stated exception.** A tooltip or list that a docked window draws inside itself (the chat's talk-focus list, a Quests
+  tooltip) is part of that window, so Rynth's windows lie over it.
 - **Size.** 150% of the display's own scale, 125% on a page lower than 900 px and 100% below 750, so that RynthAi's
   Settings window fits (`rynthScale`). Rynth is asked for at most 3. Rynth's own setting, Interface Text Size, is on top.
 - **Clicks.** The mouse is Rynth's where Rynth has drawn something and what lies under the pointer is the world or is
-  painted below the layer (decided by z-index, not by a list of windows). Rynth's own claim on the mouse is not enough: it
+  painted below the layer (decided by stacking, not by a list of windows: inside the HUD by z-index, outside it against
+  the HUD's own). Rynth's own claim on the mouse is not enough: it
   also covers windows with nothing in them. Anything painted above keeps its clicks. Rynth hears of any other click as one
-  outside its area, so its menus close. Over a docked window the canvas takes the pointer while it is on something of
+  outside its area, so its menus close. A lifted finger leaves no pointer behind. Over a docked window the canvas takes the pointer while it is on something of
   Rynth's, so that window shows no hover or tooltip and gets no wheel or drag. A drag of ours passes over Rynth's windows;
   a drag that began in a Rynth window is Rynth's to its end.
 - **Keys.** A Rynth text box takes the keys while it has the keyboard, but never from a focused field of ours. A press in a

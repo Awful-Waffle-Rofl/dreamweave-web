@@ -10,9 +10,15 @@ import {
   createRynthWindows, MAX_PICTURE_BYTES, MAX_RYNTH_SCALE, PRESS_COUNTS_MS, RYNTH_WINDOWS_ID, RYNTH_WINDOWS_KEY, rynthScale,
 } from '../packages/renderer/src/dreamweave/rynthlink/windows/rynthWindows.js';
 import { parseUiFrame } from '../packages/renderer/src/dreamweave/rynthlink/windows/rynthPanels.js';
-import { raiseDocked } from '../packages/renderer/src/dreamweave/ui/raiseDocked.js';
+import { rynthWindowsUp, tierChats } from '../packages/renderer/src/dreamweave/ui/rynthTiers.js';
+import { AUTO_HUD_ROOT_ID, createAutoPlayHud } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.js';
+import { createLootFilterPicker, createLootFilterStore, memoryFilterBackend } from '../packages/renderer/src/dreamweave/autoplay/lootFilterStore.js';
+import { DEFAULT_QP_UI } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
+import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
+import { LayoutRenderer } from '../packages/renderer/src/ui/LayoutRenderer.js';
 import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { FakeRynth } from './_harness/fakeRynth.js';
+import { qpDeps } from './_harness/questsPins.js';
 import { RAT, rynthWorldRig, words } from './_harness/rynthWorldRig.js';
 
 const HELLO = 0x01;
@@ -109,8 +115,8 @@ beforeEach(() => {
   };
   vi.spyOn(window, 'addEventListener').mockImplementation(recorded as typeof window.addEventListener);
   document.body.innerHTML = '<canvas id="game-canvas"></canvas><div id="game-hud">'
-    + `<div id="ours" style="position:absolute;z-index:${ZLayer.OPENED_WINDOW + 1}"><input id="field"></div>`
-    + `<div id="docked" style="position:absolute;z-index:${ZLayer.PANEL_BASE}"><span style="z-index:2000">row</span></div></div>`;
+    + `<div id="ours" style="position:absolute;z-index:${ZLayer.PANEL_BASE + 1}"><input id="field"></div>`
+    + `<div id="docked" data-dw-tier="docked" style="position:absolute;z-index:${ZLayer.PANEL_BASE}"><span style="z-index:2000">row</span></div></div>`;
   canvas = document.querySelector('canvas')!;
   hud = document.querySelector('#ours')!;
   docked = document.querySelector('#docked')!;
@@ -123,6 +129,7 @@ afterEach(() => {
   for (const f of gone) f();
   gone = [];
   delete (document as { elementsFromPoint?: unknown }).elementsFromPoint;
+  rynthWindowsUp(document, false);
   document.body.innerHTML = '';
   resetEdition();
   vi.restoreAllMocks();
@@ -294,32 +301,42 @@ describe('when they are shown', () => {
     expect(later.views()).toEqual([{ width: 800, visible: true }]);
   });
 
-  it('in the HUD: over the docked windows, under every window the player opens', () => {
-    shown();
-    const layer = document.getElementById(RYNTH_WINDOWS_ID)!;
+  const zOf = (el: Element): number => Number(getComputedStyle(el).zIndex);
+
+  it('in the HUD: the docked windows make way below them only while they are on the screen', () => {
+    const r = rig();
+    expect(zOf(docked)).toBe(ZLayer.PANEL_BASE);
+    r.start();
+    const layer = r.layer()!;
     expect(layer.parentElement!.id).toBe('game-hud');
-    const z = Number(layer.style.zIndex);
-    expect(z).toBe(ZLayer.RYNTH_WINDOWS);
-    // The docked windows' tier and the five floaty chat windows' raises are under it.
-    expect(z).toBeGreaterThan(ZLayer.PANEL_BASE + 4);
-    expect(z).toBeGreaterThan(Math.max(ZLayer.HUD_BOTTOM_BAR, ZLayer.HUD_TOOLBAR, ZLayer.HUD_COMBAT_BAR, ZLayer.QUEST_DIRECTION));
-    // The dock and the pop-out windows, then the panel counter, which starts at OPENED_WINDOW and counts before it gives.
-    expect(ZLayer.OPENED_WINDOW).toBe(z + 1);
-    expect(ZLayer.TOOLTIP).toBeGreaterThan(z);
+    expect(zOf(layer)).toBe(ZLayer.RYNTH_WINDOWS);
+    expect(zOf(docked)).toBe(ZLayer.RYNTH_DOCKED);
+    // Over the HUD bars; under the raised chat windows' steps, the pop-out windows, the dock and the first panel, in that order.
+    expect(ZLayer.RYNTH_DOCKED).toBeGreaterThan(Math.max(ZLayer.HUD_BOTTOM_BAR, ZLayer.HUD_TOOLBAR, ZLayer.HUD_COMBAT_BAR, ZLayer.QUEST_DIRECTION));
+    expect([ZLayer.RYNTH_DOCKED + 5, ZLayer.RYNTH_WINDOWS, ZLayer.RYNTH_VIEW, ZLayer.RYNTH_DOCK, ZLayer.PANEL_BASE + 1])
+      .toEqual([995, 996, 997, 998, 1001]);
+    r.windows.setWanted(false);
+    expect(zOf(docked)).toBe(ZLayer.PANEL_BASE);
+    r.windows.setWanted(true);
+    expect(zOf(docked)).toBe(ZLayer.RYNTH_DOCKED);
+    r.rynth.close();
+    expect(zOf(docked)).toBe(ZLayer.PANEL_BASE);
   });
 
-  it('a clicked floaty chat window comes in front of the others and stays under Rynth\'s', () => {
-    const chats = [1, 2, 3, 4, 5].map(() => Object.assign(document.createElement('div'), { id: 'chat' }));
-    for (const c of chats) c.style.zIndex = String(ZLayer.PANEL_BASE);
-    const zs = (): number[] => chats.map((c) => Number(c.style.zIndex));
-    for (let round = 0; round < 6; round++) for (const c of chats) {
-      raiseDocked(c, chats);
-      expect(Math.max(...zs())).toBeLessThan(ZLayer.RYNTH_WINDOWS);
-      expect(chats.filter((o) => Number(o.style.zIndex) >= Number(c.style.zIndex))).toEqual([c]);
-    }
-    expect(zs()).toEqual([0, 1, 2, 3, 4].map((n) => ZLayer.PANEL_BASE + n)); // the order of the raises is kept
-    raiseDocked(chats[4]!, chats);
-    expect(zs()[4]).toBe(ZLayer.PANEL_BASE + 4);
+  it('a panel the player opens, from the real panel counter, is above the layer', () => {
+    shown();
+    const panels = new LayoutRenderer(null as never, null as never);
+    panels.render = () => ({ elements: new Map() }) as never;
+    panels.renderPanel(0x21000023, document.getElementById('game-hud')!);
+    const panel = document.querySelector('[data-panel="0x21000023"]')!;
+    expect(zOf(panel)).toBeGreaterThan(ZLayer.RYNTH_WINDOWS);
+  });
+
+  it('a raised chat window stays over the docked windows and under Rynth\'s', () => {
+    const chats = [1, 2, 3, 4, 5].map(() => document.createElement('div'));
+    for (const [i, c] of chats.entries()) c.style.zIndex = String(ZLayer.PANEL_BASE + [0, 12, 3, 3, 40][i]!);
+    tierChats(chats);
+    expect(chats.map((c) => c.dataset.dwTier)).toEqual(['docked', 'chat-2', 'chat-1', 'chat-1', 'chat-3']);
   });
 
   it('back in the HUD after it has been built again, and on the body where there is none', async () => {
@@ -555,6 +572,59 @@ describe('over a window of ours that stays on screen', () => {
     shown();
     document.getElementById('game-hud')!.style.display = 'none';
     expect(press(canvas, ON_RYNTH)).toBe(true);
+  });
+});
+
+describe('our windows on the body', () => {
+  const zOf = (el: Element): number => Number(getComputedStyle(el).zIndex);
+  /** The real Quests window, where main.ts puts it, and the HUD as GameUI stacks it. */
+  function quests(): HTMLElement {
+    document.getElementById('game-hud')!.style.zIndex = String(ZLayer.HUD_CONTENT);
+    const panel = new QuestsPinsPanel(document, document.body, qpDeps({ loadUi: () => ({ ...DEFAULT_QP_UI, open: false }) }));
+    panel.toggle();
+    return document.getElementById(QUESTS_PINS_ROOT_ID)!;
+  }
+
+  it('the Quests window: under Rynth\'s while they show, where it was without them', () => {
+    const root = quests();
+    expect(zOf(root)).toBe(ZLayer.PANEL_BASE);
+    const r = shown();
+    expect(zOf(root)).toBe(ZLayer.RYNTH_BODY_DOCKED);
+    expect(press(root, ON_RYNTH)).toBe(false);
+    expect(release(root, ON_RYNTH)).toBe(false);
+    expect(press(root, ON_WORLD)).toBe(true);
+    release(root, ON_WORLD);
+    move(root, ON_RYNTH);
+    expect(r.takes()).toBe(true);
+    r.windows.setWanted(false);
+    expect(zOf(root)).toBe(ZLayer.PANEL_BASE);
+    expect(press(root, ON_RYNTH)).toBe(true);
+  });
+
+  it('the Auto Play strip: under them closed, over them with its tray open', () => {
+    document.getElementById('game-hud')!.style.zIndex = String(ZLayer.HUD_CONTENT);
+    const picker = createLootFilterPicker({ store: createLootFilterStore({ files: memoryFilterBackend(), prefs: null }), who: () => '' });
+    const hud = createAutoPlayHud(document, document.body, { setRun() {}, setAssist() {}, picker });
+    hud.setVisible(true);
+    const root = document.getElementById(AUTO_HUD_ROOT_ID)!;
+    shown();
+    expect(zOf(root)).toBe(ZLayer.RYNTH_BODY_DOCKED);
+    expect(press(root, ON_RYNTH)).toBe(false);
+    release(root, ON_RYNTH);
+    (root.querySelector('.dwap-more') as HTMLElement).click();
+    expect(zOf(root)).toBe(ZLayer.PANEL_MAX);
+    expect(press(root, ON_RYNTH)).toBe(true);
+    hud.dispose();
+  });
+});
+
+describe('a finger', () => {
+  it('lifted, leaves nothing behind: the next picture does not take the pointer', () => {
+    const r = shown();
+    reaches(docked, 'pointerdown', { ...ON_RYNTH, button: 0, buttons: 1, pointerType: 'touch' });
+    reaches(docked, 'pointerup', { ...ON_RYNTH, button: 0, buttons: 0, pointerType: 'touch' });
+    r.picture(0, 2);
+    expect(r.takes()).toBe(false);
   });
 });
 

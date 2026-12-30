@@ -6,11 +6,13 @@
  * Rynth text box takes keys, so at character select and sign-in there are none.
  *
  * All of Rynth's windows come as one picture, so they are one layer, inside #game-hud: over the world, the HUD bars and
- * the docked windows, under every window the player opens, dialogs, tooltips and menus (ZLayer.RYNTH_WINDOWS). The
- * mouse is Rynth's where it has drawn something and what lies under the pointer is the world or painted below that layer.
+ * the docked windows, under every window the player opens, dialogs, tooltips and menus. Our windows move to make that so
+ * only while Rynth's are on the screen (ui/rynthTiers.ts). The mouse is Rynth's where it has drawn something and what
+ * lies under the pointer is the world or painted below that layer.
  */
 import { isKeyboardField } from '../../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../../ui/ZIndexRegistry.js';
+import { rynthWindowsUp } from '../../ui/rynthTiers.js';
 import { RynthPanels, UiFrameType } from './rynthPanels.js';
 
 export const RYNTH_WINDOWS_KEY = 'dw.rynthWindows';
@@ -30,16 +32,21 @@ export function rynthScale(pageHeight: number): number {
   return pageHeight >= 900 ? 1.5 : pageHeight >= 750 ? 1.25 : 1;
 }
 
-/** Whether `target` is part of something in `layer`'s parent, the HUD, that is painted below the layer. */
+/**
+ * Whether `target` is painted below `layer`, by stacking alone: the outermost z-index above it, among the HUD's own
+ * elements, or for one outside the HUD among the body's, where the layer counts as the HUD.
+ */
 function paintedBelow(target: EventTarget | null, layer: HTMLElement): boolean {
   const hud = layer.parentElement;
-  if (!hud || hud === layer.ownerDocument.body || !(target instanceof Element) || target === hud || !hud.contains(target)) return false;
-  let z = 0; // the outermost z-index from the HUD down places it among the HUD's layers
-  for (let el: Element | null = target; el && el !== hud; el = el.parentElement) {
+  const body = layer.ownerDocument.body;
+  if (!hud || hud === body || !(target instanceof Element) || target === hud || target === body || !body.contains(target)) return false;
+  const inHud = hud.contains(target);
+  let z = 0;
+  for (let el: Element | null = target; el && el !== (inHud ? hud : body); el = el.parentElement) {
     const own = Number.parseInt(getComputedStyle(el).zIndex, 10);
     if (!Number.isNaN(own)) z = own;
   }
-  return z < Number(layer.style.zIndex);
+  return z < Number.parseInt(inHud ? layer.style.zIndex : getComputedStyle(hud).zIndex, 10);
 }
 
 export interface RynthWindows {
@@ -109,7 +116,9 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
     if (panels.canvas.style.pointerEvents !== takes) panels.canvas.style.pointerEvents = takes;
   };
   const track = (e: Event): void => {
-    const { clientX, clientY, buttons } = e as PointerEvent;
+    const { clientX, clientY, buttons, pointerType } = e as PointerEvent;
+    // A lifted finger is nowhere. Kept, the next picture could leave the canvas over the spot and take the next tap.
+    if (e.type === 'pointerup' && pointerType === 'touch') { pointer = null; shield(); return; }
     pointer = { clientX, clientY, buttons, under: beneath(e as PointerEvent) };
     if (e.type === 'pointermove') shield(); // never between a press and its release
   };
@@ -164,6 +173,9 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
     return made;
   };
 
+  /** Our windows make way only while Rynth's are on the screen; a browser that can't draw them has none there. */
+  const order = (): void => { rynthWindowsUp(d.doc, !!panels?.shown && !panels.problem); };
+
   /** Made when first shown: with no windows there is no canvas and no listener. */
   const refresh = (): void => {
     const on = send !== null && inWorld && wanted;
@@ -171,6 +183,7 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
     if (on) attach();
     panels?.show(on);
     shield();
+    order();
   };
 
   const tell = (problem: string): void => {
@@ -207,6 +220,7 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
       else if (read) waiting = body; // each picture is whole, so only the newest matters
       else draw(body);
       tell(panels.problem);
+      order();
     },
     disconnected() {
       send = null;

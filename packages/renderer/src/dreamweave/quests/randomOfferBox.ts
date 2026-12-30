@@ -181,7 +181,7 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
     }
     root = el('div', '');
     root.id = RANDOM_OFFER_ROOT_ID;
-    root.style.zIndex = zLayer(ZLayer.OPENED_WINDOW); // the player asked for it: over the quest windows and Rynth's
+    root.style.zIndex = zLayer(ZLayer.PANEL_BASE); // the quest windows' layer; added after them, so it draws over them
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', RANDOM_OFFER_TITLE);
     root.setAttribute('aria-live', 'polite'); // before it is filled: a new offer is announced

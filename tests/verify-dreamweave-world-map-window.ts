@@ -4,6 +4,8 @@
  * layer toggles that persist, search keys that never reach the game keymap, a close that releases the image store
  * and leaves nothing on the document, the "Map unavailable" Retry, and the Ctrl+M keybind (DreamWeave only).
  */
+import { rynthWindowsUp } from '../packages/renderer/src/dreamweave/ui/rynthTiers.js';
+import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DAT_ARRIVAL_COALESCE_MS, noteDatMissResolved } from '../packages/dat-parser/src/streaming/DatMiss.ts';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
@@ -166,6 +168,18 @@ beforeEach(() => { fx = null; });
 afterEach(() => { fx?.win.dispose(); fx?.parent.remove(); resetEdition(); });
 
 describe('open and close', () => {
+  it('its own z without Rynth\'s windows, above their layer while they show', () => {
+    const f = fx = fixture();
+    f.win.open();
+    const root = q<HTMLElement>(f, '#hud-world-map');
+    const z = (): number => Number(domWindow.getComputedStyle(root).zIndex);
+    expect(z()).toBe(13);
+    rynthWindowsUp(domWindow.document, true);
+    expect(z()).toBeGreaterThan(ZLayer.RYNTH_WINDOWS);
+    rynthWindowsUp(domWindow.document, false);
+    expect(z()).toBe(13);
+  });
+
   it('opens into the parent, holds one store reference while open, and releases it on close', async () => {
     const f = fx = fixture();
     expect(f.win.isOpen).toBe(false);

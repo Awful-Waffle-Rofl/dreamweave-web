@@ -581,7 +581,7 @@ import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
 import { findNameInLines, markChatStamp, parseNameRange, senderLinkName, wrapChatRun, PLAIN_SENDER, type ChatSender, type NameRange } from '../dreamweave/ui/chatTextLayer.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
-import { raiseDocked } from '../dreamweave/ui/raiseDocked.js';
+import { setRynthTier, tierChats } from '../dreamweave/ui/rynthTiers.js';
 import { RaiseInFlight, type RaiseKind } from '../dreamweave/ui/raiseInFlight.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
@@ -17242,12 +17242,13 @@ export class GameUI {
 
       // Bring-to-front among the floaty windows.
       panelEl.addEventListener('mousedown', () => {
-        if (isDreamWeave()) { raiseDocked(panelEl, this.floatyPanelsForZ()); return; }
         let maxZ = 0;
         for (const el of this.floatyPanelsForZ()) maxZ = Math.max(maxZ, parseInt(el.style.zIndex) || 0);
         panelEl.style.zIndex = String(maxZ + 1);
+        if (isDreamWeave()) tierChats(this.floatyPanelsForZ());
       });
 
+      if (isDreamWeave()) setRynthTier(panelEl, 'docked');
       this.hudContainer.appendChild(panelEl);
       // CORE.3.d — per-window input history buffer, persisted per
       // account+character+window (retail: each ChatInterface's own
@@ -38896,6 +38897,7 @@ export class GameUI {
       position: 'absolute', width: `${at.w}px`, height: `${at.h}px`,
       zIndex: String(zLayer(transactionDockZ(isDreamWeave()))), pointerEvents: 'auto',
     });
+    if (isDreamWeave()) setRynthTier(host, 'dock');
     return host;
   }
 
