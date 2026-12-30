@@ -258,7 +258,7 @@ describe('which corpses the macro loots', () => {
     const real = api.loot.bind(api);
     let calls = 0;
     vi.spyOn(api, 'loot').mockImplementation((...args: Parameters<AgentApi['loot']>) => (++calls === 1 ? Promise.resolve({ ok: false, unanswered: true, message: 'Corpse: a use was never answered' }) : real(...args)));
-    api.routine.start(corpseProfile({}));
+    api.routine.start(corpseProfile({ LootAllCorpses: true }));
     await tick(30_000);
     expect(calls).toBe(2);
     expect(uses(0x800050b1)).toBe(2); // opened and closed by the second try
