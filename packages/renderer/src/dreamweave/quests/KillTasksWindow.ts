@@ -1,8 +1,9 @@
 /**
  * DreamWeave Kill Tasks window (window id 24): the character's kill tasks, needing no managing. A DOM window on the page, docked
- * under the Quests window by default, dragged by its title bar and resized from its bottom-right corner; it has no close or fold button.
- * It is on screen only while the player wants it (UI Options) and there is a row to show. What it shows is KillTasksModel's view;
- * this file only draws it. Server text only ever reaches the DOM through textContent and attributes.
+ * under the Quests window by default, dragged by its title bar and resized from its bottom-right corner; it does not fold.
+ * It is on screen only while the player wants it (its x closes it; a HUD icon, a Track or UI Options brings it back) and there is a
+ * row to show. What it shows is KillTasksModel's view; this file only draws it. Server text only ever reaches the DOM through
+ * textContent and attributes.
  */
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { KILL_TASK_PIN_COLOR } from './questPin.js';
@@ -46,8 +47,10 @@ export interface KillTasksGeometry { x?: number; y?: number; w?: number; h?: num
 export interface KillTasksWindowDeps {
   model: KillTasksModel;
   store: Pick<KillTaskStore, 'rows' | 'supported' | 'listEpoch' | 'serverNowUnix'>;
-  /** The UI Options checkbox. */
+  /** The player's choice: its x, the HUD icon, the UI Options checkbox. */
   wanted(): boolean;
+  /** The x in the title bar was pressed: the owner of the choice turns the window off. */
+  closePressed(): void;
   /** The clock update() is called with, for a click between two frames. */
   now(): number;
   loadGeometry(): KillTasksGeometry | null;
@@ -69,7 +72,10 @@ function css(): string {
 ${r}{position:fixed;box-sizing:border-box;padding:8px 10px;display:flex;flex-direction:column;gap:6px;
   background:#16140a;border:1px solid #c9a04a;border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.6);color:#e9e1c8;font:13px/1.35 Inter,system-ui,sans-serif;user-select:none}
 ${r} *{box-sizing:border-box;min-width:0}
-${r} .dwkt-title{flex:none;cursor:move;font-weight:600;color:#e4cc83;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${r} .dwkt-title{flex:none;display:flex;gap:6px;cursor:move;font-weight:600;color:#e4cc83}
+${r} .dwkt-title-text{flex:1}
+${r} .dwkt-close{flex:none;width:22px;color:#b9ae8a;border-radius:4px;text-align:center}
+${r} .dwkt-close:hover{background:#3a3010;color:#ffd24a}
 ${r} .dwkt-body{display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 4px;margin:-2px -4px}
 ${r} .dwkt-body>*{flex:none}
 ${r} .dwkt-grip{position:absolute;right:1px;bottom:1px;width:9px;height:9px;cursor:nwse-resize;
@@ -141,15 +147,20 @@ export class KillTasksWindow {
   private revealId: string | null = null;
   /** The height of the row the last x was pressed on: the Undo line takes its room, so nothing below moves up. */
   private undoHeight = 0;
+  /** The last view had a row to show, whether or not the window is on. */
+  private tasks = false;
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: KillTasksWindowDeps) {}
 
   get isOpen(): boolean { return this.root !== null; }
+  /** There is something to show: with the window off, the HUD icon has something to bring back. */
+  get hasTasks(): boolean { return this.tasks; }
 
   /** The per-frame hook. The model is asked even while the window is off, so it has seen what happened when it comes back. */
   update(nowMs: number): void {
     this.deps.model.holdFor(this.deps.directions?.activeId() ?? null);
     const view = this.deps.model.view(this.deps.store, nowMs, this.rowCap());
+    this.tasks = view.visible;
     if (!view.visible || !this.deps.wanted()) { this.close(); return; }
     if (this.root && !this.root.isConnected) this.close(); // the HUD was built again, and our window went with it
     if (!this.root) this.open();
@@ -224,6 +235,7 @@ export class KillTasksWindow {
   /** The session or the character ended: the window goes and the saved geometry is read afresh. */
   endSession(): void {
     this.close();
+    this.tasks = false;
     this.geometry = undefined;
   }
 
@@ -276,11 +288,12 @@ export class KillTasksWindow {
     root.setAttribute('aria-label', KILL_TASKS_TITLE);
     root.tabIndex = -1;
     this.applyGeometry(root);
-    const title = this.el('div', 'dwkt-title', KILL_TASKS_TITLE);
+    const title = this.el('div', 'dwkt-title');
     title.title = 'Drag to move';
+    title.append(this.el('span', 'dwkt-title-text dwkt-cut', KILL_TASKS_TITLE), this.buildClose());
     wireSnapPanelDrag({
       doc: this.doc, handle: title, root: () => this.root, windowId: KILL_TASKS_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
-      ignore: () => false,
+      ignore: (t) => t.classList.contains('dwkt-close'),
       scale: () => hudDesignScale(this.host),
       moved: (r) => { this.save({ x: r.x, y: r.y, w: r.w }); this.lastHeight = -1; this.place(); },
     });
@@ -320,6 +333,18 @@ export class KillTasksWindow {
     };
     w.addEventListener('mouseup', release, true);
     w.addEventListener('blur', release); // not in capture: that would hear every control's own blur
+  }
+
+  /** Outside the body, so a redraw never takes it away; with no key, so it is no neighbour the focus moves to. */
+  private buildClose(): HTMLElement {
+    const x = this.doc.createElement('button');
+    x.type = 'button';
+    x.className = 'dwkt-close';
+    x.textContent = 'x';
+    x.title = 'Close';
+    x.setAttribute('aria-label', `Close ${KILL_TASKS_TITLE}`);
+    x.addEventListener('click', () => this.deps.closePressed());
+    return x;
   }
 
   private buildGrip(): HTMLElement {

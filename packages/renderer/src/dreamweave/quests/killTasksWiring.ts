@@ -3,7 +3,7 @@
  * store; the character's stored choices are read when the character changes (never on a reconnect of the same one). A row the
  * server marks as the answer to a Track or a Random (a chat command too) is brought into view here, and the Quest List's
  * buttons wait for it before opening the Quests window. A route never outlives its button: hiding its task, or turning the window
- * off, ends it.
+ * off, ends it. A window the player closed leaves a HUD icon behind while there are kill tasks to come back to.
  */
 import { KILL_TASKS_WINDOW_ID, loadFloatyWindowStates, saveFloatyWindowState } from '../../ui/FloatyWindowModel.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
@@ -30,8 +30,10 @@ export interface KillTasksWiringDeps {
   now(): number;
   directions?: KillTaskDirectionsLike;
   windowOpacity?(): ChatOpacityOptions;
-  /** The window was turned on by a Track: the UI Options checkbox follows. */
+  /** The window was turned on or off away from UI Options (its x, the HUD icon, a Track): the checkbox there follows. */
   onWantedChanged?(wanted: boolean): void;
+  /** The Kill Tasks HUD icon is wanted exactly while the player has the window closed and it would have a row to show. */
+  onIconVisible?(visible: boolean): void;
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
   snapHooks?(): WindowSnapHooks | null;
@@ -58,30 +60,40 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
   let scope = '';
   let wanted = true;
   let wait: Wait | null = null;
+  let icon = false; // the HUD icon starts hidden
   model.onHiddenChanged = (hidden) => {
     if (scope) saveKillTasksHidden(deps.storage(), scope, hidden);
     const routed = deps.directions?.activeId();
     if (routed && hidden.some((h) => h.id === routed)) deps.directions!.stop();
   };
   const window = new KillTasksWindow(doc, host, {
-    model, store: deps.store, wanted: () => wanted, now: () => deps.now(), directions: deps.directions, windowOpacity: deps.windowOpacity,
+    model, store: deps.store, wanted: () => wanted, closePressed: () => chooseWanted(false), now: () => deps.now(), directions: deps.directions, windowOpacity: deps.windowOpacity,
     placeFor: deps.placeFor, adjustResize: deps.adjustResize, snapHooks: deps.snapHooks, keepClear: deps.keepClear, resized: deps.resized,
     loadGeometry: () => loadFloatyWindowStates(deps.storage(), scope)[KILL_TASKS_WINDOW_ID] ?? null,
     saveGeometry: (g) => saveFloatyWindowState(deps.storage(), scope, KILL_TASKS_WINDOW_ID, g),
   });
+  const syncIcon = (): void => {
+    const want = !wanted && window.hasTasks;
+    if (want === icon) return;
+    icon = want;
+    deps.onIconVisible?.(want);
+  };
   const setWanted = (on: boolean): void => {
     wanted = on;
     if (scope) saveKillTasksWanted(deps.storage(), scope, on);
     if (!on) { deps.directions?.stop(); window.close(); }
     else window.update(deps.now());
+    syncIcon();
   };
+  /** The choice made anywhere but at the checkbox, which follows. */
+  const chooseWanted = (on: boolean): void => { setWanted(on); deps.onWantedChanged?.(on); };
 
   /** A marked row comes into view, whoever asked: the button, or a chat command with no click here. */
   const bringAsked = (): void => {
     for (const id of deps.store.takeAsked()) {
       window.reveal(id);
       model.show(id);
-      if (!wanted) { setWanted(true); deps.onWantedChanged?.(true); }
+      if (!wanted) chooseWanted(true);
       if (wait?.id === id) wait = null;
       else if (wait && wait.id === null) wait.answered = true; // a quest pick may still come: the wait runs on
     }
@@ -107,6 +119,8 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
     get supported(): boolean { return deps.store.supported; },
     get wanted(): boolean { return wanted; },
     setWanted,
+    /** The HUD icon, on screen only while the window is closed. */
+    reopen: (): void => { if (!wanted) chooseWanted(true); },
     refreshOpacity: (): void => window.refreshOpacity(),
     /** The Quest List's Track button and the Random offer box's Accept; false when the request did not go out. */
     track(questId: string): boolean {
@@ -141,11 +155,13 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
       bringAsked();
       answerWait(nowMs);
       window.update(nowMs);
+      syncIcon();
     },
     /** The world session ended. The model keeps its rows' order for a reconnect of the same character. */
     endSession(): void {
       wait = null;
       window.endSession();
+      syncIcon();
     },
   };
 }

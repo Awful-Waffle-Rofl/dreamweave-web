@@ -30,7 +30,7 @@ export function createQuestWindowOptions(host: QuestWindowOptionsHost) {
     windowOpacity: (): ChatOpacityOptions => host.windowOpacityOptions(),
     /** For the Quests window's icon-visible dep (the icon shows while the window is closed): moves the checkbox. */
     onWantedChanged: (open: boolean): void => host.questsPinsWindowChanged(open),
-    /** For the Kill Tasks window, when a Track turns it on: moves its checkbox. */
+    /** For the Kill Tasks window, when its x, the HUD icon or a Track turns it off or on: moves its checkbox. */
     onKillTasksWantedChanged: (wanted: boolean): void => host.killTasksWindowChanged(wanted),
     /** Once the windows exist: the checkboxes control their windows (DreamWeave only) and a slider move repaints them all. */
     attach(qp: QuestsPinsWindowLike, list: QuestListWindowLike, dreamWeave: boolean, pins?: PinsWindowLike, killTasks?: KillTasksWindowControl & { refreshOpacity(): void }, offerBox?: { refreshOpacity(): void }): void {
