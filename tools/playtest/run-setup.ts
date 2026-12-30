@@ -121,6 +121,24 @@ export interface RunSetupPorts {
   log(line: string): void;
 }
 
+/**
+ * God mode (`@god`, which acts on the caller): level 999 and every attribute, vital and skill far past the cap, so a run does not depend on what an earlier session left
+ * the shared character in. Both answers mean the character is a god now. The server sends the new level, skills, attributes and vitals before the first
+ * (ACE AdminCommands.cs DoGodMode), and answers only after a shard save, so the line is waited for. It leaves PropertyBool.Attackable alone.
+ */
+const GOD_DONE = /^(You are now a god!!!|You are already a god\.)/;
+const GOD_FAILURE = /^Error saving player\. Godmode not available\.|^Godmode is not available at this time\.|Unknown command|not authorized/i;
+const GOD_TIMEOUT_MS = 30_000;
+/** The level `@god` sets (ACE DoGodMode). */
+export const GOD_LEVEL = 999;
+
+/** Make the session's character a god. Throws RunSetupError, with the server's words when it gave any, unless a success line came. */
+export async function applyGodMode(ports: { control: Pick<RunSetupPorts['control'], 'admin'>; log(line: string): void }): Promise<void> {
+  const r = await ports.control.admin('@god', { expect: GOD_DONE, fail: GOD_FAILURE, timeoutMs: GOD_TIMEOUT_MS });
+  if (!r.ok) throw new RunSetupError(`@god was not confirmed: ${r.text}`);
+  ports.log(`[run] setup: god mode: ${r.text}`);
+}
+
 /** The server's own failure lines for `@setproperty` (DeveloperCommands.cs HandleSetProperty, CommandHandlerHelper.GetLastAppraisedObject). */
 const SETPROPERTY_FAILURE = /GetLastAppraisedObject\(\)|Unknown |Couldn't find|not authorized/i;
 
