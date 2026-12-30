@@ -260,18 +260,22 @@ export function readShapes(body: Uint8Array, into: Int32Array): number {
 }
 
 /**
- * DreamWeave: whether two readings are one picture. A number may differ by one centimetre step: Rynth works each point
- * out from the player's position, so a point near the middle of two centimetres would else change sides for ever.
+ * DreamWeave: how many ints at the front of two readings, ending with a whole shape, are one picture. Kind and colour must
+ * be the same; a number may differ by one centimetre step: Rynth works each point out from the player's position, so a
+ * point near the middle of two centimetres would else change sides for ever.
  */
-export function sameShapes(a: Int32Array, aUsed: number, b: Int32Array, bUsed: number): boolean {
-  if (aUsed !== bUsed) return false;
-  for (let i = 0; i < aUsed;) {
+export function samePrefix(a: Int32Array, aUsed: number, b: Int32Array, bUsed: number): number {
+  let i = 0;
+  while (i < aUsed && i < bUsed) {
     const kind = a[i];
-    if (kind !== b[i] || a[i + 1] !== b[i + 1]) return false;
-    for (let n = i + 2, end = n + FLOATS[kind]; n < end; n++) if (Math.abs(a[n] - b[n]) > 1) return false;
-    i += 2 + FLOATS[kind];
+    if (kind !== b[i] || a[i + 1] !== b[i + 1]) break;
+    const end = i + 2 + FLOATS[kind];
+    let n = i + 2;
+    while (n < end && Math.abs(a[n] - b[n]) <= 1) n++;
+    if (n < end) break;
+    i = end;
   }
-  return true;
+  return i;
 }
 
 /**
@@ -318,14 +322,14 @@ function repeated(shapes: Int32Array, i: number, n: number, table: Int32Array, k
 const metres = (shapes: Int32Array, at: number): number => shapes[at] / 100;
 const point = (shapes: Int32Array, at: number): Point => [metres(shapes, at), metres(shapes, at + 1), metres(shapes, at + 2)];
 
-/** DreamWeave: upstream's shapeSet, the other half: what readShapes wrote, as triangles. */
-export function buildShapes(shapes: Int32Array, used: number): ShapeGroup[] {
+/** DreamWeave: upstream's shapeSet, the other half: what readShapes wrote, from the shape at `from` to `used`, as triangles. */
+export function buildShapes(shapes: Int32Array, used: number, from = 0): ShapeGroup[] {
   const out = new Triangles();
   /** DreamWeave: Rynth sends a flat ring's triangles in both windings. Both faces are drawn here, so one is enough. */
   const table = (slots ??= new Int32Array(SLOTS)).fill(0);
   const kept = (keys ??= new Int32Array(MAX_TRIANGLES * 10));
   let drawn = 0;
-  for (let i = 0; i < used;) {
+  for (let i = from; i < used;) {
     const kind = shapes[i], argb = shapes[i + 1] >>> 0;
     const at = i + 2;
     if (kind === LINE) line(out, argb, point(shapes, at), point(shapes, at + 3), metres(shapes, at + 6));

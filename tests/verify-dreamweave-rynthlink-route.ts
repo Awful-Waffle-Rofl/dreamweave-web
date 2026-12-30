@@ -285,6 +285,175 @@ describe('what is rebuilt', () => {
   });
 });
 
+describe('the end that moves', () => {
+  /** A front far longer than the end may carry: 300 triangles of one opacity, 900 vertices. */
+  const front = (east = 0, recoloured = -1): FakeShape[] => Array.from({ length: 300 }, (_, i) => flat(i + east, i === recoloured ? 0xff00ff00 : RED));
+  /** A line of the same opacity, `x` east of where it ends: as RynthAi's guide line, the last of the set. */
+  const guide = (x: number, z = 30): FakeShape => lineShape(RED, [x, 1, z], [350, 1, z], 0.05);
+  const WHOLE = 900 + LINE_VERTICES;
+  /** The front is one mesh; a line's band and its three wall steps are four opacities, so the end is four. */
+  const MESHES = 1 + 4;
+  const send = (r: Rig, shapes: FakeShape[]): MarkerItemRec[] => {
+    r.rynth.draw3d(HERE, shapes);
+    return r.next();
+  };
+  const frontMesh = (r: Rig) => r.record.meshDefs.find((m) => m.positions.length === 900 * 3)!;
+  /** Two steps of the guide line: the split now stands before it. */
+  function split(): Rig {
+    const r = shown([...front(), guide(0)]);
+    expect(r.stats()).toMatchObject({ rebuilt: WHOLE, vertices: WHOLE });
+    expect(send(r, [...front(), guide(1)])).toHaveLength(MESHES);
+    expect(r.stats().rebuilt).toBe(WHOLE);
+    return r;
+  }
+
+  it('a guide line that moves builds the end alone, and the front\'s mesh is not touched', () => {
+    const r = split();
+    const { id, version, positions } = frontMesh(r);
+    const define = vi.spyOn(r.record, 'defineMesh');
+    for (const x of [2, 3, 4]) {
+      expect(send(r, [...front(), guide(x)])).toHaveLength(MESHES);
+      expect(r.stats()).toMatchObject({ rebuilt: LINE_VERTICES, vertices: WHOLE, groups: MESHES });
+    }
+    expect(define).toHaveBeenCalledTimes(3 * 4);
+    expect(define.mock.calls.map((c) => c[0])).not.toContain(id);
+    expect(frontMesh(r)).toMatchObject({ id, version });
+    expect(frontMesh(r).positions).toBe(positions);
+  });
+
+  it('a line added at the end is built with the end', () => {
+    const r = split();
+    const { version } = frontMesh(r);
+    send(r, [...front(), guide(1), guide(2, 40)]);
+    expect(r.stats()).toMatchObject({ rebuilt: 2 * LINE_VERTICES, vertices: WHOLE + LINE_VERTICES });
+    expect(frontMesh(r).version).toBe(version);
+  });
+
+  it('a change in the middle builds both twice, and then the end again', () => {
+    const r = split();
+    const green = front(0, 100);
+    for (const [x, rebuilt] of [[1, WHOLE], [2, WHOLE], [3, LINE_VERTICES], [4, LINE_VERTICES]]) {
+      send(r, [...green, guide(x)]);
+      expect([x, r.stats().rebuilt, r.stats().vertices]).toEqual([x, rebuilt, WHOLE]);
+    }
+  });
+
+  it('a set that gets shorter loses the end, its meshes with it, and takes their ids again', () => {
+    const r = split();
+    send(r, [...front(), guide(1), guide(2, 40)]);
+    const frontId = frontMesh(r).id;
+    const endIds = r.record.meshDefs.filter((m) => m.id !== frontId).map((m) => m.id);
+    expect(endIds).toHaveLength(4);
+    send(r, [...front(), guide(1)]);
+    expect(r.stats()).toMatchObject({ rebuilt: LINE_VERTICES, vertices: WHOLE });
+    expect(send(r, front())).toHaveLength(1);
+    expect(r.stats()).toMatchObject({ rebuilt: 0, vertices: 900, groups: 1 });
+    expect(r.record.meshDefs.map((m) => m.id)).toEqual([frontId]);
+    send(r, [...front(), guide(5)]);
+    expect(r.record.meshDefs.map((m) => m.id).sort()).toEqual([frontId, ...endIds].sort());
+    // Shorter than the split: both are built, and the front, now empty, loses its mesh.
+    expect(send(r, [flat(7)])).toHaveLength(1);
+    const [only, ...more] = r.record.meshDefs.map((m) => m.id);
+    expect([more, endIds.includes(only)]).toEqual([[], true]);
+    expect(r.stats()).toMatchObject({ rebuilt: 3, vertices: 3 });
+  });
+
+  it('hiding keeps both parts, a new record is given both, and logout and the link\'s end take both', () => {
+    const r = split();
+    r.state.teleporting = true;
+    expect(r.next()).toHaveLength(0);
+    expect(r.record.meshDefs).toHaveLength(MESHES);
+    r.state.teleporting = false;
+    r.record = new MarkerRecord();
+    expect(r.next()).toHaveLength(MESHES);
+    r.world.worldEnded();
+    expect(r.record.meshDefs).toHaveLength(0);
+    expect(send(r, [...front(), guide(1)])).toHaveLength(4); // all in the end again, the triangles with the line's band
+    expect(r.stats().rebuilt).toBe(WHOLE);
+    send(r, [...front(), guide(2)]);
+    r.rynth.close();
+    expect(r.record.meshDefs).toHaveLength(0);
+  });
+
+  it('a front that creeps while the end moves is built again before it is two centimetres off', () => {
+    const r = split();
+    let endAlone = 0;
+    for (let k = 1; k <= 40; k++) {
+      send(r, [...front(0.002 * k), guide(1 + 0.5 * k)]);
+      if (r.stats().rebuilt === LINE_VERTICES) endAlone++;
+      const drawn = r.record.meshDefs.find((m) => m.positions.length >= 900 * 3)!.positions[0];
+      expect(Math.abs(drawn - 0.002 * k)).toBeLessThan(0.02);
+    }
+    expect(endAlone).toBeGreaterThan(20); // the split did stand in most of them
+  });
+
+  it('whatever came before, the picture is that of a fresh build of the last set', () => {
+    /** mulberry32: the same sequences in every run. */
+    const seeded = (seed: number) => () => {
+      let t = (seed += 0x6d2b79f5);
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    /** The route alone, each set drawn at once. */
+    function alone() {
+      let t = 0;
+      const route = createRynthRoute({ now: () => t, log: () => {}, windows: { wanted: true, viewWidth: 0, viewHeight: 0 } });
+      route.connected(() => {});
+      const record = new MarkerRecord();
+      const camera = { viewProj: new Float64Array(16) };
+      /** Every triangle drawn, with its place, colour and opacity. */
+      const draw = (landblock: number, shapes: FakeShape[]): string[] => {
+        route.world(true, landblock | 1);
+        route.receive(draw3dBody(landblock, shapes));
+        t += 1000;
+        record.begin();
+        route.emit(record, camera);
+        const out = new Set<string>();
+        for (const item of record.items.slice(0, record.itemCount)) {
+          const mesh = record.meshDefs.find((m) => m.id === item.mesh)!;
+          const vertex = (i: number): string => [mesh.positions[3 * i] + item.x, mesh.positions[3 * i + 1], mesh.positions[3 * i + 2] + item.z,
+            mesh.colors![3 * i], mesh.colors![3 * i + 1], mesh.colors![3 * i + 2]].map((n) => n.toFixed(3)).join();
+          for (let i = 0; i < mesh.indices.length; i += 3) out.add(`${item.a} ${vertex(mesh.indices[i])} ${vertex(mesh.indices[i + 1])} ${vertex(mesh.indices[i + 2])}`);
+        }
+        return [...out].sort();
+      };
+      return { draw, stats: () => route.stats() };
+    }
+    let endAlone = 0, both = 0;
+    for (let seed = 1; seed <= 36; seed++) {
+      const random = seeded(seed);
+      const below = (n: number): number => Math.floor(random() * n);
+      const shape = (): FakeShape => {
+        const x = below(300) / 2, z = below(300) / 2, argb = random() < 0.7 ? RED : HALF_GREEN;
+        return random() < 0.15 ? lineShape(argb, [x, 1, z], [x + 3, 1, z + 1], 0.05) : triangleShape(argb, [x, 1, z], [x + 1, 1, z], [x, 1, z + 1]);
+      };
+      let shapes = Array.from({ length: 80 + below(200) }, shape);
+      let landblock = HERE;
+      const kept = alone();
+      for (let step = 0; step < 10; step++) {
+        const what = random();
+        if (step > 0) {
+          const at = below(shapes.length);
+          if (what < 0.4) shapes = [...shapes.slice(0, -1), shape()];
+          else if (what < 0.55) shapes = [...shapes, shape()];
+          else if (what < 0.65) shapes = shapes.slice(0, Math.max(1, shapes.length - 1 - below(random() < 0.7 ? 3 : 200)));
+          else if (what < 0.75) shapes = shapes.map((s, i) => (i === at ? shape() : s));
+          else if (what < 0.85) shapes = [...shapes.slice(0, at), shape(), ...shapes.slice(at)];
+          else if (what < 0.9) landblock = landblock === HERE ? 0xaab40000 : HERE;
+        }
+        const picture = kept.draw(landblock, shapes);
+        expect([seed, step, picture]).toEqual([seed, step, alone().draw(landblock, shapes)]);
+        const { rebuilt, vertices } = kept.stats();
+        if (rebuilt < vertices) endAlone++;
+        else both++;
+      }
+    }
+    expect(endAlone).toBeGreaterThan(50);
+    expect(both).toBeGreaterThan(50);
+  });
+});
+
 describe('the pace of building', () => {
   /** The route alone, on a clock of its own: every read moves it `step` ms, so a build seems to take `step`. */
   function paced() {
