@@ -186,8 +186,9 @@ describe('GpuMeter', () => {
     g.state.enabled = false;
     for (let i = 0; i < 2 * GPU_METER_STALE_UPDATES; i++) m.update(true, g.handle, true);
     expect(g.count('enable:true')).toBe(1);
-    for (let i = 0; i <= GPU_METER_STALE_UPDATES; i++) m.update(true, g.handle, false);
-    expect(g.count('enable:true')).toBe(2);
+    g.state.enabled = true; // the recorder puts back what it saved: the meter still owns the timer, so hiding turns it off
+    m.update(false, g.handle, false);
+    expect(g.state.enabled).toBe(false);
   });
 
   it('(i) once owning, a frame does not call stats', () => {
