@@ -62,6 +62,12 @@ export function routeChanges(bodies: readonly Uint8Array[]): Array<Record<string
   });
 }
 
+/** Whether a change of routeChanges is one the page has to build for. */
+export const setMoved = (c: Record<string, unknown>): boolean => {
+  const [shapes, landblocks] = [c.shapes as number[], c.landblocks as string[]];
+  return c.moved !== 0 || shapes[0] !== shapes[1] || landblocks[0] !== landblocks[1];
+};
+
 export function routeCounts(heard: readonly RouteEar[]): { draw3d: number; camera: number; zeroCamera: number } {
   const count = (test: (f: RouteEar) => boolean): number => heard.filter(test).length;
   return {
@@ -72,14 +78,15 @@ export function routeCounts(heard: readonly RouteEar[]): { draw3d: number; camer
 }
 
 /** The page's reader (rynthRoute.ts stats). */
-export interface PageRoute { groups: number; vertices: number; builds: number; lastBuildMs: number; shown: boolean }
+export interface PageRoute { groups: number; vertices: number; builds: number; lastBuildMs: number; rebuilt: number; shown: boolean }
 
 export interface RouteSeen {
   draw3d: number;
   drawn: PageRoute | null;
   /** Rebuilds and DRAW3Ds heard while the character stood, and while it ran. */
   standing: { rebuilds: number; frames: number };
-  running: { rebuilds: number; frames: number; movedM: number; changes?: Array<Record<string, unknown>> };
+  /** `movedSets`: DRAW3Ds of the run that differ from the one before. `vertices`, `rebuilt`: the page's, after the run. */
+  running: { rebuilds: number; frames: number; movedM: number; movedSets: number; vertices: number; rebuilt: number; changes?: Array<Record<string, unknown>> };
   hidden: { shown: boolean };
   shownAgain: { shown: boolean };
   atSelect: { reached: boolean; groups: number };
@@ -94,8 +101,10 @@ export const MIN_RUN_M = 3;
 export function routeDrawnVerdict(s: RouteSeen): StepResult['verdict'] {
   return verdictOf(s.draw3d > 0 && !!s.drawn && s.drawn.shown && s.drawn.vertices > 0
     && s.standing.rebuilds === 0
-    // Rynth's bytes change as the character moves: with none heard, nothing was put to the test.
-    && s.running.rebuilds === 0 && s.running.frames > 0 && s.running.movedM >= MIN_RUN_M
+    // Rynth's bytes change as the character moves: with none heard, nothing was put to the test. Its guide line moves with
+    // the character, so a run rebuilds: no more often than the sets differ, and then only the end of the set.
+    && s.running.rebuilds <= s.running.movedSets && s.running.rebuilt * 4 <= s.running.vertices
+    && s.running.frames > 0 && s.running.movedM >= MIN_RUN_M
     && !s.hidden.shown && s.shownAgain.shown
     && s.atSelect.reached && s.atSelect.groups === 0 && s.nextLogin.shown && s.nextLogin.vertices > 0
     // The icon hides the windows once: Rynth is then to be told a camera that places nothing.
@@ -111,7 +120,7 @@ export interface RouteRig {
   log(line: string): void;
 }
 
-const NONE: PageRoute = { groups: 0, vertices: 0, builds: 0, lastBuildMs: 0, shown: false };
+const NONE: PageRoute = { groups: 0, vertices: 0, builds: 0, lastBuildMs: 0, rebuilt: 0, shown: false };
 const pageRoute = (page: Page): Promise<PageRoute | null> => ev(page, 'window.__acRynth?.route?.() ?? null');
 const place = (page: Page): Promise<{ x: number; y: number }> => ev(page, '(() => { const f = window.__ac.movementSync?.lastSentFrame; return { x: f?.x ?? 0, y: f?.y ?? 0 }; })()');
 
@@ -142,10 +151,14 @@ export async function lookAtRoute(page: Page, rig: RouteRig): Promise<RouteSeen>
     await sleep(page, 1500);
   });
   const end = await place(page);
-  // Why the page built again, if it did.
-  const changes = run.rebuilds > 0
-    ? routeChanges(rig.heard.slice(ranFrom).flatMap((f) => (f.body ? [f.body] : []))).filter((c) => c.moved !== 0).slice(0, 4) : [];
-  const running = { ...run, movedM: round(Math.hypot(end.x - start.x, end.y - start.y), 1), ...(changes.length ? { changes } : {}) };
+  const ran = await now();
+  // The last set before the run is the one the first of the run is held against.
+  const bodies = (frames: readonly RouteEar[]): Uint8Array[] => frames.flatMap((f) => (f.body ? [f.body] : []));
+  const moved = routeChanges([...bodies(rig.heard.slice(0, ranFrom)).slice(-1), ...bodies(rig.heard.slice(ranFrom))]).filter(setMoved);
+  const running = {
+    ...run, movedM: round(Math.hypot(end.x - start.x, end.y - start.y), 1), movedSets: moved.length,
+    vertices: ran.vertices, rebuilt: ran.rebuilt, ...(moved.length ? { changes: moved.slice(0, 4) } : {}),
+  };
 
   const icon = rynthIcon(page);
   await icon.click();

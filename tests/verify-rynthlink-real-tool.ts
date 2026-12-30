@@ -11,7 +11,7 @@ import {
 } from '../tools/lib/rynthlink-real-lib.js';
 import { DRAG, buttonsIn, pictureRects, windowToDrag, windowsVerdict, type WindowsSeen } from '../tools/lib/rynthlink-windows-lib.js';
 import { draw3dBody, lineShape, ringShape, type FakeShape } from './_harness/fakeRynth.js';
-import { MIN_RUN_M, ROUTE_FRAMES, routeChanges, routeCounts, routeDrawnVerdict, routeEar, zeroCamera, type RouteSeen } from '../tools/lib/rynthlink-route-lib.js';
+import { MIN_RUN_M, ROUTE_FRAMES, routeChanges, routeCounts, routeDrawnVerdict, routeEar, setMoved, zeroCamera, type RouteSeen } from '../tools/lib/rynthlink-route-lib.js';
 import { parseUtl } from '../packages/shared/src/routines/vtank.js';
 import { openWebSocketTransport } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.ts';
 
@@ -85,17 +85,21 @@ describe('Rynth\'s route in the world (step M)', () => {
     expect(jitter).toMatchObject({ shapes: [2, 2], landblocks: ['a9b40000', 'a9b40000'], moved: 0, which: [] });
     expect(moved).toMatchObject({ moved: 1, which: [{ k: 0, kind: 1, by: 0.499 }], was: [1.001, 1, 0, 5, 1, 0, 0.05], is: [1.5, 1, 0, 5, 1, 0, 0.05] });
     expect(recoloured).toMatchObject({ moved: 1, which: [{ k: 0, kind: 1, by: null }] });
+    expect([jitter, moved, recoloured].map(setMoved)).toEqual([false, true, true]);
+    // A set cut short moves nothing that is left, and is still another picture; so is the same numbers elsewhere.
+    const elsewhere = routeEar(false, ROUTE_FRAMES.draw3d, draw3dBody(0xaab40000, [line(1), ring]))!.body!;
+    expect(routeChanges([body(line(1), ring), body(line(1)), body(line(1), ring), elsewhere]).map(setMoved)).toEqual([true, true, true]);
   });
 
   it('every one of its parts must hold', () => {
     const good: RouteSeen = {
-      draw3d: 4, drawn: { groups: 2, vertices: 90, builds: 1, lastBuildMs: 1, shown: true }, standing: { rebuilds: 0, frames: 0 },
-      running: { rebuilds: 0, frames: 30, movedM: MIN_RUN_M }, hidden: { shown: false }, shownAgain: { shown: true }, atSelect: { reached: true, groups: 0 },
+      draw3d: 4, drawn: { groups: 2, vertices: 90, builds: 1, lastBuildMs: 1, rebuilt: 90, shown: true }, standing: { rebuilds: 0, frames: 0 },
+      running: { rebuilds: 20, frames: 30, movedM: MIN_RUN_M, movedSets: 20, vertices: 736, rebuilt: 184 }, hidden: { shown: false }, shownAgain: { shown: true }, atSelect: { reached: true, groups: 0 },
       nextLogin: { shown: true, vertices: 90 }, camera: { sent: 12, zero: 2 }, pageErrors: 0,
     };
     eachBreaks(routeDrawnVerdict, good, [
       { draw3d: 0 }, { drawn: null }, { drawn: { ...good.drawn!, shown: false } }, { drawn: { ...good.drawn!, vertices: 0 } },
-      { standing: { rebuilds: 1, frames: 1 } }, { running: { ...good.running, rebuilds: 1 } }, { running: { ...good.running, frames: 0 } },
+      { standing: { rebuilds: 1, frames: 1 } }, { running: { ...good.running, rebuilds: 21 } }, { running: { ...good.running, rebuilt: 185 } }, { running: { ...good.running, frames: 0 } },
       { running: { ...good.running, movedM: 0 } }, { hidden: { shown: true } }, { shownAgain: { shown: false } }, { atSelect: { reached: false, groups: 0 } },
       { atSelect: { reached: true, groups: 2 } }, { nextLogin: { shown: false, vertices: 90 } }, { camera: { sent: 0, zero: 2 } }, { camera: { sent: 12, zero: 0 } }, { pageErrors: 1 },
     ]);

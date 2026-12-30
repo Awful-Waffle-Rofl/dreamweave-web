@@ -40,7 +40,8 @@ and sends the player's mouse and keys back. Rynth's code does not run in the pag
 
 ## The route
 
-RynthAi's route, its lines and a ring on each waypoint, drawn in our 3D world so that hills and walls hide it
+RynthAi's route, its lines and a ring on each waypoint (from Rynth 2026.12.28.1 also a guide line from the character to
+the active waypoint and waypoint labels, both on by default), drawn in our 3D world so that hills and walls hide it
 (RynthLink capability `draw3d`: DRAW3D `0xC0` in, CAMERA `0x0D` out). It has no switch of its own: `draw3d` is offered
 exactly where `ui` is, so the route never goes live without the windows (owner ruling).
 
@@ -56,6 +57,10 @@ exactly where `ui` is, so the route never goes live without the windows (owner r
 - **Rebuilt only on a real change.** Coordinates are kept in centimetres, and a set whose numbers are all within one
   centimetre of the built one is the same set: RynthAi works each point out from the player's position, so the bytes
   change on nearly every tick while the player moves. Triangles sent in both windings are drawn once.
+- **Only the changed end is rebuilt.** The guide line moves with every step (about 20 sets a second while running) and
+  comes last in the set. The built set is kept in two parts with meshes of their own, a front and an end: a change after
+  the split builds the end alone. A change before it (a waypoint reached) moves the split there and builds both, the next
+  step moves it on to the guide line with one more full build, and then only the end is built again.
 - **Paced.** Built in a drawn frame, at most one a frame and only of the newest set, no sooner after the last than 50 ms
   or 20 times what the last one took.
 - **Shown** only while linked, in the world, with the gate open and the windows wanted (the strip icon hides both), and
@@ -102,3 +107,4 @@ An agent test build (`ACJS_AGENT_TEST_BUILD=1`) with `rynthwindows=1` in the add
 7. `maxScale` in `windows/rynthPanels.ts` (1.25) can then go up, for sharper text on a sharp display.
 8. The same switch releases the route. Before that, look at it by day and by night, behind a hill, in a dungeon, and
    with a route of about 50 waypoints.
+9. Rynth's main window opens under our Quests panel, and the two texts overlap (seen 2026-12-29).
