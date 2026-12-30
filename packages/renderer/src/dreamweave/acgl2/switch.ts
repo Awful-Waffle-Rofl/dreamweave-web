@@ -144,7 +144,7 @@ export interface Acgl2Handle {
   objectFeed?(): unknown;
   /** The hidden-doorway rule's host surface (acgl2 `DoorwayQueries`), set when the instance is built; absent before the first enable. */
   doorwayQuery?: DoorwayQueryHandle;
-  /** U0b: the per-pass GPU timer (acgl2 `GpuPassTimer`), off until a perf tool enables it. Absent before the first enable and on a core without it. */
+  /** U0b: the per-pass GPU timer (acgl2 `GpuPassTimer`), off until a perf tool or the DreamWeave GPU meter (perf/gpuMeter.ts) enables it. Absent before the first enable and on a core without it. */
   gpuPass?: GpuPassHandle;
 }
 

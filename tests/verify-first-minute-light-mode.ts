@@ -93,10 +93,10 @@ describe('light mode first_minute', () => {
     expect(fi.phaseSum.some((v) => v > 0)).toBe(true);
   });
 
-  it('the key list is exactly the 43 the contract names, and LIGHT_SOURCES is the allowlist', () => {
-    expect(LIGHT_FIRST_MINUTE_KEYS).toHaveLength(43);
-    expect(new Set(LIGHT_FIRST_MINUTE_KEYS).size).toBe(43);
-    expect([...LIGHT_SOURCES]).toEqual(['dpr', 'canvas', 'hidden', 'renderScale', 'msaaOff', 'drawDistanceSteps', 'drawStats', 'landblock', 'zoomPct']);
+  it('the key list is exactly the 47 the contract names, and LIGHT_SOURCES is the allowlist', () => {
+    expect(LIGHT_FIRST_MINUTE_KEYS).toHaveLength(47);
+    expect(new Set(LIGHT_FIRST_MINUTE_KEYS).size).toBe(47);
+    expect([...LIGHT_SOURCES]).toEqual(['dpr', 'canvas', 'hidden', 'renderScale', 'msaaOff', 'drawDistanceSteps', 'drawStats', 'landblock', 'zoomPct', 'gfxChosen', 'gfxActive', 'cardMs', 'slowPromptShown']);
   });
 
   it('setDevice(null) and no GPU told: every key is still present (nulls and the unknown classes), so the shape never varies', () => {
@@ -164,6 +164,36 @@ describe('light mode first_minute', () => {
     }
   });
 
+  it('the preset, card time and prompt flag are each read once, when the event is built', () => {
+    const g = lightRig();
+    const src = { gfxChosen: vi.fn(() => 'high' as const), gfxActive: vi.fn(() => 'medium' as const), cardMs: vi.fn(() => 18.26), slowPromptShown: vi.fn(() => false) };
+    g.r.setSources(src);
+    g.r.enteredWorld();
+    for (const f of Object.values(src)) expect(f).not.toHaveBeenCalled();
+    runMinute(g);
+    expect(JSON.parse(g.sent[0])).toMatchObject({ gfxChosen: 'high', gfxActive: 'medium', cardMs: 18.3, slowPromptShown: false });
+    for (const f of Object.values(src)) expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('without those sources, or with throwing ones, the four are null', () => {
+    const none = { gfxChosen: null, gfxActive: null, cardMs: null, slowPromptShown: null };
+    const g = lightRig();
+    g.r.enteredWorld(); runMinute(g);
+    expect(JSON.parse(g.sent[0])).toMatchObject(none);
+    const t = lightRig();
+    const boom = (): never => { throw new Error('x'); };
+    t.r.setSources({ gfxChosen: boom, gfxActive: boom, cardMs: boom, slowPromptShown: boom });
+    t.r.enteredWorld(); runMinute(t);
+    expect(JSON.parse(t.sent[0])).toMatchObject(none);
+  });
+
+  it.each([[0, 0], [2000, 2000], [-1, null], [2000.1, null], [NaN, null], [null, null], ['12', null]])('cardMs %s reads as %s', (v, want) => {
+    const g = lightRig();
+    g.r.setSources({ cardMs: () => v as number, gfxChosen: () => 'ultra' as never, slowPromptShown: () => 1 as unknown as boolean });
+    g.r.enteredWorld(); runMinute(g);
+    expect(JSON.parse(g.sent[0])).toMatchObject({ cardMs: want, gfxChosen: null, slowPromptShown: null });
+  });
+
   it('a hidden tab ends the minute (exit hidden) in light mode too', () => {
     const g = lightRig();
     g.r.enteredWorld();
@@ -226,7 +256,7 @@ describe('full mode unchanged', () => {
     let now = 1000;
     const r = new WorldReporter({ endpoint: 'http://x/client-preworld', build: 'b', trace: 'abcdef0123456789', era: () => 'eor', server: () => null,
       now: () => now, send: (_u, b) => { sent.push(JSON.parse(b) as WorldEvent); }, cpuProbe: () => 1 });
-    r.setSources({ zoomPct: () => 110, screen: () => 'world' });
+    r.setSources({ zoomPct: () => 110, screen: () => 'world', gfxChosen: () => 'high', gfxActive: () => 'high', cardMs: () => 10, slowPromptShown: () => true });
     r.enteredWorld();
     r.frame(now, true, 5, phases());
     now += 60_000; r.tick();
@@ -236,6 +266,7 @@ describe('full mode unchanged', () => {
     expect(ev).toHaveProperty('cpuProbeMs');
     expect(ev).not.toHaveProperty('zoomPct');
     expect(ev).not.toHaveProperty('entryIndex');
+    for (const k of ['gfxChosen', 'gfxActive', 'cardMs', 'slowPromptShown']) expect(ev).not.toHaveProperty(k);
     r.left('logout');
     expect(sent.some((e) => e.outcome === 'world_left')).toBe(true);
   });

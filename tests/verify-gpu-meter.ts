@@ -1,10 +1,11 @@
 /**
  * The `@framerate` meter's MaxFPS GPU (packages/renderer/src/dreamweave/perf/gpuMeter.ts): when it takes and gives back acgl2's
- * GPU timer, and the number it makes. Driven against a fake page handle, the real FrameRecorder (deferral while it records) and
+ * GPU timer (for the display, and for the card watch behind the slow prompt), and the number it makes. Driven against a fake page handle, the real FrameRecorder (deferral while it records) and
  * the real GpuPassTimer over a fake query context.
  */
 import { describe, expect, it } from 'vitest';
 import { GpuMeter, GPU_METER_SAMPLES, GPU_METER_STALE_UPDATES } from '../packages/renderer/src/dreamweave/perf/gpuMeter.js';
+import { CardWatch, cardFrame } from '../packages/renderer/src/dreamweave/perf/cardWatch.js';
 import { makeGpuPassHandle } from '../packages/renderer/src/dreamweave/acgl2/gpuPassHandle.js';
 import { FrameRecorder, type RecorderDeps } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
 import { FramePhaseTimer, HandlerMeter } from '../packages/renderer/src/telemetry/MainThreadCost.js';
@@ -340,5 +341,170 @@ describe('GpuMeter over the real GpuPassTimer', () => {
     expect(live.size).toBe(0);
     expect(timer.enabled).toBe(false);
     expect(handle.drain()).toEqual([]);
+  });
+});
+
+describe('GpuMeter wanted by the display or the card watch (cardFrame)', () => {
+  function rig() {
+    const m = new GpuMeter(), g = fake();
+    const watch = { wantsTimer: false, seen: [] as unknown[], displayFrame() {}, frame(_n: number, _d: boolean, _w: number, reading: unknown) { this.seen.push(reading); } };
+    const frame = (display: boolean, wants: boolean): void => {
+      watch.wantsTimer = wants;
+      g.record(4);
+      cardFrame(m, watch as unknown as CardWatch, display, g.handle, false, 0, true, 1, 0);
+    };
+    return { m, g, watch, frame };
+  }
+  it.each([['the display', true, false], ['the watch', false, true], ['both', true, true]])('taken for %s', (_n, display, wants) => {
+    const { g, frame } = rig();
+    frame(display, wants);
+    expect(g.state).toMatchObject({ enabled: true, mode: 'frame' });
+  });
+  it.each([['the display', false, true], ['the watch', true, false]])('both want it and %s leaves: it stays on', (_n, display, wants) => {
+    const { g, frame, m } = rig();
+    frame(true, true);
+    frame(true, true);
+    frame(display, wants);
+    expect(g.state.enabled).toBe(true);
+    expect(g.count('enable:false')).toBe(0);
+    expect(m.reading).toBeCloseTo(250, 2);
+    frame(false, false);
+    expect(g.state).toMatchObject({ enabled: false, mode: 'passes' });
+    expect(g.count('enable:false')).toBe(1);
+  });
+  it('the watch is fed this frame\'s reading, after the meter', () => {
+    const { watch, frame } = rig();
+    frame(false, true);
+    frame(false, true);
+    expect(watch.seen[0]).toBe('waiting');
+    expect(watch.seen[1]).toBeCloseTo(250, 2);
+  });
+});
+
+describe('cardFrame out of the drawn world', () => {
+  /** A real watch and meter; `frame` is one 33 ms frame with a 25 ms card record when the timer is on. */
+  function rig(telemetry: boolean) {
+    const m = new GpuMeter(), g = fake(), watch = new CardWatch({ enabled: true, telemetry });
+    let t = 0;
+    const frame = (worldDrawn: boolean, display = false): void => {
+      t += 33;
+      g.record(25);
+      cardFrame(m, watch, display, g.handle, false, t, worldDrawn, 5, t);
+    };
+    const run = (n: number, worldDrawn: boolean, display = false): void => { for (let i = 0; i < n; i++) frame(worldDrawn, display); };
+    return { m, g, watch, run };
+  }
+  it('logout to character select after a slow session leaves the timer off', () => {
+    const { g, watch, run } = rig(false);
+    watch.onWorldEntered();
+    run(200, true);
+    expect(g.state.enabled).toBe(true);
+    run(500, false);
+    expect(watch.wantsTimer).toBe(true); // the window is still the slow one: only the world's absence releases it
+    expect(g.state).toMatchObject({ enabled: false, mode: 'passes' });
+    expect(g.count('enable:true')).toBe(1);
+  });
+  it('a logout inside the 20 to 30 s sample leaves it off too', () => {
+    const { g, watch, run } = rig(true);
+    watch.onWorldEntered();
+    run(700, true); // about 23 s
+    run(100, false);
+    expect(g.state.enabled).toBe(false);
+  });
+  it('short portals inside the sample window keep the sample', () => {
+    const { g, watch, run } = rig(true);
+    watch.onWorldEntered();
+    run(600, true); // about 20 s
+    for (let i = 0; i < 10; i++) { run(5, false); run(5, true); }
+    expect(watch.minuteCardMs).toBeCloseTo(25, 6);
+    run(5, false);
+    run(400, true);
+    expect(watch.minuteCardMs).toBeCloseTo(25, 6);
+    expect(g.count('enable:true')).toBeGreaterThan(1);
+  });
+  it('a shown framerate display keeps the timer and its number through a portal', () => {
+    const { m, g, run } = rig(false);
+    run(100, true, true);
+    for (let i = 0; i < 100; i++) { run(1, false, true); expect(m.reading).toBeCloseTo(40, 2); }
+    expect(g.count('enable:false')).toBe(0);
+  });
+  it('over the real GpuPassTimer, portals every few frames still give each entry its card time', () => {
+    let task = 0;
+    const timer = new GpuPassTimer({
+      QUERY_RESULT: 1, QUERY_RESULT_AVAILABLE: 2,
+      getExtension: () => ({ TIME_ELAPSED_EXT: 3, GPU_DISJOINT_EXT: 4 }),
+      createQuery: () => ({ at: 0 }),
+      deleteQuery: () => {},
+      beginQuery: (_t: number, q: { at: number }) => { q.at = task; },
+      endQuery: () => {},
+      getQueryParameter: (q: { at: number }, p: number) => (p === 2 ? task > q.at : 5e6),
+      getParameter: () => false,
+    } as unknown as TimerGl);
+    const handle = makeGpuPassHandle(timer);
+    const m = new GpuMeter(), watch = new CardWatch({ enabled: true, telemetry: true });
+    watch.onWorldEntered();
+    for (let i = 1; i <= 2000; i++) {
+      task++;
+      timer.frameBegin();
+      timer.frameEnd();
+      const drawn = i <= 1000 || i % 8 < 4; // from 16 s on, in and out of portals
+      cardFrame(m, watch, false, handle, false, i * 16, drawn, 2, i * 16);
+    }
+    expect(watch.minuteCardMs).toBeCloseTo(5, 2);
+  });
+});
+
+describe('GpuMeter release after a tool took the timer over', () => {
+  it('a changed mode: ownership is dropped, the timer is neither disabled, re-moded nor drained', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 3);
+    g.state.mode = 'alternate'; // a perf tool's enable(true, { mode: 'alternate' })
+    m.update(false, g.handle, false);
+    expect(g.state).toMatchObject({ enabled: true, mode: 'alternate' });
+    expect(g.count('enable:false') + g.count('drain')).toBe(0);
+    feed(m, g, 4, 3); // wanted again: the tool's timer is only read
+    m.update(false, g.handle, false);
+    expect(g.count('enable:true')).toBe(1);
+    expect(g.state.enabled).toBe(true);
+    expect(g.count('enable:false')).toBe(0);
+  });
+  it('the same for a new handle: the old one is the tool\'s', () => {
+    const m = new GpuMeter(), g = fake(), h = fake();
+    feed(m, g, 4, 3);
+    g.state.mode = 'passes';
+    m.update(true, h.handle, false);
+    expect(g.state.enabled).toBe(true);
+    expect(g.count('drain')).toBe(0);
+    expect(h.state.enabled).toBe(true);
+  });
+  it('one stats call at release, none per frame after it', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 3);
+    const before = g.count('stats');
+    for (let i = 0; i < 10; i++) m.update(false, g.handle, false);
+    expect(g.count('stats')).toBe(before + 1);
+  });
+  it('a recording that ends puts the meter\'s mode back, so the release after it switches the timer off', () => {
+    const m = new GpuMeter(), g = fake();
+    const r = recorder(g.handle);
+    m.update(true, g.handle, r.recording);
+    r.start('a');
+    expect(g.state.mode).toBe('alternate');
+    m.update(false, g.handle, r.recording); // deferred: nothing is judged by the recorder's mode
+    r.stop('test');
+    expect(g.state).toMatchObject({ enabled: true, mode: 'frame' });
+    m.update(false, g.handle, r.recording);
+    expect(g.state).toMatchObject({ enabled: false, mode: 'passes' });
+  });
+  it('a tool that takes over after a recording keeps the timer', () => {
+    const m = new GpuMeter(), g = fake();
+    const r = recorder(g.handle);
+    m.update(true, g.handle, r.recording);
+    r.start('a');
+    m.update(true, g.handle, r.recording);
+    r.stop('test');
+    g.state.mode = 'alternate';
+    m.update(false, g.handle, r.recording);
+    expect(g.state).toMatchObject({ enabled: true, mode: 'alternate' });
   });
 });

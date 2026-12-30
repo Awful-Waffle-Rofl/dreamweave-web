@@ -356,7 +356,7 @@ describe('the slow-machine prompt under ?tips=0', () => {
     const runs: boolean[] = [];
     const d = createSlowPromptDriver({
       armed: slowPromptArmed({ shown: false, chosen: 'low', softwareGpu: false, tipsOverride }), forced,
-      sample: () => ({ windowMedianMs: DOWN_MS + 10, ratioAtFloor: true, activePreset: 'low' }),
+      sample: () => ({ windowMedianMs: DOWN_MS + 10, ratioAtFloor: true, activePreset: 'low', cardLimited: false }),
       clear: () => true, chosen: () => 'low',
       start: (f) => { runs.push(f); return () => true; },
       postChat: () => {}, storage: () => null,

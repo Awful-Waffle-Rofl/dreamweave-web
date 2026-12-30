@@ -185,6 +185,11 @@ export interface ClientFirstMinuteEvent extends WorldIds {
   /** Web client telemetry (light mode): the browser zoom percent 25..500, and the world-entry count 1..100000. */
   zoomPct?: number | null;
   entryIndex?: number | null;
+  /** Light mode: the chosen and the drawing graphics preset (GFX_PRESETS), the card's ms per frame 0..CARD_MS_MAX at 0.1, and the slow prompt's shown flag. */
+  gfxChosen?: typeof GFX_PRESETS[number] | null;
+  gfxActive?: typeof GFX_PRESETS[number] | null;
+  cardMs?: number | null;
+  slowPromptShown?: boolean | null;
 }
 
 /** TELEMETRY.context-restore — the WebGL loss / restore fields, each only when the page sent it (older pages send none). */
@@ -240,6 +245,9 @@ function phaseMs<K extends string>(v: unknown, keys: readonly K[] = FRAME_PHASES
 export const BROWSER_FAMILIES = ['chrome', 'edge', 'firefox', 'safari', 'opera', 'other'] as const;
 export const OS_FAMILIES = ['windows', 'mac', 'linux', 'chromeos', 'android', 'ios', 'other'] as const;
 const MEM_GB = [0.25, 0.5, 1, 2, 4, 8, 16, 32];
+/** As the renderer's GFX_PRESET_ORDER and CARD_MS_MAX (WorldReporter.ts). */
+export const GFX_PRESETS = ['classic', 'low', 'medium', 'high'] as const;
+export const CARD_MS_MAX = 2000;
 /**
  * The renderer's frame / work histogram cap (WorldReporter HIST_MAX_MS): medians and p95s up to it.
  * It was 250 ms, which read every 3-4 FPS minute as 250 (2026-10-20). Accepting up to 2000 here
@@ -304,6 +312,10 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
   set('visibleCells', uint(b.visibleCells, 100_000));
   set('zoomPct', intIn(b.zoomPct, 25, 500));
   set('entryIndex', intIn(b.entryIndex, 1, 100_000));
+  set('gfxChosen', pick(b.gfxChosen, GFX_PRESETS));
+  set('gfxActive', pick(b.gfxActive, GFX_PRESETS));
+  set('cardMs', tenths(b.cardMs, CARD_MS_MAX));
+  set('slowPromptShown', bool(b.slowPromptShown));
   return out;
 }
 

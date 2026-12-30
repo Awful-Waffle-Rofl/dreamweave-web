@@ -1,6 +1,7 @@
 /**
  * DreamWeave graphics tiers: the once-only slow prompt (runSlowPrompt), its driver (createSlowPromptDriver:
- * the world-time accumulator, the forced path and the one-time chat line) and the TipsHost notice it shows.
+ * the world-time accumulator, the forced path and the one-time chat line) and the TipsHost notice it shows; the driver
+ * end to end with a CardWatch and a fake card timer; and the built-in graphics hint.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
@@ -9,8 +10,10 @@ import { loadTierMeta, saveTierMeta, type TierMeta } from '../packages/renderer/
 import { DOWN_MS } from '../packages/renderer/src/scene/DynamicResolution.js';
 import { SLOW_CHECK } from '../packages/renderer/src/dreamweave/gfx/slowCheck.js';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { GpuMeter, type GpuMeterSlice } from '../packages/renderer/src/dreamweave/perf/gpuMeter.js';
+import { CardWatch, cardFrame } from '../packages/renderer/src/dreamweave/perf/cardWatch.js';
 import {
-  SLOW_PROMPT_COPY, createSlowPromptDriver, recommendBelow, runSlowPrompt, tierChatLine,
+  SLOW_PROMPT_COPY, SLOW_PROMPT_GPU_HINT, createSlowPromptDriver, recommendBelow, recommendFor, runSlowPrompt, slowPromptHint, tierChatLine,
 } from '../packages/renderer/src/dreamweave/gfx/slowPrompt.js';
 import { ANCHOR_SELECTORS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
 import { WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
@@ -45,10 +48,19 @@ describe('copy and recommendation', () => {
     expect(recommendBelow('low')).toBe('classic');
     expect(recommendBelow('classic')).toBe('classic');
   });
+  // chosen, active, recommended. A shed draws under the chosen preset; the rows above the diagonal cannot happen today.
+  it.each<[GfxPreset, GfxPreset, GfxPreset]>([
+    ['classic', 'classic', 'classic'], ['classic', 'low', 'classic'], ['classic', 'medium', 'classic'], ['classic', 'high', 'classic'],
+    ['low', 'classic', 'classic'], ['low', 'low', 'classic'], ['low', 'medium', 'classic'], ['low', 'high', 'classic'],
+    ['medium', 'classic', 'classic'], ['medium', 'low', 'classic'], ['medium', 'medium', 'low'], ['medium', 'high', 'low'],
+    ['high', 'classic', 'classic'], ['high', 'low', 'classic'], ['high', 'medium', 'low'], ['high', 'high', 'medium'],
+  ])('chosen %s drawing %s recommends %s', (chosen, active, want) => {
+    expect(recommendFor(chosen, active)).toBe(want);
+  });
 });
 
 describe('runSlowPrompt', () => {
-  function fixture(o: { current?: GfxPreset; forced?: boolean } = {}) {
+  function fixture(o: { chosen?: GfxPreset; active?: GfxPreset; forced?: boolean; hint?: string | null } = {}) {
     const storage = new MemStorage();
     const calls: string[] = [];
     let notice: Parameters<typeof showTipsNotice>[0] | null = null;
@@ -58,18 +70,30 @@ describe('runSlowPrompt', () => {
       scrollGraphicsIntoView: () => calls.push('scroll'),
       setRecommend: (t) => { recommend = t; calls.push('recommend'); },
       showNotice: (n) => { notice = n; calls.push('notice'); return true; },
-      current: o.current ?? 'medium', storage: () => storage, forced: o.forced ?? false,
+      chosen: o.chosen ?? 'medium', active: o.active ?? o.chosen ?? 'medium', storage: () => storage, forced: o.forced ?? false, hint: o.hint,
     });
     return { storage, calls, notice: () => notice!, recommend: () => recommend };
   }
   it('recommends one tier lower, opens the Config page, scrolls and shows the verbatim notice on the tier buttons', () => {
-    const f = fixture({ current: 'medium' });
+    const f = fixture({ chosen: 'medium' });
     expect(f.calls).toEqual(['recommend', 'open', 'scroll', 'notice']);
     expect(f.recommend()).toBe('low');
     expect(f.notice().title).toBe('Graphics');
     expect(f.notice().body).toBe(BODY);
     expect(f.notice().anchor).toBe('gfxTiers');
     expect(ANCHOR_SELECTORS.gfxTiers).toBe('[data-dw-gfx-tiers]');
+  });
+  it('with the effects shed, recommends below what is drawn, not below the choice', () => {
+    expect(fixture({ chosen: 'high', active: 'medium' }).recommend()).toBe('low');
+  });
+  it('passes the hint on as a second paragraph, forced or not, and nothing without one', () => {
+    for (const forced of [false, true]) {
+      const f = fixture({ forced, hint: SLOW_PROMPT_GPU_HINT });
+      expect(f.notice().more).toBe(SLOW_PROMPT_GPU_HINT);
+      expect(f.notice().body).toBe(BODY);
+    }
+    expect(fixture({ hint: null }).notice()).not.toHaveProperty('more');
+    expect(fixture().notice()).not.toHaveProperty('more');
   });
   it('marks the prompt shown only once the notice actually renders', () => {
     const f = fixture();
@@ -92,7 +116,7 @@ describe('runSlowPrompt', () => {
     const m: TierMeta = { v: 1, detectedTier: 'low', detectedAt: 5, slowPromptShown: false, pendingChatNotice: 'low' };
     saveTierMeta(() => storage, m);
     let n: Parameters<typeof showTipsNotice>[0] | null = null;
-    runSlowPrompt({ openConfigPage() {}, scrollGraphicsIntoView() {}, setRecommend() {}, showNotice: (x) => { n = x; return true; }, current: 'low', storage: () => storage, forced: false });
+    runSlowPrompt({ openConfigPage() {}, scrollGraphicsIntoView() {}, setRecommend() {}, showNotice: (x) => { n = x; return true; }, chosen: 'low', active: 'low', storage: () => storage, forced: false });
     n!.onShown();
     expect(loadTierMeta(() => storage)).toEqual({ ...m, slowPromptShown: true });
   });
@@ -106,7 +130,7 @@ describe('createSlowPromptDriver', () => {
     const chat: string[] = [];
     const d = createSlowPromptDriver({
       armed: o.armed ?? true, forced: o.forced ?? false,
-      sample: () => ({ windowMedianMs: o.slow === false ? 1 : DOWN_MS + 10, ratioAtFloor: true, activePreset: 'low' }),
+      sample: () => ({ windowMedianMs: o.slow === false ? 1 : DOWN_MS + 10, ratioAtFloor: true, activePreset: 'low', cardLimited: false }),
       clear: o.clear ?? (() => true),
       chosen: o.chosen ?? (() => 'low'),
       start: (forced) => { runs.push(forced); return () => { counts.handOvers++; return o.runResult?.() ?? true; }; },
@@ -246,6 +270,79 @@ describe('createSlowPromptDriver', () => {
   });
 });
 
+// -- the card, end to end ------------------------------------------------------------------------------------
+
+describe('the driver over a CardWatch and a card timer', () => {
+  /** A timer that lands a whole-frame record of `cardMs` for every frame it is on. */
+  function timer(cardMs: number): GpuMeterSlice {
+    let on = false, frame = 0;
+    let mode: 'passes' | 'frame' | 'alternate' = 'passes';
+    return {
+      enable(v, o) { if (o?.mode) mode = o.mode; on = v; return v; },
+      latest: () => (on ? { frame: ++frame, kind: 'frame', ms: {}, sumMs: 0, frameMs: cardMs } : null),
+      drain: () => [],
+      stats: () => ({ enabled: on, mode, capacity: 8 }) as unknown as ReturnType<GpuMeterSlice['stats']>,
+    };
+  }
+  /** Drawn-world time at which the prompt started, over 320 s of world frames; null: never. `covered`: fast frames before the world. */
+  function stream(o: { every: number; cardMs: number; workMs: number; enabled?: boolean; covered?: number }): number | null {
+    const meter = new GpuMeter();
+    const watch = new CardWatch({ enabled: o.enabled ?? true, telemetry: false });
+    const gpu = timer(o.cardMs);
+    let at: number | null = null;
+    const d = createSlowPromptDriver({
+      armed: true, forced: false,
+      sample: () => ({ windowMedianMs: o.every, ratioAtFloor: false, activePreset: 'high', cardLimited: watch.cardLimited }),
+      clear: () => true, chosen: () => 'high',
+      start: () => { at = d.worldMs; return () => true; },
+      postChat: () => {}, storage: () => null,
+    });
+    const covered = o.covered ?? 61;
+    let raf = 0;
+    for (let i = 0; i < covered; i++) { raf += 1000 / 60; cardFrame(meter, watch, false, gpu, false, raf, false, o.workMs, raf); }
+    watch.onWorldEntered();
+    for (let t = 0; t <= 320_000; t += o.every) {
+      cardFrame(meter, watch, false, gpu, false, raf + o.every + t, true, o.workMs, raf + o.every + t);
+      d.frameAt(t, true);
+    }
+    return at;
+  }
+  it('a card-limited stream prompts at about 90 s of world time', () => {
+    const at = stream({ every: 33, cardMs: 25, workMs: 5 });
+    expect(at).toBeGreaterThanOrEqual(90_000);
+    expect(at).toBeLessThan(90_100);
+  });
+  it.each([17, 20])('30 FPS from page load with a %s ms card never does, and does once the display has gone fast', (cardMs) => {
+    expect(stream({ every: 1000 / 30, cardMs, workMs: 5, covered: 0 })).toBeNull();
+    expect(stream({ every: 1000 / 30, cardMs, workMs: 5 })).toBeGreaterThanOrEqual(90_000);
+  });
+  it('a 60 Hz machine whose world frames are 25 ms does', () => {
+    expect(stream({ every: 25, cardMs: 20, workMs: 5 })).toBeGreaterThanOrEqual(90_000);
+  });
+  it('a processor-limited stream never does', () => {
+    expect(stream({ every: 33, cardMs: 16, workMs: 28 })).toBeNull();
+  });
+  it('a capped stream over a light card never does', () => {
+    expect(stream({ every: 33, cardMs: 5, workMs: 4 })).toBeNull();
+  });
+  it('an automated browser never does', () => {
+    expect(stream({ every: 33, cardMs: 25, workMs: 5, enabled: false })).toBeNull();
+  });
+});
+
+// -- the built-in graphics hint -------------------------------------------------------------------------------
+
+describe('slowPromptHint', () => {
+  it('uses the owner-approved wording verbatim', () => {
+    expect(SLOW_PROMPT_GPU_HINT).toBe("The game is using this computer's built-in graphics. If you also have a separate graphics card, open Windows Settings, then System, Display, Graphics. Add your browser, choose High performance, and restart the browser.");
+  });
+  it.each(['integrated', 'discrete', 'unknown', 'software'] as const)('%s graphics', (gpuClass) => {
+    for (const os of ['windows', 'mac', 'linux'] as const) {
+      expect(slowPromptHint({ gpuClass, os })).toBe(gpuClass === 'integrated' && os === 'windows' ? SLOW_PROMPT_GPU_HINT : null);
+    }
+  });
+});
+
 // -- the TipsHost notice ------------------------------------------------------------------------------------
 
 async function hostFixture(o: { targetMode?: () => boolean; storage?: MemStorage } = {}) {
@@ -304,6 +401,14 @@ describe('TipsHost notice', () => {
     expect(f.card()).toBeNull();
     f.host.pump();
     expect(f.card()).toBeNull();
+  });
+  it('renders a second paragraph after the body, and only then', async () => {
+    const f = await hostFixture();
+    f.host.showNotice({ ...notice(() => {}), more: SLOW_PROMPT_GPU_HINT });
+    expect([...f.card()!.querySelectorAll('p.dwtip-body')].map((p) => p.textContent)).toEqual([BODY, SLOW_PROMPT_GPU_HINT]);
+    f.host.dismiss();
+    f.host.showNotice(notice(() => {}));
+    expect(f.card()!.querySelectorAll('p')).toHaveLength(1);
   });
   it('catalog tips keep their disable checkbox', async () => {
     const f = await hostFixture();

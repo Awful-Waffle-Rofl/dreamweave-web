@@ -31,7 +31,8 @@ export interface LightReporterDeps {
 /**
  * The light WorldReporter, installed. Reads dpr, canvas size, visibility and zoom, and nothing else of the page:
  * no handler meters and no battery query (main.ts keeps calling setGpu, setDevice and setSources; the reporter's allowlist
- * drops every source it does not read). A bridge URL that is not ws(s) gives it no endpoint, so it sends nothing.
+ * drops every source it does not read;
+ * main.ts adds the graphics preset, the card time and the slow prompt flag). A bridge URL that is not ws(s) gives it no endpoint, so it sends nothing.
  */
 export function buildLightWorldReporter(d: LightReporterDeps): WorldReporter {
   const { win, doc, canvas } = d;

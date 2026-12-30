@@ -642,7 +642,7 @@ export class Acgl2 {
   readonly post: PostChain;
   /**
    * The per-pass GPU timer (U0b): TIME_ELAPSED queries around the shadow pass, the sky passes, opaque, alpha, the markers and every post-chain pass. OFF by default and then issues no GL call at all;
-   * a perf tool turns it on with `gpuTimer.setEnabled(true)` and reads `gpuPassMs()` / `gpuTimer.drain`. See gl/GpuPassTimer.ts.
+   * a perf tool (or the DreamWeave GPU meter, through the page handle) turns it on with `gpuTimer.setEnabled(true)` and reads `gpuPassMs()` / `gpuTimer.drain`. See gl/GpuPassTimer.ts.
    */
   readonly gpuTimer: GpuPassTimer;
   /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
