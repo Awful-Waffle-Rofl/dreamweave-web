@@ -12038,6 +12038,7 @@ export class GameUI {
     const { width: w, height: h } = MAIN_CHAT_WINDOW;
     if (cur.w === w && cur.h === h && !this.mainChatMaximize.maximized) return;
     this.mainChatMaximize = { maximized: false, oldY: 0, oldHeight: 0 };
+    this.keepMainChatMaximize();
     this.chatHandle?.setState(MAIN_CHAT_WINDOW.maximizeButtonId, MAIN_CHAT_MAXIMIZE_STATE_NORMAL);
     const x = Math.max(0, Math.min(cur.x, this.hudLogicalWidth() - w));
     const y = Math.max(this.mainChatMinTop(), Math.min(cur.y + cur.h - h, this.hudLogicalHeight() - h));
@@ -12491,7 +12492,7 @@ export class GameUI {
     this.windowSnap?.adjustResize(MAIN_CHAT_WINDOW_ID, r.rect);
   }
 
-  /** DreamWeave: the maximized flag outlives the session. Called after each change of the window's height by the player. */
+  /** DreamWeave: the maximized flag outlives the session. Called after each change of the flag or of the window's height. */
   private keepMainChatMaximize(): void {
     if (isDreamWeave()) saveMainChatMaximize(pageStorage('local'), this.floatyChatScope, this.mainChatMaximize, this.mainChatRect().h);
   }

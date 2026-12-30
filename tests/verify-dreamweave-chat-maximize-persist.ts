@@ -15,15 +15,17 @@ describe('a maximized main chat window survives a logout', () => {
   let H: GameUIFixture;
   let boxStates: number[];
   const TOP_LEFT_GRIP = 0x1000069b;
+  const MOVE_BAR = 0x1000069c;
   const NORMAL = { x: 20, y: 700, w: 500, h: 150 };
 
   beforeEach(async () => {
     H = await mountGameUI({ size: { innerWidth: 1280, innerHeight: 900 }, callbacks: { onSaveChatWindowOptions: () => {} } });
     setEdition({ edition: 'dreamweave', features: { automation: false } });
     boxStates = [];
-    // The DAT facts the drag wiring reads: the window's size bounds and its top-left grip (type 9, p43 left + p45 top).
+    // The DAT facts the drag wiring reads: the window's size bounds its move bar (type 2) and its top-left grip (type 9, p43 left + p45 top).
     const chatDescs = new Map<number, any>([
       [MAIN_CHAT_WINDOW.rootElementId, { type: 0x10000050, media: [], states: new Map(), properties: new Map([[63, { valueInt: 300 }], [62, { valueInt: 100 }], [61, { valueInt: 2000 }], [60, { valueInt: 2000 }]]) }],
+      [MOVE_BAR, { type: 2, media: [], states: new Map(), properties: new Map() }],
       [TOP_LEFT_GRIP, { type: 9, media: [], states: new Map(), properties: new Map([[43, { valueBool: true }], [45, { valueBool: true }]]) }],
     ]);
     const make = (id: number, parent: HTMLElement) => {
@@ -58,6 +60,13 @@ describe('a maximized main chat window survives a logout', () => {
   const saved = (): Record<string, unknown> => H.ui.buildChatWindowOptionsData().chatWindows.get(MAIN_CHAT_WINDOW_ID);
   const clickBox = (): void => H.ui.chatHandle.elements.get(MAIN_CHAT_WINDOW.maximizeButtonId).click();
   const rect = () => H.ui.mainChatRect();
+  const drag = (elementId: number, dy: number): void => {
+    const mouse = (target: EventTarget, type: string, y: number) =>
+      target.dispatchEvent(new H.win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: 100, clientY: y }));
+    mouse(H.ui.chatHandle.elements.get(elementId), 'mousedown', 100);
+    mouse(H.win.document, 'mousemove', 100 + dy);
+    mouse(H.win.document, 'mouseup', 100 + dy);
+  };
 
   it('comes back maximized, and the next click restores the size from before it was maximized', () => {
     login(NORMAL);
@@ -78,11 +87,7 @@ describe('a maximized main chat window survives a logout', () => {
   it('a maximized window whose height the player then dragged is still maximized', () => {
     login(NORMAL);
     clickBox();
-    const mouse = (target: EventTarget, type: string, y: number) =>
-      target.dispatchEvent(new H.win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: 100, clientY: y }));
-    mouse(H.ui.chatHandle.elements.get(TOP_LEFT_GRIP), 'mousedown', 100);
-    mouse(H.win.document, 'mousemove', 180);
-    mouse(H.win.document, 'mouseup', 180);
+    drag(TOP_LEFT_GRIP, 80);
     expect(rect().h).toBe(520);
     login(saved());
     expect([rect().h, H.ui.isMainChatMaximized()]).toEqual([520, true]);
@@ -127,10 +132,14 @@ describe('a maximized main chat window survives a logout', () => {
     expect(rect()).toEqual({ ...NORMAL, y: 700 - NORMAL.h });
   });
 
-  it('the window layout reset forgets it', () => {
+  it('the window layout reset forgets it, also when the maximized window had the default height', () => {
     login(NORMAL);
     clickBox();
+    drag(TOP_LEFT_GRIP, 600); // down to the minimum height, which is the default one
+    expect([rect().h, H.ui.isMainChatMaximized()]).toEqual([MAIN_CHAT_WINDOW.height, true]);
     H.ui.resetSnapWindowSizes([MAIN_CHAT_WINDOW_ID]);
+    drag(MOVE_BAR, -50); // a move saves the size too
+    expect(saved().h).toBe(MAIN_CHAT_WINDOW.height);
     login(saved());
     expect([rect().h, H.ui.isMainChatMaximized()]).toEqual([MAIN_CHAT_WINDOW.height, false]);
   });
