@@ -1017,8 +1017,12 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     await sleep(page, 1500);
     const blockedLines = (await chatCount(page, LINE.blocked)) - before;
     const pressed = await autoPressed(page);
+    const { ariaDisabled, title } = await page.evaluate(() => {
+      const el = document.querySelector('#dw-autoplay-hud .dwap-auto');
+      return { ariaDisabled: el?.getAttribute('aria-disabled') ?? null, title: el?.getAttribute('title') ?? null };
+    });
     await autoRunHook(page, false);
-    record('R9', 'Auto Fight refuses while Rynth is linked', refusesVerdict({ row, blockedLines, pressed }), { row, blockedLines, pressed });
+    record('R9', 'Auto Fight refuses while Rynth is linked', refusesVerdict({ row, blockedLines, pressed, ariaDisabled, title, line: LINE.blocked }), { row, blockedLines, pressed, ariaDisabled, title });
   });
 
   await step(page, 'R8', 'Rynth killed in a fight, then started again', async () => {

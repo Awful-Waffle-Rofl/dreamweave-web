@@ -73,6 +73,7 @@ export function rynthWorldRig(makeWindows?: (now: () => number) => RynthWindows)
     vendorOpen: false, hostBuilds: 0, poseX: 10, cell: 0xa9b40019,
     /** A Fight's loadout gather never answers; otherwise it fails at once, which a Nav-only run passes over. */
     gatherHangs: false,
+    patrolPoints: [] as string[],
     /** An armed "use item on..." (main.ts pendingUseWithTargetGuid), and the health target the client asked for. */
     armed: 0, healthQueried: 0,
     /** Auto Target, the last attacker and the nearest compass item, as the attack controller reads them. */
@@ -199,7 +200,7 @@ export function rynthWorldRig(makeWindows?: (now: () => number) => RynthWindows)
     engageRangeM: () => 8,
     say: (line) => autoSaid.push(line),
     blocked: () => autoPlayBlock(world),
-    patrolPlan: async () => ({ route: { points: [] } as never, hold: null }),
+    patrolPlan: async () => ({ route: { points: state.patrolPoints } as never, hold: null }),
     now: () => at.t,
   });
 

@@ -24086,6 +24086,7 @@ async function main() {
     const frameWorkMs = performance.now() - workStart;
     frameRecorder?.frame(frameTime, frameWorkMs, draw); // `/perfview record`; nothing to do while none runs
     autoPlayHud?.setVisible(gameStarted && !gameUI.portalSpaceCovering);
+    autoPlayHud?.setBlocked(autoPlayBlock(rynthWorld));
     // PERF.render-adapt — dynamic resolution measures only frames that drew the world in a visible tab;
     // the frame's CPU work tells it when the CPU, not the pixel count, sets the frame (PERF.render-adapt-cpu-bound).
     // DreamWeave fork: through frameSignals, which feeds them with or without the reporter (dreamweave/frameSignals.ts).

@@ -24,6 +24,10 @@
  * after a pick, so the pick and its notes are seen, and is there with Loot off too, so a filter can be picked first. It is
  * built of buttons, not a native <select>: a select keeps the keyboard while open and says nothing when it closes unchanged.
  *
+ * While something else may not run beside auto-play (RynthLink, owner 2026-12-29), setBlocked greys out the button and its
+ * arrow, names the reason in their tooltips and closes the panel. The preferences stay as they were and nothing starts when
+ * it lifts.
+ *
  * Keys: a button that keeps focus swallows WASD (the movement keys), and moving is what stops automation, so every
  * button is blurred right after its click.
  */
@@ -35,6 +39,9 @@ import { createLootFilterPicker, createLootFilterStore, memoryFilterBackend, typ
 export const AUTO_HUD_ROOT_ID = 'dw-autoplay-hud';
 const STYLE_ID = 'dw-autoplay-hud-style';
 const ACTIVE_CLASS = 'dw-autoplay-active';
+const BLOCKED_CLASS = 'dw-autoplay-blocked';
+const MASTER_TITLE = 'Automations: click to turn on or off';
+const MORE_TITLE = 'Details';
 
 /** The four switches. The master button runs Attack (Fight) and Nav (Patrol), neither on is the stop; Buff and Loot add to a run. */
 export interface AutoPlayModules { attack: boolean; nav: boolean; buff: boolean; loot: boolean }
@@ -64,6 +71,8 @@ export interface AutoPlayHud {
   modules(): AutoPlayModules;
   /** Shown in the world, hidden in portal space and before the world. Cheap to call every frame. */
   setVisible(on: boolean): void;
+  /** Why auto-play may not run at all (null: it may): the button and arrow look off. Cheap to call every frame. */
+  setBlocked(reason: string | null): void;
   dispose(): void;
 }
 
@@ -181,6 +190,9 @@ ${r} .dwap-filter-opt{flex:1;min-width:0}
 ${r} .dwap-filter-opt[aria-selected="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi)}
 ${r} .dwap-filter-notes:empty{display:none}
 ${r} .dwap-filter-note{font-size:11px;opacity:.85;overflow-wrap:anywhere}
+${r}.${BLOCKED_CLASS} .dwap-auto,${r}.${BLOCKED_CLASS} .dwap-more{opacity:.4}
+${r}.${BLOCKED_CLASS} .dwap-auto:hover,${r}.${BLOCKED_CLASS} .dwap-auto:focus-visible,
+${r}.${BLOCKED_CLASS} .dwap-more:hover,${r}.${BLOCKED_CLASS} .dwap-more:focus-visible{color:var(--dw-edge-hi);border-color:var(--dw-edge)}
 /* No cursor rule: the game's own window-wide cursor (ui/GlobalCursor.ts) stays over these icons, as over every retail control (owner 2026-12-02). */
 `;
 }
@@ -206,13 +218,13 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   icon.type = 'button';
   icon.className = 'dwap-icon dwap-auto';
   icon.setAttribute('aria-label', 'Automations');
-  icon.title = 'Automations: click to turn on or off';
+  icon.title = MASTER_TITLE;
   icon.setAttribute('aria-pressed', 'false');
   const more = doc.createElement('button');
   more.type = 'button';
   more.className = 'dwap-more';
   more.setAttribute('aria-label', 'Automation details');
-  more.title = 'Details';
+  more.title = MORE_TITLE;
   more.setAttribute('aria-haspopup', 'true');
   more.setAttribute('aria-expanded', 'false');
   more.innerHTML = MORE_SVG;
@@ -240,6 +252,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
   trayIn.append(toggleRow, hint);
 
   let running = false;
+  let blocked: string | null = null;
   const prefs: AutoPlayModules = {
     attack: readPref(win, AUTO_PREF_ATTACK), nav: readPref(win, AUTO_PREF_NAV), buff: readPref(win, AUTO_PREF_BUFF), loot: readPref(win, AUTO_PREF_LOOT),
   };
@@ -262,6 +275,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     b.setAttribute('aria-label', label);
     b.innerHTML = svg;
     b.addEventListener('click', () => {
+      if (blocked !== null) { b.blur(); return; }
       prefs[field] = !prefs[field];
       writePref(win, key, prefs[field]);
       paintToggles();
@@ -377,10 +391,13 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     more.setAttribute('aria-expanded', pinned ? 'true' : 'false');
     if (!pinned) { showFilter(false); hint.hidden = true; }
   };
-  more.addEventListener('click', () => { pinned = !pinned; sync(); more.blur(); });
+  more.addEventListener('click', () => { if (blocked === null) { pinned = !pinned; sync(); } more.blur(); });
   // The master button: stops a run; starts one with the enabled modules; with neither enabled starts nothing and says so.
   icon.addEventListener('click', () => {
-    if (running) deps.setRun({ ...prefs, attack: false, nav: false }, assist());
+    if (blocked !== null) {
+      // Asked as a start all the same: the controller refuses it and says why in chat.
+      if (prefs.attack || prefs.nav) deps.setRun({ ...prefs }, assist());
+    } else if (running) deps.setRun({ ...prefs, attack: false, nav: false }, assist());
     else if (!prefs.attack && !prefs.nav) {
       hint.hidden = false;
       pinned = true; sync();
@@ -437,6 +454,18 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
       // Shown in the world again: the character may be another one, with its own filter.
       if (on) void picker.sync();
       else { pinned = false; sync(); }
+    },
+    setBlocked(reason: string | null): void {
+      if (reason === blocked) return;
+      blocked = reason;
+      root.classList.toggle(BLOCKED_CLASS, reason !== null);
+      // Not the `disabled` attribute: some browsers show no tooltip on a disabled button.
+      for (const [el, title] of [[icon, MASTER_TITLE], [more, MORE_TITLE]] as const) {
+        if (reason === null) el.removeAttribute('aria-disabled');
+        else el.setAttribute('aria-disabled', 'true');
+        el.title = reason ?? title;
+      }
+      if (reason !== null) { pinned = false; sync(); }
     },
     dispose(): void { picker.onChange = null; doc.removeEventListener('pointerdown', onOutside, true); doc.removeEventListener('keydown', onKey); root.remove(); },
   };
