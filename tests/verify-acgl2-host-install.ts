@@ -2,18 +2,24 @@
  * acgl2 host bridge (dreamweave/acgl2/install.ts, switch.ts, feed.ts): the URL switch, the live toggle, the `__ac.acgl2` handle
  * shape, the unhealthy / throwing / indoor / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
  */
+import { DoorLinks } from '../packages/renderer/src/dreamweave/frontdoor/doorLinks.ts';
 import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { createWorldReadyGate } from '../packages/renderer/src/dreamweave/acgl2/worldReady.ts';
 import { linkQueueFor } from '../packages/acgl2/src/gl/LinkQueue.ts';
+import { peekProgramBank, programBankFor } from '../packages/acgl2/src/gl/ProgramBank.ts';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { Acgl2FeedHub, fileIdOfBlockKey, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { cellBoundsOn, setCellBoundsOverride } from '../packages/renderer/src/dreamweave/perf/cellBounds.ts';
+import { storageWith } from './_harness/earlyProgramsRig.ts';
+import { earlyProgramsInput } from '../packages/renderer/src/dreamweave/acgl2/earlyPrograms.ts';
 import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import type { Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { acgl2FrameCount } from '../packages/renderer/src/dreamweave/acgl2/frameCount.ts';
@@ -35,6 +41,13 @@ import type { SkyGradientAdopter, SkyGradientTarget } from '../packages/renderer
 import type { SkyCloudAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.ts';
 import type { SkyDetailAdopter } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
 import type { SkyVeilAdopter, SkyVeilTarget } from '../packages/renderer/src/dreamweave/acgl2/skyVeilAdopter.ts';
+
+/** Particle records are a page switch read once per page; the guess-against-build test turns them on and off. */
+const forceRecords = vi.hoisted(() => ({ on: false }));
+vi.mock('../packages/renderer/src/dreamweave/perf/gpuParticles.ts', async (original) => {
+  const m = await original<typeof import('../packages/renderer/src/dreamweave/perf/gpuParticles.ts')>();
+  return { ...m, gpuParticlesInit: () => (forceRecords.on ? { particleRecords: true as const } : m.gpuParticlesInit()) };
+});
 
 /** Switch the shared sky fog record on at a raw colour (the host's frame input and clear read it). */
 const fogOn = (r: number, g: number, b: number): void => { skyFog.on = true; skyFog.color[0] = r; skyFog.color[1] = g; skyFog.color[2] = b; skyFog.near = 10; skyFog.far = 100; };
@@ -387,7 +400,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; onRestored?: () => void; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -429,6 +442,8 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     skyVeil: opts.skyVeil,
     overlay: opts.overlay,
     linkQueueOn: opts.linkQueueOn,
+    links: opts.links,
+    oneCopyOn: opts.oneCopyOn,
     onRestored: opts.onRestored,
     gfxEffects: opts.gfxEffects,
     objects: opts.objects,
@@ -1864,5 +1879,104 @@ describe('the link queue on the host side', () => {
     b.linked('late');
     expect(b.a.calls).toContain('dispose');
     expect(notices.length).toBe(n);
+  });
+});
+
+describe('the programs made at the front door that nobody claimed', () => {
+  /** A host with one program in the bank of its context and an instance that records what `prepare` found there. */
+  const banked = async (acgl2: ReturnType<typeof fakeAcgl2>) => {
+    const seen: string[] = [];
+    const r = rig({ acgl2, linkQueueOn: () => true, gfxEffects: () => ({ ...presetEffects('high') }) });
+    const gl = r.renderer.getContext() as unknown as WebGL2RenderingContext;
+    linkQueueFor(gl, { parallel: true });
+    const bank = programBankFor(gl);
+    bank.add({ kind: 'scene', name: 'land', vertex: 'v', fragment: 'f' });
+    acgl2.prepare = () => { seen.push(`prepare ${bank.size} ${bank.closed}`); };
+    await r.settle();
+    return { r, bank, gl, seen };
+  };
+
+  it('are deleted after the first world frame, the feature programs claimed first', async () => {
+    const { r, bank, gl, seen } = await banked(fakeAcgl2());
+    expect(peekProgramBank(gl)).toBe(bank);
+    expect([bank.size, bank.closed, seen.length]).toEqual([1, false, 0]);
+    r.frame();
+    expect(r.inst.drewFrame()).toBe(true);
+    expect(seen).toEqual(['prepare 1 false']);
+    expect([bank.size, bank.closed]).toEqual([0, true]);
+    r.frame();
+    expect(seen.length).toBe(1);
+  });
+
+  it('are kept while the world frame is a clear', async () => {
+    const { r, bank } = await banked(fakeAcgl2());
+    r.state.outdoors = false;
+    r.frame();
+    expect(r.inst.drewFrame()).toBe(false);
+    expect([bank.size, bank.closed]).toEqual([1, false]);
+  });
+
+  it('are deleted when the install fails or goes away', async () => {
+    const failed = await banked(fakeAcgl2({ throwIn: 'drawOpaque' }));
+    failed.r.frame();
+    expect(failed.bank.closed).toBe(true);
+    const disposed = await banked(fakeAcgl2());
+    disposed.r.inst.dispose();
+    expect(disposed.bank.closed).toBe(true);
+  });
+});
+
+describe('what the front door guesses is what build() passes to the instance', () => {
+  const caps = { multiDraw: {}, parallelShaderCompile: false } as unknown as Parameters<typeof earlyProgramsInput>[3];
+  /** The instance's program choices, read off the real install: its factory's `init` and the plan `prepare` gets. */
+  const built = async (preset: GfxPreset, search: string, oneCopy: boolean) => {
+    const acgl2 = fakeAcgl2();
+    const plans: unknown[] = [];
+    acgl2.prepare = (plan: unknown) => { plans.push(plan); };
+    const r = rig({ acgl2, search, linkQueueOn: () => true, oneCopyOn: () => oneCopy, gfxEffects: () => ({ ...presetEffects(preset) }) });
+    await r.settle();
+    r.inst.worldReady.prepare!();
+    const init = r.loads.inits[0] as unknown as { textures: { filterSpace: string }; particleRecords?: boolean; executor: { multidraw: boolean }; look: string; oneCopy: boolean; linkQueue?: boolean };
+    return {
+      features: plans[0], look: init.look, oneCopy: init.oneCopy, params: { filter: init.textures.filterSpace, particles: init.particleRecords === true },
+      multiDraw: init.executor.multidraw, queued: init.linkQueue === true,
+    };
+  };
+  const guessed = (preset: GfxPreset, search: string, oneCopy: boolean) => earlyProgramsInput(
+    { search, softwareGpu: false, oneCopyOn: () => oneCopy, storage: storageWith(preset) } as unknown as Parameters<typeof earlyProgramsInput>[0],
+    { shaderParamsFor: (_caps, filter, particles) => ({ filter, particles }) as never, particleStoreGate: () => null }, {} as WebGL2RenderingContext, caps);
+
+  for (const preset of ['classic', 'low', 'medium', 'high'] as const) {
+    it(preset, async () => {
+      // The second row turns every page argument away from its default (particle records are off on a plain test page, on in the second row).
+      for (const [search, oneCopy] of [['', true], ['?acgl2filter=linear&acgl2exec=multidraw&acgl2grass=1', false]] as const) {
+        forceRecords.on = search !== '';
+        try { expect(await built(preset, search, oneCopy), search).toEqual(guessed(preset, search, oneCopy)); } finally { forceRecords.on = false; }
+      }
+    });
+  }
+});
+
+describe('the install tells the front door when the arrival has a picture (frontdoor/doorLinks.ts)', () => {
+  const gate = () => { const links = new DoorLinks(); return { links, arrived: vi.spyOn(links, 'arrived') }; };
+
+  it('of a world frame drawn: an arrival without a tunnel', async () => {
+    const g = gate();
+    const r = rig({ search: '?acgl2=1', links: g.links });
+    await r.settle();
+    expect(g.arrived).not.toHaveBeenCalled();
+    r.frame();
+    expect(g.arrived).toHaveBeenCalled();
+  });
+
+  it('of a context lost, and of the tunnel closed', async () => {
+    const g = gate();
+    const r = rig({ search: '?acgl2=1', links: g.links });
+    await r.settle();
+    r.inst.portalTunnel.open(1);
+    r.inst.portalTunnel.close();
+    expect(g.arrived).toHaveBeenCalledTimes(1);
+    r.canvas.dispatchEvent(new Event('webglcontextlost'));
+    expect(g.arrived).toHaveBeenCalledTimes(2);
   });
 });

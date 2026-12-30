@@ -22,6 +22,7 @@ import { IntentRest, intentPrefetchAllowed, type IntentTimers } from './intent.j
 import { appearanceSetupId, defaultAppearanceFor, sexObjScale, type BuiltFigure, type CharacterLook, type LookOwner, type PreviewFigures } from './figure.js';
 import type { CreatureFigure } from '../../acgl2/creatureViews.js';
 import type { HeldFigure } from './held.js';
+import type { DoorLease } from '../doorLinks.js';
 import type { ResidentMiss } from './fetcher.js';
 
 export const SPINNER_DELAY_MS = 150;
@@ -30,7 +31,9 @@ export type PreviewStatus =
   | { state: 'loading' }
   | { state: 'ready' }
   | { state: 'partial'; dropped: number }
-  | { state: 'unavailable'; reason: string };
+  | { state: 'unavailable'; reason: string }
+  /** The world's shader programs are still linking, so the figure stands still (kit.ts). */
+  | { state: 'assets' };
 
 export type StatusListener = (s: PreviewStatus) => void;
 
@@ -97,6 +100,8 @@ export class PreviewController {
     readonly figures: PreviewFigures,
     private readonly show: (f: ShownFigure) => ShowResult | void,
     private readonly env: ControllerEnv = defaultEnv,
+    /** Waited for before a figure is shown: showing asks the preview's GL context (frontdoor/doorLinks.ts). */
+    private readonly turn?: () => DoorLease,
   ) {
     this.intent = new IntentRest(() => env.intentAllowed(), env);
   }
@@ -280,12 +285,22 @@ export class PreviewController {
   /** Hand the figure to the view; a coverage hole it reports is fetched and the figure shown once more. */
   private async present(gen: number, f: ShownFigure, status: PreviewStatus): Promise<void> {
     if (!this.live(gen)) { this.stats.superseded++; return; }
-    let r = this.show(f);
+    const turn = this.turn?.();
+    if (turn && !turn.now) await turn.granted;
+    let r: ShowResult | void;
+    try {
+      if (!this.live(gen)) { this.stats.superseded++; return; }
+      r = this.show(f);
+    } finally { turn?.release(); }
     if (r && !r.ok && r.misses.some((m) => m.known)) {
       this.stats.rebuilds++;
       await this.figures.fetcher.ensure(f.heritage, f.gender, r.misses.map((m) => m.id));
-      if (!this.live(gen)) { this.stats.superseded++; return; }
-      r = this.show(f);
+      const again = this.turn?.();
+      if (again && !again.now) await again.granted;
+      try {
+        if (!this.live(gen)) { this.stats.superseded++; return; }
+        r = this.show(f);
+      } finally { again?.release(); }
     }
     if (r && !r.ok) { this.end(gen, { state: 'unavailable', reason: r.misses.length ? `missing ${r.misses.length} file(s)` : 'the figure could not be drawn' }); return; }
     this.shown = f;

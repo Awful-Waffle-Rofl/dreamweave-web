@@ -36,7 +36,9 @@ import { contextAntialias } from '../../scene/RenderScale.js';
 import { doorwayQueryForced } from '../perf/perfSwitch.js';
 import { gpuParticlesInit, gpuParticlesOn } from '../perf/gpuParticles.js';
 import { linkQueueOn, oneCopyOn } from '../perf/perfSwitch.js';
+import { doorLinks, type DoorLinks } from '../frontdoor/doorLinks.js';
 import { peekLinkQueue } from '@ac/acgl2/gl/LinkQueue.js';
+import { peekProgramBank } from '@ac/acgl2/gl/ProgramBank.js';
 import type { ProgramPlan } from '@ac/acgl2';
 import type { GfxEffects } from '../gfx/contract.js';
 import { programPlan } from './programPlan.js';
@@ -260,6 +262,8 @@ export interface Acgl2InstallDeps {
   gfxEffects?: () => (Readonly<Partial<GfxEffects>> & { readonly grade: boolean; readonly vividGrade?: boolean }) | null | undefined;
   /** No blocking link waits (perfSwitch.ts `linkQueueOn`, the default: `?linkqueue=0`); tests pass their own. */
   linkQueueOn?: () => boolean;
+  /** The front door's gate (default: the page's). Test seam. */
+  links?: DoorLinks;
   /** One copy of each program (perfSwitch.ts `oneCopyOn`, the default: `?onecopy=0`); tests pass their own. */
   oneCopyOn?: () => boolean;
   /** Covered loading's switch (coverLoad.ts `coverLoadOn`, the default: `?coverload=0`); tests pass their own. */
@@ -511,7 +515,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   });
 
   const bufferSize = { width: 0, height: 0 }; // reused: the tunnel asks every frame
+  const doorPicture = (): void => { (deps.links ?? doorLinks).arrived(); };
   const mainTunnel = new PortalTunnelHost({
+    onPicture: doorPicture,
     instance: () => instance,
     wanted: () => wanted,
     contextLost: () => contextLost,
@@ -529,6 +535,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const overlay: PortalTunnelOverlay | null = page === null ? null : new PortalTunnelOverlay({
     ...page,
     main: mainTunnel,
+    onPicture: doorPicture,
     drawingBufferSize: () => {
       const c = host.renderer?.domElement;
       return c ? { width: c.width, height: c.height } : null;
@@ -633,8 +640,24 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.skyVeil?.release();
     gradAdopted = cloudsAdopted = detailAdopted = veilAdopted = false;
   };
+  /**
+   * The programs made at the front door (acgl2 `ProgramBank`): after the first world frame whatever the instance has not claimed was a wrong guess and is deleted.
+   * `prepare` first claims the feature programs of the settings in force, so one the first frame happens not to draw (water out of sight) is kept.
+   */
+  let bankSwept = false;
+  const sweepBank = (claim: boolean): void => {
+    bankSwept = true;
+    const gl = host.renderer?.getContext?.() as WebGL2RenderingContext | undefined;
+    const bank = gl ? peekProgramBank(gl) : null;
+    if (bank === null) return;
+    try {
+      if (claim) worldReady.prepare?.();
+      bank.dispose();
+    } catch (err) { log('[acgl2] dropping the unused early programs threw', err); }
+  };
   const fail = (reason: string, err?: unknown): void => {
     drewLastFrame = false;
+    if (!bankSwept) sweepBank(false);
     deps.skyWeather?.release();
     releaseAdopters();
     if (failure === null) log(`[acgl2] failed, every frame is now a clear (three.js draws nothing): ${reason}`, err);
@@ -943,6 +966,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       handle.frameMs = res.frameMs;
       copyStats(handle.stats, a.stats);
       drewLastFrame = true;
+      if (!bankSwept) sweepBank(true);
+      doorPicture(); // an arrival without a tunnel: the world itself is the picture
     } catch (err) {
       if (!(err instanceof Acgl2FrameError)) throw err;
       fail(err.message, err.cause); // the frame is already cleared; the hook stays, so every frame after is a clear
@@ -994,7 +1019,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   // Context loss: three restores its own state on the same event; acgl2 rebuilds from its CPU-side records. Until then every frame is a clear behind the notice.
   const canvas = host.renderer?.domElement;
   const onLost = (): void => {
-    contextLost = true; drewLastFrame = false; deps.notice?.(ACGL2_FAILURE_NOTICE); // the feed's last-frame pick data is gone with the context
+    contextLost = true; drewLastFrame = false; doorPicture(); deps.notice?.(ACGL2_FAILURE_NOTICE); // the feed's last-frame pick data is gone with the context
     if (canvas) peekLinkQueue(host.renderer!.getContext() as WebGL2RenderingContext)?.reset(); // every link in flight died with it
   };
   const redrawViews = (): void => { try { deps.onRestored?.(); } catch (err) { log('[acgl2] views redraw after context restore threw', err); } };
@@ -1079,6 +1104,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { instance?.dispose(); } catch { /* tearing down */ }
       instance = null;
       const gl = host.renderer?.getContext() as WebGL2RenderingContext | undefined;
+      if (!bankSwept) sweepBank(false);
       if (gl) { const q = peekLinkQueue(gl); q?.onMissedRead(null); q?.dispose(); } // programs made ahead that nothing claimed
       overlay?.dispose();
       const bag = deps.debugBag();

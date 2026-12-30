@@ -112,13 +112,23 @@ export interface LinkModel {
   ms?(sources: readonly string[]): number;
   /** A link the caller waits for on purpose (the driver self-checks): it is not counted as unfinished. */
   exempt?(sources: readonly string[]): boolean;
+  /** One driver behind two contexts: the fakes given the same object wait for each other's links. */
+  share?: LinkShare;
 }
+
+export interface LinkShare { unfinished: Set<unknown>; end: number }
 
 const ASKS = new Set([
   'getProgramParameter', 'getShaderParameter', 'getProgramInfoLog', 'getShaderInfoLog', 'getUniformLocation', 'getUniformBlockIndex', 'getAttribLocation', 'getIndexedParameter',
   'getError', 'checkFramebufferStatus', 'readPixels', 'getInternalformatParameter', 'getQueryParameter', 'getQuery', 'isEnabled', 'getBufferSubData', 'finish',
-  'getAttachedShaders', 'getShaderSource', 'getActiveUniform', 'getActiveAttrib', 'getSyncParameter', 'getTexParameter', 'getBufferParameter',
+  'drawImage', 'getAttachedShaders', 'getShaderSource', 'getActiveUniform', 'getActiveAttrib', 'getSyncParameter', 'getTexParameter', 'getBufferParameter',
 ]);
+/**
+ * The link queue's exception to "ask nothing" (LinkQueue `stir`): state the page set itself, which Firefox answers from the page's own record. COLOR_WRITEMASK is
+ * NOT here: Firefox asks the GPU process for it, so asking it behind a link stays a violation.
+ */
+const LOCAL_STATE = ['COLOR_CLEAR_VALUE'];
+const LOCAL_CAPS = ['SCISSOR_TEST', 'RASTERIZER_DISCARD'];
 const LOCAL_PARAMS = ['CURRENT_PROGRAM', 'DRAW_FRAMEBUFFER_BINDING', 'READ_FRAMEBUFFER_BINDING', 'VERTEX_ARRAY_BINDING', 'TEXTURE_BINDING_2D', 'COPY_WRITE_BUFFER_BINDING', 'COPY_WRITE_BUFFER'];
 
 export interface FakeObject {
@@ -153,6 +163,8 @@ export interface FakeGl {
   /** `linkModel`: the calls that asked while a link was unfinished, and how many links are unfinished now. */
   violations: string[];
   linksInFlight(): number;
+  /** `linkModel`: a call outside this context that waits on the driver all the same (a 2D `drawImage` of its canvas). */
+  ask(name: 'drawImage'): void;
   /** `linkModel`: the context was lost: the queued links are gone with it. */
   loseLinks(): void;
   /** Object lists, created/deleted. */
@@ -179,7 +191,7 @@ const REAL: Record<string, number> = {
   FRAMEBUFFER: 0x8d40, READ_FRAMEBUFFER: 0x8ca8, DRAW_FRAMEBUFFER: 0x8ca9, RENDERBUFFER: 0x8d41, COLOR_ATTACHMENT0: 0x8ce0, DEPTH_STENCIL_ATTACHMENT: 0x821a,
   RGBA8: 0x8058, RGBA16F: 0x881a, DEPTH24_STENCIL8: 0x88f0, COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, NEAREST: 0x2600, ALWAYS: 0x0207, LESS: 0x0201,
   COMPLETION_STATUS_KHR: 0x91b1, NONE: 0, BROWSER_DEFAULT_WEBGL: 0x9244, CW: 0x0900, CCW: 0x0901,
-  COLOR_WRITEMASK: 0x0c23, UNIFORM_BUFFER_BINDING: 0x8a28, UNIFORM_BUFFER_START: 0x8a29, UNIFORM_BUFFER_SIZE: 0x8a2a, COPY_WRITE_BUFFER_BINDING: 0x8f37,
+  COLOR_CLEAR_VALUE: 0x0c22, RASTERIZER_DISCARD: 0x8c89, COLOR_WRITEMASK: 0x0c23, UNIFORM_BUFFER_BINDING: 0x8a28, UNIFORM_BUFFER_START: 0x8a29, UNIFORM_BUFFER_SIZE: 0x8a2a, COPY_WRITE_BUFFER_BINDING: 0x8f37,
 };
 
 function byteLength(src: unknown): number {
@@ -226,6 +238,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
   const programShaders = new Map<FakeObject, FakeObject[]>();
   const enabled = new Set<number>();
   let colorMask = [true, true, true, true];
+  let clearColour = [0, 0, 0, 0];
   const pixelStore = new Map<number, number | boolean>();
   const uboBindings = new Map<number, { buf: FakeObject | null; start: number; size: number }>();
   const K = (name: string): number => {
@@ -278,20 +291,21 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
   };
 
   // The link model: links not yet fenced as done, and the queue's end time (a fence signals when everything issued before it has run).
-  const unfinished = new Set<FakeObject>();
+  const share: LinkShare = opts.linkModel?.share ?? { unfinished: new Set(), end: 0 };
+  const unfinished = share.unfinished as Set<FakeObject>;
   const violations: string[] = [];
-  let queueEnd = 0;
   const sourcesOf = (prog: FakeObject): string[] => (programShaders.get(prog) ?? []).map((sh) => shaderSrc.get(sh) ?? '');
   const linkIssued = (prog: FakeObject): void => {
     const m = opts.linkModel;
     if (!m || m.exempt?.(sourcesOf(prog))) return;
     unfinished.add(prog);
-    queueEnd = Math.max(queueEnd, m.now()) + (m.ms?.(sourcesOf(prog)) ?? 50);
+    share.end = Math.max(share.end, m.now()) + (m.ms?.(sourcesOf(prog)) ?? 50);
   };
   const askCheck = (name: string, args: unknown[]): void => {
     if (!opts.linkModel || unfinished.size === 0) return;
     if (name === 'clientWaitSync') { if ((args[2] as number) === 0) return; }
-    else if (name === 'getParameter') { if (LOCAL_PARAMS.some((n) => (proxy as Record<string, unknown>)[n] === args[0])) return; }
+    else if (name === 'getParameter') { if ([...LOCAL_PARAMS, ...LOCAL_STATE].some((n) => (proxy as Record<string, unknown>)[n] === args[0])) return; }
+    else if (name === 'isEnabled' && LOCAL_CAPS.some((n) => (proxy as Record<string, unknown>)[n] === args[0])) return;
     else if (!ASKS.has(name)) return;
     const what = `${name}(${name === 'getParameter' ? [...consts.entries()].find(([, v]) => v === args[0])?.[0] ?? String(args[0]) : ''}) with ${unfinished.size} link(s) unfinished`;
     violations.push(`${what}\n${new Error().stack?.split('\n').slice(2, 8).join('\n') ?? ''}`);
@@ -300,7 +314,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
 
   const methods: Record<string, (...a: unknown[]) => unknown> = {
     linkProgram: (p) => { linkIssued(p as FakeObject); },
-    fenceSync: () => ({ kind: 'sync', at: Math.max(queueEnd, opts.linkModel?.now() ?? 0), programs: [...unfinished] }),
+    fenceSync: () => ({ kind: 'sync', at: Math.max(share.end, opts.linkModel?.now() ?? 0), programs: [...unfinished] }),
     clientWaitSync: (sync) => {
       const s = sync as { at: number; programs: FakeObject[] };
       if (opts.linkModel && opts.linkModel.now() < s.at) return (proxy as Record<string, unknown>).TIMEOUT_EXPIRED;
@@ -325,6 +339,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
         case REAL.CURRENT_PROGRAM: return currentProgram;
         case REAL.VERTEX_ARRAY_BINDING: return currentVao;
         case REAL.COLOR_WRITEMASK: return colorMask.slice();
+        case REAL.COLOR_CLEAR_VALUE: return Float32Array.from(clearColour);
         case REAL.COPY_WRITE_BUFFER: return bound.get(REAL.COPY_WRITE_BUFFER) ?? null;
         default: {
           if ((p as number) === ANISO_MAX_PNAME) return opts.maxAnisotropy ?? 16;
@@ -349,6 +364,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     disable: (c) => { enabled.delete(c as number); },
     isEnabled: (c) => enabled.has(c as number),
     colorMask: (...m) => { colorMask = m as boolean[]; },
+    clearColor: (...c) => { clearColour = c as number[]; },
     useProgram: (pr) => { currentProgram = pr as FakeObject | null; },
     bindVertexArray: (v) => { currentVao = v as FakeObject | null; },
     attachShader: (pr, sh) => { const l = programShaders.get(pr as FakeObject) ?? []; l.push(sh as FakeObject); programShaders.set(pr as FakeObject, l); },
@@ -520,7 +536,8 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     linkStatusReads: () => linkChecks,
     violations,
     linksInFlight: () => unfinished.size,
-    loseLinks: () => { unfinished.clear(); queueEnd = 0; },
+    ask: (name) => { askCheck(name, []); },
+    loseLinks: () => { unfinished.clear(); share.end = 0; },
     created: (kind) => createdObjs.get(kind) ?? [],
     deleted: (kind) => deletedObjs.get(kind) ?? [],
     drawFramebuffers: () => drawFbs,

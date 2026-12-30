@@ -449,7 +449,10 @@ describe('context restore and dispose', () => {
 
 describe('?onecopy=0: the copies side by side, as before', () => {
   /** Each frame binds exactly the look it draws. */
-  const exact = (h: Host, w: Wanted): void => { h.want(w); expect(h.draw(), w).toBe(LOOK[w]); expect(looks(h), w).toEqual([LOOK[w]]); };
+  const exact = (h: Host, w: Wanted): void => {
+    h.want(w); expect(h.draw(), w).toBe(LOOK[w]); expect(looks(h), w).toEqual([LOOK[w]]);
+    for (const p of h.a.standardPipelines()!) if (hasGradeTwin(p.program.name)) expect(lookOfProgram(h.fake, p.program.handle), `table ${p.program.name} at ${w}`).toBe(LOOK[w]);
+  };
   it('plain at start whatever the look option; grade and vivid compiled beside it on the first frame that asks; each lower look binds its own copy', () => {
     const h = host({ look: 'vivid', oneCopy: false });
     for (const [name, v] of linksByName(h.fake, h.base())) expect(v, name).toEqual([0]);

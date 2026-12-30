@@ -180,6 +180,17 @@ function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram 
   return `link failed: ${log}`;
 }
 
+/** Why the context is too small for the records, or null. A few limits, no program: what the front door's plan can know ahead of the store's self-check. */
+export function particleStoreGate(gl: WebGL2RenderingContext, maxSlots: number = STORE_SLOTS_MAX): string | null {
+  const need = (name: string, pname: number, min: number): string | null => {
+    const got = Number(gl.getParameter(pname));
+    return got >= min ? null : `${name} ${got} < ${min}`;
+  };
+  return need('MAX_COMBINED_TEXTURE_IMAGE_UNITS', gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS, COMBINED_UNITS_NEEDED)
+    ?? need('MAX_VERTEX_TEXTURE_IMAGE_UNITS', gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS, VERTEX_UNITS_NEEDED)
+    ?? need('MAX_TEXTURE_SIZE', gl.MAX_TEXTURE_SIZE, Math.max(RECORD_ROW_TEXELS, HEADER_ROW_TEXELS, Math.ceil(maxSlots / SLOTS_PER_ROW)));
+}
+
 export class GpuStore {
   /** False: this context cannot keep records (`reason` says why); every `write` answers -1 and nothing else is affected. */
   usable = true;
@@ -219,7 +230,7 @@ export class GpuStore {
     this.stats.capacity = this.blocks.capacity;
     this.head = new Uint32Array(HEADER_ROWS_START * HEADERS_PER_ROW * HEADER_WORDS);
     this.headF = new Float32Array(this.head.buffer);
-    const why = this.gate() ?? this.selfCheck();
+    const why = particleStoreGate(gl, this.maxSlots) ?? this.selfCheck();
     if (why !== null) this.fail(why);
   }
 
@@ -230,17 +241,6 @@ export class GpuStore {
     this.destroy();
     this.usable = false;
     this.reason = why;
-  }
-
-  private gate(): string | null {
-    const gl = this.gl;
-    const need = (name: string, pname: number, min: number): string | null => {
-      const got = Number(gl.getParameter(pname));
-      return got >= min ? null : `${name} ${got} < ${min}`;
-    };
-    return need('MAX_COMBINED_TEXTURE_IMAGE_UNITS', gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS, COMBINED_UNITS_NEEDED)
-      ?? need('MAX_VERTEX_TEXTURE_IMAGE_UNITS', gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS, VERTEX_UNITS_NEEDED)
-      ?? need('MAX_TEXTURE_SIZE', gl.MAX_TEXTURE_SIZE, Math.max(RECORD_ROW_TEXELS, HEADER_ROW_TEXELS, Math.ceil(this.maxSlots / SLOTS_PER_ROW)));
   }
 
   /**

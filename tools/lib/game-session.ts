@@ -1193,7 +1193,8 @@ export function doorAction(s: DoorSnapshot, want: { character: string }, st: { s
   if (s.cards.length > 0) {
     // An admin character is listed with a leading '+' ("+Perf Bench"): match the name with or without it.
     const bare = (n: string): string => n.replace(/^\+/, '');
-    const card = s.cards.find((c) => bare(c.name) === bare(want.character));
+    // No name asked for: the first card that can be played (a pool account has characters of its own names).
+    const card = want.character ? s.cards.find((c) => bare(c.name) === bare(want.character)) : s.cards.find((c) => !c.deleted);
     if (!card) return { kind: 'fail', reason: `character "${want.character}" is not on the door's list (saw: ${s.cards.map((c) => c.name).join(', ')})` };
     if (card.deleted) return { kind: 'fail', reason: `character "${want.character}" is marked for deletion` };
     if (!card.selected) return { kind: 'pick', guid: card.guid };
@@ -1226,6 +1227,20 @@ export interface DoorDriveResult { attempts: number; playClickedWall: number; pa
  * profile). Throws on a refused password, a missing character or a timeout.
  */
 export async function driveDoor(page: Page, o: DoorDriveOptions): Promise<DoorDriveResult> {
+  // A failed `fill` names the typed value in the browser driver's call log: no error leaves here with the password in it, whoever prints or saves it.
+  try { return await driveDoorSteps(page, o); } catch (e) { throw withoutSecret(e, o.password); }
+}
+
+/** `e` as a new Error with `secret` (also as it reads inside quotes) masked in its message and stack. */
+function withoutSecret(e: unknown, secret: string): Error {
+  const forms = secret ? [secret, JSON.stringify(secret).slice(1, -1)] : [];
+  const mask = (text: string): string => forms.reduce((t, f) => t.split(f).join('***'), text);
+  const out = new Error(mask(e instanceof Error ? e.message : String(e)));
+  if (e instanceof Error && e.stack) out.stack = mask(e.stack);
+  return out;
+}
+
+async function driveDoorSteps(page: Page, o: DoorDriveOptions): Promise<DoorDriveResult> {
   const log = o.log ?? ((s: string) => console.log(`[door] ${s}`));
   const releaseMs = o.releaseMs ?? DOOR_RELEASE_MS;
   const deadline = Date.now() + (o.timeoutMs ?? 180_000);
@@ -1237,7 +1252,7 @@ export async function driveDoor(page: Page, o: DoorDriveOptions): Promise<DoorDr
     const snap = await page.evaluate(DOOR_SNAPSHOT_JS).catch(() => null) as DoorSnapshot | null;
     const act: DoorAction = snap ? doorAction(snap, { character: o.character }, st) : { kind: 'wait' };
     if (act.kind === 'fail') throw new Error(act.reason);
-    if (act.kind === 'ready') break;
+    if (act.kind === 'ready') { log(`character "${snap!.cards.find((c) => c.selected)?.name ?? '?'}" selected, ${snap!.cards.length} on the list`); break; }
     if (act.kind === 'submit') {
       attempts++;
       st.submitted = true;

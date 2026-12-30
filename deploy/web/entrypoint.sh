@@ -19,6 +19,7 @@ SHOW_FRAMERATE=""
 TELEMETRY_ON=""
 SHADOW_INDOOR_SKIP_OFF=""
 PORTAL_WORKER_OFF=""
+EARLY_PROGRAMS_OFF=""
 SEARCH_INDEXING=""
 EDITION_FILE="${ACJS_EDITION_FILE:-/etc/acjs/edition}"
 env_str() { sed -n "s/^ *\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1; }
@@ -51,6 +52,8 @@ if [ -n "${ACJS_ENV:-}" ]; then
   grep -q '^ *"shadowIndoorSkip": *false' "$ENV_FILE" && SHADOW_INDOOR_SKIP_OFF=1 || true
   # The worker-drawn portal tunnel (packages/renderer/src/dreamweave/acgl2/tunnelOverlay.ts): its kill switch is written only from an env file saying `"portalWorker": false` (or from ACJS_PORTAL_WORKER=0, below).
   grep -q '^ *"portalWorker": *false' "$ENV_FILE" && PORTAL_WORKER_OFF=1 || true
+  # The front door's early shader programs (packages/renderer/src/dreamweave/acgl2/earlyPrograms.ts): written the same way, from the env file or ACJS_EARLY_PROGRAMS=0, below.
+  grep -q '^ *"earlyPrograms": *false' "$ENV_FILE" && EARLY_PROGRAMS_OFF=1 || true
   # Search engines may index the page only where the env file says `"searchIndexing": true` (prod); no ACJS_* variable.
   grep -q '^ *"searchIndexing": *true' "$ENV_FILE" && SEARCH_INDEXING=1 || true
 fi
@@ -149,14 +152,18 @@ PORTAL_WORKER_JSON=""
 # ACJS_PORTAL_WORKER=0 (set in the server's compose file) turns the worker off with a container restart, no rebuild; any other value changes nothing.
 [ "${ACJS_PORTAL_WORKER:-}" != "0" ] || PORTAL_WORKER_OFF=1
 [ "${PORTAL_WORKER_OFF:-}" != "1" ] || PORTAL_WORKER_JSON=',"portalWorker":false'
+EARLY_PROGRAMS_JSON=""
+# ACJS_EARLY_PROGRAMS=0 turns the early programs off the same way.
+[ "${ACJS_EARLY_PROGRAMS:-}" != "0" ] || EARLY_PROGRAMS_OFF=1
+[ "${EARLY_PROGRAMS_OFF:-}" != "1" ] || EARLY_PROGRAMS_JSON=',"earlyPrograms":false'
 TELEMETRY_JSON=""
 [ "${TELEMETRY_ON:-}" != "1" ] || TELEMETRY_JSON=',"telemetry":true'
 [ "${ACJS_FRONT_DOOR:-}" != "1" ] || FRONT_DOOR_JSON=',"frontDoor":true'
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data
   # host of any kind: the asset base, DAT sets and era maps are written empty whatever the environment says.
-  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s%s%s%s%s}\n' \
-    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$WORLD_MAP_JSON" "$SHOW_FRAMERATE_JSON" "$SHADOW_INDOOR_SKIP_JSON" "$TELEMETRY_JSON" "$PORTAL_WORKER_JSON" > /srv/config.json
+  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s%s%s%s%s%s}\n' \
+    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$WORLD_MAP_JSON" "$SHOW_FRAMERATE_JSON" "$SHADOW_INDOOR_SKIP_JSON" "$TELEMETRY_JSON" "$PORTAL_WORKER_JSON" "$EARLY_PROGRAMS_JSON" > /srv/config.json
 else
   printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
     "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json

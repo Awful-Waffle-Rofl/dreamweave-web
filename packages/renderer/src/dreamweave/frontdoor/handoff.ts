@@ -12,7 +12,8 @@
  *  - `characterList()` is asked on every CharacterList: enter the chosen character (`enter`), it is gone (`missing`),
  *    go back to the door (`door`), drop it (`ignore`), or null: not ours (the door is off, or the engine's own resume
  *    of a drop in the world, for a character still on the list).
- *  - `worldEntered()`: the world is up; the door (on "Entering Dereth..." until now) is hidden and its views disposed.
+ *  - `worldEntered()`: the world is up; the door (on "Entering Dereth..." until now) is hidden and its views disposed, once the
+ *    portal tunnel behind it has a picture (doorLinks.ts `holdDoor`).
  *  - `leaving(refusal)`: main.ts is leaving for the launcher; the refusal, if any, becomes the door's banner.
  *  - `holdsScreen()`: the door is up and the engine has no session (late events of the session just closed are dropped).
  *
@@ -32,6 +33,7 @@
  * main.ts behaves exactly as before. This module imports no DOM, engine or copy module, so main.ts loads it statically
  * at no cost to the flag-off bundle.
  */
+import { doorLinks, type DoorLinks } from './doorLinks.js';
 import type { CharacterSlot, Session } from './state.js';
 import type { DoorConnection } from './doorConnection.js';
 import type { WorldSession } from '../worldSession.js';
@@ -105,7 +107,7 @@ export type NoticeCause = 'connection_lost';
  * window A is `playAt` -> `releasedAt` (Play pressed until runLauncher resolves: the door's idle() plus ACE_RELEASE_MS);
  * window B is `releasedAt` -> `enterAt` (runLauncher resolved until the engine's onEnterWorld override runs, via `noteEnterWorld`);
  * `enterAt` -> `worldAt` is the enter-world round trip and the world pack wait up to the startGame frame (`worldEntered`).
- * `suspendMs` is `door.suspend()` inside that frame. The doll fields are the select doll's draw count (preview kit
+ * `suspendMs` is `door.suspend()`, in that frame or a later one. The doll fields are the select doll's draw count (preview kit
  * `debug.frames()`, via `setDollProbe`) at each mark; null with no doll.
  */
 export interface HandoffMarks {
@@ -136,6 +138,8 @@ export interface HandoffDeps {
   releaseMs?: number;
   /** What a leave does with the engine's session (default hookLeaveSession: a logoff keeps it). Test seam. */
   leaveSession?: (why: string, h: LeaveSessionAsk) => 'keep' | 'disconnect';
+  /** The turn-taking with the world's early shader links (default: the page's). Test seam. */
+  links?: DoorLinks;
 }
 
 /** What hookLeaveSession asks of the hand-off: a door attached, and the engine's session up (the second is absent on a fake, which counts as not up). */
@@ -148,6 +152,7 @@ export const REFRESH_DELAY_MS = ACE_RELEASE_MS;
 
 export class FrontDoorHandoff {
   private door: HandoffDoor | null = null;
+  private readonly links: DoorLinks;
   private phase: HandoffPhase = 'door';
   private pending: HandoffLogin | null = null;
   private target: number | null = null;
@@ -184,6 +189,7 @@ export class FrontDoorHandoff {
   private readonly perfMarks: HandoffMarks = { takeLoginAt: null, playAt: null, releasedAt: null, enterAt: null, worldAt: null, suspendMs: null, dollFramesAtPlay: null, dollFramesAtRelease: null, dollFramesAtWorld: null };
 
   constructor(deps: HandoffDeps = {}) {
+    this.links = deps.links ?? doorLinks;
     this.perfNow = deps.perfNow ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = deps.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
@@ -260,6 +266,7 @@ export class FrontDoorHandoff {
     this.firstPlay = isFirstPlay(session, slot.guid) && !this.firstPlayTaken.has(slot.guid);
     this.phase = 'pending';
     this.gen++;
+    this.links.played();
     this.armEnterTimer();
     this.deliver();
   };
@@ -340,9 +347,15 @@ export class FrontDoorHandoff {
     this.target = null;
     const t0 = this.perfNow();
     this.perfMarks.dollFramesAtWorld = this.doll();
-    this.door!.suspend();
     this.perfMarks.worldAt = t0;
-    this.perfMarks.suspendMs = this.perfNow() - t0;
+    // The door stays until the tunnel behind it has a picture (doorLinks.ts).
+    const door = this.door!, gen = this.gen;
+    this.links.holdDoor(() => {
+      if (this.door !== door || this.gen !== gen) return;
+      const at = this.perfNow();
+      door.suspend();
+      this.perfMarks.suspendMs = this.perfNow() - at;
+    });
   }
 
   /**
@@ -373,6 +386,7 @@ export class FrontDoorHandoff {
     // The page logs in on its own: a session the door still holds is ended, so that login is the fresh one of before.
     const conn = this.takeConnection();
     const d = this.door;
+    this.links.arrived();
     this.door = null;
     this.sessionSource = null;
     this.pending = null;
@@ -393,6 +407,7 @@ export class FrontDoorHandoff {
     const door = this.door!;
     this.cancelEnterTimer();
     this.cancelRefresh();
+    this.links.arrived(); // a door still held over the engine is put away before it comes back, so that it comes back as always
     this.phase = 'door';
     this.target = null;
     this.pending = null;

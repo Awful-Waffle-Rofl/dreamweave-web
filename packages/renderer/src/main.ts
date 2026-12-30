@@ -210,6 +210,7 @@ import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOver
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
+import { startEarlyPrograms } from './dreamweave/acgl2/earlyPrograms.js';
 import { playerFocus } from './dreamweave/acgl2/coverLoad.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
@@ -9369,6 +9370,8 @@ async function main() {
   }
   // DreamWeave front door: a login that skips the launcher (URL login, era reload) is not the door's; it steps aside.
   if (hookSkipsDoor(!!pendingEraLogin, !!urlLogin.autoLogin, frontDoorHandoff)) frontDoorHandoff.abandon();
+  // DreamWeave: the world's shader programs start linking while the front door is up (dreamweave/acgl2/earlyPrograms.ts); never waited for.
+  if (isDreamWeave()) startEarlyPrograms({ renderer: sceneManager.renderer, door: frontDoorHandoff, search: acgl2Search, softwareGpu: dwSoftwareGpu, noRender: noRenderMode, urlLogin: !!urlLogin.autoLogin, fastBoot, ac1999World: !!ac1999World });
   if (pendingEraLogin) {
     // The era reload of a launcher ENTER: log in where the player was going,
     // exactly as that ENTER would have on a page of this era.

@@ -76,6 +76,8 @@ runs on every state change, so patch the DOM in place rather than rebuilding it 
   The same way, `ACJS_PORTAL_WORKER=0` turns off the worker that draws the portal tunnel (config.json `"portalWorker": false`, which an env file can
   also say). A changed compose variable takes effect when the service is recreated
   (`docker compose up -d dw-web`; a plain `docker restart` keeps the old value), then at the next page load.
+  `ACJS_EARLY_PROGRAMS=0` (config.json `"earlyPrograms": false`, `?earlyprograms=0` for one page) works the same way and
+  stops the world's shader programs from being linked while the door is up (`dreamweave/acgl2/earlyPrograms.ts`).
 - **The old auto-login is OFF while the door is up.** `createFrontDoor` calls `setFrontDoorActive(true)`
   (`return/wiring.ts`): `returnTakeAutoLogin()` then returns null and `returnRefreshBanner()` does nothing, so the
   stored login cannot fire underneath and collide with Continue. `suspend()` (the world is up) clears it and `resume()`
@@ -84,6 +86,10 @@ runs on every state change, so patch the DOM in place rather than rebuilding it 
   right after the gate. It stays on screen; the gate resolves only when the files are ready. Z order is
   `ZLayer.BOOT_NOTICE` because the boot loading overlay (`DEBUG_OVERLAY`) is opaque and up during the gate.
 - **Tooltip.** `tip()` opens on hover, keyboard focus and tap (a tap pins it); Escape or a tap elsewhere closes it.
+  On a browser without parallel compile the character preview takes turns with those links (`doorLinks.ts`): it draws one picture when one is wanted,
+  says "Loading game assets" and starts its idle animation when the links are done. Play ends the turns and the text; the figure
+  stays still until the links are done. From Play until the portal tunnel's first picture only the tunnel's program is linked and the door stays up (at most
+  `TUNNEL_WAIT_MS` after the world is entered). While a figure is waited for the shortest links go first.
 
 ## The creator
 

@@ -10,15 +10,13 @@
  * set reads the status, the log, the block indices and the locations right then, with nothing else in flight. Nothing the set does later asks GL about a link, `ready()`
  * is true once every link waited for has been read, and no call of the set ever blocks.
  */
-import { markReady } from './ReadyMarks.js';
 import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { LinkJob, LinkQueue } from './LinkQueue.js';
-import { readLocationsAhead, uniformOf } from './Locations.js';
+import { peekProgramBank, type BankedProgram } from './ProgramBank.js';
+import { registerProgram } from './ProgramRegister.js';
 import type { ProgramSource } from '../shaders/index.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../shaders/gradeInline.js';
-import { PARTICLE_HEAD_UNIT, PARTICLE_REC_UNIT, UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, UBO_BINDING_GRASS, UBO_BINDING_HIGHLIGHT, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
-import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, SOFT_DEPTH_UNIT, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
 export interface LinkedProgram {
   name: string;
@@ -40,6 +38,13 @@ export interface LinkedProgram {
  */
 export type Look = 0 | 1 | 2;
 export const LOOK_PLAIN = 0, LOOK_GRADE = 1, LOOK_VIVID = 2;
+
+/** The source of `src`'s copy for `look`. Throws when a graded copy cannot be wrapped. */
+export function lookCopy(src: ProgramSource, look: Look): ProgramSource {
+  if (look === LOOK_GRADE) return { ...src, fragment: gradeTwinFragment(src.fragment) };
+  if (look === LOOK_VIVID) return { ...src, ...gradeTwinVivid(src) };
+  return src;
+}
 
 export interface ProgramSetOptions {
   /** The look the graded programs are built for (default PLAIN). */
@@ -273,10 +278,9 @@ export class ProgramSet {
   /** Start the copy of `src` for `look`; a source that cannot be wrapped is a failure of that look, so the next one down is started instead (unless the set holds one). */
   private startLook(src: ProgramSource, look: Look, into: Pending[]): void {
     for (let l = look; ; l = (l - 1) as Look) {
-      let copy: ProgramSource = src;
+      let copy: ProgramSource;
       try {
-        if (l === LOOK_GRADE) copy = { ...src, fragment: gradeTwinFragment(src.fragment) };
-        else if (l === LOOK_VIVID) copy = { ...src, ...gradeTwinVivid(src) };
+        copy = lookCopy(src, l);
       } catch (e) {
         const failed = { look: l, why: `program ${src.name}: ${e instanceof Error ? e.message : String(e)}` };
         const below = this.highest(src.name);
@@ -292,16 +296,26 @@ export class ProgramSet {
 
   private start(src: ProgramSource, look: Look, into: Pending[]): void {
     const links = this.links;
-    if (links !== null) {
-      const p: Pending = { src, look, vs: null!, fs: null!, program: null! };
-      p.job = links.submit({ name: src.name, issue: () => { this.issue(p); }, linked: () => { this.readLink(p); }, failed: (why) => { this.failLink(p, why); }, abandon: () => { this.abandon(p); } });
-      into.push(p);
+    const p: Pending = { src, look, vs: null!, fs: null!, program: null! };
+    into.push(p);
+    // The program may have been made ahead (gl/ProgramBank.ts): claim it, whatever state its link is in.
+    const banked = peekProgramBank(this.gl)?.claim(src, links === null ? null : (error) => { this.adopt(p, banked!); if (error === null) this.readLink(p); else this.failLink(p, error); }) ?? null;
+    if (links === null) {
+      if (banked !== null) this.adopt(p, banked); else this.issue(p);
       return;
     }
-    const p: Pending = { src, look, vs: null!, fs: null!, program: null! };
-    this.issue(p);
-    into.push(p);
+    if (banked === null) {
+      p.job = links.submit({ name: src.name, issue: () => { this.issue(p); }, linked: () => { this.readLink(p); }, failed: (why) => { this.failLink(p, why); }, abandon: () => { this.abandon(p); } });
+      return;
+    }
+    p.job = banked.job;
+    if (!banked.read) return; // the bank hands the link on when it finishes
+    this.adopt(p, banked);
+    p.read = true; p.why = banked.why; p.record = banked.record ?? undefined;
+    if (this.onLinked !== undefined) links.soon(() => { this.onLinked!(src.name, banked.why, look); }); // never from inside `compile`: the owner does not hold the set yet
   }
+
+  private adopt(p: Pending, b: BankedProgram): void { p.vs = b.vs!; p.fs = b.fs!; p.program = b.program!; }
 
   private issue(p: Pending): void {
     const gl = this.gl, src = p.src;
@@ -443,42 +457,7 @@ export class ProgramSet {
   }
 
   private register(p: Pending): LinkedProgram {
-    markReady(this.gl, p.src.name);
-    const gl = this.gl;
-    const h = p.program;
-    if (this.links !== null) readLocationsAhead(gl, h, p.src.vertex, p.src.fragment); // no pass may ask for one later, when a link may be in flight
-    const bind = (name: string, binding: number): void => {
-      const i = gl.getUniformBlockIndex(h, name);
-      if (i !== gl.INVALID_INDEX) gl.uniformBlockBinding(h, i, binding);
-    };
-    bind('Frame', UBO_BINDING_FRAME);
-    bind('Lights', UBO_BINDING_LIGHTS);
-    bind('Water', UBO_BINDING_WATER);
-    bind('Highlight', UBO_BINDING_HIGHLIGHT); // only the mesh and cell families declare it (shaders/common.ts GLSL_HIGHLIGHT_BLOCK): the lookup skips every other program
-    if (p.src.name.startsWith('grass')) bind('Grass', UBO_BINDING_GRASS); // only the grass programs (grass, grassBlade, grassCard, grassShell) have the block: no other program asks GL about it
-    // Sampler uniforms are program state: set once now (the program must be current to set them).
-    const prev = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
-    gl.useProgram(h);
-    const setI = (name: string, v: number): void => { const l = uniformOf(gl, h, name); if (l) gl.uniform1i(l, v); };
-    setI('u_parts', TEX_UNIT_PARTS); setI('u_surfaces', TEX_UNIT_SURFACES); setI('u_tex', TEX_UNIT_ARRAY);
-    setI('u_terr', TEX_UNIT_TERRAIN); setI('u_alpha', TEX_UNIT_ALPHA); setI('u_cells', TEX_UNIT_CELLS); setI('u_blocks', TEX_UNIT_BLOCKS);
-    // The detail sampler: the cell programs read the ENVIRONMENT detail, the mesh programs the BUILDING detail (A4.6).
-    setI('u_hazeCube', TEX_UNIT_HAZE); setI('u_shMap', TEX_UNIT_SHADOW);
-    setI('u_skyNoise', TEX_UNIT_SKY_NOISE); setI('u_waField', TEX_UNIT_WATER); setI('u_waSkyCube', WATER_SKY_CUBE_UNIT);
-    setI('u_veilCube', TEX_UNIT_SKY_VEIL);
-    if (p.src.vertex.includes('u_particleRec')) { setI('u_particleRec', PARTICLE_REC_UNIT); setI('u_particleHead', PARTICLE_HEAD_UNIT); } // the particle program built with `particleGpu`; no lookup for any other
-    setI('u_marker', TEX_UNIT_MARKER); setI('u_partUv', TEX_UNIT_PART_UV); setI('u_softDepth', SOFT_DEPTH_UNIT);
-    setI('u_detail', p.src.name.startsWith('cell') ? TEX_UNIT_DETAIL_ENV : TEX_UNIT_DETAIL_BUILDING);
-    gl.useProgram(prev);
-    return {
-      name: p.src.name, handle: h,
-      uDraw: uniformOf(gl, h, 'u_draw'),
-      uMultiPart: uniformOf(gl, h, 'u_multiPart'),
-      uPass: uniformOf(gl, h, 'u_pass'),
-      uSoft: uniformOf(gl, h, 'u_softMode'),
-      uSoftP: uniformOf(gl, h, 'u_softP'),
-      softEpoch: -1,
-    };
+    return registerProgram(this.gl, p.src, p.program, this.links !== null);
   }
 
   get(name: string): LinkedProgram {

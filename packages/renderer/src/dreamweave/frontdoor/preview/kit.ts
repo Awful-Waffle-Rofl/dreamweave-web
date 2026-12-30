@@ -29,6 +29,7 @@ import { createPreviewEffects, type EmitterStart, type PreviewEffects } from './
 import { figureSwatchData, resolveSwatches, type SwatchRef } from './swatches.js';
 import { PreviewController, type AppearanceDelta, type ControllerEnv, type LookOptions, type PreviewStatus, type ShowResult, type ShownFigure, type StatusListener } from './controller.js';
 import type { LocalPortalLike } from './localPortal.js';
+import { doorLinks, type DoorLease, type DoorLinks } from '../doorLinks.js';
 import { createStandaloneStage, type PreviewStage, type StageFactory } from './stage.js';
 
 /** The effects-only frame cap: ~30 fps (two 60 Hz frames, with slack for frame timing jitter). */
@@ -85,6 +86,8 @@ export interface PreviewOptions {
   createEffects?: (figures: PreviewFigures) => PreviewEffects;
   /** The controller (default PreviewController); `show` is how a built figure reaches the view. */
   createController?: (figures: PreviewFigures, show: (f: ShownFigure) => ShowResult | void, env?: ControllerEnv) => PreviewController;
+  /** The turn-taking with the world's early shader links (default: the page's). */
+  links?: DoorLinks;
 }
 
 interface PreviewBase {
@@ -156,6 +159,10 @@ function entrySize(e: ResizeObserverEntry | undefined): { w: number; h: number }
   return null;
 }
 
+/** How often the preview looks whether the early links are done, and the fewest looks the text stays for. */
+export const ASSETS_LOOK_MS = 100;
+export const ASSETS_MIN_LOOKS = 3;
+
 class PreviewView {
   readonly fetcher: ChargenSetFetcher;
   readonly figures: PreviewFigures;
@@ -182,6 +189,18 @@ class PreviewView {
   /** Whether the effects were live last frame (their end needs one more draw). */
   private effectsLive = false;
   private lost = false;
+  private readonly links: DoorLinks;
+  private readonly leases = new Set<DoorLease>();
+  private readonly says = new Set<() => void>();
+  private assets = false;
+  /** A figure has been asked for, so there is something to say about it. */
+  private asked = false;
+  private assetsTimer: unknown = null;
+  /** Looks at the text since there was a figure to show. */
+  private looks = 0;
+  /** Tells the gate that no first figure is waited for any more. */
+  private figureDone: (() => void) | null = null;
+  private cancelDraw: (() => void) | null = null;
   private disposed = false;
   private frameCount = 0;
   /** The canvas size the kit last set (an observed CSS size equal to it is the canvas echoing its attributes). */
@@ -216,7 +235,9 @@ class PreviewView {
     const show = (f: ShownFigure): ShowResult => this.showFigure(f);
     this.controller = opts.createController
       ? opts.createController(this.figures, show, opts.env)
-      : new PreviewController(this.figures, show, opts.env);
+      : new PreviewController(this.figures, show, opts.env, () => this.turn());
+    this.links = opts.links ?? doorLinks;
+    this.controller.onStatus((s) => { if (s.state === 'unavailable') this.figureDone?.(); });
     this.animator = opts.createAnimator ? opts.createAnimator(this.figures) : new ChargenViewAnimator(this.figures.db);
     this.timers = opts.env ?? { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     this.zoomT = this.zoomTarget = opts.zoomedIn ? 1 : 0;
@@ -247,22 +268,93 @@ class PreviewView {
         this.dirty = true; this.resize(); this.wake();
       },
       signal: this.stageAbort.signal,
+      turn: () => this.turn(),
     };
-    this.ready = (opts.createStage ?? createStandaloneStage)(this.figures.db, hooks).then(
+    if (this.links.remaining()) this.showAssets();
+    // The stage asks its context from the first call on: it is built under one lease, given back once its programs are linked and read, or it failed.
+    const lease = this.turn();
+    // async: a factory that throws becomes a rejection, so the lease below is given back.
+    const build = async (): Promise<PreviewStage> => {
+      if (this.disposed) throw new Error('closed');
+      return (opts.createStage ?? createStandaloneStage)(this.figures.db, hooks);
+    };
+    this.ready = (lease.now ? build() : lease.granted.then(build)).then(
       (st) => {
+        lease.release();
         if (this.disposed) { st.dispose(); return; }
         this.stage = st;
         this.wake();
       },
-      (e: unknown) => { if (!this.disposed) this.fail(`WebGL is not available (${e instanceof Error ? e.message : String(e)})`); },
+      (e: unknown) => {
+        lease.release();
+        if (!this.disposed) this.fail(`WebGL is not available (${e instanceof Error ? e.message : String(e)})`);
+      },
     );
   }
+
+  // -- taking turns with the world's early links (doorLinks.ts) ------------
+
+  /** A lease that ends with the preview at the latest. */
+  private turn(): DoorLease {
+    const lease = this.links.lease();
+    this.leases.add(lease);
+    return { now: lease.now, granted: lease.granted, release: () => { this.leases.delete(lease); lease.release(); } };
+  }
+
+  /** While the stage waits for its turn behind the world's links, the figure's files are fetched already (the fetcher gives the later ask the same one). */
+  fetchAhead(heritage: number, gender: number): void {
+    this.ask();
+    if (this.links.remaining()) void this.fetcher.pack(heritage, gender).catch(() => undefined); // the request that follows reports it
+  }
+
+  /** There is a figure to show. Without one (an account with no character) there is nothing to say. */
+  private ask(): void {
+    if (this.asked) return;
+    this.asked = true;
+    if (this.fatal === null && !this.disposed) this.figureDone = this.links.expectFigure();
+    if (this.assets) this.tellAll();
+  }
+
+  /** "Loading game assets" while the door has links left, and for no less than a few looks. */
+  private showAssets(): void {
+    if (this.assets) return;
+    this.assets = true;
+    this.looks = 0;
+    this.watch();
+    this.tellAll();
+  }
+
+  /** Looks until the links are done: the text leaves once the door has none left, the motion starts once there are none at all. */
+  private watch(): void {
+    if (this.assetsTimer !== null) return;
+    this.assetsTimer = this.timers.setTimer(() => {
+      this.assetsTimer = null;
+      if (this.disposed) return;
+      if (this.assets) {
+        if (this.asked) this.looks++;
+        if (!this.links.remaining() && (!this.asked || this.looks >= ASSETS_MIN_LOOKS)) { this.assets = false; this.tellAll(); }
+      }
+      if (!this.links.linking()) {
+        this.dirty = true;
+        this.wake(); // the idle animation starts
+        if (!this.assets) return;
+      }
+      this.watch();
+    }, ASSETS_LOOK_MS);
+  }
+
+  private tellAll(): void { for (const say of [...this.says]) { try { say(); } catch { /* a listener's failure is its own */ } } }
 
   /** The stage can not start or has died: the kit is inert from now on and every subscriber hears it once. */
   private fail(reason: string): void {
     if (this.fatal !== null) return;
     this.fatal = reason;
+    this.figureDone?.();
     this.stopLoop();
+    // "Unavailable" is the last word: nothing of the loading text may follow it.
+    this.assets = false;
+    if (this.assetsTimer !== null) this.timers.clearTimer(this.assetsTimer);
+    this.assetsTimer = null;
     this.controller.dispose();
     for (const cb of [...this.subs]) { try { cb({ state: 'unavailable', reason }); } catch { /* a listener's failure is its own */ } }
   }
@@ -282,9 +374,17 @@ class PreviewView {
 
   onStatus(cb: StatusListener): () => void {
     if (this.fatal) { cb({ state: 'unavailable', reason: this.fatal }); return () => undefined; }
-    const off = this.controller.onStatus(cb);
+    let last: PreviewStatus | null = null;
+    const say = (): void => {
+      if (this.assets && this.asked && last?.state !== 'unavailable') cb({ state: 'assets' });
+      else if (last !== null) cb(last);
+      else if (this.asked) cb({ state: this.hasFigure ? 'ready' : 'loading' });
+    };
+    const off = this.controller.onStatus((s) => { last = s; say(); });
     this.subs.add(cb);
-    return () => { off(); this.subs.delete(cb); };
+    this.says.add(say);
+    if (this.assets) say();
+    return () => { off(); this.subs.delete(cb); this.says.delete(say); };
   }
 
   frames(): number { return this.frameCount; }
@@ -306,6 +406,12 @@ class PreviewView {
     this.subs.clear();
     for (const c of this.cleanups.splice(0)) { try { c(); } catch { /* already gone */ } }
     this.clearAnimRetry();
+    if (this.assetsTimer !== null) this.timers.clearTimer(this.assetsTimer);
+    this.cancelDraw?.();
+    this.figureDone?.();
+    for (const lease of this.leases) lease.release();
+    this.leases.clear();
+    this.says.clear();
     this.animator.dispose();
     this.effects.detach();
     this.effects.dispose();
@@ -332,7 +438,9 @@ class PreviewView {
 
   private showFigure(f: ShownFigure): ShowResult {
     if (this.disposed) return { ok: false, misses: [] };
-    if (this.lost) { this.heldFigure = f; return { ok: true, misses: [] }; }
+    this.ask();
+    // The new name is already up, so the last character must not stand under it while this one waits for the context.
+    if (this.lost) { this.heldFigure = f; this.blank(); return { ok: true, misses: [] }; }
     const view = this.ensureView();
     if (!view) return { ok: false, misses: [] };
     this.resident.takeMisses();
@@ -363,7 +471,13 @@ class PreviewView {
     // A read the view made that missed a file the set names is a coverage hole: the figure is not whole (the controller fetches it and shows once more).
     const misses = this.resident.takeMisses();
     if (ok && misses.some((m) => m.known)) ok = false;
+    // While links remain the queue goes on the moment this turn ends, and a later frame would wait for one more: the picture is drawn now.
+    if (ok && this.links.linking()) { this.dirty = false; this.draw(0); }
     return { ok, misses };
+  }
+
+  private blank(): void {
+    this.canvas.getContext('2d')?.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
 
   private syncAnimation(): void {
@@ -401,6 +515,19 @@ class PreviewView {
     if (this.disposed || this.lost || this.fatal !== null) return;
     const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
     this.last = now;
+    // The world's programs are still linking: one picture when one is wanted, in a turn between two links at the door, and no motion.
+    if (this.links.linking()) {
+      if (this.links.remaining()) this.showAssets(); // the links may have been queued after this preview was made
+      this.watch();
+      if (this.zoomT !== this.zoomTarget) { this.zoomT = this.zoomTarget; this.dirty = true; }
+      if (this.dirty) {
+        this.dirty = false;
+        this.lastDrawAt = now;
+        this.cancelDraw?.();
+        this.cancelDraw = this.links.run(() => { if (!this.disposed && !this.lost && this.fatal === null) this.draw(0); });
+      }
+      return;
+    }
     let moving = false;
     if (this.zoomT !== this.zoomTarget) {
       this.zoomT += (this.zoomTarget - this.zoomT) * Math.min(1, dt * 10 || 0.1);
@@ -449,7 +576,7 @@ class PreviewView {
     const frames = this.animator.frames();
     view.setPose(frames.length > 0 ? (frames as never) : null, this.heading);
     view.stepParticles(dt);
-    if (view.draw(this.canvas)) { this.frameCount++; return; }
+    if (view.draw(this.canvas)) { this.frameCount++; if (this.hasFigure) this.figureDone?.(); return; }
     // Nothing drawn: a lost context keeps the last good frame; a closed view (a fault, the instance gone) leaves the doll absent.
     if (view.closed) this.viewStopped();
   }
@@ -547,7 +674,7 @@ export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewO
   const v = new PreviewView(canvas, opts);
   return {
     ...base(v),
-    setAppearance: async (h, g, a) => { await v.ready; if (!v.fatal) await v.controller.setAppearance(h, g, a); },
+    setAppearance: async (h, g, a) => { v.fetchAhead(h, g); await v.ready; if (!v.fatal) await v.controller.setAppearance(h, g, a); },
     prefetchIntent: (d) => { if (!v.fatal) v.controller.prefetchIntent(d); },
     swatchColors: async (h, g, refs) => {
       await v.ready;
@@ -561,7 +688,7 @@ export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewO
 /** A character from a server look snapshot (the character-select screen). Without WebGL it is inert ('unavailable'). */
 export function createLookPreview(canvas: HTMLCanvasElement, opts: LookPreviewOptions = {}): LookPreview {
   const v = new PreviewView(canvas, opts, opts.localPortal ?? null);
-  return { ...base(v), setLook: async (look, owner, o) => { await v.ready; if (!v.fatal) await v.controller.setLook(look, owner, o); } };
+  return { ...base(v), setLook: async (look, owner, o) => { v.fetchAhead(owner.heritage, owner.gender); await v.ready; if (!v.fatal) await v.controller.setLook(look, owner, o); } };
 }
 
 export type { PreviewStatus, AppearanceDelta, CharacterLook, LookOwner, LookOptions };

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, type ProgramPlan } from '../packages/acgl2/src/index.js';
-import { LINK_POLL_MS, LinkQueue, linkQueueFor, peekLinkQueue, linkCostOf, type LinkTimers } from '../packages/acgl2/src/gl/LinkQueue.js';
+import { LINK_POLL_MS, LINK_STIR_MS, LINK_STIR_TINT, LinkQueue, linkQueueFor, peekLinkQueue, linkCostOf, linkTierOf, type LinkTimers } from '../packages/acgl2/src/gl/LinkQueue.js';
 import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, grassInputForStyle, grassProgramMask } from '../packages/acgl2/src/grass/contract.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { createFakeGl, type FakeGlOptions } from './_harness/acgl2FakeGl.ts';
@@ -320,5 +320,183 @@ describe('with the extension', () => {
     expect(linkOrder(on.fake)).toBeGreaterThan(before);
     expect(linkOrder(off.fake)).toBe(before);
     expect(on.a.readiness().programsReady).toBe(true);
+  });
+});
+
+describe('stir: an unseen canvas is cleared while a link is waited for', () => {
+  const K = { DRAW_FRAMEBUFFER: 3, DRAW_FRAMEBUFFER_BINDING: 4, COLOR_CLEAR_VALUE: 5, COLOR_WRITEMASK: 6, SCISSOR_TEST: 7, RASTERIZER_DISCARD: 8 };
+  /** A context that only keeps the state a clear depends on; its fence answers once `done` is set. Everything a clear could be spoilt by starts out set. */
+  function stateGl(canvas: unknown) {
+    const set = () => ({ target: 'theirs' as string | null, colour: [0.25, 0.5, 0.75, 1], mask: [true, true, true, true], scissor: true, discard: true });
+    const state = set(), clears: Array<ReturnType<typeof set>> = [], fence = { done: false };
+    const waits = (p: number): never => { throw new Error(`asked ${p}: the browser waits for the GPU process to answer it`); };
+    const cap = (c: number, on: boolean): void => { if (c === K.SCISSOR_TEST) state.scissor = on; else if (c === K.RASTERIZER_DISCARD) state.discard = on; };
+    const gl = {
+      ...K, canvas, SYNC_GPU_COMMANDS_COMPLETE: 1, TIMEOUT_EXPIRED: 2, COLOR_BUFFER_BIT: 9,
+      fenceSync: () => ({}), flush: () => undefined, deleteSync: () => undefined, isContextLost: () => false, clientWaitSync: () => (fence.done ? 10 : 2),
+      getParameter: (p: number) => (p === K.DRAW_FRAMEBUFFER_BINDING ? state.target : p === K.COLOR_CLEAR_VALUE ? Float32Array.from(state.colour) : waits(p)),
+      isEnabled: (c: number) => (c === K.SCISSOR_TEST ? state.scissor : state.discard),
+      enable: (c: number) => cap(c, true), disable: (c: number) => cap(c, false),
+      colorMask: (...m: boolean[]) => { state.mask = m; }, clearColor: (...c: number[]) => { state.colour = c; },
+      bindFramebuffer: (_t: number, fb: string | null) => { state.target = fb; },
+      clear: () => { clears.push({ ...state, colour: [...state.colour], mask: [...state.mask] }); },
+    } as unknown as WebGL2RenderingContext;
+    return { gl, state, clears, fence, set };
+  }
+  function waiting(canvas: unknown, parallel = false) {
+    const c = clock(), g = stateGl(canvas);
+    const queue = new LinkQueue(g.gl, { parallel, timers: c.timers });
+    queue.submit({ name: 'mesh', issue: () => undefined, linked: () => undefined, abandon: () => undefined });
+    c.advance(400);
+    return { c, queue, ...g };
+  }
+  const blue = (w: ReturnType<typeof waiting>): number[] => w.clears.map((x) => Math.round(x.colour[2]! * 100) / 100);
+  const detached = { isConnected: false };
+
+  it('the clear gets past a scissor test and a discard left on, asks nothing that waits, and puts every state back', () => {
+    const w = waiting(detached);
+    expect(w.clears.length).toBeGreaterThan(1);
+    for (const x of w.clears) expect([x.target, x.mask, x.scissor, x.discard, x.colour[3]]).toEqual([null, [true, true, true, true], false, false, 0]);
+    expect(w.state).toEqual(w.set());
+  });
+
+  it('another colour each time, no more often than LINK_STIR_MS, and the buffer is left untouched-looking when the wait ends', () => {
+    const w = waiting(detached);
+    expect(w.clears.length).toBeLessThanOrEqual(400 / LINK_STIR_MS + 1);
+    const seen = blue(w);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).not.toBe(seen[i - 1]);
+    expect(seen[0]).toBe(LINK_STIR_TINT);
+    if (seen.at(-1) === 0) w.c.advance(LINK_STIR_MS); // end on a tint, so that there is something to take back
+    expect(blue(w).at(-1)).toBe(LINK_STIR_TINT);
+    w.fence.done = true;
+    const before = w.clears.length;
+    w.c.advance(1000);
+    expect(blue(w).slice(before)).toEqual([0]);
+    expect(w.state).toEqual(w.set());
+  });
+
+  it('a canvas shown while it is tinted is not cleared again', () => {
+    const canvas = { isConnected: true, style: { visibility: 'hidden' } };
+    const w = waiting(canvas);
+    canvas.style.visibility = 'visible';
+    const before = w.clears.length;
+    w.c.advance(200);
+    w.fence.done = true;
+    w.c.advance(1000);
+    expect(w.clears.length).toBe(before);
+  });
+
+  const page = (visibility: string, shown?: boolean) => ({ isConnected: true, style: { visibility }, ...(shown === undefined ? {} : { checkVisibility: () => shown }) });
+  it.each([
+    ['not in the page (the preview\'s canvas)', detached, true],
+    ['hidden by its own style (the game\'s canvas before the world)', page('hidden', false), true],
+    ['hidden by its own style, in a browser without checkVisibility', page('hidden'), true],
+    ['hidden through a parent, or by display:none', page('', false), true],
+    ['on screen', page('', true), false],
+    ['on screen, its style set visible', page('visible', true), false],
+    ['in the page, in a browser that cannot say', page(''), false],
+    ['an OffscreenCanvas, which cannot say', { width: 1, height: 1 }, false],
+    ['no canvas', undefined, false],
+  ])('%s', (_name, canvas, stirred) => {
+    expect(waiting(canvas).clears.length > 0).toBe(stirred);
+  });
+
+  it('asks checkVisibility about the visibility a parent gives', () => {
+    const asked: unknown[] = [];
+    waiting({ isConnected: true, style: { visibility: '' }, checkVisibility: (o: unknown) => { asked.push(o); return true; } });
+    expect(asked[0]).toMatchObject({ visibilityProperty: true, checkVisibilityCSS: true });
+  });
+
+  it('with the parallel extension nothing is cleared, waiting callbacks or not', () => {
+    const w = waiting(detached, true);
+    w.queue.soon(() => undefined);
+    w.c.advance(400);
+    expect(w.clears).toEqual([]);
+  });
+
+  /** A whole instance whose programs link a few at a time, on a canvas the page shows or hides: the clears made while a settings change links. */
+  function settingsChange(canvas: object) {
+    const { c, fake } = setup();
+    Object.assign(fake.gl, { canvas });
+    const a = make(fake);
+    c.advance(5000);
+    const clears = fake.count('clear'), links = linkOrder(fake);
+    a.prepare(PLAN_HIGH());
+    c.advance(5000);
+    expect(linkOrder(fake)).toBeGreaterThan(links);
+    expect(fake.violations).toEqual([]);
+    return fake.count('clear') - clears;
+  }
+
+  it('never clears a world on screen while a settings change links programs; the same run unseen does, asking nothing it may not', () => {
+    const size = { width: 800, height: 600 };
+    expect(settingsChange({ ...size, isConnected: true, style: { visibility: 'visible' }, checkVisibility: () => true })).toBe(0);
+    expect(settingsChange({ ...size, isConnected: false })).toBeGreaterThan(0);
+  });
+});
+
+describe('the order and the tiers the front door asks for', () => {
+  const NAMES = ['land', 'mesh', 'sky', 'post', 'grassCard', 'particle'];
+  function ordered() {
+    const c = clock(), fake = createFakeGl({ canvasSamples: 4, extensions: EXT });
+    const queue = new LinkQueue(fake.gl, { parallel: false, timers: c.timers });
+    const out: string[] = [];
+    const submit = (): void => { for (const n of NAMES) queue.submit({ name: n, issue: () => { out.push(n); }, linked: () => undefined, abandon: () => undefined }); };
+    return { c, queue, out, submit, costs: () => out.map(linkCostOf) };
+  }
+
+  it.each([false, true])('shortestFirst puts the cheapest out first, whatever the tier (longestFirst also set: %s)', (longest) => {
+    const r = ordered();
+    r.queue.longestFirst = () => longest;
+    r.queue.shortestFirst = () => true;
+    r.submit();
+    r.c.advance(5000);
+    expect(r.costs()).toEqual(NAMES.map(linkCostOf).sort((a, b) => a - b));
+  });
+
+  it('topTier 0 lets the tunnel\'s program out and nothing else, a cheap one in its group neither; all go when it lifts', () => {
+    const r = ordered();
+    let top = 0;
+    r.queue.topTier = () => top;
+    r.submit();
+    r.c.advance(5000);
+    expect(r.out.map(linkTierOf)).toEqual([0]);
+    expect(r.queue.busy).toBe(true);
+    top = Infinity;
+    r.c.advance(5000);
+    expect(r.out).toHaveLength(NAMES.length);
+  });
+
+  it('a canvas the host says is covered is cleared although the page shows it', () => {
+    const c = clock(), calls: string[] = [];
+    const gl = {
+      canvas: { isConnected: true, style: { visibility: 'visible' }, checkVisibility: () => true },
+      fenceSync: () => ({}), flush: () => undefined, deleteSync: () => undefined, isContextLost: () => false, clientWaitSync: () => 2, TIMEOUT_EXPIRED: 2,
+      getParameter: () => [0, 0, 0, 0], isEnabled: () => false, enable: () => undefined, disable: () => undefined, clearColor: () => undefined, bindFramebuffer: () => undefined,
+      clear: () => { calls.push('clear'); },
+    } as unknown as WebGL2RenderingContext;
+    const queue = new LinkQueue(gl, { parallel: false, timers: c.timers });
+    let covered = false;
+    queue.covered = () => covered;
+    queue.submit({ name: 'mesh', issue: () => undefined, linked: () => undefined, abandon: () => undefined });
+    c.advance(200);
+    expect(calls).toEqual([]);
+    covered = true;
+    c.advance(200);
+    expect(calls.length).toBeGreaterThan(1);
+  });
+
+  it('a canvas on screen is looked at no more often than LINK_STIR_MS', () => {
+    const c = clock();
+    let looks = 0;
+    const gl = {
+      canvas: { isConnected: true, style: { visibility: '' }, checkVisibility: () => { looks++; return true; } },
+      fenceSync: () => ({}), flush: () => undefined, deleteSync: () => undefined, isContextLost: () => false, clientWaitSync: () => 2, TIMEOUT_EXPIRED: 2,
+    } as unknown as WebGL2RenderingContext;
+    const queue = new LinkQueue(gl, { parallel: false, timers: c.timers });
+    queue.submit({ name: 'mesh', issue: () => undefined, linked: () => undefined, abandon: () => undefined });
+    c.advance(400);
+    expect(looks).toBeGreaterThan(1);
+    expect(looks).toBeLessThanOrEqual(400 / LINK_STIR_MS + 1);
   });
 });

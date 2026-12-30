@@ -14,7 +14,7 @@
  * A page reads each switch once and caches it. The switches that predate this
  * file (arrivalslice, hudfirst) keep their own parsers.
  */
-import { isDreamWeave, portalWorkerConfigOff } from '../edition.js';
+import { earlyProgramsConfigOff, isDreamWeave, portalWorkerConfigOff } from '../edition.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 
 /** The values that turn a switch off / on (compared lower-cased). */
@@ -78,6 +78,11 @@ export const linkQueueOn: () => boolean = pagePerfSwitch('linkqueue', LINK_QUEUE
  */
 export const DOLL_PROGRAMS_DREAMWEAVE_DEFAULT = true;
 export const dollProgramsOn: () => boolean = pagePerfSwitch('dollprograms', DOLL_PROGRAMS_DREAMWEAVE_DEFAULT);
+/** The world's programs start linking while the front door is up (dreamweave/acgl2/earlyPrograms.ts): on in the DreamWeave edition. */
+export const EARLY_PROGRAMS_DREAMWEAVE_DEFAULT = true;
+const earlyProgramsPage = pagePerfSwitch('earlyprograms', EARLY_PROGRAMS_DREAMWEAVE_DEFAULT);
+/** `?earlyprograms=0` is a player's own kill switch; config.json `"earlyPrograms": false` turns it off for a whole deployment, whatever the URL says. */
+export const earlyProgramsOn: () => boolean = () => !earlyProgramsConfigOff() && earlyProgramsPage();
 
 /** Candidate 1 (budgeted backlog drain after a gate release): the DreamWeave default, off until measured. */
 export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;

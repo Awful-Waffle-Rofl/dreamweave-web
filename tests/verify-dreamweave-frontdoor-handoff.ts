@@ -7,6 +7,7 @@
  * -> leaving -> runLauncher -> takeLogin again. main.ts's decisions at each hook are handoff.ts's pure `hook*`
  * functions, tested directly. Time is a manual clock throughout (ACE's termination window is 3 s of it).
  */
+import { DoorLinks, TUNNEL_WAIT_MS } from '../packages/renderer/src/dreamweave/frontdoor/doorLinks.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
@@ -1342,5 +1343,81 @@ describe('S4: the hand-off on a live session', () => {
     expect(dc.session.live).toBe(false);
     expect(hookAdoptConnection(h)).toBeNull();
     expect(door.calls).toContain('dispose');
+  });
+});
+
+describe('the door stays up after Play until the arrival has a picture (frontdoor/doorLinks.ts)', () => {
+  async function arriving(queued = true) {
+    const clock = fakeClock();
+    const links = new DoorLinks({ set: clock.setTimer, clear: clock.clearTimer });
+    const h = new FrontDoorHandoff({ setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, enterTimeoutMs: 100_000, links });
+    const q = { inFlight: false, busy: true, whenQuiet: () => undefined, hold: null, shortestFirst: null, topTier: null as (() => number) | null, covered: null as (() => boolean) | null };
+    if (queued) links.open(q, () => h.state() === 'door');
+    const door = new FakeDoor();
+    h.attach(door);
+    h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+    ask(h);
+    await clock.advance(0);
+    const restricted = (): boolean => q.topTier?.() === 0 && q.covered?.() === true;
+    const enter = (): void => { h.characterList(ENGINE_LIST, { resuming: false }); door.calls.length = 0; h.worldEntered(); };
+    return { clock, links, h, door, restricted, enter };
+  }
+
+  it('from Play only the tunnel\'s program may go out, and entering the world leaves the door up until the picture', async () => {
+    const r = await arriving();
+    expect(r.restricted()).toBe(true);
+    r.enter();
+    expect([r.door.calls, r.h.state(), r.restricted()]).toEqual([[], 'world', true]);
+    r.links.arrived();
+    r.links.arrived();
+    expect([r.door.calls, r.restricted()]).toEqual([['suspend'], false]);
+    await r.clock.advance(TUNNEL_WAIT_MS * 2);
+    expect(r.door.calls).toEqual(['suspend']);
+  });
+
+  it('no picture at all: it ends by itself TUNNEL_WAIT_MS after the world is entered', async () => {
+    const r = await arriving();
+    r.enter();
+    await r.clock.advance(TUNNEL_WAIT_MS - 1);
+    expect(r.door.calls).toEqual([]);
+    await r.clock.advance(1);
+    expect([r.door.calls, r.restricted()]).toEqual([['suspend'], false]);
+  });
+
+  it('a picture before the world is entered: the door leaves at once, as without the early links', async () => {
+    for (const queued of [true, false]) {
+      const r = await arriving(queued);
+      if (queued) r.links.arrived();
+      r.enter();
+      expect([queued, r.door.calls, r.restricted()]).toEqual([queued, ['suspend'], false]);
+    }
+  });
+
+  it('the context lost while the door waits', async () => {
+    const r = await arriving();
+    r.enter();
+    r.links.lost();
+    expect([r.door.calls, r.restricted()]).toEqual([['suspend'], false]);
+  });
+
+  it('a refused login, and a leave while the door still waits, bring the door back as always with nothing kept back', async () => {
+    const refused = await arriving();
+    refused.door.calls.length = 0;
+    refused.h.leaving('The server refused the login.');
+    ask(refused.h);
+    expect([refused.door.calls, refused.restricted()]).toEqual([['resume'], false]);
+    const left = await arriving();
+    left.enter();
+    left.h.leaving();
+    ask(left.h);
+    expect([left.door.calls, left.restricted()]).toEqual([['suspend', 'resume'], false]);
+    await left.clock.advance(TUNNEL_WAIT_MS * 2);
+    expect(left.door.calls.filter((c) => c === 'suspend')).toHaveLength(1);
+  });
+
+  it('a login that steps the door aside keeps nothing back', async () => {
+    const r = await arriving();
+    r.h.abandon();
+    expect(r.restricted()).toBe(false);
   });
 });
