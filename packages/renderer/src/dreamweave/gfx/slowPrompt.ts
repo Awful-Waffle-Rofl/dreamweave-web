@@ -4,7 +4,7 @@
  * The driver turns the per-frame facts main.ts already has into SlowCheck samples (cumulative drawn-world time),
  * runs the prompt when the check fires (or on the first eligible frame of a `?gfxSlowPrompt=1` page), and posts the
  * one-time "tier was set for this computer" chat line on world entry. `runSlowPrompt` is the prompt itself: it opens
- * Options on the Config page, scrolls to the tier buttons, marks one tier lower as recommended and shows the notice,
+ * Options on the Config page, scrolls to the tier buttons, marks a tier under what is being drawn as recommended and shows the notice,
  * with a second paragraph on Windows with built-in graphics (`slowPromptHint`).
  * main.ts holds only thin calls into this file.
  */
@@ -50,13 +50,23 @@ export function recommendBelow(current: GfxPreset): GfxPreset {
   return GFX_PRESET_ORDER[Math.max(0, i - 1)] ?? 'classic';
 }
 
+/**
+ * The tier to recommend: one below the lower of the chosen and the drawing preset. A temporary shed draws under the chosen
+ * one, and recommending what is already drawn would change nothing.
+ */
+export function recommendFor(chosen: GfxPreset, active: GfxPreset): GfxPreset {
+  return recommendBelow(GFX_PRESET_ORDER.indexOf(active) < GFX_PRESET_ORDER.indexOf(chosen) ? active : chosen);
+}
+
 export interface RunSlowPromptDeps {
   /** Show Options on the Config page (and only that: it must not toggle an already-open Config page shut). */
   openConfigPage(persistTab: boolean): void;
   scrollGraphicsIntoView(): void;
   setRecommend(tier: GfxPreset): void;
   showNotice: typeof showTipsNotice;
-  current: GfxPreset;
+  /** The preset the player chose, and the one drawing when the prompt starts. */
+  chosen: GfxPreset;
+  active: GfxPreset;
   storage: () => Storage | null;
   /** `?gfxSlowPrompt=1`: show it, but remember nothing. */
   forced: boolean;
@@ -67,7 +77,7 @@ export interface RunSlowPromptDeps {
 /** The side effects that happen once per trigger: recommend, open the Config page, scroll to the tier buttons. */
 export function prepareSlowPrompt(deps: RunSlowPromptDeps): void {
   // The recommendation first, so the page is painted with it however it gets opened.
-  deps.setRecommend(recommendBelow(deps.current));
+  deps.setRecommend(recommendFor(deps.chosen, deps.active));
   deps.openConfigPage(!deps.forced); // a forced (test) prompt must not change the saved Options tab
   deps.scrollGraphicsIntoView();
 }

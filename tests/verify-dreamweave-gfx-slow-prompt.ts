@@ -13,7 +13,7 @@ import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract
 import { GpuMeter, type GpuMeterSlice } from '../packages/renderer/src/dreamweave/perf/gpuMeter.js';
 import { CardWatch, cardFrame } from '../packages/renderer/src/dreamweave/perf/cardWatch.js';
 import {
-  SLOW_PROMPT_COPY, SLOW_PROMPT_GPU_HINT, createSlowPromptDriver, recommendBelow, runSlowPrompt, slowPromptHint, tierChatLine,
+  SLOW_PROMPT_COPY, SLOW_PROMPT_GPU_HINT, createSlowPromptDriver, recommendBelow, recommendFor, runSlowPrompt, slowPromptHint, tierChatLine,
 } from '../packages/renderer/src/dreamweave/gfx/slowPrompt.js';
 import { ANCHOR_SELECTORS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
 import { WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
@@ -48,10 +48,19 @@ describe('copy and recommendation', () => {
     expect(recommendBelow('low')).toBe('classic');
     expect(recommendBelow('classic')).toBe('classic');
   });
+  // chosen, active, recommended. A shed draws under the chosen preset; the rows above the diagonal cannot happen today.
+  it.each<[GfxPreset, GfxPreset, GfxPreset]>([
+    ['classic', 'classic', 'classic'], ['classic', 'low', 'classic'], ['classic', 'medium', 'classic'], ['classic', 'high', 'classic'],
+    ['low', 'classic', 'classic'], ['low', 'low', 'classic'], ['low', 'medium', 'classic'], ['low', 'high', 'classic'],
+    ['medium', 'classic', 'classic'], ['medium', 'low', 'classic'], ['medium', 'medium', 'low'], ['medium', 'high', 'low'],
+    ['high', 'classic', 'classic'], ['high', 'low', 'classic'], ['high', 'medium', 'low'], ['high', 'high', 'medium'],
+  ])('chosen %s drawing %s recommends %s', (chosen, active, want) => {
+    expect(recommendFor(chosen, active)).toBe(want);
+  });
 });
 
 describe('runSlowPrompt', () => {
-  function fixture(o: { current?: GfxPreset; forced?: boolean; hint?: string | null } = {}) {
+  function fixture(o: { chosen?: GfxPreset; active?: GfxPreset; forced?: boolean; hint?: string | null } = {}) {
     const storage = new MemStorage();
     const calls: string[] = [];
     let notice: Parameters<typeof showTipsNotice>[0] | null = null;
@@ -61,18 +70,21 @@ describe('runSlowPrompt', () => {
       scrollGraphicsIntoView: () => calls.push('scroll'),
       setRecommend: (t) => { recommend = t; calls.push('recommend'); },
       showNotice: (n) => { notice = n; calls.push('notice'); return true; },
-      current: o.current ?? 'medium', storage: () => storage, forced: o.forced ?? false, hint: o.hint,
+      chosen: o.chosen ?? 'medium', active: o.active ?? o.chosen ?? 'medium', storage: () => storage, forced: o.forced ?? false, hint: o.hint,
     });
     return { storage, calls, notice: () => notice!, recommend: () => recommend };
   }
   it('recommends one tier lower, opens the Config page, scrolls and shows the verbatim notice on the tier buttons', () => {
-    const f = fixture({ current: 'medium' });
+    const f = fixture({ chosen: 'medium' });
     expect(f.calls).toEqual(['recommend', 'open', 'scroll', 'notice']);
     expect(f.recommend()).toBe('low');
     expect(f.notice().title).toBe('Graphics');
     expect(f.notice().body).toBe(BODY);
     expect(f.notice().anchor).toBe('gfxTiers');
     expect(ANCHOR_SELECTORS.gfxTiers).toBe('[data-dw-gfx-tiers]');
+  });
+  it('with the effects shed, recommends below what is drawn, not below the choice', () => {
+    expect(fixture({ chosen: 'high', active: 'medium' }).recommend()).toBe('low');
   });
   it('passes the hint on as a second paragraph, forced or not, and nothing without one', () => {
     for (const forced of [false, true]) {
@@ -104,7 +116,7 @@ describe('runSlowPrompt', () => {
     const m: TierMeta = { v: 1, detectedTier: 'low', detectedAt: 5, slowPromptShown: false, pendingChatNotice: 'low' };
     saveTierMeta(() => storage, m);
     let n: Parameters<typeof showTipsNotice>[0] | null = null;
-    runSlowPrompt({ openConfigPage() {}, scrollGraphicsIntoView() {}, setRecommend() {}, showNotice: (x) => { n = x; return true; }, current: 'low', storage: () => storage, forced: false });
+    runSlowPrompt({ openConfigPage() {}, scrollGraphicsIntoView() {}, setRecommend() {}, showNotice: (x) => { n = x; return true; }, chosen: 'low', active: 'low', storage: () => storage, forced: false });
     n!.onShown();
     expect(loadTierMeta(() => storage)).toEqual({ ...m, slowPromptShown: true });
   });

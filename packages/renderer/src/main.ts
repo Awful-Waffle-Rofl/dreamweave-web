@@ -24432,7 +24432,7 @@ async function main() {
           openConfigPage: (persistTab) => gameUI.showOptionsConfigPage(persistTab),
           scrollGraphicsIntoView: () => gameUI.scrollGfxTiersIntoView(),
           setRecommend: (t) => gameUI.setGfxRecommend(t),
-          showNotice: showTipsNotice, current: gfx.get().chosen, storage: tierStorage, forced,
+          showNotice: showTipsNotice, chosen: gfx.get().chosen, active: gfx.get().active, storage: tierStorage, forced,
           hint: slowPromptHint({ gpuClass: dwGpuClass, os: browserOf(navigator.userAgent).os }),
         };
         prepareSlowPrompt(d);
