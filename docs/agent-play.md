@@ -253,7 +253,7 @@ which is DreamWeave content. A stand-in needs that name, must stay where it is, 
 much health to die. R4, R5, R10, R11 and `standing` make the stock Drudge Skulker (5595).
 
 What is typed to drive RynthAi is `DEFAULT_COMMANDS` in `tools/lib/rynthlink-real-lib.ts`; `--commands <json>` replaces
-any of it. Until RynthLink is released it is compiled in only in the agent test build, so the dev server needs
+any of it. Step M reads `window.__acRynth`, which only the agent test build has, so the dev server needs
 `ACJS_AGENT_TEST_BUILD=1`. Run it through the sim queue, pinned to the machine your script runs on, against a local
 server only:
 

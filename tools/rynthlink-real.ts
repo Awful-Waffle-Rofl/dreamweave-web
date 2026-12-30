@@ -15,7 +15,7 @@
  *
  * Runs only through the sim queue, on the machine the script may run on, behind tools/acgl2-live-twin.sh, against a
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).
- * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: until RynthLink is released it is compiled in only there.
+ * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: step M reads `window.__acRynth`, which players do not have.
  * `--leftovers <guid,guid>` names items an earlier, cut-short run left in the pack, to be deleted with this run's own.
  * Step U (Rynth's own windows) and step M (its route in the world) need a Rynth from 2026.12.28.1 on.
  * `--only standing` records how RynthAi treats creatures that stood before it started (about 5 minutes).
