@@ -291,8 +291,8 @@ class GuideFailure extends Error {
 
 class StuckWalking extends Error {}
 
-/** The server's own refusal of a weapon for this character: the only failed equip that brings out the fallback weapon. */
-const EQUIP_REFUSED = /not skilled enough|not powerful enough|not experienced enough|another race|cannot wield|can't be wielded/i;
+/** The server's own refusal of a weapon for this character: the only failed equip that brings out the fallback weapon. With an ending (" - action cancelled"), the client's words name another cause. */
+const EQUIP_REFUSED = /not skilled enough|not powerful enough|not experienced enough|another race|cannot wield|can't be wielded(?! - )/i;
 /** Another move still out: the client says the item can't be wielded then too, and it is no refusal of the weapon. */
 const EQUIP_BUSY = /only move or use one item at a time|too busy/i;
 const EQUIP_RETRY_WAIT_MS = 2000;
@@ -593,6 +593,9 @@ class Attempt implements AttemptApi {
   // ------------------------------------------------------------------------------------------------------------------------------- actions
 
   private note(rec: StepRecord | null, line: string): void { if (rec) rec.actions.push(redactSecrets(line)); }
+
+  /** A line on the last step begun (what attemptOnce adds after the step is over). */
+  noteLast(line: string): void { this.note(this.steps[this.steps.length - 1] ?? null, line); }
 
   private async runShard(a: Extract<Action, { kind: 'shard' }>, label: string, rec: StepRecord | null): Promise<void> {
     // The planner's `assert item <wcid> >=n` before a step that relies on an NPC's reward it only ASSUMED the hand-in earned. The emote can land a moment after
@@ -2499,6 +2502,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   const log = (l: string): void => ports.log(redactSecrets(l));
   const key = dumpKey(plan.guideId, attempt, o.repeat);
   const mark = ports.evidence?.mark() ?? null;
+  const deathMark = await ports.agent?.deathMark?.().catch(() => null) ?? null;
   const head = (result: string, classification: string | null, failure: unknown): Parameters<typeof saveAttemptFiles>[2] => ({ guide: plan.guideId, attempt, round: o.repeat ?? 1, result, classification, failure });
   // A run cut off by its time limit or a signal ends no attempt: what the steps hold by then is what `records.json` says.
   if (mark !== null) ports.attemptWatch?.start(key, mark, (why) => recordsText(head('unfinished', 'runner', { reason: why }), a.steps));
@@ -2511,9 +2515,14 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
     return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps], granted: [...a.granted], purseGiven: a.purseGiven };
   } catch (e) {
     if (e instanceof AbortBatch) { await saveAttemptFiles(ports, key, head('aborted', e.kind, { reason: e.message }), a.steps, mark); throw e; }
-    const f = e instanceof GuideFailure
+    let f = e instanceof GuideFailure
       ? e
       : new GuideFailure(a.steps[a.steps.length - 1]?.id ?? 'setup', 'runner', `${(e as Error)?.name ?? 'Error'}: ${(e as Error)?.message ?? String(e)}`);
+    // A death sends the body to its lifestone, so the walk reads as stuck and Auto Fight as stopped by a teleport: the failure is the death.
+    if (f.result === 'fail' && deathMark !== null && !/^died:/.test(f.message) && await ports.agent.diedSince?.(deathMark).catch(() => false)) {
+      a.noteLast(`before the death was read, the step reported: ${f.message}`);
+      f = new GuideFailure(f.step, 'content', `died: the character died during this attempt, at step ${f.step}; the step reported: ${f.message}`);
+    }
     log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
     const dumpDir = f.result !== 'skipped' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;
     await saveAttemptFiles(ports, key, head(f.result, f.classification, { step: f.step, reason: redactSecrets(f.message) }), a.steps, mark);

@@ -16,6 +16,7 @@ import type { Guide, Playbook } from '../tools/playtest/playbook.ts';
 import { gateStampReader } from '../tools/playtest/run-data.ts';
 import { buildReport, computeTotals, renderSummary, writeReport, type GuideRecord } from '../tools/playtest/report.ts';
 import type { PageEvidence } from '../tools/playtest/evidence.ts';
+import { AttemptFlush } from '../tools/playtest/walk-trace.ts';
 import { objectsOf } from '../tools/playtest/session.ts';
 import { ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
 
@@ -2324,6 +2325,48 @@ describe('walk trace wiring: the step and attempt watches the executor calls', (
     const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 0, stepMs: 3000 });
     expect(rec.result).toBe('pass');
     expect(calls).toEqual(['attempt G/a1-r1 7', 'begin s0', 'end', 'attempt-end']);
+  });
+
+  it('a death in a failed setup keeps the reason setup gave, which no step record holds', async () => {
+    const r = rig();
+    r.ports.agent.deathMark = async () => 41;
+    r.ports.agent.diedSince = async () => true;
+    r.ports.agent.equip = async (item: string) => ({ ok: false, text: `not equipped: ${item}: You are not skilled enough to use that!` });
+    const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 0, stepMs: 3000, kitEquip: [{ wcid: 1, name: 'X' }] });
+    expect(rec.failure?.reason).toMatch(/^died: the character died during this attempt, at step setup; the step reported: equip X: /);
+  });
+
+  it('a run cut off in a step still writes records.json for the attempt (the real flush, on a port that reads deaths)', async () => {
+    const r = rig();
+    const written: Array<Record<string, string>> = [];
+    const evidence = { mark: () => 7, console: () => ({ lines: [], dropped: 0 }), trace: () => ({ lines: [], dropped: 0 }) };
+    const flush = new AttemptFlush({ evidence, console: false, write: (_key, files) => { written.push(files); } });
+    r.ports.evidence = evidence;
+    r.ports.attemptWatch = flush;
+    r.ports.saveAttemptFiles = async () => '/x';
+    r.ports.agent.deathMark = async () => 41;
+    r.ports.agent.diedSince = async () => false;
+    r.ports.stepWatch = { begin: () => undefined, end: () => { flush.flushPartial('the run reached its time limit'); } };
+    completes(r, 's0');
+    await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 0, stepMs: 3000 });
+    expect(written).toHaveLength(1);
+    expect(JSON.parse(written[0]!['records.json'] ?? 'null')).toMatchObject({ result: 'unfinished', failure: { reason: 'the run reached its time limit' } });
+  });
+
+  it('a failure after a death in the attempt says the character died, not what the step read', async () => {
+    const run = async (died: boolean) => {
+      const r = rig();
+      r.ports.agent.deathMark = async () => 41;
+      r.ports.agent.diedSince = async (mark) => died && mark === 41;
+      return runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 0, stepMs: 3000 });
+    };
+    const dead = await run(true);
+    expect(dead).toMatchObject({ result: 'fail', classification: 'content' });
+    expect(dead.failure?.reason).toMatch(/^died: the character died during this attempt, at step s0;/);
+    expect(dead.steps[0].actions.join('\n')).toMatch(/before the death was read, the step reported: /);
+    const alive = await run(false);
+    expect(alive.result).toBe('fail');
+    expect(alive.failure?.reason).not.toMatch(/died/);
   });
 
   it('attemptWatch is handed the records of the attempt in flight: its steps, actions and notes so far', async () => {

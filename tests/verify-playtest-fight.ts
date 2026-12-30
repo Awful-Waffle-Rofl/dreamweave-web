@@ -702,6 +702,19 @@ describe('the kit', () => {
     expect(asked).toEqual(['Renegade Bow', 'Renegade Bow']);
   });
 
+  it('"can\'t be wielded" with a cause after it is no refusal of the weapon; without one it is', async () => {
+    const asked = async (ending: string) => {
+      const { ports } = rig();
+      const items: string[] = [];
+      ports.agent.equip = async (item: string) => { items.push(item); return { ok: false, text: `not equipped: ${item}: The ${item} can't be wielded${ending}` }; };
+      const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, ...kitOptions(pickKit(['Missile Weapons'])!) });
+      expect(rec).toMatchObject({ result: 'fail', classification: 'setup' });
+      return items;
+    };
+    expect(await asked(' - action cancelled')).toEqual(['Renegade Bow', 'Renegade Bow']);
+    expect(await asked('')).toEqual(['Renegade Bow', 'Shortbow']);
+  });
+
   it('a strong weapon the character cannot wield gives way to the starter weapon, and the fight goes on', async () => {
     const { agent, ports } = rig();
     agent.kills = [{ at: 4000, guid: 1, drops: true }];

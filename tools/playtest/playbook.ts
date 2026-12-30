@@ -44,7 +44,8 @@ export type Condition =
   | { manual: true }
   | { kill: WcidOrList; need: number }
   | { enter: string }
-  | { handIn: WcidOrList; npc: WcidOrList }
+  /** A list means any one of its items; with `each`, every one of them, given one at a time (README "Each item handed in"). */
+  | { handIn: WcidOrList; npc: WcidOrList; each?: boolean }
   | { talk: WcidOrList }
   | { allSteps: true };
 
@@ -304,6 +305,8 @@ function checkCondition(c: unknown, path: string, depth: number, out: string[]):
     case 'handIn':
       if (!wcidOrList(c.handIn)) out.push(`${path}.handIn: a wcid or a non-empty wcid list is required`);
       if (!wcidOrList(c.npc)) out.push(`${path}.npc: a wcid or a non-empty wcid list is required`);
+      if (c.each !== undefined && typeof c.each !== 'boolean') out.push(`${path}.each: must be true or false`);
+      if (c.each === true && !(Array.isArray(c.handIn) && new Set(c.handIn).size >= 2)) out.push(`${path}.each: handIn must list two or more different wcids`);
       return;
     case 'talk':
       if (!wcidOrList(c.talk)) out.push(`${path}.talk: a wcid or a non-empty wcid list is required`);

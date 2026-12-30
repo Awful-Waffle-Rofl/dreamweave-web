@@ -33,7 +33,16 @@ export interface RunSetupFlag {
   property: string;
   /** The property's numeric id (PropertyBool 107), shown in the log line so it can be told from a renamed enum member. */
   id: number;
+  /** What the flag is set to (default false, "cleared"). */
+  value?: boolean;
 }
+
+/**
+ * The character's own targeting flag, which every strict run sets whatever its setup file says (`--no-run-setup` included): false, monsters leave the character alone
+ * (`attackable` false), or true, the attackable mode. Sessions share the test characters, so each run sets the state it wants. `@setproperty` calls the same
+ * `UpdateProperty` as `@attackable` does (ACE DeveloperCommands.cs HandleSetProperty, AdvocateCommands.cs HandleAttackable).
+ */
+export const protectionFlag = (attackable: boolean): RunSetupFlag => ({ property: 'PropertyBool.Attackable', id: 19, value: attackable });
 
 /** The money a strict run may give: `perBuy` of the coin `wcid` for every purchase a plan holds, in setup, and only what the purse is short of. */
 export interface RunSetupMoney extends RunSetupItem {
@@ -123,8 +132,9 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
  * a line that starts with the character's own name confirms (a leading `+`, which the server prints on staff names, is optional on both sides) (HandleSetProperty answers `{obj.Name} ({obj.Guid}): {prop} = {value}`; ObjectGuid.ToString is `X8`, so the guid prints WITHOUT 0x: `+Simb Five (50000019): ...`, and a 0x is tolerated). The audit-channel line that follows it starts with the ISSUER's name (`X changed a property for Y (guid): ...`): it never confirms, and for another object Y it counts as a wrong-object line.
  */
 export function clearFlagCommand(f: RunSetupFlag, who: string): { line: string; expect: RegExp; other: RegExp } {
-  const tail = `\\((?:0x)?[0-9A-Fa-f]+\\): ${escapeRe(f.property)} = false\\s*$`;
-  return { line: `@setproperty ${f.property} false`, expect: new RegExp(`^\\+?${escapeRe(who.replace(/^\+/, ''))} ${tail}`, 'i'), other: new RegExp(`${tail}`, 'i') };
+  const value = f.value === true;
+  const tail = `\\((?:0x)?[0-9A-Fa-f]+\\): ${escapeRe(f.property)} = ${value}\\s*$`;
+  return { line: `@setproperty ${f.property} ${value}`, expect: new RegExp(`^\\+?${escapeRe(who.replace(/^\+/, ''))} ${tail}`, 'i'), other: new RegExp(`${tail}`, 'i') };
 }
 
 /**
@@ -150,7 +160,7 @@ export async function applyRunSetup(cfg: RunSetup, ports: RunSetupPorts): Promis
       const a = await ports.appraise('self').catch((e: Error) => ({ ok: false, text: e.message }));
       if (!a.ok) throw new RunSetupError(`cannot clear a flag: appraising the character failed: ${a.text.slice(0, 200)}`);
       const r = await ports.control.admin(line, { expect, fail: new RegExp(`${SETPROPERTY_FAILURE.source}|${other.source}`, 'i') });
-      if (r.ok) { ports.log(`[run] setup: cleared ${f.property} (id ${f.id}): ${r.text}`); break; }
+      if (r.ok) { ports.log(`[run] setup: ${f.value === true ? 'set' : 'cleared'} ${f.property} (id ${f.id}): ${r.text}`); break; }
       if (attempt === 1 && other.test(r.text)) { ports.log(`[run] setup: ${line} reached another object (${r.text}); appraising the character again and repeating it once`); continue; }
       throw new RunSetupError(`${line} was not confirmed (${f.property}, id ${f.id}): ${r.text}`);
     }

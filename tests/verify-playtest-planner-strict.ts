@@ -576,3 +576,73 @@ describe('strict needs a playbook with items', () => {
     expect(() => planGuide(pb, 'G')).not.toThrow();
   });
 });
+
+// ------------------------------------------------------------------------------------------------------------------------------------- hand-in of every item
+
+describe('a hand-in that takes every listed item (`each`)', () => {
+  const items = { '700': [create(601, 9, 1)], '701': [create(602, 9, 1)], '702': [create(603, 9, 1)] };
+  const weenies = { '601': { type: 10, name: 'A' }, '602': { type: 10, name: 'B' }, '603': { type: 10, name: 'C' } };
+  const all = { handIn: [700, 701, 702], npc: 600, each: true };
+
+  it('gets every item and then gives each one to the npc, one at a time, before the step is checked', () => {
+    const s = byId(planS(pbOf([step('a', all)], { items, weenies })), 'a');
+    expect(s.mode).toBe('real');
+    const got = s.actions.flatMap((a): Array<number | string> => (a.kind === 'fightLoot' ? [a.item] : a.kind === 'agent' && a.op === 'give' ? [`give ${a.item!.wcid}`] : []));
+    expect(got).toEqual([700, 701, 702, 'give 700', 'give 701', 'give 702']);
+    expect(s.post).toMatchObject({ kind: 'step', stepId: 'a', state: 'done' });
+  });
+
+  it('without `each` the same list still takes one item', () => {
+    const s = byId(planS(pbOf([step('a', { handIn: [700, 701, 702], npc: 600 })], { items, weenies })), 'a');
+    expect(s.actions.filter((a) => a.kind === 'agent' && a.op === 'give')).toHaveLength(1);
+  });
+
+  it('a gap in any one item is the step\'s gap, names that item, and leaves no partial plan', () => {
+    // 701 is given only for a hand-in of an item the plan does not have.
+    const unwalkable: ItemSource[] = [{ kind: 'give', source: 600, for: 888 }];
+    const s = byId(planS(pbOf([step('a', all)], { items: { ...items, '701': unwalkable, '888': unwalkable }, weenies })), 'a');
+    expect(s.mode).toBe('gap');
+    expect(s.actions).toEqual([]);
+    expect(s.note).toContain('item 701');
+    expect(s.note).not.toContain('item 700');
+  });
+
+  it('an item used up getting another of the listed ones is a gap that names it, not a hand-in of what is no longer carried', () => {
+    // 701 is made by using tool 710 on 700, which uses the 700 up. Got after 700 it takes that one; got before, a second 700 is fetched.
+    const pb = (handIn: number[]): Playbook => ({
+      ...pbOf([step('a', { handIn, npc: 600, each: true })], { items: { ...items, '701': [{ kind: 'recipe', recipe: 5 }], '710': [create(604, 9, 1)] }, weenies: { ...weenies, '604': { type: 10, name: 'D' } } }),
+      recipes: { '5': { pairs: [[710, 700]], toolUse: 0, targetUse: 1 } },
+    });
+    const at = (handIn: number[]) => byId(planS(pb(handIn), { combine: true }), 'a');
+    const s = at([700, 701]);
+    expect(s.note).toMatch(/each hand-in, item 700[^:]*: used up getting another of the items/);
+    expect(s.mode).toBe('gap');
+    expect(s.actions).toEqual([]);
+    expect(at([701, 700]).mode).toBe('real');
+  });
+
+  it('every listed item counts as needed by the step: an earlier any-one hand-in does not give away a held one', () => {
+    const p = planS(pbOf([
+      step('get', { hasItem: 701 }),
+      step('one', { handIn: [703, 701], npc: 600 }),
+      step('rest', { handIn: [701, 702], npc: 600, each: true }),
+    ], { items: { ...items, '703': [create(601, 9, 1)] }, weenies }));
+    const given = byId(p, 'one').actions.flatMap((a) => (a.kind === 'agent' && a.op === 'give' ? [a.item!.wcid] : []));
+    expect(given).toEqual([703]);
+  });
+
+  it('a later step whose stamp those hand-ins write has nothing left to do and no notdone check', () => {
+    const writers = { done: [700, 701, 702].map((w) => writer(600, 'Give', w)) };
+    const p = planS(pbOf([step('a', all, PLACED), step('b', { stamp: 'Done' })], { items, weenies, writers }));
+    expect(byId(p, 'b')).toMatchObject({ mode: 'real', actions: [], pre: { kind: 'none' }, post: { kind: 'step', stepId: 'b', state: 'done' } });
+    expect(p.mode).toBe('full');
+    // A stamp that one more item writes is not done by these hand-ins.
+    const more = planS(pbOf([step('a', all, PLACED), step('b', { stamp: 'Done' })], { items: { ...items, '703': [create(601, 9, 1)] }, weenies, writers: { done: [...writers.done, writer(600, 'Give', 703)] } }));
+    expect(byId(more, 'b').actions.length).toBeGreaterThan(0);
+  });
+
+  it('a plan that is not strict gives every item from the shard and hands each over', () => {
+    const s = byId(planGuide(pbOf([step('a', all)], { items, weenies }), 'G', {}), 'a');
+    expect(s.actions.filter((a) => a.kind === 'agent' && a.op === 'give')).toHaveLength(3);
+  });
+});
