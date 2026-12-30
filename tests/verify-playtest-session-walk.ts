@@ -110,3 +110,22 @@ describe('session inView', () => {
     expect(await port.inView!(0x70000010)).toBeNull();
   });
 });
+
+describe('session death reading (the page\'s own events)', () => {
+  it('the mark is the newest event\'s number, 0 with no events yet', async () => {
+    answers = { events: [{ seq: 4, type: 'chat' }, { seq: 9, type: 'chat' }] };
+    expect(await makeAgentPort('p').deathMark!()).toBe(9);
+    expect(calls).toEqual([{ method: 'events', args: [0] }]);
+    answers = { events: [] };
+    expect(await makeAgentPort('p').deathMark!()).toBe(0);
+  });
+
+  it('only a death among the events after the mark reads as died, and only those after the mark are asked for', async () => {
+    const port = makeAgentPort('p');
+    answers = { events: [{ seq: 10, type: 'chat' }, { seq: 11, type: 'death' }] };
+    expect(await port.diedSince!(9)).toBe(true);
+    expect(calls).toEqual([{ method: 'events', args: [9] }]);
+    answers = { events: [{ seq: 10, type: 'chat' }] };
+    expect(await port.diedSince!(9)).toBe(false);
+  });
+});
