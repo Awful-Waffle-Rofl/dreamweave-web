@@ -3,10 +3,11 @@
  * Gem), and ShardControl.admin, the one way the runner sends an ordinary ACE command. Simulated clock, fake chat, fake agent port: no browser, no server, no daemon.
  * The executor half (the gem give reaching a real attempt's setup) is in verify-playtest-strict.ts.
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { buildReport, renderSummary } from '../tools/playtest/report.ts';
 import { applyRunSetup, clearFlagCommand, loadRunSetup, parseRunSetup, RunSetupError, runSetupActions, withRunSetup, type RunSetup, type RunSetupPorts } from '../tools/playtest/run-setup.ts';
-import { parseArgs, prepareRunSetup, UsageError } from '../tools/playtest/run-guides.ts';
+import { parseArgs, prepareRunSetup, readCharacters, UsageError } from '../tools/playtest/run-guides.ts';
 import { EXIT } from '../tools/playtest/runner-core.ts';
 import { BufferChatSource, ShardControl } from '../tools/playtest/shard-control.ts';
 
@@ -383,5 +384,99 @@ describe('prepareRunSetup (the wiring main() uses)', () => {
     expect(out).toEqual({ exit: EXIT.SETUP });
     expect(o.err).toEqual(['cannot read the run setup missing.json']);
     expect(r.sent).toEqual([]);
+  });
+});
+
+describe('god mode (`@god`), sent for every strict run', () => {
+  /** A session whose shard chat answers `@god` with `answer`; its sheet shows the god level only after a success line, and after `staleReads` more reads. */
+  const session = (o: { answer?: string; who?: string; tag?: string; godLevel?: number; staleReads?: number } = {}) => {
+    const chat = new BufferChatSource();
+    const events: string[] = [];
+    let t = 0;
+    let god = false;
+    let stale = o.staleReads ?? 0;
+    const answer = o.answer ?? 'You are now a god!!!';
+    const control = new ShardControl({
+      chat, now: () => t, sleep: async (ms) => { t += ms; }, timeoutMs: 500, pollMs: 100,
+      send: async (line) => { events.push(line); if (answer !== '') chat.push(answer); god = /god!!!|already a god/.test(answer); },
+    });
+    const who = o.who ?? 'Simb Two';
+    const agent = { characterSheet: async () => { events.push('sheet'); const seen = god && stale-- <= 0; return `${who}  level ${seen ? o.godLevel ?? 999 : 9}  Aluvian`; } };
+    return { control, agent, who, tag: o.tag ?? '', events };
+  };
+  const io = () => { const out: string[] = []; const err: string[] = []; return { out, err, io: { log: (l: string) => out.push(l), error: (l: string) => err.push(l) } }; };
+  const noSleep = async (): Promise<void> => undefined;
+
+  it.each(['You are now a god!!!', 'You are already a god.'])('sends `@god` before the sheet is read, and what follows sees level 999 (%s)', async (answer) => {
+    const s = session({ answer });
+    const o = io();
+    const got = await readCharacters(true, [s], o.io, noSleep);
+    expect(s.events).toEqual(['@god', 'sheet']);
+    expect(got).toEqual({ sheets: [{ sheet: 'Simb Two  level 999  Aluvian' }] });
+    expect(o.out).toContain('[run] setup: god mode: ' + answer);
+    expect(o.out).toContain('[run] character: Simb Two (level 999), god mode');
+    expect(o.err).toEqual([]);
+  });
+
+  it.each(['Error saving player. Godmode not available.', 'Godmode is not available at this time.'])('a failure line is a setup failure with the server\'s words: %s', async (answer) => {
+    const s = session({ answer });
+    const o = io();
+    expect(await readCharacters(true, [s], o.io, noSleep)).toEqual({ exit: EXIT.SETUP });
+    expect(o.err.join('\n')).toContain(`the server answered: ${answer}`);
+    expect(s.events).toEqual(['@god']);
+  });
+
+  it('no answer is a setup failure, and another player\'s words are no answer', async () => {
+    const s = session({ answer: 'Someone says, "You are now a god!!!"' });
+    const o = io();
+    expect(await readCharacters(true, [s], o.io, noSleep)).toEqual({ exit: EXIT.SETUP });
+    expect(o.err.join('\n')).toMatch(/@god was not confirmed: no confirmation of "@god"/);
+  });
+
+  it('a sheet that lags is read again until it shows level 999; one that never does is a setup failure', async () => {
+    const lag = session({ staleReads: 2 });
+    expect(await readCharacters(true, [lag], io().io, noSleep)).toEqual({ sheets: [{ sheet: 'Simb Two  level 999  Aluvian' }] });
+    expect(lag.events).toEqual(['@god', 'sheet', 'sheet', 'sheet']);
+    const o = io();
+    expect(await readCharacters(true, [session({ godLevel: 275 })], o.io, noSleep)).toEqual({ exit: EXIT.SETUP });
+    expect(o.err.join('\n')).toContain('the page does not show level 999: level 275');
+  });
+
+  it('every session is made a god: a new session sends its own `@god`', async () => {
+    const a = session({ tag: '[s1]' });
+    const b = session({ tag: '[s2]', who: 'Simb Three', answer: 'You are already a god.' });
+    const o = io();
+    await readCharacters(true, [a, b], o.io, noSleep);
+    expect(a.events).toEqual(['@god', 'sheet']);
+    expect(b.events).toEqual(['@god', 'sheet']);
+    expect(o.out).toContain('[s2] [run] character: Simb Three (level 999), god mode');
+  });
+
+  it('a run that is not strict sends nothing and reads the sheet once', async () => {
+    const s = session();
+    const o = io();
+    expect(await readCharacters(false, [s], o.io, noSleep)).toEqual({ sheets: [{ sheet: 'Simb Two  level 9  Aluvian' }] });
+    expect(s.events).toEqual(['sheet']);
+    expect(o.out).toEqual([]);
+  });
+
+  it('main() makes the characters gods before it chooses the kit, sets the run up or gives anything, and marks the report', () => {
+    const src = readFileSync(new URL('../tools/playtest/run-guides.ts', import.meta.url), 'utf8');
+    const main = src.slice(src.indexOf('async function main()'));
+    const at = (text: string): number => { const i = main.indexOf(text); expect(i, text).toBeGreaterThanOrEqual(0); return i; };
+    const god = at('await readCharacters(args.strict,');
+    expect(at('senderProblem')).toBeLessThan(god);
+    expect(god).toBeLessThan(at('if (args.strict) header.godMode = true;'));
+    expect(god).toBeLessThan(at('decideKit(sheetReads[i]'));
+    expect(god).toBeLessThan(at('await prepareRunSetup(args,'));
+    expect(main).not.toContain('readSheetWithin(');
+  });
+
+  it('the summary says god mode', () => {
+    const header = { runId: 'r', label: 'l', startedAt: 's', guidesSha: null, playbookSha: 'p', clientSha: 'c', character: 'A', characterLevel: 999, strict: true, godMode: true };
+    const text = renderSummary(buildReport(header, [], null, [])).join('\n');
+    expect(text).toContain('- character: A (level 999)');
+    expect(text).toContain('- god mode: every run character was a god');
+    expect(renderSummary(buildReport({ ...header, godMode: false }, [], null, [])).join('\n')).not.toContain('god mode');
   });
 });

@@ -23,6 +23,8 @@
  *   --strict         STRICT run (tools/playtest/strict.ts): implies --travel --pickups --optional. After setup no skip verb (goto, give, spawn, kill, stamp, regen, reset) is sent, no
  *                    fallback runs (it fails the guide as class `strict`, reason `fallback:<why>`), a stuck walk fails instead of re-teleporting, and a missing pickup waits up to
  *                    120 s for the item (`locate item`) instead of respawning it. The report is labelled STRICT. Not combinable with --chain (a hand-over is a goto).
+ *                    Every strict run first sends `@god` for each session (level 999, god skills; also with --no-run-setup), so no run depends on what an earlier one
+ *                    left the shared character in. There is no option to turn it off.
  *   --guide-timeout-s  per-guide budget; default min(1800, 120 + 90 * actions) plus 600 per travel action, at most 3600. --step-timeout-s: how long one assertion is polled (default 90).
  *   --resume <report.json>  keep that report's guide records and run only the selected guides it lacks (use it after exit 2).
  *   --plan-only      print the plans and the coverage table and exit 0: no browser, no shard, no character needed.
@@ -78,7 +80,7 @@ import { decideKit, kitOptions, parseSheetLevel, planHasFight } from './fight.ts
 import { writeAttemptFiles } from './evidence.ts';
 import { AttemptFlush, StepHeartbeat, WalkTrace } from './walk-trace.ts';
 import { loadDialogRules, makePopupPort } from './popups.ts';
-import { applyRunSetup, loadRunSetup, protectionFlag, RunSetupError, withRunSetup, type RunSetup, type RunSetupPorts } from './run-setup.ts';
+import { applyGodMode, applyRunSetup, GOD_LEVEL, loadRunSetup, protectionFlag, RunSetupError, withRunSetup, type RunSetup, type RunSetupPorts } from './run-setup.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
 import { openAfterHeaded, realHeadedDeps } from './headed.ts';
@@ -185,6 +187,57 @@ export async function prepareRunSetup<E>(
 }
 
 /** Whether this run sets the page's dialog policy and sweeps popups after each action: `--dialog-rules` was given, or the run is `--strict` (a strict run answers every popup). */
+/** How often, and how far apart, a strict run reads the sheet again while it does not yet show the level `@god` sets. */
+const GOD_SHEET_READS = 5;
+const GOD_SHEET_WAIT_MS = 1_000;
+
+/** What `readCharacters` needs of a session. */
+export interface CharacterSession {
+  control: Pick<RunSetupPorts['control'], 'admin'>;
+  agent: Pick<AgentPort, 'characterSheet'>;
+  who: string;
+  tag: string;
+}
+
+/**
+ * The characters as the run will use them. A strict run first makes each session's character a god (run-setup.ts `applyGodMode`, whatever the setup file says), then
+ * reads every sheet, so the level in the report, the kit and every give and wield see the same character. A strict run fails here when `@god` was not confirmed or
+ * the page still does not show the god level.
+ */
+export async function readCharacters(
+  strict: boolean,
+  sessions: readonly CharacterSession[],
+  io: { log(line: string): void; error(line: string): void },
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<{ exit: number } | { sheets: Array<{ sheet: string } | { error: string }> }> {
+  const pre = (s: CharacterSession): string => (s.tag === '' ? '' : `${s.tag} `);
+  if (strict) {
+    for (const s of sessions) {
+      try { await applyGodMode({ control: s.control, log: (l) => io.log(`${pre(s)}${l}`) }); } catch (e) {
+        io.error(`${pre(s)}run setup failed: ${(e as Error).message}`);
+        return { exit: EXIT.SETUP };
+      }
+    }
+  }
+  const sheets = await Promise.all(sessions.map((s) => readSheetWithin(s.agent, SHEET_READ_MS)));
+  if (!strict) return { sheets };
+  const levelOf = (r: { sheet: string } | { error: string }): number | null => ('sheet' in r ? parseSheetLevel(r.sheet) : null);
+  for (let i = 0; i < sessions.length; i++) {
+    const s = sessions[i];
+    for (let n = 1; levelOf(sheets[i]) !== GOD_LEVEL && n < GOD_SHEET_READS; n++) {
+      await sleep(GOD_SHEET_WAIT_MS);
+      sheets[i] = await readSheetWithin(s.agent, SHEET_READ_MS);
+    }
+    const last = sheets[i];
+    if (levelOf(last) !== GOD_LEVEL) {
+      io.error(`${pre(s)}run setup failed: @god was confirmed, but the page does not show level ${GOD_LEVEL}: ${'error' in last ? last.error : `level ${levelOf(last) ?? 'not on the sheet'}`}`);
+      return { exit: EXIT.SETUP };
+    }
+    io.log(`${pre(s)}[run] character: ${s.who} (level ${levelOf(last)}), god mode`);
+  }
+  return { sheets };
+}
+
 /** What a run does when its own time limit passes: the records of the attempts in flight are written first, then it says where the report is. */
 export function onRunDeadline(flushAll: (tagged: string, why: string) => void, runMs: number, runDir: string, error: (line: string) => void): () => number {
   return () => {
@@ -487,15 +540,20 @@ async function main(): Promise<number> {
         for (const l of sessionLines(logins, specs.map((sp) => sp.plans.length), opened.map((o) => o.session.character))) console.log(l);
         console.log(`[run] boot to world: ${opened.map((o, i) => `s${specs[i].k} ${Math.round(o.bootMs / 1000)} s`).join(', ')}`);
       }
-      // Every session's character sheet, read once: the level goes in the report header (a walk that stalls at one level and not another needs it), and the strict kit is chosen from it.
-      const sheetReads = await Promise.all(opened.map((o) => readSheetWithin(o.session.agent, SHEET_READ_MS)));
-      const levels = sheetReads.map((r) => ('sheet' in r ? parseSheetLevel(r.sheet) : null));
-      if (n > 1) header.sessions = opened.map((o, i) => ({ session: specs[i].k, character: o.session.character, level: levels[i] }));
-      else if (levels[0] !== null) header.characterLevel = levels[0];
+      // Every session must be able to send its /test and @ lines: god mode, just below, is the first.
       for (let i = 0; i < opened.length; i++) {
         const noSend = await opened[i].session.readIdentity().then(senderProblem, (e: Error) => `could not read the page: ${e.message}`);
         if (noSend) { console.error(`${tag(specs[i].k)} cannot send /test lines: ${noSend}`); return EXIT.SETUP; }
       }
+      // A strict run makes each character a god, then every sheet is read, once: the level goes in the report header (a walk that stalls at one level and not another
+      // needs it), and the strict kit is chosen from it.
+      const characters = await readCharacters(args.strict, opened.map((o, i) => ({ control: o.session.control, agent: o.session.agent, who: o.session.character, tag: n > 1 ? tag(specs[i].k) : '' })), { log: (l) => console.log(mask(l)), error: (l) => console.error(mask(l)) });
+      if ('exit' in characters) return characters.exit;
+      if (args.strict) header.godMode = true;
+      const sheetReads = characters.sheets;
+      const levels = sheetReads.map((r) => ('sheet' in r ? parseSheetLevel(r.sheet) : null));
+      if (n > 1) header.sessions = opened.map((o, i) => ({ session: specs[i].k, character: o.session.character, level: levels[i] }));
+      else if (levels[0] !== null) header.characterLevel = levels[0];
       // Popups: the page answers them by itself once its policy is set (OK-only at once, Yes/No by these rules, else No; Book and Examine closed).
       // Only a run that asks for it (--dialog-rules, or --strict, which a failed policy turns into a setup failure): every other run is exactly as before. A page without the policy
       // (a bundle that predates it, or a non-test build) is a warning for that session, not a setup failure.
