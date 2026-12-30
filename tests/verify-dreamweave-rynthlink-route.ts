@@ -274,6 +274,15 @@ describe('what is rebuilt', () => {
     r.next();
     expect(r.stats().vertices).toBe(6);
   });
+
+  it('as many as a set can hold, each in both windings, are each drawn once', () => {
+    const both = Array.from({ length: 4096 }, (_, i) => {
+      const [x, z] = [(i % 64) / 2, Math.floor(i / 64) / 2];
+      const [a, b, c] = [[x, 1, z], [x + 0.4, 1, z], [x, 1, z + 0.4]] as const;
+      return [triangleShape(RED, a, b, c), triangleShape(RED, c, b, a)];
+    }).flat();
+    expect(shown(both).stats().vertices).toBe(4096 * 3);
+  });
 });
 
 describe('the pace of building', () => {

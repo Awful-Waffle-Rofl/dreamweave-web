@@ -95,15 +95,17 @@ function colourOf(argb: number): readonly [number, number, number] {
   return c;
 }
 
-// DreamWeave: no function is made inside the loops below. A tool that keeps function names (tsx, the dev server) names each
-// one as it is made, and that cost several times the geometry.
+// DreamWeave: no function is made inside the loops below. A runner that keeps function names (tsx, which the tools run
+// under) names each one as it is made, and that cost several times the geometry.
 function wider<T extends Float32Array | Uint32Array>(from: T, to: T): T { to.set(from); return to; }
 
 /** DreamWeave: room for `n` more vertices and their triangles. */
 function grow(g: Bucket, n: number): void {
   if ((g.vertices + n) * 3 > g.positions.length) {
-    g.positions = wider(g.positions, new Float32Array(g.positions.length * 2));
-    g.colors = wider(g.colors, new Float32Array(g.colors.length * 2));
+    // Both rooms first: with only one of them made, the group would stay out of step for good.
+    const positions = new Float32Array(g.positions.length * 2), colors = new Float32Array(g.colors.length * 2);
+    g.positions = wider(g.positions, positions);
+    g.colors = wider(g.colors, colors);
   }
   if (g.used + n * 3 > g.indices.length) g.indices = wider(g.indices, new Uint32Array(g.indices.length * 2));
 }
@@ -277,6 +279,8 @@ export function sameShapes(a: Int32Array, aUsed: number, b: Int32Array, bUsed: n
  * hash table over them. Made on first use.
  */
 const SLOTS = 1 << 15;
+/** DreamWeave: a peer could aim every triangle at one slot. Past this many it counts as new: at worst it is drawn twice. */
+const MAX_TRIES = 64;
 let slots: Int32Array | null = null;
 let keys: Int32Array | null = null;
 
@@ -300,13 +304,14 @@ function repeated(shapes: Int32Array, i: number, n: number, table: Int32Array, k
   }
   let hash = 0;
   for (let m = 0; m < 10; m++) hash = Math.imul(hash ^ kept[k + m], 0x9e3779b1);
-  for (let slot = hash >>> 17; ; slot = (slot + 1) & (SLOTS - 1)) {
+  for (let slot = hash >>> 17, tries = 0; tries < MAX_TRIES; slot = (slot + 1) & (SLOTS - 1), tries++) {
     const other = table[slot];
     if (other === 0) { table[slot] = n + 1; return false; }
     let m = 0;
     while (m < 10 && kept[(other - 1) * 10 + m] === kept[k + m]) m++;
     if (m === 10) return true;
   }
+  return false;
 }
 
 /** DreamWeave: the number in metres, and the point, at `at` of `shapes`. */
