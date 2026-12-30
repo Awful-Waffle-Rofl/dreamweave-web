@@ -594,7 +594,7 @@ import { worldHoverHint1999 } from './ui/HudTooltips.js';
 import { eraLandscapeRadius, eraTextureDetail, eraTexturePrefs } from './era/EraWorldRules.js';
 import { createOwnFind, type OwnPickHit } from './world/PickOcclusion.js';
 import { WorldHoverFind } from './controllers/WorldHoverFind.js';
-import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
+import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, endCombatModeSession, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
@@ -5287,6 +5287,8 @@ async function main() {
    * which puts the client back in the mode the server kept (onWeenieError).
    */
   const unconfirmedCombatMode = new UnconfirmedCombatMode();
+  /** ClientCombatSystem::pendingCombatMode: a requested change waiting for a ready position. Out here so that a logout can drop it. */
+  const pendingCombatMode = new PendingCombatMode();
   const serverModeOf = (m: CombatMode): AgentSelf['combatMode'] => ({ [CombatMode.NonCombat]: 'peace', [CombatMode.Melee]: 'melee', [CombatMode.Missile]: 'missile', [CombatMode.Magic]: 'magic' } as Record<number, AgentSelf['combatMode']>)[m] ?? 'unknown';
   /** CPlayerSystem::loggingOff (session/LogoutFlow.ts DeferredLogOff) and its UseTime check. */
   const deferredLogOff = new DeferredLogOff();
@@ -7136,6 +7138,10 @@ async function main() {
     inventoryRequestBusy.reset();
     busyCount.reset();
     combatController.autoAttack = false;
+    // BUG.combat-mode-kept-over-relog - the server starts the next login in peace, and says so late or never.
+    endCombatModeSession({ controller: combatController, hud: gameUI.hudState, pending: pendingCombatMode, unconfirmed: unconfirmedCombatMode });
+    serverCombatMode = undefined;
+    updateWorldCursor(); // GAP.84
     meleeApproachTarget = resetMeleeChain();
     inventoryRequests.resetAttack(); // CORE.17.k.c.a.a — ClientCombatSystem::Begin starts a session with no attack in progress
     // BUG.webac12-inventory-request-lock — a request the ending session sent can't be answered by
@@ -15972,7 +15978,6 @@ async function main() {
     // ClientCombatSystem::pendingCombatMode and PlayerInReadyPosition
     // @ 0056b820 (controllers/CombatModeChange.ts). ACE always gives a
     // player a CombatTable (PlayerDesc DID 4), so melee's table test holds.
-    const pendingCombatMode = new PendingCombatMode();
     const playerReadyForCombatModeChange = (): boolean => !animController || playerInReadyPosition({
       mode: combatController.mode,
       motionsPending: animController.motionsPending,

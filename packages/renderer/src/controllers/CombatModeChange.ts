@@ -274,6 +274,30 @@ export class UnconfirmedCombatMode {
   }
 }
 
+/** Where the client keeps the player's combat mode, and the changes it is waiting on. */
+export interface CombatModeSession {
+  controller: { setCombatMode(mode: CombatMode): void };
+  /** The HUD's copy. main.ts writes it over the controller's every frame, so a reset of the controller alone is undone. */
+  hud: { combatMode: CombatMode };
+  pending: PendingCombatMode;
+  unconfirmed: UnconfirmedCombatMode;
+}
+
+/**
+ * The player left the world: the next login starts in peace, with no change waiting.
+ *
+ * ACE starts every login in NonCombat (Creature.cs SetEphemeralValues), and its PlayerDescription does not say so: CombatMode is
+ * a field there, not a stored property. DreamWeave's server sends the mode about half a second after LoginComplete (Player_Location.cs
+ * ResyncStanceToSelf); a server without that never does. A client that kept the last session's mode showed combat over a body in
+ * peace until then, and its next request for that mode was no change, so it did nothing.
+ */
+export function endCombatModeSession(s: CombatModeSession): void {
+  s.controller.setCombatMode(CombatMode.NonCombat);
+  s.hud.combatMode = CombatMode.NonCombat;
+  s.pending.clear();
+  s.unconfirmed.clear();
+}
+
 /** What following a refused mode touches: the client's mode (controller, HUD, cursor) and the body's stance. */
 export interface CombatModeFollower {
   setMode(mode: CombatMode): void;

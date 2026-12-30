@@ -81,6 +81,21 @@ export interface WindowsRig {
   log(line: string): void;
 }
 
+/** Where a window is taken hold of: the middle of its title bar. */
+export const gripOf = (r: Rect): { x: number; y: number } => ({ x: r.x + r.w / 2, y: r.y + 10 });
+/**
+ * The window to drag. Its grip is free of our own windows where it stands and where DRAG puts it (it is taken again there), and
+ * no window of Rynth's lies over it: a later one in the picture is on top. Null when there is none.
+ */
+export async function windowToDrag(windows: readonly Rect[], free: (x: number, y: number) => Promise<boolean>): Promise<Rect | null> {
+  for (const [i, r] of windows.entries()) {
+    const g = gripOf(r);
+    if (windows.slice(i + 1).some((o) => g.x >= o.x && g.x < o.x + o.w && g.y >= o.y && g.y < o.y + o.h)) continue;
+    if (await free(g.x, g.y) && await free(g.x + DRAG.x, g.y + DRAG.y)) return r;
+  }
+  return null;
+}
+
 const CANVAS = '#rynth-windows canvas';
 const drawn = (page: Page): Promise<boolean> => ev(page, `(() => { const c = document.querySelector('${CANVAS}'); return !!c && c.getClientRects().length > 0; })()`);
 /** Counts the presses that reach the world's canvas. */
@@ -134,14 +149,12 @@ export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen
   await sleep(page, 1500);
   const first = await windows();
   await rig.screenshot('windows-1.png');
-  // The one whose title bar is free of our own windows.
-  let before: Rect | null = null;
-  for (const r of first) if (!before && await topIsWorld(page, r.x + r.w / 2, r.y + 10)) before = r;
-  if (!before) throw new Error('no window of Rynth has a free title bar');
-  const grip = (r: Rect): { x: number; y: number } => ({ x: r.x + r.w / 2, y: r.y + 10 });
+  const before = await windowToDrag(first, (x, y) => topIsWorld(page, x, y));
+  if (!before) throw new Error('no window of Rynth has a title bar that is free before and after the drag');
+  const grip = gripOf;
   /** The same window now: a pressed window moves to the end of the picture, so it is known by its size. */
   const now = async (): Promise<Rect> => {
-    const same = (await windows()).filter((r) => Math.abs(r.w - before!.w) <= 4 && Math.abs(r.h - before!.h) <= 4);
+    const same = (await windows()).filter((r) => Math.abs(r.w - before.w) <= 4 && Math.abs(r.h - before.h) <= 4);
     if (same.length !== 1) throw new Error(`${same.length} windows have the size of the one used`);
     return same[0];
   };
