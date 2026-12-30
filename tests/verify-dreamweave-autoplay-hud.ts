@@ -582,3 +582,116 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     }
   });
 });
+
+describe('auto-play HUD while blocked (RynthLink)', () => {
+  const WHY = 'Automations are off while Rynth is connected.';
+  const PREF_KEYS = ['dw-autoplay-attack', 'dw-autoplay-nav', 'dw-autoplay-buff', 'dw-autoplay-loot'];
+
+  it('the button and its arrow look off and say why, without the disabled attribute; the other icons stay', async () => {
+    const { win, doc, picker, setRun } = await setup();
+    const market = doc.createElement('button');
+    market.className = 'dwap-icon dwap-market';
+    market.title = 'Market';
+    const hud = createAutoPlayHud(doc, doc.createElement('div'), { setRun, picker, extraIcons: [market] });
+    hud.setBlocked(WHY);
+    const root = market.closest(`#${AUTO_HUD_ROOT_ID}`) as HTMLElement;
+    expect(root.classList.contains('dw-autoplay-blocked')).toBe(true);
+    for (const sel of ['.dwap-auto', '.dwap-more']) {
+      const el = root.querySelector(sel) as HTMLButtonElement;
+      expect(el.title).toBe(WHY);
+      expect(el.getAttribute('aria-disabled')).toBe('true');
+      expect(el.disabled).toBe(false);
+    }
+    expect(market.title).toBe('Market');
+    expect(market.hasAttribute('aria-disabled')).toBe(false);
+    const css = doc.getElementById('dw-autoplay-hud-style')!.textContent!;
+    expect(css).toContain('.dw-autoplay-blocked .dwap-more{opacity:.4}');
+    expect(win.getComputedStyle(market).opacity).not.toBe('.4');
+    hud.dispose();
+  });
+
+  it('a click keeps every preference and asks once for the stored modules, so the controller says its line', async () => {
+    const { win, hud, icon, nav, loot, tray, setRun, setAssist, hint } = await setup();
+    nav.click();
+    loot.click();
+    const stored = PREF_KEYS.map((k) => win.localStorage.getItem(k));
+    hud.setBlocked(WHY);
+    icon.click();
+    expect(setRun).toHaveBeenCalledTimes(1);
+    expect(setRun).toHaveBeenLastCalledWith({ attack: true, nav: false, buff: true, loot: false }, { buff: true, loot: null });
+    expect(setAssist).not.toHaveBeenCalled();
+    expect(PREF_KEYS.map((k) => win.localStorage.getItem(k))).toEqual(stored);
+    expect(tray.hidden).toBe(true);
+    expect(hint()).toBeNull();
+  });
+
+  it('with neither Attack nor Nav on, a click does nothing', async () => {
+    const { hud, icon, attack, nav, tray, setRun, hint } = await setup();
+    attack.click();
+    nav.click();
+    hud.setBlocked(WHY);
+    icon.click();
+    expect(setRun).not.toHaveBeenCalled();
+    expect(tray.hidden).toBe(true);
+    expect(hint()).toBeNull();
+  });
+
+  it('the arrow and the switches do nothing', async () => {
+    const { win, hud, more, tray, attack, nav, buff, loot, setRun, setAssist } = await setup();
+    hud.setBlocked(WHY);
+    more.click();
+    expect(tray.hidden).toBe(true);
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    for (const s of [attack, nav, buff, loot]) s.click();
+    expect(hud.modules()).toEqual({ attack: true, nav: true, buff: true, loot: true });
+    expect(PREF_KEYS.map((k) => win.localStorage.getItem(k))).toEqual([null, null, null, null]);
+    expect(setRun).not.toHaveBeenCalled();
+    expect(setAssist).not.toHaveBeenCalled();
+  });
+
+  it('an open panel and filter list close when the block arrives', async () => {
+    const { hud, more, tray, root, q, openFilter } = await setup();
+    more.click();
+    await openFilter();
+    expect(q('.dwap-filter').hidden).toBe(false);
+    hud.setBlocked(WHY);
+    expect(tray.hidden).toBe(true);
+    expect(q('.dwap-filter').hidden).toBe(true);
+    expect(root.style.zIndex).toBe(String(ZLayer.HUD_TOOLBAR));
+  });
+
+  it('unblocking restores the titles and the controls, and starts nothing', async () => {
+    const { hud, root, icon, more, tray, setRun } = await setup();
+    const titles = [icon.title, more.title];
+    hud.setBlocked(WHY);
+    hud.setBlocked(null);
+    expect([icon.title, more.title]).toEqual(titles);
+    expect(icon.hasAttribute('aria-disabled')).toBe(false);
+    expect(more.hasAttribute('aria-disabled')).toBe(false);
+    expect(icon.getAttribute('aria-pressed')).toBe('false');
+    expect(root.classList.contains('dw-autoplay-blocked')).toBe(false);
+    expect(hud.modules()).toEqual({ attack: true, nav: true, buff: true, loot: true });
+    expect(setRun).not.toHaveBeenCalled();
+    more.click();
+    expect(tray.hidden).toBe(false);
+  });
+
+  it('the same reason again writes nothing to the DOM', async () => {
+    const { win, hud, root } = await setup();
+    let writes = 0;
+    const seen = new win.MutationObserver((records: unknown[]) => { writes += records.length; });
+    seen.observe(root, { subtree: true, attributes: true, childList: true, characterData: true });
+    hud.setBlocked(null);
+    await settle();
+    expect(writes).toBe(0);
+    hud.setBlocked(WHY);
+    await settle();
+    const first = writes;
+    expect(first).toBeGreaterThan(0); // the observer sees a change
+    hud.setBlocked(WHY);
+    hud.setBlocked(WHY);
+    await settle();
+    expect(writes).toBe(first);
+    seen.disconnect();
+  });
+});

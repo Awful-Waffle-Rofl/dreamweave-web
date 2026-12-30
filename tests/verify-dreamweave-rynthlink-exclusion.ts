@@ -193,6 +193,20 @@ describe('Auto Fight and Patrol never run while Rynth is linked', () => {
     expect(r.autoPlay.state.patrol).toBe(true);
   });
 
+  it('stopping on the link takes Patrol\'s line and markers off the ground', async () => {
+    const r = rynthWorldRig();
+    r.state.patrolPoints = ['42.1N, 33.6E', '42.2N, 33.6E'];
+    const route: number[] = [];
+    r.autoPlay.onRouteProgress = (points) => { route.push(points.length); };
+    r.runtime.bindWorld(r.world);
+    r.login();
+    r.open();
+    await r.autoPlay.setRun(false, true);
+    expect(route).toEqual([2]);
+    r.rynth.ack();
+    expect(route).toEqual([2, 0]);
+  });
+
   it('a Fight still gathering when the link opens never starts', async () => {
     const r = rynthWorldRig();
     r.state.gatherHangs = true;
