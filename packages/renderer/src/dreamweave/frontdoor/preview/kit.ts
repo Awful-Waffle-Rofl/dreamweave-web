@@ -198,6 +198,8 @@ class PreviewView {
   private assetsTimer: unknown = null;
   /** Looks at the text since there was a figure to show. */
   private looks = 0;
+  /** Tells the gate that no first figure is waited for any more. */
+  private figureDone: (() => void) | null = null;
   private cancelDraw: (() => void) | null = null;
   private disposed = false;
   private frameCount = 0;
@@ -235,6 +237,7 @@ class PreviewView {
       ? opts.createController(this.figures, show, opts.env)
       : new PreviewController(this.figures, show, opts.env, () => this.turn());
     this.links = opts.links ?? doorLinks;
+    this.controller.onStatus((s) => { if (s.state === 'unavailable') this.figureDone?.(); });
     this.animator = opts.createAnimator ? opts.createAnimator(this.figures) : new ChargenViewAnimator(this.figures.db);
     this.timers = opts.env ?? { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
     this.zoomT = this.zoomTarget = opts.zoomedIn ? 1 : 0;
@@ -308,6 +311,7 @@ class PreviewView {
   private ask(): void {
     if (this.asked) return;
     this.asked = true;
+    if (this.fatal === null && !this.disposed) this.figureDone = this.links.expectFigure();
     if (this.assets) this.tellAll();
   }
 
@@ -345,6 +349,7 @@ class PreviewView {
   private fail(reason: string): void {
     if (this.fatal !== null) return;
     this.fatal = reason;
+    this.figureDone?.();
     this.stopLoop();
     // "Unavailable" is the last word: nothing of the loading text may follow it.
     this.assets = false;
@@ -403,6 +408,7 @@ class PreviewView {
     this.clearAnimRetry();
     if (this.assetsTimer !== null) this.timers.clearTimer(this.assetsTimer);
     this.cancelDraw?.();
+    this.figureDone?.();
     for (const lease of this.leases) lease.release();
     this.leases.clear();
     this.says.clear();
@@ -570,7 +576,7 @@ class PreviewView {
     const frames = this.animator.frames();
     view.setPose(frames.length > 0 ? (frames as never) : null, this.heading);
     view.stepParticles(dt);
-    if (view.draw(this.canvas)) { this.frameCount++; return; }
+    if (view.draw(this.canvas)) { this.frameCount++; if (this.hasFigure) this.figureDone?.(); return; }
     // Nothing drawn: a lost context keeps the last good frame; a closed view (a fault, the instance gone) leaves the doll absent.
     if (view.closed) this.viewStopped();
   }

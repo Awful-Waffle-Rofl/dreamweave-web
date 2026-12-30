@@ -2,6 +2,7 @@
  * The door's turn-taking with the world's early shader links (dreamweave/frontdoor/doorLinks.ts, LinkQueue `hold`, preview/kit.ts, preview/stage.ts). The fake GL's link
  * model is shared by the game's context and the preview's, as the driver is: an answer asked on either while a link of either is unfinished is a violation and throws.
  */
+import { linkCostOf, linkTierOf } from '../packages/acgl2/src/gl/LinkQueue.js';
 import { describe, expect, it, vi } from 'vitest';
 import * as core from '../packages/acgl2/src/index.js';
 import { RECOMMENDED_DYNAMIC_PARTS, Acgl2, linkQueueFor, type LinkQueue } from '../packages/acgl2/src/index.js';
@@ -208,6 +209,49 @@ describe('the preview is built while the world\'s programs link', () => {
     expect(x.game.violations.slice(0, 1).join() + x.preview.violations.slice(0, 1).join()).toBe('');
     expect(links.remaining()).toBe(true);
     kit.dispose();
+  });
+
+  /** The real early programs on the game's context, recording the programs in the order they go out. */
+  function recorded() {
+    const x = contexts(), links = new DoorLinks(), queue = linkQueueFor(x.game.gl), out: string[] = [];
+    const submit = queue.submit.bind(queue);
+    vi.spyOn(queue, 'submit').mockImplementation((r) => submit({ ...r, issue: () => { out.push(r.name); r.issue(); } }));
+    const early = door(x, links);
+    /** The costs of what goes out in the next `ms`. */
+    const next = async (ms: number): Promise<number[]> => { const from = out.length; await x.c.run(ms); return out.slice(from).map(linkCostOf); };
+    return { x, links, queue, out, early, next };
+  }
+  const falling = (c: number[]): boolean => c.every((v, i) => i === 0 || v <= c[i - 1]!);
+  const rising = (c: number[]): boolean => c.every((v, i) => i === 0 || v >= c[i - 1]!);
+
+  it('longest first on the sign-in screen, shortest while a figure is waited for, longest again once it is drawn', async () => {
+    const r = recorded();
+    const signIn = await r.next(200);
+    const done = r.links.expectFigure();
+    const select = await r.next(300);
+    done();
+    done();
+    const after = await r.next(300);
+    for (const phase of [signIn, select, after]) expect(phase.length).toBeGreaterThan(1);
+    expect([falling(signIn), rising(select), falling(after)]).toEqual([true, true, true]);
+    expect(Math.max(...select)).toBeLessThan(Math.min(...signIn)); // the figure waits for at most a small one
+  });
+
+  it('after Play no link but the tunnel\'s goes out before its picture, and the door stays up until then', async () => {
+    const r = recorded(), hide = vi.fn();
+    await r.x.c.run(30);
+    expect(r.out).toHaveLength(1); // one long link in flight at Play
+    r.links.played();
+    r.early.state.phase = 'pending';
+    r.links.holdDoor(hide);
+    await r.x.c.run(2000);
+    expect(r.out.slice(1).map(linkTierOf)).toEqual([0]);
+    expect(hide).not.toHaveBeenCalled();
+    r.links.arrived();
+    expect(hide).toHaveBeenCalledTimes(1);
+    await r.x.c.run(500);
+    expect(r.out.length).toBeGreaterThan(2);
+    expect(r.x.game.violations).toEqual([]);
   });
 
   it('switched off, or with parallel compile, the preview waits for nothing and nothing remains', async () => {

@@ -2,6 +2,7 @@
  * acgl2 host bridge (dreamweave/acgl2/install.ts, switch.ts, feed.ts): the URL switch, the live toggle, the `__ac.acgl2` handle
  * shape, the unhealthy / throwing / indoor / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
  */
+import { DoorLinks } from '../packages/renderer/src/dreamweave/frontdoor/doorLinks.ts';
 import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
@@ -399,7 +400,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -441,6 +442,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     skyVeil: opts.skyVeil,
     overlay: opts.overlay,
     linkQueueOn: opts.linkQueueOn,
+    links: opts.links,
     oneCopyOn: opts.oneCopyOn,
     onRestored: opts.onRestored,
     gfxEffects: opts.gfxEffects,
@@ -1953,4 +1955,28 @@ describe('what the front door guesses is what build() passes to the instance', (
       }
     });
   }
+});
+
+describe('the install tells the front door when the arrival has a picture (frontdoor/doorLinks.ts)', () => {
+  const gate = () => { const links = new DoorLinks(); return { links, arrived: vi.spyOn(links, 'arrived') }; };
+
+  it('of a world frame drawn: an arrival without a tunnel', async () => {
+    const g = gate();
+    const r = rig({ search: '?acgl2=1', links: g.links });
+    await r.settle();
+    expect(g.arrived).not.toHaveBeenCalled();
+    r.frame();
+    expect(g.arrived).toHaveBeenCalled();
+  });
+
+  it('of a context lost, and of the tunnel closed', async () => {
+    const g = gate();
+    const r = rig({ search: '?acgl2=1', links: g.links });
+    await r.settle();
+    r.inst.portalTunnel.open(1);
+    r.inst.portalTunnel.close();
+    expect(g.arrived).toHaveBeenCalledTimes(1);
+    r.canvas.dispatchEvent(new Event('webglcontextlost'));
+    expect(g.arrived).toHaveBeenCalledTimes(2);
+  });
 });

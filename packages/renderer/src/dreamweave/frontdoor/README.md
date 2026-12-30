@@ -88,7 +88,8 @@ runs on every state change, so patch the DOM in place rather than rebuilding it 
 - **Tooltip.** `tip()` opens on hover, keyboard focus and tap (a tap pins it); Escape or a tap elsewhere closes it.
   On a browser without parallel compile the character preview takes turns with those links (`doorLinks.ts`): it draws one picture when one is wanted,
   says "Loading game assets" and starts its idle animation when the links are done. Play ends the turns and the text; the figure
-  stays still until the links are done.
+  stays still until the links are done. From Play until the portal tunnel's first picture only the tunnel's program is linked and the door stays up (at most
+  `TUNNEL_WAIT_MS` after the world is entered). While a figure is waited for the shortest links go first.
 
 ## The creator
 

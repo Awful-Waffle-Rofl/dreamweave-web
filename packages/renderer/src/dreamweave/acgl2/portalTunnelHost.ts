@@ -24,6 +24,8 @@ export interface PortalTunnelLike {
 }
 
 export interface PortalTunnelHostDeps {
+  /** A tunnel picture was drawn, or this tunnel gives no more (closed or faulted): the front door stops waiting for it. */
+  onPicture?(): void;
   /** The built instance (null while there is none, or the switch is off). */
   instance(): {
     createPortalTunnel?(rect: { x: number; y: number; width: number; height: number }): PortalTunnelLike; invalidateGlState(): void;
@@ -98,6 +100,7 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
   }
 
   close(): void {
+    if (this.wantedOpen) this.deps.onPicture?.();
     this.wantedOpen = false;
     this.release();
   }
@@ -132,11 +135,13 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
       t.render(this.target, this.frame);
       a.tunnelFrameDone?.();
       this.draws++;
+      d.onPicture?.();
       return true;
     } catch (err) {
       d.log('[acgl2] portal tunnel threw; no tunnel for this session', err);
       this.faulted = true;
       this.release();
+      d.onPicture?.();
       return false;
     }
   }

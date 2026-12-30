@@ -128,6 +128,12 @@ export class LinkQueue {
   private missedPending = false;
   /** While it answers true the queue links the longest first, whatever its tier (the front door: nothing is waiting for the tunnel yet). */
   longestFirst: (() => boolean) | null = null;
+  /** While it answers true the shortest go out first, whatever their tier (the front door's figure waits for a turn). Wins over `longestFirst`. */
+  shortestFirst: (() => boolean) | null = null;
+  /** The highest tier (`linkTierOf`) that may go out now; 0 keeps back everything but the portal tunnel's program. Absent: all of them. */
+  topTier: (() => number) | null = null;
+  /** While it answers true the canvas counts as unseen for `stir`: something opaque lies over it and nothing has been drawn on it. */
+  covered: (() => boolean) | null = null;
   /** While it answers true nothing further is dispatched (the front door's preview holds a lease): a link in flight still finishes. */
   hold: (() => boolean) | null = null;
   /** Fences made, for tests and reports. */
@@ -223,15 +229,18 @@ export class LinkQueue {
    */
   private stir(): void {
     const now = this.timers.now();
-    if (now - this.stirredAt < LINK_STIR_MS || !unseen(this.gl.canvas as Partial<HTMLCanvasElement> | undefined)) return;
-    this.stirredAt = now;
+    if (now - this.stirredAt < LINK_STIR_MS) return;
+    this.stirredAt = now; // before the look at the canvas, which a browser may answer by bringing its styles up to date
+    if (!this.hidden()) return;
     this.clearCanvas(this.tint === 0 ? LINK_STIR_TINT : 0);
   }
+
+  private hidden(): boolean { return this.covered?.() === true || unseen(this.gl.canvas as Partial<HTMLCanvasElement> | undefined); }
 
   /** Nothing is waited for: leave the buffer as an untouched one is, so that no tint is there when the canvas is shown. */
   private unstir(): void {
     if (this.tint === 0) return;
-    if (unseen(this.gl.canvas as Partial<HTMLCanvasElement> | undefined)) this.clearCanvas(0);
+    if (this.hidden()) this.clearCanvas(0);
     this.tint = 0; // a canvas shown meanwhile draws over it
   }
 
@@ -291,8 +300,9 @@ export class LinkQueue {
     if (this.flight.length > 0 || this.waiting.length === 0) return;
     if (this.hold?.() === true) { this.schedule(LINK_POLL_MS); return; }
     const gl = this.gl;
-    const byCost = this.longestFirst?.() === true;
-    this.waiting.sort((a, b) => (byCost ? 0 : a.tier - b.tier) || b.cost - a.cost || a.seq - b.seq);
+    const short = this.shortestFirst?.() === true, byCost = short || this.longestFirst?.() === true, top = this.topTier?.() ?? Infinity;
+    this.waiting.sort((a, b) => Number(a.tier > top) - Number(b.tier > top) || (byCost ? 0 : a.tier - b.tier) || (short ? a.cost - b.cost : b.cost - a.cost) || a.seq - b.seq);
+    if (this.waiting[0]!.tier > top) { this.schedule(LINK_POLL_MS); return; }
     let n = 1, cost = this.waiting[0]!.cost;
     if (cost < LINK_GROUP_UNDER_MS) {
       while (n < this.waiting.length && this.waiting[n]!.cost < LINK_GROUP_UNDER_MS && cost + this.waiting[n]!.cost <= LINK_GROUP_MAX_MS) cost += this.waiting[n++]!.cost;

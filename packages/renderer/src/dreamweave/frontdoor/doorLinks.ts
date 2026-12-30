@@ -3,6 +3,10 @@
  * every answer asked of ANY context until it is done, so the character preview (its own context) asks nothing while a game link is in flight: it takes a lease, and while
  * a lease is held no further game link is dispatched. Nothing here blocks: a lease is granted at the next moment nothing is in flight. Play ends every hold.
  *
+ * The gate also covers the arrival: from Play until the first picture of the world's side (the portal tunnel's, else the world's) only the tunnel's program is
+ * linked, so its uploads wait behind nothing, and the door stays up until that picture. It ends by itself: a picture, the tunnel closed or faulted, the door back,
+ * the context lost, or `TUNNEL_WAIT_MS` after the world was entered.
+ *
  * Without the early links (switched off, parallel compile, not at the door) a lease is granted at once and `remaining` is false, so the preview behaves as it always did.
  */
 
@@ -12,7 +16,16 @@ export interface DoorQueue {
   readonly busy: boolean;
   whenQuiet(fn: () => void): void;
   hold: (() => boolean) | null;
+  shortestFirst: (() => boolean) | null;
+  topTier: (() => number) | null;
+  covered: (() => boolean) | null;
 }
+
+/** The longest the door stays up after the world was entered when no picture is reported: a few times a long link and the tunnel's own. */
+export const TUNNEL_WAIT_MS = 6_000;
+
+export interface DoorTimers { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void }
+const PAGE_TIMERS: DoorTimers = { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
 
 export interface DoorLease {
   /** Granted already: nothing was in flight, the holder may go on in this task. */
@@ -30,6 +43,14 @@ export class DoorLinks {
   private planning = false;
   private leases = 0;
   private readonly waiting = new Set<() => void>();
+  /** Previews whose first figure is still to be drawn. */
+  private figures = 0;
+  /** Play was pressed and no picture of the world's side has come yet. */
+  private arriving = false;
+  private hideDoor: (() => void) | null = null;
+  private cap: unknown = null;
+
+  constructor(private readonly timers: DoorTimers = PAGE_TIMERS) {}
 
   /** The early links are about to be queued on the game context. */
   open(queue: DoorQueue, atDoor: () => boolean): void {
@@ -37,6 +58,37 @@ export class DoorLinks {
     this.atDoor = atDoor;
     this.planning = true;
     queue.hold = () => this.leases > 0 && this.atDoor();
+    queue.shortestFirst = () => this.figures > 0 && this.atDoor();
+    queue.topTier = () => (this.arriving ? 0 : Infinity);
+    queue.covered = () => this.arriving;
+  }
+
+  /** A preview has a figure to draw: until it has (the returned call: drawn, failed or closed), the shortest links go first. Nothing is held. */
+  expectFigure(): () => void {
+    let due = true;
+    this.figures++;
+    return () => { if (due) { due = false; this.figures--; } };
+  }
+
+  /** Play was pressed (handoff.ts). */
+  played(): void { this.arriving = true; }
+
+  /** The world is entered: `hide` takes the door away, at once unless the tunnel's picture is still to come. */
+  holdDoor(hide: () => void): void {
+    if (!this.arriving || this.queue === null) { this.arrived(); hide(); return; }
+    this.hideDoor = hide;
+    this.cap = this.timers.set(() => this.arrived(), TUNNEL_WAIT_MS);
+  }
+
+  /** A picture is out, or none is to be waited for (the tunnel closed or faulted, the door is back, the context is lost). Cheap: asked every tunnel frame. */
+  arrived(): void {
+    if (!this.arriving) return;
+    this.arriving = false;
+    if (this.cap !== null) { this.timers.clear(this.cap); this.cap = null; }
+    const hide = this.hideDoor;
+    this.hideDoor = null;
+    // Told from inside the tunnel's own draw: a door that throws must not read as a faulted tunnel.
+    try { hide?.(); } catch (e) { console.warn('[frontdoor] hiding the door threw', e); }
   }
 
   /** Every program of the run is in the queue (or the run gave up). */
@@ -45,6 +97,7 @@ export class DoorLinks {
   /** The game context was lost: the queue forgot who waits for a quiet moment, and nothing is in flight. */
   lost(): void {
     this.planning = false;
+    this.arrived();
     for (const grant of [...this.waiting]) grant();
   }
 

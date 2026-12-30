@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, type ProgramPlan } from '../packages/acgl2/src/index.js';
-import { LINK_POLL_MS, LINK_STIR_MS, LINK_STIR_TINT, LinkQueue, linkQueueFor, peekLinkQueue, linkCostOf, type LinkTimers } from '../packages/acgl2/src/gl/LinkQueue.js';
+import { LINK_POLL_MS, LINK_STIR_MS, LINK_STIR_TINT, LinkQueue, linkQueueFor, peekLinkQueue, linkCostOf, linkTierOf, type LinkTimers } from '../packages/acgl2/src/gl/LinkQueue.js';
 import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, grassInputForStyle, grassProgramMask } from '../packages/acgl2/src/grass/contract.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { createFakeGl, type FakeGlOptions } from './_harness/acgl2FakeGl.ts';
@@ -432,5 +432,71 @@ describe('stir: an unseen canvas is cleared while a link is waited for', () => {
     const size = { width: 800, height: 600 };
     expect(settingsChange({ ...size, isConnected: true, style: { visibility: 'visible' }, checkVisibility: () => true })).toBe(0);
     expect(settingsChange({ ...size, isConnected: false })).toBeGreaterThan(0);
+  });
+});
+
+describe('the order and the tiers the front door asks for', () => {
+  const NAMES = ['land', 'mesh', 'sky', 'post', 'grassCard', 'particle'];
+  function ordered() {
+    const c = clock(), fake = createFakeGl({ canvasSamples: 4, extensions: EXT });
+    const queue = new LinkQueue(fake.gl, { parallel: false, timers: c.timers });
+    const out: string[] = [];
+    const submit = (): void => { for (const n of NAMES) queue.submit({ name: n, issue: () => { out.push(n); }, linked: () => undefined, abandon: () => undefined }); };
+    return { c, queue, out, submit, costs: () => out.map(linkCostOf) };
+  }
+
+  it.each([false, true])('shortestFirst puts the cheapest out first, whatever the tier (longestFirst also set: %s)', (longest) => {
+    const r = ordered();
+    r.queue.longestFirst = () => longest;
+    r.queue.shortestFirst = () => true;
+    r.submit();
+    r.c.advance(5000);
+    expect(r.costs()).toEqual(NAMES.map(linkCostOf).sort((a, b) => a - b));
+  });
+
+  it('topTier 0 lets the tunnel\'s program out and nothing else, a cheap one in its group neither; all go when it lifts', () => {
+    const r = ordered();
+    let top = 0;
+    r.queue.topTier = () => top;
+    r.submit();
+    r.c.advance(5000);
+    expect(r.out.map(linkTierOf)).toEqual([0]);
+    expect(r.queue.busy).toBe(true);
+    top = Infinity;
+    r.c.advance(5000);
+    expect(r.out).toHaveLength(NAMES.length);
+  });
+
+  it('a canvas the host says is covered is cleared although the page shows it', () => {
+    const c = clock(), calls: string[] = [];
+    const gl = {
+      canvas: { isConnected: true, style: { visibility: 'visible' }, checkVisibility: () => true },
+      fenceSync: () => ({}), flush: () => undefined, deleteSync: () => undefined, isContextLost: () => false, clientWaitSync: () => 2, TIMEOUT_EXPIRED: 2,
+      getParameter: () => [0, 0, 0, 0], isEnabled: () => false, enable: () => undefined, disable: () => undefined, clearColor: () => undefined, bindFramebuffer: () => undefined,
+      clear: () => { calls.push('clear'); },
+    } as unknown as WebGL2RenderingContext;
+    const queue = new LinkQueue(gl, { parallel: false, timers: c.timers });
+    let covered = false;
+    queue.covered = () => covered;
+    queue.submit({ name: 'mesh', issue: () => undefined, linked: () => undefined, abandon: () => undefined });
+    c.advance(200);
+    expect(calls).toEqual([]);
+    covered = true;
+    c.advance(200);
+    expect(calls.length).toBeGreaterThan(1);
+  });
+
+  it('a canvas on screen is looked at no more often than LINK_STIR_MS', () => {
+    const c = clock();
+    let looks = 0;
+    const gl = {
+      canvas: { isConnected: true, style: { visibility: '' }, checkVisibility: () => { looks++; return true; } },
+      fenceSync: () => ({}), flush: () => undefined, deleteSync: () => undefined, isContextLost: () => false, clientWaitSync: () => 2, TIMEOUT_EXPIRED: 2,
+    } as unknown as WebGL2RenderingContext;
+    const queue = new LinkQueue(gl, { parallel: false, timers: c.timers });
+    queue.submit({ name: 'mesh', issue: () => undefined, linked: () => undefined, abandon: () => undefined });
+    c.advance(400);
+    expect(looks).toBeGreaterThan(1);
+    expect(looks).toBeLessThanOrEqual(400 / LINK_STIR_MS + 1);
   });
 });

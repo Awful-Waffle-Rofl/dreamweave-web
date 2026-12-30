@@ -596,6 +596,7 @@ describe('while the world\'s programs link (frontdoor/doorLinks.ts)', () => {
   function linking(busy = true) {
     const q = {
       inFlight: false as boolean, busy, quiet: [] as Array<() => void>, hold: null as DoorQueue['hold'], whenQuiet(fn: () => void): void { q.quiet.push(fn); },
+      shortestFirst: null as DoorQueue['shortestFirst'], topTier: null as DoorQueue['topTier'], covered: null as DoorQueue['covered'],
     };
     const links = new DoorLinks(), door = { at: true };
     links.open(q, () => door.at);
@@ -838,6 +839,43 @@ describe('while the world\'s programs link (frontdoor/doorLinks.ts)', () => {
     looks(1);
     expect(seen).toEqual(['assets', 'loading']);
     kit.dispose();
+  });
+
+  it('a figure is waited for from the request until it is drawn, or the preview fails or is closed; never without one', async () => {
+    const l = linking();
+    const waited = (): boolean => l.q.shortestFirst!();
+    const still = () => createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+      links: l.links, fetch: vi.fn(async () => new Response('', { status: 500 })), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null,
+      createStage: () => new Promise<PreviewStage>(() => undefined),
+    });
+    const none = still();
+    expect(waited()).toBe(false); // an account with no character
+    void none.setAppearance(1, 1, {} as never);
+    expect(waited()).toBe(true);
+    none.dispose();
+    expect(waited()).toBe(false);
+    const drawn = await make({ links: l.links });
+    drawn.showFigure();
+    expect([drawn.view.draws, waited()]).toEqual([1, false]);
+    drawn.kit.dispose();
+    const failed = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+      links: l.links, fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null, createStage: () => Promise.reject(new Error('no WebGL2')),
+    });
+    void failed.setAppearance(1, 1, {} as never);
+    await failed.debug.ready;
+    expect(waited()).toBe(false);
+    void failed.setAppearance(1, 1, {} as never);
+    expect(waited()).toBe(false);
+    const dead = createCharacterPreview(new FakeCanvas() as unknown as HTMLCanvasElement, {
+      links: l.links, fetch: vi.fn(), env: noTimers, frames: fakeFrames().sched, ResizeObserver: null, createStage: () => Promise.reject(new Error('no WebGL2')),
+    });
+    await dead.debug.ready;
+    void dead.setAppearance(1, 1, {} as never); // the first request comes after the failure
+    expect(waited()).toBe(false);
+    const unbuildable = await make({ links: l.links });
+    await unbuildable.kit.setAppearance(1, 1, {} as never);
+    expect(waited()).toBe(false); // the figure's files cannot be had: no figure is coming
+    unbuildable.kit.dispose();
   });
 
   it('a preview that fails while links remain stays unavailable, asked for a figure before or after', async () => {

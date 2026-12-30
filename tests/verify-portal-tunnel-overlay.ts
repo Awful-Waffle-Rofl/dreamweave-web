@@ -807,3 +807,19 @@ describe.skipIf(!HAS_DATS)('with the real files and the real tunnel core', { tim
     expect(portal.getFileData(0x02000306)!.byteLength).toBe(before);
   });
 });
+
+describe('the front door hears of the tunnel\'s picture', () => {
+  it('each main thread picture, and the worker\'s when it takes over', async () => {
+    const r = rig();
+    r.overlay.prime();
+    await r.loaded();
+    openTunnel(r);
+    r.overlay.draw();
+    expect(r.pictures).toEqual({ main: 1, worker: 0 });
+    r.workerFrame();
+    r.overlay.draw();
+    r.workerFrame();
+    expect(r.overlay.drawer).toBe('worker');
+    expect(r.pictures.worker).toBe(1);
+  });
+});
