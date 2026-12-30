@@ -24,6 +24,18 @@ describe('placeFramerateMeter', () => {
     expect(el.style.left).toBe('132px');
   });
 
+  it('sizes the element for three lines in the DreamWeave edition only, again after a reflow', () => {
+    const el = { style: { left: '0px', width: '128px', height: '36px' } } as unknown as HTMLElement;
+    const handle = { elements: new Map([[FPS_ELEMENT_ID, el]]) };
+    placeFramerateMeter(handle, 150, false);
+    expect([el.style.width, el.style.height]).toEqual(['128px', '36px']);
+    for (let reflow = 0; reflow < 2; reflow++) {
+      Object.assign(el.style, { width: '128px', height: '36px' });
+      placeFramerateMeter(handle, 150, true);
+      expect([el.style.width, el.style.height]).toEqual(['142px', '52px']);
+    }
+  });
+
   it('is a no-op when the layout has no meter element', () => {
     expect(() => placeFramerateMeter({ elements: new Map() })).not.toThrow();
   });

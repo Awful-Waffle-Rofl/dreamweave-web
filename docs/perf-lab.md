@@ -201,7 +201,7 @@ For a frame cost the lab scenes do not reproduce, such as a World Event. Staff a
 **What the file holds.** No name, guid, account, chat text, position or server address.
 
 - `info`: build id, preset chosen and active, canvas size, DPR, GPU and browser strings, the `shadows` effect, the perf switches. `shadowFrames` is the number of frames that cast shadows.
-- `frames`: one array per column, one entry per frame. `atMs`, `intervalMs` (rAF to rAF), `workMs` (the number MaxFPS is made from), `netHandlerMs` and `streamHandlerMs` (message and streamed-DAT handling since the previous frame, outside `workMs`), `gpuMs` (the GPU time of that row's own frame; null without the timer extension, on per-pass frames, and where the result was lost or did not land before the end), `draws`, `phase.*` (the FramePhaseTimer phases, which add up to `workMs`) and the finer parts below.
+- `frames`: one array per column, one entry per frame. `atMs`, `intervalMs` (rAF to rAF), `workMs` (the number the summary's MaxFPS and the `@framerate` meter's MaxFPS CPU are made from), `netHandlerMs` and `streamHandlerMs` (message and streamed-DAT handling since the previous frame, outside `workMs`), `gpuMs` (the GPU time of that row's own frame; null without the timer extension, on per-pass frames, and where the result was lost or did not land before the end), `draws`, `phase.*` (the FramePhaseTimer phases, which add up to `workMs`) and the finer parts below.
 - `anim.move`: remote bodies' physics step (movement and collision) and mesh sync. `anim.pose`: animation sequence and pose. Both are inside `phase.anim`.
 - The parts of `phase.render`, which do not overlap; with `render.other` they add up to it:
   - `render.feed`: the cell and object feed into acgl2.

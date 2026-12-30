@@ -1,8 +1,10 @@
 /**
  * FramerateMeter — the retail `@framerate` FPS meter as a pure model.
  *
- * DreamWeave edition: the DEG line is replaced by MaxFPS = 1 / mean CPU frame work over the last 20 frames, an uncapped
- * CPU-bound estimate of what the frame could reach without the vsync cap (GPU time is not included).
+ * DreamWeave edition: the DEG line is replaced by two uncapped estimates of what the frame could reach without the vsync cap.
+ * MaxFPS CPU = 1 / mean main-thread frame work over the last 20 frames. MaxFPS GPU = 1 / the graphics card's mean time for the
+ * 3D world only (dreamweave/perf/gpuMeter.ts). The GPU figure reads LOW when a card idles at a reduced clock under a frame
+ * cap, so it is a lower bound. `--` = no GPU reading yet, `n/a` = the browser cannot time the card.
  *
  * Ported from the decompiled EoL client (reference/client-eol, build
  * ac1_sep13); full spec with decomp line numbers in
@@ -36,6 +38,8 @@
 import { acStringHash, getStringPartsFromTable } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { formatStringInfoFloat } from './LinkStatusPanelText.js';
 import { INDICATORS_STRIP_WIDTH } from './FloatyWindowModel.js';
+import { isDreamWeave } from '../dreamweave/edition.js';
+import type { GpuMeterReading } from '../dreamweave/perf/gpuMeter.js';
 
 /** SceneTool::m_LastFrameTimes length (float[20], globals.tsv). */
 export const FPS_SAMPLE_COUNT = 20;
@@ -51,10 +55,10 @@ export const FPS_STRING_ID = acStringHash('ID_SmartBox_FPS');
 /** Verbatim DAT fragments of ID_SmartBox_FPS (escapes undone) — fallback when the table isn't loaded. */
 export const FPS_TEMPLATE_FALLBACK: readonly string[] = Object.freeze(['FPS: ', '\nDEG: ', '']);
 
-/** DreamWeave edition template: FPS then MaxFPS; independent of the DAT's "\nDEG: " fragment. */
-export const DW_FPS_TEMPLATE: readonly string[] = Object.freeze(['FPS: ', '\nMaxFPS: ', '']);
+/** DreamWeave edition template: FPS, MaxFPS CPU, MaxFPS GPU; independent of the DAT's "\nDEG: " fragment. */
+export const DW_FPS_TEMPLATE: readonly string[] = Object.freeze(['FPS: ', '\nMaxFPS CPU: ', '\nMaxFPS GPU: ', '']);
 
-/** Largest MaxFPS shown (5 digits), so the line fits the 128 px meter element. */
+/** Largest MaxFPS shown (5 digits), so the lines fit DW_FPS_ELEMENT_SIZE. */
 export const MAX_FPS_DISPLAY = 99999;
 
 /** Layout 0x2100000f (gameplay screen): the 3D view element gmSmartBoxUI (class 0x10000014). */
@@ -74,6 +78,11 @@ export const FPS_OUTLINE_COLOR_ARGB = 0xff000000;
 export const FPS_MARGIN_LEFT = 2;
 export const FPS_MARGIN_TOP = 2;
 /**
+ * DreamWeave: the element's size for three lines. In font 0x4000001a the widest line, "MaxFPS GPU: 99999", is 138 px and a
+ * line is 16 px; with the 2 px margin before the text and 2 px after it (the outline needs 1): 142 x (3 x 16 + 4).
+ */
+export const DW_FPS_ELEMENT_SIZE = Object.freeze({ width: 142, height: 52 });
+/**
  * DreamWeave fix: the meter's x in the 3D view, in design px. The DAT puts it at (0,0), exactly where the HUD's indicator
  * strip (`#hud-indicators`, 150x30, z 11, default position (0,0)) is drawn, and the 3D view's frame is the back-most HUD
  * layer, so `@framerate` showed nothing: the strip covered the whole meter. The meter sits just right of the strip
@@ -81,10 +90,20 @@ export const FPS_MARGIN_TOP = 2;
  */
 export const FPS_METER_LEFT = INDICATORS_STRIP_WIDTH + 2;
 
-/** Move the meter's element out from under the indicator strip. The edge reflow resets it, so call after each one. */
-export function placeFramerateMeter(handle: { elements: Map<number, HTMLElement> }, stripWidth: number = INDICATORS_STRIP_WIDTH): void {
+/**
+ * Move the meter's element out from under the indicator strip, and in the DreamWeave edition size it for three lines. The
+ * edge reflow resets both, so call after each one.
+ */
+export function placeFramerateMeter(
+  handle: { elements: Map<number, HTMLElement> }, stripWidth: number = INDICATORS_STRIP_WIDTH, dreamWeave: boolean = isDreamWeave(),
+): void {
   const el = handle.elements.get(FPS_ELEMENT_ID);
-  if (el) el.style.left = `${stripWidth + FPS_MARGIN_LEFT}px`;
+  if (!el) return;
+  el.style.left = `${stripWidth + FPS_MARGIN_LEFT}px`;
+  if (dreamWeave) {
+    el.style.width = `${DW_FPS_ELEMENT_SIZE.width}px`;
+    el.style.height = `${DW_FPS_ELEMENT_SIZE.height}px`;
+  }
 }
 
 /** The ID_SmartBox_FPS fragments from the DAT, else the verbatim fallback. */
@@ -147,14 +166,15 @@ export class FramerateMeter {
   }
 
   /**
-   * DreamWeave edition text, "FPS: x\nMaxFPS: y", or null while hidden. Uses DW_FPS_TEMPLATE, not the DAT. FPS keeps the
-   * retail format; MaxFPS is a whole number clamped at MAX_FPS_DISPLAY so it fits the 128 px element.
+   * DreamWeave edition text, "FPS: x\nMaxFPS CPU: y\nMaxFPS GPU: z", or null while hidden. Uses DW_FPS_TEMPLATE, not the DAT.
+   * FPS keeps the retail format; each MaxFPS is a whole number clamped at MAX_FPS_DISPLAY. `gpu` is GpuMeter's reading.
    */
-  maxFpsText(): string | null {
+  maxFpsText(gpu: GpuMeterReading = 'waiting'): string | null {
     if (!this._shown) return null;
     const fps = formatStringInfoFloat(this.fps, FPS_VARIABLE_PRECISION);
-    const max = String(Math.min(MAX_FPS_DISPLAY, Math.round(this.maxFps)));
-    return DW_FPS_TEMPLATE[0] + fps + DW_FPS_TEMPLATE[1] + max + DW_FPS_TEMPLATE[2];
+    const whole = (v: number): string => String(Math.min(MAX_FPS_DISPLAY, Math.round(v)));
+    const card = gpu === 'waiting' ? '--' : gpu === 'unsupported' ? 'n/a' : whole(gpu);
+    return DW_FPS_TEMPLATE[0] + fps + DW_FPS_TEMPLATE[1] + whole(this.maxFps) + DW_FPS_TEMPLATE[2] + card + DW_FPS_TEMPLATE[3];
   }
 
   /** Render::GetFramerate — the rate as of the last frame() call (also what Render::CalcDegLevel reads). */

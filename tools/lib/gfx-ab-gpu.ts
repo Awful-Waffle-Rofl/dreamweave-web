@@ -302,6 +302,7 @@ export async function runLiveWindows(page: BuildPage, liveSec: number, log: (s: 
   } else note += `legacy window skipped: ${start.why}. `;
   const en = await page.evaluate(`(() => { const gp = window.__ac.acgl2 && window.__ac.acgl2.gpuPass; return gp ? gp.enable(true, { mode: 'alternate', capacity: 96 }) : null; })()`) as boolean | null;
   if (en) {
+    await page.evaluate(`window.__ac.acgl2.gpuPass.drain()`); // records from before this window (the page's own meter may have held the timer)
     const recs: GpuRec[] = [];
     const t0 = Date.now();
     while (Date.now() - t0 < liveSec * 1000) {

@@ -16,8 +16,11 @@ import {
 import {
   FramerateMeter, formatFramerateText, framerateMeterTemplate,
   FPS_STRING_ID, FPS_STRING_TABLE, FPS_TEMPLATE_FALLBACK, FPS_SAMPLE_COUNT, DW_FPS_TEMPLATE,
+  DW_FPS_ELEMENT_SIZE, FPS_MARGIN_LEFT, FPS_MARGIN_TOP,
   SMARTBOX_LAYOUT_ID, SMARTBOX_ELEMENT_ID, FPS_ELEMENT_ID, FPS_ELEMENT_RECT, FPS_FONT_ID, FPS_TEXT_COLOR_ARGB,
 } from '../packages/renderer/src/ui/FramerateMeter';
+import { ACFont } from '../packages/dat-parser/src/file-types/ACFont';
+import { ACFontRenderer } from '../packages/renderer/src/ui/ACFontRenderer';
 
 /** Drive `n` frames `dt` seconds apart starting at `t0`; returns the last timestamp. */
 function run(m: FramerateMeter, t0: number, dt: number, n: number): number {
@@ -116,8 +119,8 @@ describe('FramerateMeter - DreamWeave MaxFPS', () => {
     for (let i = 0; i < FPS_SAMPLE_COUNT; i++) m.work(0.004);
     m.setShown(true);
     expect(m.maxFps).toBeCloseTo(250, 2);
-    expect(m.maxFpsText()).toBe('FPS: 32.00\nMaxFPS: 250');
-    expect(DW_FPS_TEMPLATE).toEqual(['FPS: ', '\nMaxFPS: ', '']);
+    expect(m.maxFpsText(209)).toBe('FPS: 32.00\nMaxFPS CPU: 250\nMaxFPS GPU: 209');
+    expect(DW_FPS_TEMPLATE).toEqual(['FPS: ', '\nMaxFPS CPU: ', '\nMaxFPS GPU: ', '']);
   });
 
   it('one 4 ms sample gives 250, not 5000 (divides by the samples recorded)', () => {
@@ -125,7 +128,7 @@ describe('FramerateMeter - DreamWeave MaxFPS', () => {
     m.setShown(true);
     m.work(0.004);
     expect(m.maxFps).toBeCloseTo(250, 2);
-    expect(m.maxFpsText()).toBe('FPS: 0.00\nMaxFPS: 250');
+    expect(m.maxFpsText()).toBe('FPS: 0.00\nMaxFPS CPU: 250\nMaxFPS GPU: --');
     m.work(0.004);
     expect(m.maxFps).toBeCloseTo(250, 2);
   });
@@ -134,9 +137,19 @@ describe('FramerateMeter - DreamWeave MaxFPS', () => {
     const m = new FramerateMeter();
     m.setShown(true);
     for (let i = 0; i < FPS_SAMPLE_COUNT; i++) m.work(0.00001);
-    expect(m.maxFpsText()).toMatch(/^FPS: [\d,.]+\nMaxFPS: \d{1,5}$/);
+    expect(m.maxFpsText()).toMatch(/^FPS: [\d,.]+\nMaxFPS CPU: \d{1,5}\nMaxFPS GPU: --$/);
     m.work(0.0003);
-    expect(m.maxFpsText()).toMatch(/\nMaxFPS: \d{1,5}$/);
+    expect(m.maxFpsText()).toMatch(/\nMaxFPS CPU: \d{1,5}\n/);
+  });
+
+  it('prints the GPU reading: whole and clamped, -- while waiting, n/a when unsupported', () => {
+    const m = new FramerateMeter();
+    m.setShown(true);
+    const line = (g: Parameters<FramerateMeter['maxFpsText']>[0]): string => m.maxFpsText(g)!.split('\n')[2];
+    expect(line(208.6)).toBe('MaxFPS GPU: 209');
+    expect(line(1e7)).toBe('MaxFPS GPU: 99999');
+    expect(line('waiting')).toBe('MaxFPS GPU: --');
+    expect(line('unsupported')).toBe('MaxFPS GPU: n/a');
   });
 
   it('is null while hidden', () => {
@@ -183,6 +196,17 @@ describe.skipIf(!HAVE_DATS)('FramerateMeter — DAT ground truth', () => {
   it('ID_SmartBox_FPS (231735155) in StringTable 0x23000001 is the shipped fallback', () => {
     expect(FPS_STRING_ID).toBe(231735155);
     expect(framerateMeterTemplate()).toEqual(FPS_TEMPLATE_FALLBACK);
+  });
+
+  it('the DreamWeave element holds three lines of the meter font, the widest text on one line', () => {
+    const font = ACFont.read(new DatReader(openDat(DAT_PATHS.portal).getFileData(FPS_FONT_ID)!));
+    const renderer = new ACFontRenderer(font);
+    const pad = renderer.outlinePadding;
+    const widest = Math.max(...['MaxFPS GPU: 99999', 'MaxFPS CPU: 99999', 'MaxFPS GPU: n/a', 'FPS: 99,999.00'].map((s) => renderer.measureText(s)));
+    expect(widest).toBe(138);
+    expect(renderer.lineHeight).toBe(16);
+    expect(FPS_MARGIN_LEFT + widest + pad.x).toBeLessThanOrEqual(DW_FPS_ELEMENT_SIZE.width);
+    expect(FPS_MARGIN_TOP + 3 * renderer.lineHeight + pad.y).toBeLessThanOrEqual(DW_FPS_ELEMENT_SIZE.height);
   });
 
   it('element 0x10000047 is the 128x36 hidden white outlined text at the 3D view top-left', () => {
