@@ -46,8 +46,8 @@ without sending anything.
   uses (such as `/ra`, `/rynth`, `/vt`, `/mt` and `/ub`) go to Rynth. Everything else is typed to the game as always.
 - Lines that Rynth prints in chat start with `[Rynth`.
 - Automations are off while Rynth is connected, and the Automations button shows as off.
-- After a short jump that lands close by, Rynth may ignore monsters that were already near you. Move out of their
-  sight for about half a minute and come back. Monsters you walk up to, and those there when you log in, are fine.
+- Older versions of Rynth, before 2026.12.28.1, may ignore monsters that were already near you after a short jump that
+  lands close by: move out of their sight for about half a minute and come back, or update Rynth.
 - Inside Threads Rynth cannot act, because automation is not allowed there. It still receives what the server sends.
   After you leave a Thread it stays off until you type a Rynth command (such as `/ra help`) or log out.
 - While connected, Rynth receives what the server sends your character, chat you receive included. It also gets your

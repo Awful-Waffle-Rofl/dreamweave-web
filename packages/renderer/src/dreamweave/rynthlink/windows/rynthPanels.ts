@@ -197,6 +197,9 @@ export class RynthPanels {
   frames = 0;
   /** Why nothing can be drawn (no WebGL, say); empty when all is well. */
   problem = '';
+  /** DreamWeave: the area of the last UI_VIEW that showed the windows, for the camera Rynth places labels by; 0: hidden. */
+  viewWidth = 0;
+  viewHeight = 0;
 
   private readonly parent: HTMLElement;
   private readonly textures = new Map<bigint, Texture>();
@@ -308,6 +311,7 @@ export class RynthPanels {
     this.textureBytes = 0;
     this.picture = null;
     this.viewSent = '';
+    this.viewWidth = this.viewHeight = 0;
     this.lastPoint = '';
     this.takenButtons.clear();
     this.takenKeys.clear();
@@ -329,6 +333,8 @@ export class RynthPanels {
     const view = `${width} ${height} ${uiScale} ${visible}`;
     if (view === this.viewSent) return;
     this.viewSent = view;
+    this.viewWidth = visible ? width : 0;   // DreamWeave
+    this.viewHeight = visible ? height : 0;
     this.send(UiFrameType.View, viewBody(width, height, uiScale, visible));
   }
 

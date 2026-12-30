@@ -34,6 +34,9 @@ export interface RynthWindows {
   /** The strip icon: whether the player wants the windows, kept for the next visit. */
   readonly wanted: boolean;
   setWanted(on: boolean): void;
+  /** The area Rynth was last told it draws in (UI_VIEW), for the camera of its labels; 0 while the windows are hidden. */
+  readonly viewWidth: number;
+  readonly viewHeight: number;
 }
 
 export interface RynthWindowsDeps {
@@ -147,6 +150,8 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
     bindPress(fn) { onPress = fn; },
     get playerActed() { return !!panels?.holdingDrawn || d.now() - actedAt <= PRESS_COUNTS_MS; },
     get wanted() { return wanted; },
+    get viewWidth() { return panels?.viewWidth ?? 0; },
+    get viewHeight() { return panels?.viewHeight ?? 0; },
     setWanted(on) {
       wanted = on;
       try { d.storage?.setItem(RYNTH_WINDOWS_KEY, on ? '1' : '0'); } catch { /* storage blocked: this page only */ }

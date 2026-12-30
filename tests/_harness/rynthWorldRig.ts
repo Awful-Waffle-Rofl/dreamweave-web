@@ -70,7 +70,7 @@ export function rynthWorldRig(makeWindows?: (now: () => number) => RynthWindows)
   const windows = makeWindows?.(() => at.t) ?? null;
   const state = {
     inWorld: false, teleporting: false, zone: 'outside' as 'unknown' | 'outside' | 'inside', dead: false, selected: 0,
-    vendorOpen: false, hostBuilds: 0, poseX: 10,
+    vendorOpen: false, hostBuilds: 0, poseX: 10, cell: 0xa9b40019,
     /** A Fight's loadout gather never answers; otherwise it fails at once, which a Nav-only run passes over. */
     gatherHangs: false,
     patrolPoints: [] as string[],
@@ -212,7 +212,7 @@ export function rynthWorldRig(makeWindows?: (now: () => number) => RynthWindows)
     serverAllows: () => state.serverAllows(),
     dead: () => state.dead,
     camera,
-    poseFrame: () => (state.inWorld ? { cellId: 0xa9b40019, x: state.poseX, y: 20, z: 94 } : null),
+    poseFrame: () => (state.inWorld ? { cellId: state.cell, x: state.poseX, y: 20, z: 94 } : null),
     onGround: () => true,
     selectedId: () => state.selected,
     select: (g) => { calls.push(['select', g]); selection.rynth(g); },
@@ -235,6 +235,7 @@ export function rynthWorldRig(makeWindows?: (now: () => number) => RynthWindows)
       chat.push({ text, color, type, sender });
     },
     windows,
+    route: runtime.route,
     log: (l) => logs.push(l),
   });
   world = builtWorld;

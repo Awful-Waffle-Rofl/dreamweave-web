@@ -20763,6 +20763,7 @@ async function main() {
       autoPlay: () => autoPlay,
       chatLine: rynthChatLine(rynthConnector(), gameUI), // held for the next chat log while no world is on screen
       windows: rynthWindows(),
+      route: rynthRuntime()?.route ?? null,
       log: (line) => console.warn(`[AC] ${line}`),
     }));
     rynthRuntime()?.bindWorld(rynthWorld);
@@ -24054,6 +24055,9 @@ async function main() {
     if (gameUI.portalSpaceCovering && !gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
     acgl2WorldReady.noteFrame(now, gameUI.worldHiddenByPortalSpace);
     framePhases.mark(PHASE.warmup);
+    // DreamWeave RynthLink: its route and camera, after this frame's gate and published camera so that Rynth's labels keep
+    // up with the view, and before the world draw that copies the marker record.
+    if (draw) rynthRuntime()?.route?.emit(markerRecord, sceneManager.cameraRecord);
 
     // Render 3D scene — retail SmartBox::Draw @ 00455570 draws nothing while
     // the portal-space tunnel has the SmartBox hidden (gmSmartBoxUI::UseTime

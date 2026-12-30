@@ -27,6 +27,7 @@ import { createGate, type Gate } from './gate.js';
 import { controllerMoving, createMovement } from './movement.js';
 import { createPoseFeed, type PoseDeps, type PoseFeed } from './pose.js';
 import { createRateWindow } from './rate.js';
+import type { RynthRoute } from './route/rynthRoute.js';
 import type { CloseReason, LinkSession, LinkState } from './session.js';
 import type { RynthWindows } from './windows/rynthWindows.js';
 
@@ -103,6 +104,8 @@ export interface RynthWorldDeps {
   chatLine(text: string, color: string, type: number, sender: ChatSender | null, still?: () => boolean): void;
   /** Rynth's own windows; null while their switch is off. */
   windows?: Pick<RynthWindows, 'world' | 'bindPress' | 'playerActed'> | null;
+  /** Rynth's route in the world; null while the windows' switch is off. */
+  route?: Pick<RynthRoute, 'world' | 'worldEnded'> | null;
   log(line: string): void;
 }
 
@@ -225,6 +228,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   /** The Thread the character is in has been told to Rynth and the player. */
   let threadNoted = false;
   let wasDead = false;
+  /** The cell of the last POSE: the landblock Rynth's camera is relative to. */
+  let poseCell = 0;
   /** The link had reached `linked`, so its closing is news wherever the player is. */
   let wasLinked = false;
   /** The last swing was Rynth's, so a release stops it. */
@@ -320,7 +325,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     yaw: () => d.camera.playerYaw,
     onGround: () => d.onGround(),
     target: () => d.selectedId(),
-    sendPose: (x) => p.pose(x),
+    sendPose: (x) => { poseCell = x.cell; return p.pose(x); },
     sendSelection: (id) => p.selection(id),
   });
 
@@ -409,6 +414,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       selectPending();
       movement.tick(nowMs);
       pose?.tick(nowMs);
+      // After the pose, so that the cell is this frame's. In a Thread the gate is not open, so nothing of the route shows.
+      d.route?.world(gate.state() === 'open', poseCell);
     },
 
     chat(line) {
@@ -436,6 +443,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     abandonHeldAttack() { if (linked()) d.attackRequest()?.abandonHeld(); },
 
     worldEnded() {
+      d.route?.worldEnded();
       d.windows?.world(false);
       release();
       dialog = null;
@@ -446,12 +454,14 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       // The next character's first pose and target are said again.
       const p = linked();
       pose = p ? newPose(p) : null;
+      poseCell = 0;
     },
 
     blocksAutoPlay: () => !!linked(),
 
     attach(next) {
       if (port && !next) {
+        d.route?.world(false, 0);
         d.windows?.world(false);
         release();
         pose = null;

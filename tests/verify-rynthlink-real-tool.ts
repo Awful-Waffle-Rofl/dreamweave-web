@@ -10,6 +10,8 @@ import {
   refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, suiteFiles, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 import { DRAG, buttonsIn, pictureRects, windowToDrag, windowsVerdict, type WindowsSeen } from '../tools/lib/rynthlink-windows-lib.js';
+import { draw3dBody, lineShape, ringShape, type FakeShape } from './_harness/fakeRynth.js';
+import { MIN_RUN_M, ROUTE_FRAMES, routeChanges, routeCounts, routeDrawnVerdict, routeEar, setMoved, zeroCamera, type RouteSeen } from '../tools/lib/rynthlink-route-lib.js';
 import { parseUtl } from '../packages/shared/src/routines/vtank.js';
 import { openWebSocketTransport } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.ts';
 
@@ -52,6 +54,59 @@ describe('Rynth\'s own windows (step U)', () => {
       { underOurs: { gamePresses: 0, rynthButtons: 2 } }, { hidden: { ...good.hidden, drawn: true } }, { hidden: { ...good.hidden, pictures: 3 } },
       { shownAgain: { drawn: true, pictures: 0 } }, { atSelect: { reached: true, drawn: true } }, { atSelect: { reached: false, drawn: false } }, { nextLogin: { ...good.nextLogin, status: 'Not connected.' } }, { pageErrors: 1 },
     ]);
+  });
+});
+
+describe('Rynth\'s route in the world (step M)', () => {
+  it('keeps of the wire only the route\'s frames, and knows a camera that places nothing', () => {
+    const camera = new Uint8Array(76);
+    camera[0] = 0x19;
+    expect(zeroCamera(camera)).toBe(true); // the landblock and the size are not the matrix
+    camera[72] = 1;
+    expect(zeroCamera(camera)).toBe(true);
+    camera[67] = 1;
+    expect(zeroCamera(camera)).toBe(false);
+    expect(zeroCamera(new Uint8Array(8))).toBe(false);
+    expect(routeEar(true, 0xb1, camera)).toBeNull();
+    const heard = [
+      routeEar(false, ROUTE_FRAMES.draw3d, new Uint8Array(8))!, routeEar(true, ROUTE_FRAMES.camera, camera)!,
+      routeEar(true, ROUTE_FRAMES.camera, new Uint8Array(76))!,
+    ];
+    expect(routeCounts(heard)).toEqual({ draw3d: 1, camera: 1, zeroCamera: 1 });
+  });
+
+  it('says which shapes moved between two sets, and from where to where', () => {
+    const line = (x: number, argb = 0xffff0000) => lineShape(argb, [x, 1, 0], [5, 1, 0], 0.05);
+    const ring = ringShape(0xffff0000, [5, 1, 0], 1.5, 0.05, 0.5);
+    const body = (...shapes: FakeShape[]): Uint8Array => routeEar(false, ROUTE_FRAMES.draw3d, draw3dBody(0xa9b40000, shapes))!.body!;
+    const [jitter, moved, recoloured] = routeChanges([
+      body(line(1), ring), body(line(1.001), ring), body(line(1.5), ring), body(line(1.5, 0xff00ff00), ring),
+    ]);
+    expect(jitter).toMatchObject({ shapes: [2, 2], landblocks: ['a9b40000', 'a9b40000'], moved: 0, which: [] });
+    expect(moved).toMatchObject({ moved: 1, which: [{ k: 0, kind: 1, by: 0.499 }], was: [1.001, 1, 0, 5, 1, 0, 0.05], is: [1.5, 1, 0, 5, 1, 0, 0.05] });
+    expect(recoloured).toMatchObject({ moved: 1, which: [{ k: 0, kind: 1, by: null }] });
+    expect([jitter, moved, recoloured].map(setMoved)).toEqual([false, true, true]);
+    // A set cut short moves nothing that is left, and is still another picture; so is the same numbers elsewhere.
+    const elsewhere = routeEar(false, ROUTE_FRAMES.draw3d, draw3dBody(0xaab40000, [line(1), ring]))!.body!;
+    expect(routeChanges([body(line(1), ring), body(line(1)), body(line(1), ring), elsewhere]).map(setMoved)).toEqual([true, true, true]);
+  });
+
+  it('every one of its parts must hold', () => {
+    const good: RouteSeen = {
+      draw3d: 4, drawn: { groups: 2, vertices: 90, builds: 1, lastBuildMs: 1, rebuilt: 90, shown: true }, standing: { rebuilds: 0, frames: 0 },
+      running: { rebuilds: 20, frames: 30, movedM: MIN_RUN_M, movedSets: 20, vertices: 736, rebuilt: 184 }, hidden: { shown: false }, shownAgain: { shown: true }, atSelect: { reached: true, groups: 0 },
+      nextLogin: { shown: true, vertices: 90 }, camera: { sent: 12, zero: 2 }, pageErrors: 0,
+    };
+    eachBreaks(routeDrawnVerdict, good, [
+      { draw3d: 0 }, { drawn: null }, { drawn: { ...good.drawn!, shown: false } }, { drawn: { ...good.drawn!, vertices: 0 } },
+      { standing: { rebuilds: 1, frames: 1 } }, { running: { ...good.running, rebuilds: 21 } }, { running: { ...good.running, rebuilt: 185 } }, { running: { ...good.running, rebuilds: 0 } }, { running: { ...good.running, frames: 0 } },
+      { running: { ...good.running, movedM: 0 } }, { hidden: { shown: true } }, { shownAgain: { shown: false } }, { atSelect: { reached: false, groups: 0 } },
+      { atSelect: { reached: true, groups: 2 } }, { nextLogin: { shown: false, vertices: 90 } }, { camera: { sent: 0, zero: 2 } }, { camera: { sent: 12, zero: 0 } }, { pageErrors: 1 },
+    ]);
+    // The guide line off: nothing moves, so the last build is still the first one, of everything.
+    const still = { ...good.running, movedSets: 0, rebuilds: 0, rebuilt: 736 };
+    expect(routeDrawnVerdict({ ...good, running: still })).toBe(routeDrawnVerdict(good));
+    expect(routeDrawnVerdict({ ...good, running: { ...still, rebuilds: 1 } })).not.toBe(routeDrawnVerdict(good));
   });
 });
 
