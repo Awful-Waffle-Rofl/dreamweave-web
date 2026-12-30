@@ -10,7 +10,7 @@ import * as fsMod from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadPlaybookFile, type Playbook } from '../tools/playtest/playbook.ts';
 import { planGuides } from '../tools/playtest/planner.ts';
-import { defaultRunTimeoutS, parseArgs, readSheetWithin, selectIds, SHEET_READ_MS, stampReaders, UsageError } from '../tools/playtest/run-guides.ts';
+import { defaultRunTimeoutS, onRunDeadline, parseArgs, readSheetWithin, selectIds, SHEET_READ_MS, stampReaders, UsageError } from '../tools/playtest/run-guides.ts';
 import { ChainError, guideReadStamps, loadChainFile, parseChain, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader } from '../tools/playtest/run-data.ts';
 import { withGateErases } from '../tools/playtest/executor.ts';
 import { asciiEscape, buildReport, computeTotals, loadReport, roundStats, parseReport, renderSummary, ReportError, runDirName, writeReport, type GuideRecord, type ReportFs } from '../tools/playtest/report.ts';
@@ -366,6 +366,15 @@ describe('the agent port reads targetGone as not done', () => {
       expect(JSON.stringify(toolContent(now))).toBe(JSON.stringify(toolContent(old)));
       expect('targetGone' in now).toBe(targetGone === true);
     }
+  });
+});
+
+describe('the run\'s own time limit', () => {
+  it('writes the records of the attempts in flight first, then says where the report is', () => {
+    const order: string[] = [];
+    const code = onRunDeadline((tagged, why) => order.push(`flush ${tagged}: ${why}`), 90_000, '/tmp/run-x', (l) => order.push(l))();
+    expect(order).toEqual(['flush time limit: the run reached its time limit (--run-timeout-s)', 'the run did not finish within 90 s (--run-timeout-s); the report so far is in /tmp/run-x']);
+    expect(code).not.toBe(0);
   });
 });
 

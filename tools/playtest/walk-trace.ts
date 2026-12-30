@@ -141,29 +141,34 @@ export class StepHeartbeat implements StepWatch {
 /** The files a signal writes for the attempt in flight. */
 export interface AttemptFlushOptions {
   evidence: PageEvidence;
+  /** Write the partial console.txt and travel-trace.jsonl too (default true; a run with no walk trace writes only its records). */
+  console?: boolean;
   /** Write the files under the attempt key (synchronous: a signal handler must not await). */
   write: (key: string, files: Record<string, string>) => void;
 }
 
 export class AttemptFlush {
-  private cur: { key: string; mark: number } | null = null;
+  private cur: { key: string; mark: number; records?: (why: string) => string } | null = null;
   constructor(private readonly o: AttemptFlushOptions) {}
 
-  start(key: string, mark: number): void { this.cur = { key, mark }; }
+  start(key: string, mark: number, records?: (why: string) => string): void { this.cur = { key, mark, ...(records ? { records } : {}) }; }
   /** The attempt is saving its own files (or is over): nothing partial is owed. */
   end(): void { this.cur = null; }
 
-  /** Write what the attempt in flight has collected so far as a PARTIAL console.txt and travel-trace.jsonl. Returns the key written, or null when no attempt is in flight. */
+  /** Write what the attempt in flight has collected so far: records.json (its steps, actions and notes), and a PARTIAL console.txt and travel-trace.jsonl. Returns the key written, or null when no attempt is in flight. */
   flushPartial(why: string): string | null {
     const c = this.cur;
     if (c === null) return null;
     this.cur = null;
-    const text = consoleText(this.o.evidence.console(c.mark));
-    const trace = this.o.evidence.trace(c.mark);
-    this.o.write(c.key, {
-      'console.txt': `# PARTIAL: ${why}; the attempt had not ended, so this is only what was collected so far\n${text}`,
-      ...(trace.lines.length > 0 ? { 'travel-trace.jsonl': `${trace.lines.join('\n')}\n` } : {}),
-    });
+    const files: Record<string, string> = {};
+    if (c.records) files['records.json'] = c.records(why);
+    if (this.o.console !== false) {
+      const text = consoleText(this.o.evidence.console(c.mark));
+      const trace = this.o.evidence.trace(c.mark);
+      files['console.txt'] = `# PARTIAL: ${why}; the attempt had not ended, so this is only what was collected so far\n${text}`;
+      if (trace.lines.length > 0) files['travel-trace.jsonl'] = `${trace.lines.join('\n')}\n`;
+    }
+    this.o.write(c.key, files);
     return c.key;
   }
 }

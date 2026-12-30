@@ -253,6 +253,17 @@ describe('which corpses the macro loots', () => {
     expect(said[1]).toMatch(/refused, skipping it for 200 s$/);
   });
 
+  it('a loot whose use was never answered leaves the corpse to be looted: tried again, never taken as done', async () => {
+    corpse(0x800050b1, 'Claude Test');
+    const real = api.loot.bind(api);
+    let calls = 0;
+    vi.spyOn(api, 'loot').mockImplementation((...args: Parameters<AgentApi['loot']>) => (++calls === 1 ? Promise.resolve({ ok: false, unanswered: true, message: 'Corpse: a use was never answered' }) : real(...args)));
+    api.routine.start(corpseProfile({ LootAllCorpses: true }));
+    await tick(30_000);
+    expect(calls).toBe(2);
+    expect(uses(0x800050b1)).toBe(2); // opened and closed by the second try
+  });
+
   it('a refusal that comes after the open timed out still sets the corpse aside (not an unanswered open, tried again at once)', async () => {
     corpse(0x800050a1, 'Someone Else');
     // The server answers once its walk to the corpse ends: after VTank's 1.5 s CorpseOpenTimeoutSeconds.

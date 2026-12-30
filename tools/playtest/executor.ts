@@ -47,7 +47,7 @@ import { doorText, DOOR_UNOPENABLE_TEXT, guidTarget, openerDoorGuids, openLeverD
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { liveNavto, MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnPool, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { BlockerClock, corpseName, CORPSE_GRACE_MS, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_MIN_BUDGET_MS, FIGHT_WALKIN_WITHIN_M, MEASURED_LINE_BLOCK, walkInTimeoutS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, isWalkKillOf, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
+import { BlockerClock, isRemainsOf, CORPSE_GRACE_MS, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_MIN_BUDGET_MS, FIGHT_WALKIN_WITHIN_M, MEASURED_LINE_BLOCK, walkInTimeoutS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, isWalkKillOf, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GrantedDrop, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -74,7 +74,7 @@ export interface ExecPorts {
   /** Told when each step begins and ends (tools/playtest/walk-trace.ts StepHeartbeat prints a line while a step is pending long). Absent: nothing. */
   stepWatch?: { begin(label: string): void; end(): void };
   /** Told when an attempt starts (its evidence key and console mark) and when it saves its own files, so a signal can write the console of the attempt in flight. Absent: nothing. */
-  attemptWatch?: { start(key: string, mark: number): void; end(): void };
+  attemptWatch?: { start(key: string, mark: number, records?: (why: string) => string): void; end(): void };
   log(line: string): void;
   sleep?(ms: number): Promise<void>;
   now?(): number;
@@ -143,6 +143,8 @@ export interface ExecOptions {
    * fights with the main-hand weapon it finds wielded when it starts, and wields nothing itself. The item's name is what the server called it on the `give`, else `name`.
    */
   kitEquip?: KitItem[];
+  /** Equipped instead when the server refuses one of `kitEquip` (fight.ts Kit `fallback`). */
+  kitFallback?: KitItem[];
   /** A weenie's name from the playbook (`weenies`), by wcid: the creature a fight engages is found by it, and the item `loot` takes. The names the server reported win for items. */
   weenieName?: (wcid: number) => string | null;
 }
@@ -288,6 +290,12 @@ class GuideFailure extends Error {
 }
 
 class StuckWalking extends Error {}
+
+/** The server's own refusal of a weapon for this character: the only failed equip that brings out the fallback weapon. */
+const EQUIP_REFUSED = /not skilled enough|not powerful enough|not experienced enough|another race|cannot wield|can't be wielded/i;
+/** Another move still out: the client says the item can't be wielded then too, and it is no refusal of the weapon. */
+const EQUIP_BUSY = /only move or use one item at a time|too busy/i;
+const EQUIP_RETRY_WAIT_MS = 2000;
 
 const GUIDE_DATA_REASONS: ReadonlySet<string> = new Set(['noplacement', 'unknownstep', 'unknownguide', 'unknownset', 'noweenie', 'badtype', 'badindex']);
 
@@ -439,7 +447,7 @@ class Attempt implements AttemptApi {
    * The corpses THIS attempt made itself (guid -> corpse name, and whether it was looted). A later `fightLoot` of that creature loots them instead of ignoring them as it does the
    * corpses that were already there. Per attempt, never carried over: a retry builds a new Attempt, and the world it starts in is a fresh one.
    */
-  private readonly ownCorpses = new Map<number, { name: string; looted: boolean }>();
+  private readonly ownCorpses = new Map<number, { looted: boolean }>();
   /** Monsters this step's own walks killed (WalkHooks.killed): the step's fight takes those of its creature. Emptied as each step starts. */
   private walkKills: Array<{ name: string; guid: number; wcid?: number; corpse?: number }> = [];
   readonly stepMs: number;
@@ -1474,12 +1482,29 @@ class Attempt implements AttemptApi {
 
   /** Wield or wear the kit (agent actions, so the strict gate allows them): Auto Fight uses what is in the main hand when it starts. A refusal is a setup failure. */
   private async equipKit(rec: StepRecord): Promise<void> {
-    for (const k of this.o.kitEquip ?? []) {
-      const name = this.names.get(String(k.wcid)) ?? k.name;
-      const r = await this.agentCall(() => this.ports.agent.equip(name, k.slot));
-      this.note(rec, `equip ${name}${k.slot !== undefined ? ` (${k.slot})` : ''} => ${r.ok ? 'ok' : 'failed'}: ${r.text.slice(0, 160)}`);
-      if (!r.ok) throw new GuideFailure('setup', 'setup', `equip ${name}: ${r.text.slice(0, 300)}`);
+    // Refused is the server's word on the weapon. Anything else (no answer yet, the last wield still out) is asked once more, and never a reason for the fallback weapon.
+    const isRefusal = (text: string): boolean => EQUIP_REFUSED.test(text) && !EQUIP_BUSY.test(text);
+    const wear = async (items: readonly KitItem[]): Promise<{ why: string; refused: boolean } | null> => {
+      for (const k of items) {
+        const name = this.names.get(String(k.wcid)) ?? k.name;
+        const ask = async (): Promise<{ ok: boolean; text: string }> => {
+          const r = await this.agentCall(() => this.ports.agent.equip(name, k.slot));
+          this.note(rec, `equip ${name}${k.slot !== undefined ? ` (${k.slot})` : ''} => ${r.ok ? 'ok' : 'failed'}: ${r.text.slice(0, 160)}`);
+          return r;
+        };
+        let r = await ask();
+        if (!r.ok && !isRefusal(r.text)) { await this.sleep(EQUIP_RETRY_WAIT_MS); r = await ask(); }
+        if (!r.ok) return { why: `equip ${name}: ${r.text.slice(0, 300)}`, refused: isRefusal(r.text) };
+      }
+      return null;
+    };
+    let failed = await wear(this.o.kitEquip ?? []);
+    if (failed?.refused && this.o.kitFallback !== undefined) {
+      this.note(rec, `the kit weapon was refused (${failed.why.slice(0, 160)}): equipping the fallback weapon`);
+      this.log(`WARNING: ${failed.why.slice(0, 200)}; equipping the fallback weapon`);
+      failed = await wear(this.o.kitFallback);
     }
+    if (failed !== null) throw new GuideFailure('setup', 'setup', failed.why);
   }
 
   private weenieNameOf(wcid: number, preferServer: boolean, label: string, what: string): string {
@@ -1657,7 +1682,7 @@ class Attempt implements AttemptApi {
    * `fight` (kill `count` of a creature) and `fightLoot` (kill it until its corpse gives the item, at most `cap` kills): Auto Fight, the player feature, does the
    * fighting. Attack only, aimed by `questTarget`; nothing engaged for FIGHT_ENGAGE_MS escalates to Attack plus Nav, and nothing for FIGHT_ESCALATED_ENGAGE_MS more
    * is `nodropper`. A creature that stands there but that Auto Fight's engage rule refuses (no line of fire, out of range) is walked to by the runner itself (`walkIn`, at most
-   * FIGHT_WALKIN_MAX times), since Auto Fight neither fights it nor walks toward it. A kill is a new corpse of the creature (the client names it "Corpse of <name>") or Auto Fight's own count of target deaths. For the loot, Auto Fight
+   * FIGHT_WALKIN_MAX times), since Auto Fight neither fights it nor walks toward it. A kill is new remains of the creature (the client names them "Corpse of <name>" or "Treasure of <name>") or Auto Fight's own count of target deaths. For the loot, Auto Fight
    * is paused, the corpse looted with the item's exact name, `assert item <wcid> >=1` read, and Auto Fight resumed when the item is not held. Auto Fight is
    * turned off in a `finally` on every way out.
    */
@@ -1680,7 +1705,6 @@ class Attempt implements AttemptApi {
     const creature = this.weenieNameOf(creatureWcid, false, label, 'creature');
     const loot = a.kind === 'fightLoot' ? { wcid: a.item, name: this.weenieNameOf(a.item, true, label, 'item'), cap } : null;
     const want = a.kind === 'fight' ? a.count : Number.POSITIVE_INFINITY;
-    const corpse = corpseName(creature);
     const ag = this.ports.agent;
     if (loot !== null && await this.itemHeld(label, loot.wcid)) { this.note(rec, `${describeAction(a)} => skipped (already held)`); return; }
 
@@ -1691,7 +1715,7 @@ class Attempt implements AttemptApi {
     for (const t0 = this.now(); first === null && this.now() - t0 < FIGHT_SCENE_WAIT_MS;) { this.checkDeadline(label); await this.sleep(FIGHT_POLL_MS); first = await this.scene(); }
     if (first === null) throw new GuideFailure(label, 'runner', `fight-no-scene: the page gave no scene (not in the world?) for ${FIGHT_SCENE_WAIT_MS / 1000} s before the fight`);
     // Every corpse of the creature already there is ignored as a kill of THIS action; the ones this attempt made itself and has not looted are looted below (fightLoot only).
-    const there = first.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid);
+    const there = first.corpses.filter((c) => isRemainsOf(c.name, creature)).map((c) => c.guid);
     // What this step's own walks killed of this creature is this fight's: the kill counts, and its corpse is one to loot, not one that was "already there".
     // Only a kill whose corpse is listed here is taken now; any other is counted by the loop below, once, if its corpse comes into view.
     const walked = this.walkKills.filter((k) => isWalkKillOf(k, { wcid: creatureWcid, name: creature }));
@@ -1699,7 +1723,7 @@ class Attempt implements AttemptApi {
     const mine = walked.flatMap((k) => (k.corpse !== undefined && there.includes(k.corpse) ? [k.corpse] : []));
     tally.ignore(there);
     tally.hand(mine.length);
-    for (const g of mine) this.ownCorpses.set(g, { name: corpse, looted: false });
+    for (const g of mine) this.ownCorpses.set(g, { looted: false });
     if (mine.length > 0) this.note(rec, `${describeAction(a)} => ${mine.length} ${creature} killed by this step's own walk(s) counted`);
     if (loot === null && tally.kills >= want) { this.note(rec, `${describeAction(a)} => ${tally.kills} kill(s)`); return; }
     const ownUnlooted = loot === null ? [] : there.filter((g) => this.ownCorpses.get(g)?.looted === false);
@@ -2030,8 +2054,8 @@ class Attempt implements AttemptApi {
         if (sc !== null) {
           if (sc.dead) throw this.autoFightFailure(label, { stopReason: 'died' }, 'while fighting');
           const engagedNow = sc.targetName !== null && sameName(sc.targetName, creature);
-          const fresh = tally.newCorpses(sc.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
-          for (const g of fresh) this.ownCorpses.set(g, { name: corpse, looted: false });
+          const fresh = tally.newCorpses(sc.corpses.filter((c) => isRemainsOf(c.name, creature)).map((c) => c.guid));
+          for (const g of fresh) this.ownCorpses.set(g, { looted: false });
           // A kill ends the absence: the next one (a fightLoot with a cap above 1) is decided afresh, with a wait of its own.
           if (fresh.length > 0) { respawnDecided = false; waitEnd = null; waitedS = null; respawnReason = ''; }
           if (fresh.length > 0) { lastEngaged = this.now(); progress.kill(this.now()); }
@@ -2098,7 +2122,7 @@ class Attempt implements AttemptApi {
             await this.sleep(FIGHT_POLL_MS);
             const sc2 = await this.scene();
             if (sc2 === null) continue;
-            for (const g of tally.newCorpses(sc2.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid))) this.ownCorpses.set(g, { name: corpse, looted: false });
+            for (const g of tally.newCorpses(sc2.corpses.filter((c) => isRemainsOf(c.name, creature)).map((c) => c.guid))) this.ownCorpses.set(g, { looted: false });
           }
           this.note(rec, `${describeAction(a)} => ${tally.kills} kill(s)`);
           return;
@@ -2475,8 +2499,9 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   const log = (l: string): void => ports.log(redactSecrets(l));
   const key = dumpKey(plan.guideId, attempt, o.repeat);
   const mark = ports.evidence?.mark() ?? null;
-  if (mark !== null) ports.attemptWatch?.start(key, mark);
   const head = (result: string, classification: string | null, failure: unknown): Parameters<typeof saveAttemptFiles>[2] => ({ guide: plan.guideId, attempt, round: o.repeat ?? 1, result, classification, failure });
+  // A run cut off by its time limit or a signal ends no attempt: what the steps hold by then is what `records.json` says.
+  if (mark !== null) ports.attemptWatch?.start(key, mark, (why) => recordsText(head('unfinished', 'runner', { reason: why }), a.steps));
   log(`[run] ${plan.guideId} attempt ${attempt} (plan mode ${plan.mode})`);
   try {
     await a.run();

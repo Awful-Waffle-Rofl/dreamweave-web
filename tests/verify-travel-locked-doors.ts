@@ -319,6 +319,48 @@ describe('the locked-door ladder (keys, lockpicks, lever-only, nothing)', () => 
     expect(r.reason).toMatchObject({ kind: 'lever-only', doors: [{ guid: 0x70145013, name: 'Door' }] });
     expect(r.message).toMatch(/Door #70145013 won't open by hand/);
   });
+  describe('a key whose answer never comes (PR 1021 review)', () => {
+    let busy: boolean;
+    /** The key is sent and nothing is told; the client stays busy until a Use of the door, when `freed`. `works`: the lock did open. */
+    const mute = (works: boolean, freed: boolean) => {
+      busy = false;
+      const room = lockedRoom({ lockCode: 'academy', pickable: false, pack: [key(0x80000044, 'Ring of Entry', 'academy')] });
+      host.busy = () => busy;
+      host.useWithTarget = (src: number, target: number) => { host.sent.push(`usewith ${src.toString(16)} ${target.toString(16)}`); busy = true; if (works) room.state.locked = false; return true; };
+      const use = host.use;
+      host.use = (g: number) => { if (g === DOOR && freed) busy = false; return use(g); };
+      return room;
+    };
+
+    it('the door is tried once with an ordinary use before the walk gives up, and opens', async () => {
+      const { state } = mute(true, true);
+      const r = await walk();
+      expect(r.ok, r.message).toBe(true);
+      expect(state.open).toBe(true);
+      expect(sends()).toHaveLength(2);
+    });
+
+    it('a door still locked is not left out until the pack changes: the next walk tries the key again', async () => {
+      mute(false, true);
+      expect((await walk()).ok).toBe(false);
+      expect(sends()).toHaveLength(2);
+      busy = false;
+      await walk();
+      expect(sends().length).toBeGreaterThan(2);
+    });
+
+    it('a client still busy after the walk ends the next loot with that reason, sending nothing', async () => {
+      mute(false, false);
+      expect((await walk()).ok).toBe(false);
+      host.add({ guid: 0x80000099, name: 'Chest', itemType: 0x200, x: host.me.x, y: host.me.y });
+      host.sent.length = 0;
+      const p = api.loot('Chest', null);
+      run(api, host, 5_000);
+      expect(await p).toMatchObject({ ok: false, unanswered: true });
+      expect(host.sent).toEqual([]);
+    });
+  });
+
   describe('review fixes (PR 750): a slow or silent server, a spent key, a pick without its flag, a lock that takes no key', () => {
     const clean = (): string[] => log.filter((l) => !l.startsWith('cancelled'));
 

@@ -488,8 +488,8 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       if (got) return got;
       if (!ctl.alive()) return { result: 'refused', message: 'stopped' };
       const point = mapCoordsText(a.point);
-      // id 0 matches no object, so routeNodes takes the portal standing nearest the point (within 10 m).
-      const r = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: 0 }, { point, usePortalDistance });
+      // id 0 matches no object, so routeNodes takes the portal standing nearest the point (within 10 m), else the object of the step's own name there.
+      const r = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: 0 }, { point, usePortalDistance, named: a.name });
       if (r.ok) return { result: 'ok', message: r.message };
       return { result: /not found near the point/.test(r.message) ? 'missing' : 'refused', message: r.message.split('\n')[0] ?? '' };
     },

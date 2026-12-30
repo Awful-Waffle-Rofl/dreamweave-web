@@ -183,6 +183,16 @@ describe('the partial console a signal writes', () => {
     return { dir, log, flush };
   }
 
+  it('writes the attempt\'s records too, and only them on a run with no walk trace', () => {
+    const dir = tmp();
+    const log = new PageLog({ on: () => undefined }, { now: () => new Date(AT) });
+    const flush = new AttemptFlush({ evidence: log, console: false, write: (key, files) => { writeAttemptFiles(join(dir, key), files, null); } });
+    flush.start('item/a1-r1', log.mark(), (why) => JSON.stringify({ why }));
+    expect(flush.flushPartial('the run reached its time limit')).toBe('item/a1-r1');
+    expect(JSON.parse(readFileSync(join(dir, 'item', 'a1-r1', 'records.json'), 'utf8'))).toEqual({ why: 'the run reached its time limit' });
+    expect(() => readFileSync(join(dir, 'item', 'a1-r1', 'console.txt'), 'utf8')).toThrow();
+  });
+
   it('writes what the attempt in flight has collected, marked PARTIAL, under its key', () => {
     const { dir, log, flush } = flushRig();
     log.add('[AC:Agent] walk: before the attempt');
