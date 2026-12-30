@@ -115,7 +115,8 @@ const drawn = (page: Page): Promise<boolean> => ev(page, `(() => { const c = doc
 const COUNT_PRESSES = `(() => { if (window.__rlPresses !== undefined) return; window.__rlPresses = 0;
   document.getElementById('game-canvas').addEventListener('mousedown', () => { window.__rlPresses++; }); })()`;
 const presses = (page: Page): Promise<number> => ev(page, 'window.__rlPresses');
-const topIsWorld = (page: Page, x: number, y: number): Promise<boolean> => ev(page, `document.elementFromPoint(${x}, ${y})?.id === 'game-canvas'`);
+/** Whether no window of ours is at the point. Looks past Rynth's canvas, which takes the pointer while it rests over a docked window. */
+const topIsWorld = (page: Page, x: number, y: number): Promise<boolean> => ev(page, `document.elementsFromPoint(${x}, ${y}).find((el) => el !== document.querySelector('${CANVAS}'))?.id === 'game-canvas'`);
 
 export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen: WindowsSeen; cost: Record<string, unknown> }> {
   const errorsFrom = rig.pageErrors();

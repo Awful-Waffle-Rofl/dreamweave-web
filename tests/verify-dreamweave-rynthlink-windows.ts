@@ -114,7 +114,7 @@ beforeEach(() => {
     gone.push(() => window.removeEventListener(kind, fn, o));
   };
   vi.spyOn(window, 'addEventListener').mockImplementation(recorded as typeof window.addEventListener);
-  document.body.innerHTML = '<canvas id="game-canvas"></canvas><div id="game-hud">'
+  document.body.innerHTML = `<canvas id="game-canvas"></canvas><div id="game-hud" style="position:fixed;z-index:${ZLayer.HUD_CONTENT}">`
     + `<div id="ours" style="position:absolute;z-index:${ZLayer.PANEL_BASE + 1}"><input id="field"></div>`
     + `<div id="docked" data-dw-tier="docked" style="position:absolute;z-index:${ZLayer.PANEL_BASE}"><span style="z-index:2000">row</span></div></div>`;
   canvas = document.querySelector('canvas')!;
@@ -303,13 +303,24 @@ describe('when they are shown', () => {
 
   const zOf = (el: Element): number => Number(getComputedStyle(el).zIndex);
 
-  it('in the HUD: the docked windows make way below them only while they are on the screen', () => {
+  it('in the HUD: the docked windows make way below them only while something of Rynth\'s is on the screen', () => {
     const r = rig();
     expect(zOf(docked)).toBe(ZLayer.PANEL_BASE);
     r.start();
     const layer = r.layer()!;
     expect(layer.parentElement!.id).toBe('game-hud');
     expect(zOf(layer)).toBe(ZLayer.RYNTH_WINDOWS);
+    expect(zOf(docked)).toBe(ZLayer.PANEL_BASE); // linked, and nothing drawn yet: an older rynth-host draws none
+    r.rynth.frame(UI_TEXTURE, texture(1n));
+    r.picture();
+    expect(zOf(docked)).toBe(ZLayer.RYNTH_DOCKED);
+    r.rynth.frame(UI_FRAME, new Uint8Array(9)); // a picture with nothing in it
+    nextFrame();
+    expect(zOf(docked)).toBe(ZLayer.PANEL_BASE);
+    r.picture(0, 2);
+    r.screen().dispatchEvent(new Event('webglcontextlost'));
+    expect(zOf(docked)).toBe(ZLayer.PANEL_BASE);
+    r.screen().dispatchEvent(new Event('webglcontextrestored'));
     expect(zOf(docked)).toBe(ZLayer.RYNTH_DOCKED);
     // Over the HUD bars; under the raised chat windows' steps, the pop-out windows, the dock and the first panel, in that order.
     expect(ZLayer.RYNTH_DOCKED).toBeGreaterThan(Math.max(ZLayer.HUD_BOTTOM_BAR, ZLayer.HUD_TOOLBAR, ZLayer.HUD_COMBAT_BAR, ZLayer.QUEST_DIRECTION));
@@ -318,6 +329,8 @@ describe('when they are shown', () => {
     r.windows.setWanted(false);
     expect(zOf(docked)).toBe(ZLayer.PANEL_BASE);
     r.windows.setWanted(true);
+    expect(zOf(docked)).toBe(ZLayer.PANEL_BASE); // Rynth sends a new picture when they come back
+    r.picture(0, 3);
     expect(zOf(docked)).toBe(ZLayer.RYNTH_DOCKED);
     r.rynth.close();
     expect(zOf(docked)).toBe(ZLayer.PANEL_BASE);
@@ -459,7 +472,11 @@ describe('over a window of ours that stays on screen', () => {
 
   it.each([
     ['a window the player opened', () => hud],
-    ['a dialog on the body', () => document.body.appendChild(Object.assign(document.createElement('div'), { id: 'dialog' }))],
+    ['a dialog on the body', () => {
+      const dialog = document.body.appendChild(document.createElement('div'));
+      dialog.style.cssText = `position:fixed;z-index:${ZLayer.MODAL_CONTENT}`;
+      return dialog;
+    }],
   ])('ours on %s, over something of Rynth\'s', (_what, target) => {
     const r = shown();
     const t = target();
@@ -579,7 +596,6 @@ describe('our windows on the body', () => {
   const zOf = (el: Element): number => Number(getComputedStyle(el).zIndex);
   /** The real Quests window, where main.ts puts it, and the HUD as GameUI stacks it. */
   function quests(): HTMLElement {
-    document.getElementById('game-hud')!.style.zIndex = String(ZLayer.HUD_CONTENT);
     const panel = new QuestsPinsPanel(document, document.body, qpDeps({ loadUi: () => ({ ...DEFAULT_QP_UI, open: false }) }));
     panel.toggle();
     return document.getElementById(QUESTS_PINS_ROOT_ID)!;
@@ -602,7 +618,6 @@ describe('our windows on the body', () => {
   });
 
   it('the Auto Play strip: under them closed, over them with its tray open', () => {
-    document.getElementById('game-hud')!.style.zIndex = String(ZLayer.HUD_CONTENT);
     const picker = createLootFilterPicker({ store: createLootFilterStore({ files: memoryFilterBackend(), prefs: null }), who: () => '' });
     const hud = createAutoPlayHud(document, document.body, { setRun() {}, setAssist() {}, picker });
     hud.setVisible(true);

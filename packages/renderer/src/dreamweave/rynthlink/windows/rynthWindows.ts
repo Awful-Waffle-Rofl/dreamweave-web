@@ -7,7 +7,7 @@
  *
  * All of Rynth's windows come as one picture, so they are one layer, inside #game-hud: over the world, the HUD bars and
  * the docked windows, under every window the player opens, dialogs, tooltips and menus. Our windows move to make that so
- * only while Rynth's are on the screen (ui/rynthTiers.ts). The mouse is Rynth's where it has drawn something and what
+ * only while something of Rynth's is drawn on the screen (ui/rynthTiers.ts). The mouse is Rynth's where it has drawn something and what
  * lies under the pointer is the world or painted below that layer.
  */
 import { isKeyboardField } from '../../../input/BrowserDefaults.js';
@@ -110,7 +110,8 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
    */
   const shield = (): void => {
     if (!panels || !layer) return;
-    const over = pointer !== null && !unseen() && paintedBelow(pointer.under, layer)
+    // The world's canvas is below the layer too, and is no window of ours.
+    const over = pointer !== null && !unseen() && pointer.under !== d.gameCanvas() && paintedBelow(pointer.under, layer)
       && (pointer.buttons ? panels.holding : panels.drawnAt(pointer));
     const takes = over ? 'auto' : 'none';
     if (panels.canvas.style.pointerEvents !== takes) panels.canvas.style.pointerEvents = takes;
@@ -168,13 +169,19 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
         if (drawn) onPress?.();
       },
     });
-    for (const kind of ['webglcontextlost', 'webglcontextrestored']) made.canvas.addEventListener(kind, shield);
+    for (const kind of ['webglcontextlost', 'webglcontextrestored']) made.canvas.addEventListener(kind, () => { order(); shield(); });
     if (send) made.connected(send);
     return made;
   };
 
-  /** Our windows make way only while Rynth's are on the screen; a browser that can't draw them has none there. */
-  const order = (): void => { rynthWindowsUp(d.doc, !!panels?.shown && !panels.problem); };
+  let up = false;
+  /** Our windows make way only while something of Rynth's is on the screen: a link alone draws nothing. */
+  const order = (): void => {
+    const next = !!panels?.drawing;
+    if (next === up) return;
+    up = next;
+    rynthWindowsUp(d.doc, up);
+  };
 
   /** Made when first shown: with no windows there is no canvas and no listener. */
   const refresh = (): void => {
@@ -182,8 +189,8 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
     if (on) panels ??= make();
     if (on) attach();
     panels?.show(on);
-    shield();
     order();
+    shield(); // after: what lies under Rynth's layer depends on where our windows are
   };
 
   const tell = (problem: string): void => {
@@ -196,10 +203,12 @@ export function createRynthWindows(d: RynthWindowsDeps): RynthWindows {
     read = true;
     const before = panels?.frames;
     panels?.receive(UiFrameType.Frame, body);
+    order();
     shield(); // a window of Rynth's may have come or gone under a still pointer
     if (panels?.shown && panels.frames === before) tell('a picture of Rynth\'s windows could not be read');
     d.nextFrame(() => {
       read = false;
+      order(); // the picture has been drawn by now: a browser that can't has said so
       const next = waiting;
       waiting = null;
       if (next) draw(next);

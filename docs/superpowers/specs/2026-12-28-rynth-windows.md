@@ -23,7 +23,8 @@ and sends the player's mouse and keys back. Rynth's code does not run in the pag
   `#game-hud` (`ZLayer.RYNTH_WINDOWS`): over the world, the HUD bars, the radar and the docked windows (Quests, Kill Tasks,
   Pins, chat, the Auto Play strip), under every window the player opens (panels, vendor and loot bar, world map and dungeon
   view, the Quest List, the random offer box, an open Auto Play tray), dialogs, tooltips and menus (owner, 2026-12-30).
-- **Only while they show.** A player without Rynth's windows on the screen sees no change of order. While they show, a
+- **Only while they show.** A player without Rynth's windows on the screen sees no change of order: a link alone
+  moves nothing, only a picture that draws something does. While they show, a
   style sheet moves the windows that have to, each marked with `data-dw-tier` (`dreamweave/ui/rynthTiers.ts`): the docked
   windows go below the layer (those on the body go under the whole HUD, so the HUD's bars and windows lie over them then),
   and the world map, dungeon view and vendor and loot bar come above it. Floaty chat windows keep their order among

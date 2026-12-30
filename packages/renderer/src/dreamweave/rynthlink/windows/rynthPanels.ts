@@ -255,6 +255,11 @@ export class RynthPanels {
   }
 
   get shown(): boolean { return this.on; }
+  /** DreamWeave: something of Rynth's is on the screen: windows that are on and can be drawn, and a picture that draws. */
+  get drawing(): boolean {
+    return this.on && !this.problem && !this.lost && !!this.picture?.lists.some((list) => list.commands.some((c) => c.count >= 3
+      && c.clip[2] > Math.max(0, c.clip[0]) && c.clip[3] > Math.max(0, c.clip[1]) && this.textures.has(c.texture)));
+  }
   /** DreamWeave: a button pressed on one of Rynth's windows is still down. */
   get holding(): boolean { return this.takenButtons.size > 0; }
   /** DreamWeave: the left button is still down from a press on something Rynth has drawn. */
