@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
+import { mapCoordsText } from '../packages/renderer/src/dreamweave/autoplay/mapCoords.js';
 import { NODE_TIMEOUT_MS, PORTAL_STALLED_USES, runUseStep, type NodeCtx } from '../packages/renderer/src/agent/routeNodes.js';
 
 interface Rig {
@@ -25,7 +26,7 @@ const NAME = 'Destroyed Portal to Holtburg';
  * A portal at `dist` metres. `use` answers `reply` and, per `onUse`, may begin portal space; `walkTo` answers `walk`, and `onWalk` may teleport the body
  * (portal space begins) or move it nearer.
  */
-function rig(o: { dist: number; reply?: string; ok?: boolean; onUse?: (n: number, r: Rig, enter: () => void) => void; walk?: { ok: boolean; message: string; teleported?: boolean; viaPortalSpace?: boolean }; onWalk?: (r: Rig, enter: () => void) => void }): Rig {
+function rig(o: { dist: number; object?: { kind: string; name: string }; reply?: string; ok?: boolean; onUse?: (n: number, r: Rig, enter: () => void) => void; walk?: { ok: boolean; message: string; teleported?: boolean; viaPortalSpace?: boolean }; onWalk?: (r: Rig, enter: () => void) => void }): Rig {
   let t = 0;
   let seq = 0;
   let screen = 'world';
@@ -39,7 +40,7 @@ function rig(o: { dist: number; reply?: string; ok?: boolean; onUse?: (n: number
   const me = { x: 100, y: 100, z: 0 };
   const api = {
     self: () => ({ pos: { ...me }, cell: '0x01E20103' }),
-    nearby: () => [{ guid: GUID, name: NAME, kind: 'portal', dist: dist.value, bearing: 0, relBearing: 0, dz: 0 }],
+    nearby: () => [{ guid: GUID, name: o.object?.name ?? NAME, kind: o.object?.kind ?? 'portal', dist: dist.value, bearing: 0, relBearing: 0, dz: 0 }],
     status: () => ({ screen }),
     currentSeq: () => seq,
     eventsSince: (mark: number) => events.filter((e) => e.seq > mark),
@@ -133,5 +134,19 @@ describe('runUseStep on a portal: uses that gain nothing end in one deliberate w
     expect(uses[0]).toMatchObject({ k: 'use', portal: NAME, guid: GUID, n: 1, reply: 'nothing happens', distM: 2.4, portalSpace: false });
     expect(r.trace.filter((e) => e.ev === 'walk-in')).toHaveLength(1);
     expect(r.trace.find((e) => e.ev === 'walk-in')).toMatchObject({ k: 'use', portal: NAME, guid: GUID, ok: true });
+  });
+});
+
+describe('a portal step whose place is a pressure plate', () => {
+  it('a use it refuses does not end the step: the body is walked onto it, and the teleport is the success', async () => {
+    const r = rig({
+      dist: 2, ok: false, reply: "you can't use that", object: { kind: 'other', name: 'Pressure Plate' },
+      // The first use brings the body nearer, so the third is reached before the walk-in.
+      onUse: (n, rg) => { if (n === 1) rg.dist.value = 1; },
+      onWalk: (_r, enter) => enter(),
+    });
+    const res = await runUseStep(r.ctx, { kind: 'use-portal', id: 0 }, { point: mapCoordsText({ x: 100, y: 100 }), usePortalDistance: 3, named: 'Pressure Plate' });
+    expect(res).toMatchObject({ ok: true });
+    expect(r.walks.map((w) => w.opts.within)).toEqual([0.1]);
   });
 });

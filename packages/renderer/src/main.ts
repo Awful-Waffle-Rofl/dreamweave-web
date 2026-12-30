@@ -19945,6 +19945,7 @@ async function main() {
         chatPose: (word) => chatPoseTable?.stateFor(word.toLowerCase()) ?? null,
         clientCommand: (word) => !!retailCommands.lookup(word),
         key: (code, down) => { if (down) cameraController.simulateKeyDown(code, 'agent'); else cameraController.simulateKeyUp(code, 'agent'); },
+        keyHeld: (code) => cameraController.isKeyHeld(code),
         // The heading entry points (dreamweave/autoplay/agentYawHost.ts): setYaw assigns, steerYaw turns toward it on the render frames.
         ...agentYawHost(cameraController),
         // The server moves you along the straight line between two AutonomousPositions: the walk reports each bend near a

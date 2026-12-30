@@ -2342,6 +2342,22 @@ describe('walk trace wiring: the step and attempt watches the executor calls', (
     expect(alive.failure?.reason).not.toMatch(/died/);
   });
 
+  it('attemptWatch is handed the records of the attempt in flight: its steps, actions and notes so far', async () => {
+    const r = rig();
+    let records: ((why: string) => string) | undefined;
+    let cut = '';
+    r.ports.attemptWatch = { start: (_k, _m, f) => { records = f; }, end: () => undefined };
+    r.ports.evidence = { mark: () => 7, console: () => ({ lines: [], dropped: 0 }), trace: () => ({ lines: [], dropped: 0 }) };
+    r.ports.saveAttemptFiles = async () => '/x';
+    r.ports.stepWatch = { begin: () => undefined, end: () => { cut = records!('the run reached its time limit'); } };
+    completes(r, 's0');
+    await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 0, stepMs: 3000 });
+    const got = JSON.parse(cut) as { result: string; failure: { reason: string }; steps: Array<{ id: string; actions: unknown[] }> };
+    expect(got).toMatchObject({ result: 'unfinished', failure: { reason: 'the run reached its time limit' } });
+    expect(got.steps.map((s) => s.id)).toEqual(['s0']);
+    expect(got.steps[0].actions.length).toBeGreaterThan(0);
+  });
+
   it('a step that throws still ends its watch', async () => {
     const r = rig();
     const calls: string[] = [];

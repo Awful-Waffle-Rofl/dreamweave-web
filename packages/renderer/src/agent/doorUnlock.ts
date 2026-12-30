@@ -43,6 +43,10 @@ export const UNLOCK_ANSWER_MS = 10_000;
 export const UNLOCK_BUSY_MAX_MS = 20_000;
 /** The whole ladder for one door gives up after this long (ms). */
 export const UNLOCK_TOTAL_MS = 90_000;
+/** After the short step of an unanswered use, this long (ms) for the step to be made and the server to drop its own walk, then the same use once more. */
+export const UNLOCK_STEP_SETTLE_MS = 1_500;
+/** Why an unlock or a loot ends when the server never answered a use. */
+export const USE_NEVER_ANSWERED = 'a use was never answered';
 
 const KEY_UNLOCKED = /has been unlocked/i;
 const PICK_UNLOCKED = /successfully picked the lock/i;
@@ -70,17 +74,20 @@ export interface UnlockEnv {
   seq(): number;
   /** Chat lines and refusals since an event number (text only: the server's own words). */
   texts(since: number): string[];
+  /** One short step (a movement key held a moment): it ends a walk or turn the server left hanging. Absent: no step, no second try. */
+  shortStep?(): void;
 }
 
 export type UnlockStatus =
   | { kind: 'waiting' }
   /** `by` is the item that unlocked it (null: it was found already unlocked or open). `silent`: the server said nothing; the door is tried open to find out. */
   | { kind: 'unlocked'; by: { guid: number; name: string; pick: boolean } | null; silent?: boolean; open?: boolean; message: string }
-  | { kind: 'failed'; missing: string; message: string };
+  /** `unanswered`: the server never answered a use (the client still waits for its UseDone), so nothing is known about the lock. */
+  | { kind: 'failed'; missing: string; message: string; unanswered?: boolean };
 
 type Outcome = 'unlocked' | 'spent' | 'wrong-key' | 'pick-failed' | 'untrained' | 'cannot' | 'already' | 'open' | 'busy';
 
-interface Pending { item: AgentItem; pick: boolean; at: number; seq: number; outcome?: Outcome; outAt?: number }
+interface Pending { item: AgentItem; pick: boolean; at: number; seq: number; outcome?: Outcome; outAt?: number; steppedAt?: number; retried?: boolean }
 
 export class DoorUnlocker {
   private readonly startedAt: number;
@@ -158,10 +165,12 @@ export class DoorUnlocker {
         this.pending = null;
         const done = this.apply(p, p.outcome);
         if (done) return done;
-      } else if (now - p.at > (this.env.busy() ? UNLOCK_BUSY_MAX_MS : UNLOCK_ANSWER_MS)) {
-        // Said nothing (a server that does not word it, or one that never answered), and the client's use is over (not busy; or 20 s passed): the
+      } else if (p.steppedAt !== undefined || now - p.at > (this.env.busy() ? UNLOCK_BUSY_MAX_MS : UNLOCK_ANSWER_MS)) {
+        // Still in flight after 20 s: never answered. Nothing is known about the lock, so it is never reported unlocked.
+        if (p.steppedAt !== undefined || this.env.busy()) return this.stuck(p, now);
+        // Said nothing, and the client's use is over (not busy: the server answered, in no words): the
         // item is not tried again this walk (not struck off for the session), and a key that was silent may have worked, so the door itself is
-        // tried. Never while the key's own use is in flight: the door's Use would cancel it (ACE StopExistingMoveToChains).
+        // tried.
         this.pending = null;
         this.silent.add(p.item.guid);
         if (p.pick) this.pickTries++;
@@ -173,6 +182,29 @@ export class DoorUnlocker {
     }
     if (this.env.busy()) return { kind: 'waiting' };
     return this.next();
+  }
+
+  /** A use the server never answered: one short step and the same use once more; a second silence (or no way to try again) ends the unlock. */
+  private stuck(p: Pending, now: number): UnlockStatus {
+    if (p.steppedAt === undefined) {
+      if (p.retried || !this.env.shortStep) return this.unanswered(p);
+      this.env.shortStep();
+      p.steppedAt = now;
+      return { kind: 'waiting' };
+    }
+    if (now - p.steppedAt < UNLOCK_STEP_SETTLE_MS) return { kind: 'waiting' };
+    // The client may refuse a use while the first still waits for its UseDone: that ends it too.
+    // A pick is not sent again: the first may have run and failed with only its answer lost, and a second would cost another use.
+    if (p.pick || !this.env.useWithTarget(p.item.guid, this.door.guid)) return this.unanswered(p);
+    // The first send's event number is kept, so a late answer to it still counts.
+    this.pending = { item: p.item, pick: p.pick, at: now, seq: p.seq, retried: true };
+    return { kind: 'waiting' };
+  }
+
+  private unanswered(p: Pending): UnlockStatus {
+    this.pending = null;
+    this.silent.add(p.item.guid);
+    return { kind: 'failed', unanswered: true, missing: USE_NEVER_ANSWERED, message: `${p.item.name} on ${this.door.name}: ${USE_NEVER_ANSWERED}` };
   }
 
   private apply(p: Pending, out: Outcome): UnlockStatus | null {

@@ -67,6 +67,7 @@ describe('the config', () => {
     expect(runSetupActions(CFG)).toEqual([{ kind: 'shard', verb: 'give 49563', ifMissing: true }]);
     const kit = { extraSetup: [{ kind: 'shard' as const, verb: 'give 307' }], kitEquip: [{ wcid: 307, name: 'Shortbow' }] };
     expect(withRunSetup(kit, CFG)).toEqual({ extraSetup: [{ kind: 'shard', verb: 'give 49563', ifMissing: true }, { kind: 'shard', verb: 'give 307' }], kitEquip: kit.kitEquip });
+    expect(withRunSetup({ ...kit, kitFallback: [{ wcid: 331, name: 'Mace' }] }, CFG)?.kitFallback).toEqual([{ wcid: 331, name: 'Mace' }]);
     expect(withRunSetup(null, CFG)).toEqual({ extraSetup: [{ kind: 'shard', verb: 'give 49563', ifMissing: true }], kitEquip: [] });
     expect(withRunSetup(kit, { items: [], clearFlags: CFG.clearFlags })).toBe(kit);
     expect(withRunSetup(null, { items: [], clearFlags: [] })).toBeNull();

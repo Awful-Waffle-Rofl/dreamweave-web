@@ -241,4 +241,89 @@ describe('loot of a locked chest', () => {
     expect(list[0]).toMatchObject({ guid: CHEST, name: 'Chest' });
     expect(Number.isFinite(list[0].dist)).toBe(true);
   });
+
+  describe('a use the server never answers (the client stays busy)', () => {
+    let busy: boolean;
+    /** Which use of the key the server answers (0: never). */
+    let answersOn: number;
+    let tries: number;
+    beforeEach(() => {
+      busy = false; answersOn = 0; tries = 0;
+      host.busy = () => busy;
+      host.useWithTarget = (src: number, target: number) => {
+        host.sent.push(`usewith ${src.toString(16)} ${target.toString(16)}`);
+        if (++tries === answersOn) { busy = false; locked = false; api.pushChat('The Chest has been unlocked.', 0x1a); } else busy = true;
+        return true;
+      };
+      key();
+    });
+    const keyUses = (): number => host.sent.filter((x) => x.startsWith('usewith')).length;
+
+    it('takes one short step and tries once more, then says so: never unlocked, and no Use of the chest', async () => {
+      const keys = vi.spyOn(host, 'key');
+      const p = api.loot('Chest', '^Cell Key$', undefined, { unlock: true });
+      run(api, host, 60_000);
+      const r = await p;
+      expect(r).toMatchObject({ ok: false, unanswered: true });
+      expect(r.message).toMatch(/a use was never answered/);
+      expect(r.message).not.toMatch(/unlocked/);
+      expect(keyUses()).toBe(2);
+      expect(keys.mock.calls).toContainEqual(['KeyS', true]);
+      expect(keys.mock.calls).toContainEqual(['KeyS', false]);
+      expect(host.sent.filter((x) => x.startsWith('use ')), 'only the first Use, which found it locked').toEqual([`use ${CHEST.toString(16)}`]);
+      // The next loot starts busy: it ends at once with the same reason and sends nothing.
+      host.sent.length = 0;
+      const again = api.loot('Chest', '^Cell Key$', undefined, { unlock: true });
+      run(api, host, 3_000);
+      expect(await again).toMatchObject({ ok: false, unanswered: true, message: expect.stringMatching(/a use was never answered/) });
+      expect(host.sent).toEqual([]);
+    });
+
+    it('the second try is answered: the chest is opened and the item taken', async () => {
+      answersOn = 2;
+      const r = await loot();
+      expect(r).toMatchObject({ ok: true, taken: [ITEM] });
+      expect(keyUses()).toBe(2);
+    });
+
+    it('a client that is free again is looted as ever', async () => {
+      await loot();
+      busy = false; locked = false;
+      expect(await loot()).toMatchObject({ ok: true, taken: [ITEM] });
+    });
+
+    it('an answer that comes late leaves nothing behind: a later loot begun in an ordinary busy spell waits, and loots', async () => {
+      await loot();
+      busy = false; locked = false; run(api, host, 1_000);
+      busy = true; setTimeout(() => { busy = false; }, 3_000);
+      const keys = vi.spyOn(host, 'key');
+      expect(await loot()).toMatchObject({ ok: true, taken: [ITEM] });
+      expect(keys.mock.calls).toEqual([]);
+    });
+
+    it('the step back is a tap: the key is up again with no time passed, so the body does not move', async () => {
+      const at: Array<[boolean, number]> = [];
+      vi.spyOn(host, 'key').mockImplementation((code: string, down: boolean) => { if (code === 'KeyS') at.push([down, Date.now()]); });
+      await loot();
+      expect(at.slice(0, 2).map((x) => x[0])).toEqual([true, false]);
+      expect(at[1][1]).toBe(at[0][1]);
+    });
+
+    it('a player holding the step-back key keeps it: nothing is pressed or released', async () => {
+      Object.assign(host, { keyHeld: (code: string) => code === 'KeyS' });
+      const keys = vi.spyOn(host, 'key');
+      expect(await loot()).toMatchObject({ ok: false, unanswered: true });
+      expect(keys.mock.calls.filter((c) => c[0] === 'KeyS')).toEqual([]);
+      expect(keyUses()).toBe(2);
+    });
+
+    it('a lockpick whose answer is lost gets the step back and is not used a second time', async () => {
+      host.inv.splice(host.inv.findIndex((i) => i.guid === KEY), 1);
+      pick();
+      const keys = vi.spyOn(host, 'key');
+      expect(await loot()).toMatchObject({ ok: false, unanswered: true });
+      expect(keys.mock.calls).toContainEqual(['KeyS', true]);
+      expect(keyUses()).toBe(1);
+    });
+  });
 });

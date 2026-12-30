@@ -37,6 +37,16 @@ export interface FightDeps {
   onFoe?(foe: Blocker): void;
 }
 
+/**
+ * Whether `name` is what a killed `creature` leaves behind: "Corpse of <name>", or "Treasure of <name>" for one whose remains are a treasure pile (ACE
+ * Creature_Death, PropertyBool TreasureCorpse).
+ */
+export function isRemainsOf(name: string, creature: string): boolean {
+  const n = name.trim().toLowerCase();
+  const c = creature.trim().toLowerCase();
+  return n === `corpse of ${c}` || n === `treasure of ${c}`;
+}
+
 /** One fight with the first of `hemmedBy` that is still beside the body and may be engaged; null when there is none. */
 export async function fightBlocker(api: AgentApi, hemmedBy: readonly Blocker[], deps: FightDeps, maxMs = HEMMED_FIGHT_MS): Promise<BlockerFight | null> {
   const filter = api.routine.targetFilter;
@@ -51,7 +61,7 @@ export async function fightBlocker(api: AgentApi, hemmedBy: readonly Blocker[], 
   const foe = picked && wcid !== undefined ? { ...picked, wcid } : picked;
   if (!foe || !deps.alive()) return null;
   deps.onFoe?.(foe);
-  const corpses = (): number[] => api.nearby(CORPSE_NEAR_M).filter((o) => o.kind === 'corpse' && o.name.toLowerCase() === `corpse of ${foe.name}`.toLowerCase()).map((o) => o.guid);
+  const corpses = (): number[] => api.nearby(CORPSE_NEAR_M).filter((o) => o.kind === 'corpse' && isRemainsOf(o.name, foe.name)).map((o) => o.guid);
   const lying = new Set(corpses());
   const mark = api.currentSeq();
   if (!macroOwnsFight && !api.attack(foe.guid, { far: true }).ok) return { foe, end: 'refused' };
