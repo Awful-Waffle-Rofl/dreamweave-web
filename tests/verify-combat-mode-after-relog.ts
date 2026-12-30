@@ -1,7 +1,7 @@
 /**
  * BUG.combat-mode-kept-over-relog (2026-12-29, reported by RynthLink's author) - a player who logged out with a weapon drawn came
- * back with the page still in melee. The server starts every login in peace and sends no CombatMode for it, so nothing corrected
- * the page, and a request for melee was no change and did nothing.
+ * back with the page still in melee. The server starts every login in peace. DreamWeave's says so half a second after the login, another
+ * ACE may never say it, and until then a request for melee was no change and did nothing.
  *
  * Drives what teardownWorldState (packages/renderer/src/main.ts) calls, on the shipped classes.
  */

@@ -7138,7 +7138,7 @@ async function main() {
     inventoryRequestBusy.reset();
     busyCount.reset();
     combatController.autoAttack = false;
-    // BUG.combat-mode-kept-over-relog - the server starts the next login in peace and does not say so.
+    // BUG.combat-mode-kept-over-relog - the server starts the next login in peace, and says so late or never.
     endCombatModeSession({ controller: combatController, hud: gameUI.hudState, pending: pendingCombatMode, unconfirmed: unconfirmedCombatMode });
     serverCombatMode = undefined;
     updateWorldCursor(); // GAP.84

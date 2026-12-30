@@ -286,10 +286,10 @@ export interface CombatModeSession {
 /**
  * The player left the world: the next login starts in peace, with no change waiting.
  *
- * ACE starts every login in NonCombat (Creature.cs SetEphemeralValues) and does not say so: CombatMode is a field there, not a
- * stored property, so the PlayerDescription has no CombatMode int. A client that kept the last session's mode showed combat over
- * a body in peace, and its next request for that mode was no change, so it did nothing. A server whose description does carry
- * the int is followed as before (main.ts onPlayerDescription).
+ * ACE starts every login in NonCombat (Creature.cs SetEphemeralValues), and its PlayerDescription does not say so: CombatMode is
+ * a field there, not a stored property. DreamWeave's server sends the mode about half a second after LoginComplete (Player_Location.cs
+ * ResendStanceToSelf); a server without that never does. A client that kept the last session's mode showed combat over a body in
+ * peace until then, and its next request for that mode was no change, so it did nothing.
  */
 export function endCombatModeSession(s: CombatModeSession): void {
   s.controller.setCombatMode(CombatMode.NonCombat);
