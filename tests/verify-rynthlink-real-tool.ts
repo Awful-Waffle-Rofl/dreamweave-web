@@ -9,7 +9,7 @@ import {
   longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
   refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, suiteFiles, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
-import { DRAG, buttonsIn, pictureRects, windowsVerdict, type WindowsSeen } from '../tools/lib/rynthlink-windows-lib.js';
+import { DRAG, buttonsIn, pictureRects, windowToDrag, windowsVerdict, type WindowsSeen } from '../tools/lib/rynthlink-windows-lib.js';
 import { parseUtl } from '../packages/shared/src/routines/vtank.js';
 import { openWebSocketTransport } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.ts';
 
@@ -348,4 +348,22 @@ describe('the Rynth script', () => {
     expect(await rynth.start('http://localhost:3231')).toMatchObject({ ok: false, reason: `port ${port} is already in use` });
     server.close();
   }, 30_000);
+});
+
+describe('the window step U drags', () => {
+  // Rynth's windows of the run of 2026-12-30 with release 2026.12.28.1, as logged, over a character whose Quests panel was open.
+  const WINDOWS = [[6, 59, 309, 247], [11, 59, 298, 236], [471, 175, 322, 124], [41, 89, 642, 302], [71, 119, 562, 362]].map(([x, y, w, h]) => ({ x, y, w, h }));
+  const quests = async (x: number, y: number): Promise<boolean> => !(x >= 8 && x < 348 && y >= 84 && y < 322);
+
+  it('is one it can take hold of again after the drag', async () => {
+    // The first lies under the second, which is free at first and would end under the panel; the third lies under the fourth.
+    expect(await windowToDrag(WINDOWS, quests)).toEqual(WINDOWS[3]);
+  });
+
+  it('is the first one where nothing is in the way, and none where every title bar is covered', async () => {
+    const apart = [WINDOWS[0], WINDOWS[2]];
+    expect(await windowToDrag(apart, async () => true)).toEqual(WINDOWS[0]);
+    expect(await windowToDrag(apart, async () => false)).toBeNull();
+    expect(await windowToDrag([], async () => true)).toBeNull();
+  });
 });
