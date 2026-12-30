@@ -4,6 +4,8 @@
  * a blank window with a notice when acgl2 has no view, persistence under dw.dungeon3d.window:<scope>, and input isolation from
  * a real CameraController on body. (The CameraController is built over a THREE camera: that is its own subject, not this view's.)
  */
+import { rynthWindowsUp } from '../packages/renderer/src/dreamweave/ui/rynthTiers.js';
+import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { FakeSceneView, fakeSceneViews } from './_harness/fakeSceneView.js';
@@ -58,6 +60,20 @@ const wheel = (init: Record<string, unknown> = {}) => { const e = new domWindow.
 const ptr = (type: string, init: Record<string, unknown>) => { const e = new domWindow.Event(type, { bubbles: true, cancelable: true }); Object.assign(e, { pointerId: 1, ...init }); return e; };
 
 beforeEach(() => { domWindow.document.body.innerHTML = ''; });
+
+describe('under Rynth\'s windows or over them', () => {
+  it('its own z without them, above their layer while they show', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    const root = r.parent.querySelector('[data-d3-root]') as HTMLElement;
+    const z = (): number => Number(domWindow.getComputedStyle(root).zIndex);
+    expect(z()).toBe(13);
+    rynthWindowsUp(domWindow.document, true);
+    expect(z()).toBeGreaterThan(ZLayer.RYNTH_WINDOWS);
+    rynthWindowsUp(domWindow.document, false);
+    expect(z()).toBe(13);
+  });
+});
 
 describe('Dungeon 3D window lifecycle', () => {
   it('open creates exactly one scene view; frames draw nothing while closed', () => {

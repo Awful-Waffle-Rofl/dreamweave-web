@@ -4,7 +4,7 @@
  * Rynth heard from the input frames beside them; what the game heard comes from the page.
  */
 import type { Page } from 'playwright';
-import { ev, iconStatus, rynthIcon, sleep, until } from './rynthlink-page.ts';
+import { clickIcon, ev, pointAndClick, iconStatus, sleep, until } from './rynthlink-page.ts';
 import { round, verdictOf, type StepResult } from './rynthlink-live-lib.ts';
 
 export const UI = { view: 0x08, input: 0x09, texture: 0xb0, frame: 0xb1 } as const;
@@ -47,6 +47,11 @@ export interface WindowsSeen {
   windows: number;
   dragged: { movedX: number; movedY: number; gamePresses: number; rynthButtons: number };
   beside: { gamePresses: number; rynthButtons: number };
+  /** A press on a Rynth window lying over a window of ours that stays on screen (the chat), and whether that window saw the pointer. */
+  overDocked: { gamePresses: number; rynthButtons: number; panelPresses: number; shielded: boolean };
+  /** The same over the Quests window, which is on the body and not in the HUD. */
+  overQuests: { gamePresses: number; rynthButtons: number; panelPresses: number; shielded: boolean };
+  /** A press where a window the player opened (the inventory) lies over a Rynth window. */
   underOurs: { gamePresses: number; rynthButtons: number };
   hidden: { drawn: boolean; pictures: number; gamePresses: number; rynthButtons: number };
   shownAgain: { drawn: boolean; pictures: number };
@@ -62,6 +67,7 @@ export function windowsVerdict(s: WindowsSeen): StepResult['verdict'] {
   return verdictOf(s.windows > 0
     && near(s.dragged.movedX, DRAG.x) && near(s.dragged.movedY, DRAG.y) && s.dragged.gamePresses === 0 && s.dragged.rynthButtons === 2
     && s.beside.gamePresses === 1 && s.beside.rynthButtons === 0
+    && [s.overDocked, s.overQuests].every((o) => o.gamePresses === 0 && o.rynthButtons === 2 && o.panelPresses === 0 && o.shielded)
     && s.underOurs.gamePresses === 0 && s.underOurs.rynthButtons === 0
     && !s.hidden.drawn && s.hidden.pictures === 0 && s.hidden.gamePresses === 1 && s.hidden.rynthButtons === 0
     && s.shownAgain.drawn && s.shownAgain.pictures > 0
@@ -96,13 +102,21 @@ export async function windowToDrag(windows: readonly Rect[], free: (x: number, y
   return null;
 }
 
+/** A point where a window of Rynth's and one of ours both are, by the left edge of what they share; null when they are apart. */
+export function pointInBoth(a: Rect, b: Rect): { x: number; y: number } | null {
+  const left = Math.max(a.x, b.x), top = Math.max(a.y, b.y);
+  const width = Math.min(a.x + a.w, b.x + b.w) - left, height = Math.min(a.y + a.h, b.y + b.h) - top;
+  return width >= 2 && height >= 2 ? { x: left + Math.min(6, width / 2), y: top + height / 2 } : null;
+}
+
 const CANVAS = '#rynth-windows canvas';
 const drawn = (page: Page): Promise<boolean> => ev(page, `(() => { const c = document.querySelector('${CANVAS}'); return !!c && c.getClientRects().length > 0; })()`);
 /** Counts the presses that reach the world's canvas. */
 const COUNT_PRESSES = `(() => { if (window.__rlPresses !== undefined) return; window.__rlPresses = 0;
   document.getElementById('game-canvas').addEventListener('mousedown', () => { window.__rlPresses++; }); })()`;
 const presses = (page: Page): Promise<number> => ev(page, 'window.__rlPresses');
-const topIsWorld = (page: Page, x: number, y: number): Promise<boolean> => ev(page, `document.elementFromPoint(${x}, ${y})?.id === 'game-canvas'`);
+/** Whether no window of ours is at the point. Looks past Rynth's canvas, which takes the pointer while it rests over a docked window. */
+const topIsWorld = (page: Page, x: number, y: number): Promise<boolean> => ev(page, `document.elementsFromPoint(${x}, ${y}).find((el) => el !== document.querySelector('${CANVAS}'))?.id === 'game-canvas'`);
 
 export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen: WindowsSeen; cost: Record<string, unknown> }> {
   const errorsFrom = rig.pageErrors();
@@ -177,29 +191,71 @@ export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen
   if (!free) throw new Error('no free spot of the world');
   const beside = await click(free.x, free.y);
 
-  // Under ours: the window is pulled down until it lies under the chat window, then pressed where both are.
-  const chat = await ev<Rect>(page, `(() => { const r = document.getElementById('hud-chat').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
-  await drag(grip(after), { x: chat.x + chat.w / 2 - grip(after).x, y: chat.y - 40 - grip(after).y });
-  const low = await now();
-  const both = { x: Math.max(low.x, chat.x) + 40, y: chat.y + 30 };
-  if (!(both.x < low.x + low.w && both.y < low.y + low.h) || await topIsWorld(page, both.x, both.y)) throw new Error('the window did not come to lie under the chat');
-  await rig.screenshot('windows-2-under-chat.png');
-  const underOurs = await click(both.x, both.y);
-  await page.keyboard.press('Escape');
-  await drag(grip(low), { x: grip(before).x - grip(low).x, y: grip(before).y - grip(low).y });
+  const rectOf = (selector: string): Promise<Rect> => ev(page, `(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
+  const topIsRynth = (p: { x: number; y: number }): Promise<boolean> => ev(page, `document.elementFromPoint(${p.x}, ${p.y}) === document.querySelector('${CANVAS}')`);
+
+  let held = after;
+  let inventory = false;
+  /** The window is pulled towards a window of ours, as far as Rynth lets it (it stays on the screen): where to press both. */
+  const pullOver = async (selector: string): Promise<{ x: number; y: number }> => {
+    const under = await rectOf(selector);
+    await drag(grip(held), { x: under.x + under.w / 2 - grip(held).x, y: Math.min(under.y + 30, size.h - 5) - grip(held).y });
+    held = await now();
+    const at = pointInBoth(held, under);
+    if (!at) throw new Error(`the window and ${selector} do not overlap`);
+    return at;
+  };
+  const pressOver = async (selector: string, shot: string): Promise<WindowsSeen['overDocked']> => {
+    const at = await pullOver(selector);
+    await ev(page, `(() => { window.__rlPanelPresses = 0; document.querySelector('${selector}').addEventListener('pointerdown', () => { window.__rlPanelPresses++; }, true); })()`);
+    await page.mouse.move(at.x, at.y);
+    await sleep(page, 300);
+    const shielded = await topIsRynth(at);
+    await rig.screenshot(shot);
+    const pressed = await click(at.x, at.y);
+    return { ...pressed, panelPresses: await ev<number>(page, 'window.__rlPanelPresses'), shielded };
+  };
+  let overDocked: WindowsSeen['overDocked'], overQuests: WindowsSeen['overQuests'], underOurs: WindowsSeen['underOurs'];
+  try {
+    overDocked = await pressOver('#hud-chat', 'windows-2-over-chat.png');
+    // The Quests window is opened from its HUD icon when the player has it closed.
+    if (!(await ev<boolean>(page, `!!document.querySelector('#dw-quests-pins')?.getClientRects().length`))) {
+      await pointAndClick(page, page.locator('.dwap-quests'));
+      await sleep(page, 800);
+    }
+    overQuests = await pressOver('#dw-quests-pins', 'windows-2a-over-quests.png');
+
+    // Under ours: the inventory is opened, the window pulled under it, and pressed where both are.
+    await ev(page, 'window.__ac.gameUI.toggleInventory()');
+    inventory = true;
+    await sleep(page, 1000);
+    const both = await pullOver('[data-panels-window-frame]');
+    if (await topIsWorld(page, both.x, both.y) || await topIsRynth(both)) throw new Error('the window did not come to lie under the inventory');
+    await rig.screenshot('windows-2b-under-inventory.png');
+    underOurs = await click(both.x, both.y);
+  } finally {
+    // Also after a failure: the next step finds no inventory open and no window of Rynth's left over ours.
+    await (async () => {
+      if (inventory) {
+        await ev(page, 'window.__ac.gameUI.toggleInventory()');
+        await sleep(page, 500);
+      }
+      const there = await now();
+      await drag(grip(there), { x: grip(before).x - grip(there).x, y: grip(before).y - grip(there).y });
+    })().catch((e) => rig.log(`Rynth's window was not put back: ${e}`)); // the first failure is the one to tell
+  }
 
   const cost = await costOf(page, rig);
 
-  const icon = rynthIcon(page);
   const spot = grip(await now());
-  await icon.click();
+  await clickIcon(page);
   await sleep(page, 500);
   from = mark();
   const hiddenClick = await click(spot.x, spot.y);
   await sleep(page, 2000);
   const hidden = { drawn: await drawn(page), pictures: since(from, UI.frame).length, ...hiddenClick };
   from = mark();
-  await icon.click();
+  await clickIcon(page);
   await until(page, () => since(from, UI.frame).length > 0, 5000);
   const shownAgain = { drawn: await drawn(page), pictures: since(from, UI.frame).length };
 
@@ -216,7 +272,7 @@ export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen
   await rig.screenshot('windows-4-next-login.png');
 
   return {
-    seen: { windows: first.length, dragged, beside, underOurs, hidden, shownAgain, atSelect, nextLogin, pageErrors: rig.pageErrors() - errorsFrom },
+    seen: { windows: first.length, dragged, beside, overDocked, overQuests, underOurs, hidden, shownAgain, atSelect, nextLogin, pageErrors: rig.pageErrors() - errorsFrom },
     cost,
   };
 }
@@ -229,17 +285,16 @@ async function costOf(page: Page, rig: WindowsRig, rounds = 4, blockMs = 4000): 
   await ev(page, `(() => { if (window.__rlFrames !== undefined) return; window.__rlFrames = 0; const f = () => { window.__rlFrames++; requestAnimationFrame(f); }; requestAnimationFrame(f); })()`);
   const pictures = rig.heard.filter((f) => f.type === UI.frame);
   const r = pictureRects(pictures.at(-1)!.body)[0];
-  const icon = rynthIcon(page);
   const blocks: Array<{ shown: boolean; ms: number; fps: number; pictures: number }> = [];
   for (let i = 0; i < rounds * 2; i++) {
     const shown = i % 4 === 0 || i % 4 === 3; // on, off, off, on
-    if (shown !== (await drawn(page))) { await icon.click(); await sleep(page, 700); }
+    if (shown !== (await drawn(page))) { await clickIcon(page); await sleep(page, 700); }
     const [from, busyFrom, framesFrom, at] = [rig.heard.length, await busy(), await ev<number>(page, 'window.__rlFrames'), Date.now()];
     for (let n = 0; Date.now() - at < blockMs; n++) { await page.mouse.move(r.x + 20 + (n * 7) % Math.max(20, r.w - 40), r.y + 30 + (n * 5) % Math.max(20, r.h - 40)); await sleep(page, 40); }
     const frames = (await ev<number>(page, 'window.__rlFrames')) - framesFrom;
     blocks.push({ shown, ms: round(((await busy()) - busyFrom) / frames, 3), fps: round(frames / ((Date.now() - at) / 1000), 1), pictures: rig.heard.slice(from).filter((f) => f.type === UI.frame).length });
   }
-  if (!(await drawn(page))) { await icon.click(); await sleep(page, 700); }
+  if (!(await drawn(page))) { await clickIcon(page); await sleep(page, 700); }
   await cdp.detach();
   const mean = (on: boolean): number => { const b = blocks.filter((x) => x.shown === on); return b.reduce((n, x) => n + x.ms, 0) / b.length; };
   return { mainThreadMsPerFrame: { shown: round(mean(true), 3), hidden: round(mean(false), 3), difference: round(mean(true) - mean(false), 3) }, largestPictureBytes: Math.max(...pictures.map((f) => f.body.length)), blocks };

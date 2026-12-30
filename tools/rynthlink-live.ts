@@ -27,7 +27,7 @@ import { assertLocalTarget, sessionEventKind } from './lib/perf-measure-lib.ts';
 import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.ts';
 import { ensureRequiredState, formatStateResult, parseRequirements } from './lib/required-state.ts';
 import {
-  answerDialog, answered, autoPressed, autoRunHook, carried, chat, chatCount, ev, iconStatus, lineCount, objects, rynthIcon, sleep, until, worn, zone,
+  answerDialog, clickIcon, answered, autoPressed, autoRunHook, carried, chat, chatCount, ev, iconStatus, lineCount, objects, rynthIcon, sleep, until, worn, zone,
   allowLocalNetwork, permissionStates,
 } from './lib/rynthlink-page.ts';
 import { markerPath, recoverMarker, startCheck, switchRoutes } from './lib/rynthlink-restore-lib.ts';
@@ -546,11 +546,11 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
 
     await step('12d', 'the icon, off by a right-click and on again', async () => {
       const openBefore = bridge.open;
-      await rynthIcon(page).click({ button: 'right' });
+      await clickIcon(page, { button: 'right' });
       await answerDialog(page, true); // it is linked, so it asks
       const closed = openBefore === 1 && (await until(page, () => bridge.open === 0, 5000));
       shots.off = await shootStrip(page, 'off');
-      await rynthIcon(page).click();
+      await clickIcon(page);
       await sleep(page, 1500);
       const onAgain = await iconStatus(page);
       record('12d', 'the icon, off by a right-click and on again', verdictOf(closed && shots.off.status === 'Not connected.' && /next character select/.test(onAgain)), {
@@ -603,7 +603,7 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
 
       count = bridge.connections;
       let messages = bridge.messages;
-      await icon.click();
+      await clickIcon(page);
       await until(page, () => bridge.connections > count, 10_000);
       await until(page, async () => (await light()) === 'ready' && bridge.open === 0, 5000);
       await sleep(page, 1000);
@@ -614,13 +614,13 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
         ...look, light: found,
       });
 
-      await icon.click();
+      await clickIcon(page);
       const askedLogOut = await asked(RYNTH_COPY.askLogOut);
       await answer(false);
       await sleep(page, 3000);
       const stayedOnNo = await inWorld(page) && !(await asked(RYNTH_COPY.askLogOut));
       const hellos = bridge.hellos;
-      await icon.click();
+      await clickIcon(page);
       await answer(true);
       const atSelectOnYes = await waitForCharSelect(page, { timeoutMs: 60_000, reloadEveryMs: 0, pollMs: 500 });
       await until(page, () => bridge.hellos > hellos && bridge.linked(), 20_000);
@@ -632,7 +632,7 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       record('12h-c', 'yellow: No stays, Yes logs out, links and turns green', iconLogOutVerdict(out), out);
 
       // With Rynth's windows on the page a click shows or hides them: a right-click asks.
-      await icon.click({ button: 'right' });
+      await clickIcon(page, { button: 'right' });
       const askedDisconnect = await asked(RYNTH_COPY.askDisconnect);
       await answer(true);
       await until(page, () => bridge.open === 0, 5000);
@@ -640,7 +640,7 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       record('12h-d', 'green: Yes closes the link and leaves the setting off', iconDisconnectVerdict(gone), gone);
 
       await bridge.stop();
-      await icon.click();
+      await clickIcon(page);
       await until(page, async () => /not found/.test((await hover()) ?? ''), 10_000);
       const missing = { light: await light(), hover: await hover() };
       await page.screenshot({ path: resolve(OUT, 'strip-hover-not-found.png'), clip: { x: 0, y: 0, width: 520, height: 220 } });
@@ -664,9 +664,9 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
         const before = await shootStrip(page, 'no-answer');
         await bridge.start();
         const count = bridge.connections;
-        await rynthIcon(page).click({ button: 'right' });
+        await clickIcon(page, { button: 'right' });
         await sleep(page, 1000);
-        await rynthIcon(page).click();
+        await clickIcon(page);
         await sleep(page, 2000);
         await logOut(page);
         const linked = await helloAfter(count, 20_000);

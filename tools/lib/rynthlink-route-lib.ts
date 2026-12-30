@@ -4,7 +4,7 @@
  * and what the page made of it from the agent test build's reader (rynthlink/runtime.ts).
  */
 import type { Page } from 'playwright';
-import { ev, rynthIcon, sleep, until } from './rynthlink-page.ts';
+import { clickIcon, ev, sleep, until } from './rynthlink-page.ts';
 import { round, verdictOf, type StepResult } from './rynthlink-live-lib.ts';
 
 export const ROUTE_FRAMES = { camera: 0x0d, draw3d: 0xc0 } as const;
@@ -162,12 +162,11 @@ export async function lookAtRoute(page: Page, rig: RouteRig): Promise<RouteSeen>
     vertices: ran.vertices, rebuilt: ran.rebuilt, ...(moved.length ? { changes: moved.slice(0, 4) } : {}),
   };
 
-  const icon = rynthIcon(page);
-  await icon.click();
+  await clickIcon(page);
   await sleep(page, 1500);
   const hidden = { shown: (await now()).shown };
   await rig.screenshot('route-2-hidden.png');
-  await icon.click();
+  await clickIcon(page);
   await until(page, drawnNow, 5000);
   const shownAgain = { shown: (await now()).shown };
 

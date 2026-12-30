@@ -7,6 +7,7 @@
  */
 import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { setRynthTier } from '../ui/rynthTiers.js';
 import { PINS_WINDOW_ID, TOOLBAR_WIDTH, clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { PinOp, type PinRequestArgs } from './pinWire.js';
@@ -156,6 +157,7 @@ export class PinsWindow {
     const root = this.doc.createElement('div');
     root.id = PINS_WINDOW_ROOT_ID;
     root.style.zIndex = zLayer(ZLayer.PANEL_BASE);
+    setRynthTier(root, 'docked'); // under Rynth's windows while they show
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', PINS_WINDOW_TITLE);
     root.style.pointerEvents = 'auto'; // the HUD layer it sits in lets the world be clicked through

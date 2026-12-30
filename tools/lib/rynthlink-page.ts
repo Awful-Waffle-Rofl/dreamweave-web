@@ -49,6 +49,19 @@ export const autoRunHook = (page: Page, on: boolean): Promise<unknown> => ev(pag
 
 /** Rynth's icon in the status strip, the one control of the Connect Rynth setting. */
 export const rynthIcon = (page: Page) => page.locator('#hud-indicator-rynth');
+/**
+ * Clicks a control of the page, the pointer taken there first. Left on a Rynth window over a docked window, Rynth's canvas
+ * takes the pointer all over the page, and Playwright's own hit test would wait on the control without moving the mouse.
+ */
+export async function pointAndClick(page: Page, target: ReturnType<Page['locator']>, options?: { button?: 'left' | 'right' }): Promise<void> {
+  const box = await target.boundingBox();
+  if (box) {
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await sleep(page, 200);
+  }
+  await target.click(options);
+}
+export const clickIcon = (page: Page, options?: { button?: 'left' | 'right' }): Promise<void> => pointAndClick(page, rynthIcon(page), options);
 /** What the link is doing: the first line of the icon's hover text, shown or not. */
 export const iconStatus = (page: Page): Promise<string> => ev(page, `(() => { const text = document.getElementById('hud-indicator-rynth')?.dataset.acTooltipText;
   if (!text) throw new Error('no Rynth icon with a hover text on the page');

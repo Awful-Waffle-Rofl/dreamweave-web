@@ -112,12 +112,6 @@ export const ZLayer = {
    */
   PORTAL_TUNNEL: 450,
 
-  /**
-   * DreamWeave RynthLink: Rynth's own windows (dreamweave/rynthlink/windows). One see-through canvas for all of them, so
-   * they are over the world and its overlays as one layer, and every HUD window (HUD_CONTENT) paints over them.
-   */
-  RYNTH_WINDOWS: 480,
-
   /** HUD content (vitals, radar, chat) */
   HUD_CONTENT: 500,
 
@@ -150,6 +144,19 @@ export const ZLayer = {
 
   /** Starting z for floating panels (LayoutRenderer.panelZCounter) */
   PANEL_BASE: 1000,
+
+  /**
+   * DreamWeave RynthLink: our windows' tiers while Rynth's own windows are on the screen (dreamweave/ui/rynthTiers.ts);
+   * without them every window keeps its own. Rynth's windows are one see-through canvas inside #game-hud. From the
+   * bottom: the HUD bars, the docked windows (kill tasks, pins, floaty chat), raised floaty chat windows (RYNTH_DOCKED + 1
+   * to + 5), RYNTH_WINDOWS, the world map and dungeon view, the transaction dock, the panels (PANEL_BASE + 1 and up).
+   */
+  RYNTH_DOCKED: 990,
+  RYNTH_WINDOWS: 996,
+  RYNTH_VIEW: 997,
+  RYNTH_DOCK: 998,
+  /** The docked windows on the body (Quests, the Auto Play strip): under the HUD, so Rynth's windows in it paint over them. */
+  RYNTH_BODY_DOCKED: 490,
 
   /** Cap for panel z-ordering */
   PANEL_MAX: 1999,

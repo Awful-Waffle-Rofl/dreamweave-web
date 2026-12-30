@@ -19,12 +19,27 @@ and sends the player's mouse and keys back. Rynth's code does not run in the pag
 
 ## Rules
 
-- **One layer.** All of Rynth's windows are one picture, so they cannot be mixed with ours. They are over the world and under
-  every window of ours (`ZLayer.RYNTH_WINDOWS`).
-- **Clicks.** The mouse is Rynth's only where the world would have had it. What lies on top of Rynth's windows keeps its
-  clicks. There it takes them where Rynth has drawn something, and nowhere else: Rynth's own claim on the mouse also
-  covers windows with nothing in them. Rynth hears of any other click as one outside its area, so its menus close. A
-  drag that began in a Rynth window is Rynth's to its end.
+- **One layer.** All of Rynth's windows are one picture, so they cannot be mixed with ours one by one. The layer is inside
+  `#game-hud` (`ZLayer.RYNTH_WINDOWS`): over the world, the HUD bars, the radar and the docked windows (Quests, Kill Tasks,
+  Pins, chat, the Auto Play strip), under every window the player opens (panels, vendor and loot bar, world map and dungeon
+  view, the Quest List, the random offer box, an open Auto Play tray), dialogs, tooltips and menus (owner, 2026-12-30).
+- **Only while they show.** A player without Rynth's windows on the screen sees no change of order: a link alone
+  moves nothing, only a picture that draws something does. While they show, a
+  style sheet moves the windows that have to, each marked with `data-dw-tier` (`dreamweave/ui/rynthTiers.ts`): the docked
+  windows go below the layer (those on the body go under the whole HUD, so the HUD's bars and windows lie over them then),
+  and the world map, dungeon view and vendor and loot bar come above it. Floaty chat windows keep their order among
+  themselves under it.
+- **Stated exception.** A tooltip or list that a docked window draws inside itself (the chat's talk-focus list, a Quests
+  tooltip) is part of that window, so Rynth's windows lie over it.
+- **Size.** 150% of the display's own scale, 125% on a page lower than 900 px and 100% below 750, so that RynthAi's
+  Settings window fits (`rynthScale`). Rynth is asked for at most 3. Rynth's own setting, Interface Text Size, is on top.
+- **Clicks.** The mouse is Rynth's where Rynth has drawn something and what lies under the pointer is the world or is
+  painted below the layer (decided by stacking, not by a list of windows: inside the HUD by z-index, outside it against
+  the HUD's own). Rynth's own claim on the mouse is not enough: it
+  also covers windows with nothing in them. Anything painted above keeps its clicks. Rynth hears of any other click as one
+  outside its area, so its menus close. A lifted finger leaves no pointer behind. Over a docked window the canvas takes the pointer while it is on something of
+  Rynth's, so that window shows no hover or tooltip and gets no wheel or drag. A drag of ours passes over Rynth's windows;
+  a drag that began in a Rynth window is Rynth's to its end.
 - **Keys.** A Rynth text box takes the keys while it has the keyboard, but never from a focused field of ours. A press in a
   Rynth window takes the focus from our field; a press on a window of ours takes the keyboard from Rynth. A held key
   stays with the side that had its press, so that side hears the release.
@@ -99,5 +114,7 @@ The live checks of the windows and the route are steps `U` and `M` of `tools/ryn
 - The route was looked at by day, at midnight, behind a hill, in a dungeon and with 50 waypoints.
 - Rynth's bar of window buttons is remembered since that release.
 - An older `rynth-host` cannot be told apart, so the player guide says to update Rynth first.
-- `maxScale` in `windows/rynthPanels.ts` (1.25) can go up later.
-- Rynth's main window opens under our Quests panel and stays so (owner ruling 2026-12-30: leave it).
+- The first release asked for a scale of 1.25 at most. Checked later on 2026-12-30 with 2026.12.28.1: up to 3 the link
+  stays up, above 1.5 Rynth shrinks its own font picture to fit one frame.
+- The owner ruling of 2026-12-30 to leave Rynth's main window under our Quests panel is superseded the same day by the
+  owner's request that Rynth's windows lie over it.

@@ -162,8 +162,13 @@ export interface RynthPanelsOptions {
   parent: HTMLElement;
   /** The canvas's z-index in the parent. Default 1000. */
   zIndex?: number;
-  /** Interface scale on top of the display's own. Default 1. */
-  scale?: number;
+  /** Interface scale on top of the display's own. Default 1. DreamWeave: or a function, read again at each resize. */
+  scale?: number | (() => number);
+  /**
+   * DreamWeave: the element whose layout size is the covered area's size on the screen. Default `parent`; another one
+   * where an ancestor of the parent is scaled by a CSS transform.
+   */
+  area?: HTMLElement;
   /**
    * The largest scale Rynth is asked for. Default 1.25; on a sharper display the picture is stretched, so text is
    * a little soft. Rynth bakes its font at this scale and sends it in one frame: today's rynth-host goes over the
@@ -250,6 +255,11 @@ export class RynthPanels {
   }
 
   get shown(): boolean { return this.on; }
+  /** DreamWeave: something of Rynth's is on the screen: windows that are on and can be drawn, and a picture that draws. */
+  get drawing(): boolean {
+    return this.on && !this.problem && !this.lost && !!this.picture?.lists.some((list) => list.commands.some((c) => c.count >= 3
+      && c.clip[2] > Math.max(0, c.clip[0]) && c.clip[3] > Math.max(0, c.clip[1]) && this.textures.has(c.texture)));
+  }
   /** DreamWeave: a button pressed on one of Rynth's windows is still down. */
   get holding(): boolean { return this.takenButtons.size > 0; }
   /** DreamWeave: the left button is still down from a press on something Rynth has drawn. */
@@ -320,9 +330,10 @@ export class RynthPanels {
 
   /** Tells Rynth the size of the area when it has changed, and fits the canvas to it. */
   private updateView(): void {
-    const own = this.o.scale ?? 1;
+    const own = typeof this.o.scale === 'function' ? this.o.scale() : this.o.scale ?? 1;   // DreamWeave
+    const area = this.o.area ?? this.parent;
     const uiScale = Math.min((window.devicePixelRatio || 1) * own, this.o.maxScale ?? 1.25);
-    const width = Math.round(this.parent.clientWidth * uiScale / own), height = Math.round(this.parent.clientHeight * uiScale / own);
+    const width = Math.round(area.clientWidth * uiScale / own), height = Math.round(area.clientHeight * uiScale / own);
     const visible = this.on && width >= 64 && height >= 64;
     if (visible && (this.canvas.width !== width || this.canvas.height !== height)) {
       this.canvas.width = width;
@@ -474,16 +485,24 @@ export class RynthPanels {
   }
 
   private live(e: Event): boolean {
-    // DreamWeave: windows that cannot be drawn take nothing.
-    return this.on && this.send !== null && this.picture !== null && !this.problem && !this.lost
-      && !document.pointerLockElement && (this.o.accepts?.(e) ?? true);
+    return this.usable && (this.o.accepts?.(e) ?? true);
+  }
+
+  /** DreamWeave: windows that cannot be drawn take nothing. */
+  private get usable(): boolean {
+    return this.on && this.send !== null && this.picture !== null && !this.problem && !this.lost && !document.pointerLockElement;
+  }
+
+  /** DreamWeave: whether something of Rynth's that can take input is drawn at this place of the page. */
+  drawnAt(at: { clientX: number; clientY: number }): boolean {
+    return this.usable && this.covers(this.point(at));
   }
 
   private input(...events: number[][]): void {
     this.send?.(UiFrameType.Input, Uint8Array.from(events.flat()));
   }
 
-  private point(e: MouseEvent): Point {
+  private point(e: { clientX: number; clientY: number }): Point {
     const r = this.canvas.getBoundingClientRect();
     return { x: (e.clientX - r.left) * this.canvas.width / (r.width || 1), y: (e.clientY - r.top) * this.canvas.height / (r.height || 1) };
   }

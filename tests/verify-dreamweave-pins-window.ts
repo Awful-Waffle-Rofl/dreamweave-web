@@ -244,6 +244,7 @@ describe('Pins window DOM', () => {
     panel.update(0, 1, 0, () => withPins());
     expect(root()).not.toBeNull();
     expect([root()!.getAttribute('role'), root()!.getAttribute('aria-label'), root()!.style.zIndex]).toEqual(['dialog', 'Pins', zLayer(ZLayer.PANEL_BASE)]);
+    expect(root()!.dataset.dwTier).toBe('docked'); // makes way for Rynth's windows while they show
     expect(root()!.querySelector('.dwqp-title-text')!.textContent).toBe('Pins');
     click(root()!.querySelector('.dwqp-x'));
     expect(root()).toBeNull();

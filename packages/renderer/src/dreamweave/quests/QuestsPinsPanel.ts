@@ -7,6 +7,7 @@
  */
 import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { setRynthTier } from '../ui/rynthTiers.js';
 import { QUEST_TRACKER_WINDOW_ID, clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { PinOp, type PinRequestArgs } from '../pins/pinWire.js';
 import { pinPlaceOfCoords } from '../pins/pinMapView.js';
@@ -313,6 +314,7 @@ export class QuestsPinsPanel {
     const root = this.doc.createElement('div');
     root.id = QUESTS_PINS_ROOT_ID;
     root.style.zIndex = zLayer(ZLayer.PANEL_BASE);
+    setRynthTier(root, 'body-docked'); // under Rynth's windows while they show
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', QP_TITLE);
     const w = this.doc.defaultView;
@@ -982,6 +984,7 @@ export class QuestsPinsPanel {
     const t = this.el('div', 'dwqp-toast');
     t.id = QUEST_TOAST_ROOT_ID;
     t.style.zIndex = zLayer(ZLayer.PANEL_BASE);
+    setRynthTier(t, 'body-docked');
     t.setAttribute('role', 'status');
     const icon = this.el('span', 'dwqp-toast-icon');
     icon.appendChild(this.strokeSvg(20, [['circle', [['cx', '12'], ['cy', '12'], ['r', '9.5']]], ['path', [['d', 'M7.5 12.5l3 3 6-6.5']]]]));
