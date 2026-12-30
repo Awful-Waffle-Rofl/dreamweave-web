@@ -111,7 +111,8 @@ export interface ViewTimers {
 export interface TipsView {
   /** The anchor's rect, or null when it is not on screen (absent, hidden or zero-sized). `none` is always on screen. */
   anchorRect(anchor: AnchorKey): Rect | null;
-  show(o: { title: string; body: string; anchor: AnchorKey; art?: string; hideDisable?: boolean }): void;
+  /** `more`: a second body paragraph. */
+  show(o: { title: string; body: string; more?: string; anchor: AnchorKey; art?: string; hideDisable?: boolean }): void;
   hide(): void;
   isVisible(): boolean;
   destroy(): void;
@@ -195,11 +196,12 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     if (root) root.hidden = true;
   }
 
-  function show(o: { title: string; body: string; anchor: AnchorKey; art?: string; hideDisable?: boolean }): void {
+  function show(o: { title: string; body: string; more?: string; anchor: AnchorKey; art?: string; hideDisable?: boolean }): void {
     hide();
     const r = ensureRoot();
     const title = h(doc, 'h2', 'dwtip-title', o.title);
     const body = h(doc, 'p', 'dwtip-body', o.body);
+    const more = o.more ? h(doc, 'p', 'dwtip-body', o.more) : null;
     let art: HTMLElement | null = null;
     if (o.art) {
       // The markup is ours (art.ts escapes every label); innerHTML on this one div only.
@@ -224,7 +226,7 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     box.input.addEventListener('focus', () => box.input.blur());
     const actions = o.hideDisable ? h(doc, 'div', 'dwtip-actions', got) : h(doc, 'div', 'dwtip-actions', got, box.label);
     arrow = h(doc, 'div', 'dwtip-arrow');
-    card = h(doc, 'div', 'dwtip-card', arrow, title, art, body, actions);
+    card = h(doc, 'div', 'dwtip-card', arrow, title, art, body, more, actions);
     card.setAttribute('role', 'dialog');
     card.setAttribute('aria-label', o.title);
     // The card is on top of the world and the panels but must not act on them: presses and clicks end here.

@@ -38,6 +38,8 @@ export interface TipsTimers {
 export interface TipsNotice {
   title: string;
   body: string;
+  /** A second body paragraph. */
+  more?: string;
   anchor: AnchorKey;
   onShown: () => void;
 }
@@ -133,7 +135,7 @@ export class TipsHost {
     if (!p || this.noticeShowing) return;
     if (this.shownId !== null || blocked || this.view.anchorRect(p.anchor) === null) return;
     try {
-      this.view.show({ title: p.title, body: p.body, anchor: p.anchor, hideDisable: true });
+      this.view.show({ title: p.title, body: p.body, more: p.more, anchor: p.anchor, hideDisable: true });
     } catch (err) {
       // The notice stays queued for the next pump; drop any half-built card.
       try { this.view.hide(); } catch { /* nothing to hide */ }

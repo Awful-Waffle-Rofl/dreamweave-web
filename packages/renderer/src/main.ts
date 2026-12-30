@@ -185,7 +185,7 @@ import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstV
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
-import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
+import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, slowPromptHint, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardAgentAutoplay, guardRynthLink, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
@@ -667,6 +667,7 @@ import { LocalChatGate, speakerInHearingRange } from './chat/LocalChatGate.js';
 import { recruitFellow, recruitPress, dismissFellow, type FellowshipStep } from './ui/FellowshipPanelActions.js';
 import { FramerateMeter, framerateMeterTemplate } from './ui/FramerateMeter.js';
 import { GpuMeter } from './dreamweave/perf/gpuMeter.js';
+import { CardWatch, cardFrame } from './dreamweave/perf/cardWatch.js';
 import { framerateStartsShown } from './dreamweave/framerateDefault.js';
 import { string2command } from './chat/commands/RetailCommandStrings.js';
 import { RETAIL_VERBOSE_VERSION } from './chat/commands/EmoteStatusCommands.js';
@@ -689,7 +690,7 @@ import { bindRynthChat, rynthChatLine } from './dreamweave/rynthlink/connector.j
 import { wireRynthPolicy } from './dreamweave/rynthlink/policy.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
-import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
+import { WorldReporter, browserOf, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
 import { PHASE, ProgramKindLog, CompileTrace, feedCompileTraceFromWorld, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
@@ -700,7 +701,7 @@ import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTo
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
 import { PreworldReporter, bootCacheVerdict, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
 import { probeCapabilities, showCapabilityScreen, renderAdaptFor, runCapabilityGate, browserCanCreateWebGl2 } from './boot/Capability.js';
-import { setRenderAdaptConfig, contextAntialias } from './scene/RenderScale.js';
+import { setRenderAdaptConfig, renderAdaptConfig, contextAntialias } from './scene/RenderScale.js';
 import { DEV_BUILD_ID, UpdateWatcher, decideUpdateAction, reloadAtBreak, updateNoticeAsDialog, updateNoticeText, type Screen } from './update/UpdateWatcher.js';
 
 /** How long a LoginComplete may wait on contained objects before the safety valve sends it. */
@@ -2656,7 +2657,9 @@ async function main() {
   degradeLod.degradeDistanceShift = eraRules.world.degradeDistanceShift;
   /** SceneTool::UpdateFPSCounter + gmSmartBoxUI's @framerate meter (ui/FramerateMeter.ts). */
   let framerateMeter: FramerateMeter | null = null;
-  const gpuMeter = new GpuMeter(); // DreamWeave: the meter's MaxFPS GPU line
+  const gpuMeter = new GpuMeter(); // DreamWeave: the card's time, for the meter's MaxFPS GPU line and the card watch
+  // DreamWeave: is the card what holds the frame rate (the slow prompt and the first-minute report ask; dreamweave/perf/cardWatch.ts).
+  const cardWatch = new CardWatch({ enabled: renderAdaptConfig().dynamic, telemetry: worldReporter !== null });
   const framerate = (): FramerateMeter => (framerateMeter ??= new FramerateMeter(framerateMeterTemplate()));
   // CORE.18.b.a.a.a.a.a — Map View: SmartBox::DisableDegrades / DisableFogging.
   cameraController.onMapModeChange = (on) => {
@@ -6673,6 +6676,7 @@ async function main() {
     if (isDreamWeave()) dwSlowPrompt?.onWorldEntered();
     drainHandover.onEnteredWorld();
     worldSession.enteredWorld(worldResumePending);
+    if (isDreamWeave()) cardWatch.onWorldEntered(); // after it: a still-open session's report is built there, with its own card time
     // A run carries on through the automatic resume of its own character; any other entry is a new login, where
     // VirindiTank's macro starts off (RoutineEngine.enteredWorld). After the session start, so its stop is in this summary.
     try { agentLoginTap?.enteredWorld(aceCharGuid, worldResumePending); } catch (e) { console.warn('[AC] routine world-entry check threw', e); }
@@ -24098,9 +24102,13 @@ async function main() {
     // DreamWeave fork: through frameSignals, which feeds them with or without the reporter (dreamweave/frameSignals.ts).
     if (draw) {
       const worldShown = gameStarted && !gameUI.portalSpaceCovering;
+      const worldDrawn = worldShown && !gameUI.worldHiddenByPortalSpace && document.visibilityState === 'visible';
+      // DreamWeave: before frameSignals, so the slow prompt's sample sees this frame's card state. It runs when nothing wants
+      // the card's time too, so the meter gives the GPU timer back.
+      if (isDreamWeave()) cardFrame(gpuMeter, cardWatch, framerateMeter?.shown === true, acgl2Handle?.gpuPass, frameRecorder?.recording === true, now, worldDrawn, frameWorkMs);
       frameSignals({ world: worldReporter, dynamicResolution: sceneManager.dynamicResolution, slowPrompt: dwSlowPrompt }, {
         now, workMs: frameWorkMs, worldShown,
-        worldDrawn: worldShown && !gameUI.worldHiddenByPortalSpace && document.visibilityState === 'visible',
+        worldDrawn,
         phases: framePhases.frameMs, routineParts: framePhases.routineMs,
       });
     }
@@ -24111,8 +24119,6 @@ async function main() {
       // submission; it excludes the rAF re-arm, the tail (frameSignals, HUD, meter) and GPU time, which gpuMeter reads.
       if (isDreamWeave()) {
         framerateMeter.work(frameWorkMs / 1000);
-        // Runs while hidden too, so the meter gives the GPU timer back.
-        if (draw) gpuMeter.update(framerateMeter.shown, acgl2Handle?.gpuPass, frameRecorder?.recording === true);
         gameUI.setFramerateText(framerateMeter.maxFpsText(gpuMeter.reading));
       } else {
         gameUI.setFramerateText(framerateMeter.text(degradeLod.bias));
@@ -24416,6 +24422,7 @@ async function main() {
         windowMedianMs: sceneManager.dynamicResolution?.lastWindowMedianMs ?? null,
         ratioAtFloor: sceneManager.dynamicResolution?.atRatioFloor ?? false,
         activePreset: gfx.get().active,
+        cardLimited: cardWatch.cardLimited,
       }),
       // Not mid-combat, not with a target mode armed, not over a modal dialog: the prompt waits for a clear frame.
       clear: () => !combatController.isInCombat && worldTargetModeController.current === 'none' && !visibleModal(document),
@@ -24426,12 +24433,19 @@ async function main() {
           scrollGraphicsIntoView: () => gameUI.scrollGfxTiersIntoView(),
           setRecommend: (t) => gameUI.setGfxRecommend(t),
           showNotice: showTipsNotice, current: gfx.get().chosen, storage: tierStorage, forced,
+          hint: slowPromptHint({ gpuClass: dwGpuClass, os: browserOf(navigator.userAgent).os }),
         };
         prepareSlowPrompt(d);
         return () => handOverSlowPrompt(d);
       },
       postChat: (text) => gameUI.addSystemMessage(text),
       storage: tierStorage,
+    });
+    worldReporter?.setSources({
+      gfxChosen: () => gfx.get().chosen,
+      gfxActive: () => gfx.get().active,
+      cardMs: () => cardWatch.minuteCardMs,
+      slowPromptShown: () => loadTierMeta(tierStorage).slowPromptShown,
     });
   }
 

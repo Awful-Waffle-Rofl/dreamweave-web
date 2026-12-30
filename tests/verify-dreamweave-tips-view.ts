@@ -505,3 +505,23 @@ describe('notify (the entry point the upstream hooks call)', () => {
     expect(card(h.doc)).toBeNull();
   });
 });
+
+describe('second body paragraph', () => {
+  it('sits between the body and the actions; a card without one has no trace of it', async () => {
+    const { doc } = await dom();
+    const { view } = viewFixture(doc);
+    const classes = (): string[] => [...card(doc)!.children].map((c) => c.className);
+    const o = { title: 'T', body: 'B', anchor: 'none' as const };
+    view.show(o);
+    const plain = card(doc)!.outerHTML;
+    expect(classes()).toEqual(['dwtip-arrow', 'dwtip-title', 'dwtip-body', 'dwtip-actions']);
+    view.show({ ...o, more: undefined });
+    expect(card(doc)!.outerHTML).toBe(plain);
+    view.show({ ...o, more: '' });
+    expect(card(doc)!.outerHTML).toBe(plain);
+    view.show({ ...o, more: 'M' });
+    expect(classes()).toEqual(['dwtip-arrow', 'dwtip-title', 'dwtip-body', 'dwtip-body', 'dwtip-actions']);
+    expect(card(doc)!.outerHTML).toBe(plain.replace('<p class="dwtip-body">B</p>', '<p class="dwtip-body">B</p><p class="dwtip-body">M</p>'));
+    view.destroy();
+  });
+});

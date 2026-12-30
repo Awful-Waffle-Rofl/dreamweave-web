@@ -5,8 +5,8 @@ import { DynamicResolution, DOWN_MS } from '../packages/renderer/src/scene/Dynam
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 
 const SLOW = DOWN_MS + 10;
-function s(worldMs: number, o: Partial<{ windowMedianMs: number | null; ratioAtFloor: boolean; activePreset: GfxPreset }> = {}) {
-  return { worldMs, windowMedianMs: SLOW, ratioAtFloor: true, activePreset: 'low' as GfxPreset, ...o };
+function s(worldMs: number, o: Partial<{ windowMedianMs: number | null; ratioAtFloor: boolean; activePreset: GfxPreset; cardLimited: boolean }> = {}) {
+  return { worldMs, windowMedianMs: SLOW, ratioAtFloor: true, activePreset: 'low' as GfxPreset, cardLimited: false, ...o };
 }
 /** Slow samples every 2 s from `from` through `to` (ms), returning the results. */
 function run(c: SlowCheck, from: number, to: number, o: Parameters<typeof s>[1] = {}): string[] {
@@ -71,6 +71,63 @@ describe('SlowCheck', () => {
   it('an unarmed check is always idle', () => {
     const c = new SlowCheck(false);
     expect(run(c, 0, 400_000)).not.toContain('fire');
+  });
+});
+
+describe('SlowCheck, the card trigger', () => {
+  /** Nothing for the floor trigger to see. */
+  const CARD = { cardLimited: true, ratioAtFloor: false, windowMedianMs: 33, activePreset: 'medium' as GfxPreset };
+  const GOOD = { ...CARD, cardLimited: false };
+  /** The world time of the first fire, sampling every 2 s from `from` through `to`; null: none. */
+  function firedAt(c: SlowCheck, from: number, to: number, o: Parameters<typeof s>[1]): number | null {
+    for (let t = from; t <= to; t += 2000) if (c.sample(s(t, o)) === 'fire') return t;
+    return null;
+  }
+  it.each(['low', 'medium', 'high'] as const)('fires once on %s after 30 s of card-limited time past the settle point', (activePreset) => {
+    const c = new SlowCheck(true);
+    expect(firedAt(c, 0, 250_000, { ...CARD, activePreset })).toBe(90_000);
+    expect(c.done).toBe(true);
+    expect(firedAt(c, 92_000, 250_000, { ...CARD, activePreset })).toBeNull();
+  });
+  it('never on classic', () => {
+    expect(firedAt(new SlowCheck(true), 0, 300_000, { ...CARD, activePreset: 'classic' })).toBeNull();
+  });
+  it('time before the settle point earns nothing, also across it', () => {
+    const c = new SlowCheck(true);
+    expect(c.sample(s(59_000, CARD))).toBe('idle');
+    expect(c.sample(s(89_900, CARD))).toBe('idle'); // 29.9 s past settle
+    expect(c.sample(s(90_000, CARD))).toBe('fire');
+  });
+  it('one good window among bad ones costs twice its length and does not reset the count', () => {
+    const c = new SlowCheck(true);
+    expect(firedAt(c, 0, 80_000, CARD)).toBeNull(); // 20 s of credit
+    expect(c.sample(s(82_000, GOOD))).toBe('idle'); // 16 s
+    expect(firedAt(c, 84_000, 200_000, CARD)).toBe(96_000);
+  });
+  it('the credit stops at zero: a long good stretch does not have to be paid back', () => {
+    const c = new SlowCheck(true);
+    expect(firedAt(c, 0, 150_000, GOOD)).toBeNull();
+    expect(firedAt(c, 152_000, 250_000, CARD)).toBe(180_000);
+  });
+  it('alternating good and bad never fires', () => {
+    const c = new SlowCheck(true);
+    for (let t = 0; t <= 300_000; t += 2000) expect(c.sample(s(t, (t / 2000) % 2 ? CARD : GOOD))).toBe('idle');
+  });
+  it('both triggers together fire once', () => {
+    const c = new SlowCheck(true);
+    const r = run(c, 0, 250_000, { cardLimited: true });
+    expect(r.filter((x) => x === 'fire')).toHaveLength(1);
+    expect(r.indexOf('fire')).toBe(45); // 90 s: the floor trigger's run starts at the settle point too
+  });
+  it('never after the give-up time', () => {
+    const c = new SlowCheck(true);
+    expect(firedAt(c, 0, 272_000, GOOD)).toBeNull();
+    // 28 s of card-limited time are left before 300 s.
+    expect(firedAt(c, 274_000, 400_000, CARD)).toBeNull();
+    expect(c.done).toBe(true);
+  });
+  it('an unarmed check stays idle', () => {
+    expect(firedAt(new SlowCheck(false), 0, 300_000, CARD)).toBeNull();
   });
 });
 

@@ -14,7 +14,7 @@ export interface GpuPassTimerLike {
 }
 
 /**
- * `__ac.acgl2.gpuPass` (U0b): what perf tools read. Everything is OFF until a tool calls `enable(true)`: the timer then issues one TIME_ELAPSED query per acgl2 pass, and a result lands a few
+ * `__ac.acgl2.gpuPass` (U0b): what perf tools and the DreamWeave GPU meter (perf/gpuMeter.ts) read. Everything is OFF until one of them calls `enable(true)`: the timer then issues one TIME_ELAPSED query per acgl2 pass, and a result lands a few
  * frames later (never inside the task that issued it). A page without the extension answers `enable` with false and `stats().why`.
  */
 export interface GpuPassHandle {

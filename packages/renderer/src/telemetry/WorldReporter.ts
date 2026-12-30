@@ -30,6 +30,7 @@
  */
 import { boundNetDiagnostics, NET_DIAG_END_CAUSES } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
+import { GFX_PRESET_ORDER, type GfxPreset } from '../dreamweave/gfx/contract.js';
 import { FRAME_PHASES, TELEMETRY_PHASES, PHASE, ROUTINE_PHASES, opToken, type ProgramKindNote } from './MainThreadCost.js';
 
 /** TELEM.first-minute-after-cover-programs — the most kinds a first_minute names (the bridge's cap too). */
@@ -135,6 +136,13 @@ export interface FirstMinuteEvent {
   zoomPct?: number | null;
   /** Light mode only: this page's world entries so far, 1 for the first. */
   entryIndex?: number;
+  /** Light mode only: the graphics preset the player chose, and the one drawing (a temporary shed can lower it). */
+  gfxChosen?: GfxPreset | null;
+  gfxActive?: GfxPreset | null;
+  /** Light mode only: the graphics card's mean time per world frame this entry, ms at 0.1 (perf/cardWatch.ts), else null. */
+  cardMs?: number | null;
+  /** Light mode only: the once-only slow prompt's stored "shown" flag. */
+  slowPromptShown?: boolean | null;
   gpu: GpuClass;
   /** devicePixelRatio to the nearest 0.25. */
   dpr: number | null;
@@ -425,6 +433,11 @@ export interface WorldReporterSources {
   landblock?: () => number | null;
   /** Light mode: the browser zoom as a whole percent (zoomPctOf), or null; read once, at the event. */
   zoomPct?: () => number | null;
+  /** Light mode, each read once at the event: the FirstMinuteEvent field of the same name. */
+  gfxChosen?: () => GfxPreset | null;
+  gfxActive?: () => GfxPreset | null;
+  cardMs?: () => number | null;
+  slowPromptShown?: () => boolean | null;
   /** WebGL programs created so far, a running total (a source main.ts no longer wires since C13b: three creates no programs on the world canvas); read per measured frame. */
   programsCreated?: () => number | null;
   /** TELEM.first-minute-cover-split — the renderer has KHR_parallel_shader_compile (renderer.extensions.has), read at the event. */
@@ -544,8 +557,8 @@ export interface WorldReporterOptions {
   /** The CPU probe (tests swap it); cpuProbeMs by default. */
   cpuProbe?: () => number;
   /**
-   * Light mode (DreamWeave edition): only the frame histograms, draw stats, device and GPU are kept, and
-   * only first_minute is sent. No phase timer, program tallies, handler meters, CPU probe, luma, longtask
+   * Light mode (DreamWeave edition): only the frame histograms, draw stats, device, GPU, graphics preset, card time
+   * and slow prompt flag are kept, and only first_minute is sent. No phase timer, program tallies, handler meters, CPU probe, luma, longtask
    * observer, battery or modal poll, and no world_left. Absent: the full reporter, unchanged.
    */
   light?: boolean;
@@ -554,7 +567,15 @@ export interface WorldReporterOptions {
 }
 
 /** The sources light mode reads; setSources drops every other key, so a costly collector can never be called. */
-export const LIGHT_SOURCES = ['dpr', 'canvas', 'hidden', 'renderScale', 'msaaOff', 'drawDistanceSteps', 'drawStats', 'landblock', 'zoomPct'] as const;
+export const LIGHT_SOURCES = ['dpr', 'canvas', 'hidden', 'renderScale', 'msaaOff', 'drawDistanceSteps', 'drawStats', 'landblock', 'zoomPct', 'gfxChosen', 'gfxActive', 'cardMs', 'slowPromptShown'] as const;
+
+const gfxPresetOf = (v: unknown): GfxPreset | null => GFX_PRESET_ORDER.find((p) => p === v) ?? null;
+/** The most a `cardMs` may say (the relay's bound). */
+export const CARD_MS_MAX = 2000;
+/** 0..CARD_MS_MAX at 0.1, else null. */
+const cardMsOf = (v: unknown): number | null =>
+  (typeof v === 'number' && v >= 0 && v <= CARD_MS_MAX ? Math.round(v * 10) / 10 : null);
+const flagOf = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null);
 
 /** The keys of a light first_minute event (the outbox adds eid, and lateMs on a resend); a drop adds endCause and closeCode. */
 export const LIGHT_FIRST_MINUTE_KEYS = [
@@ -563,6 +584,7 @@ export const LIGHT_FIRST_MINUTE_KEYS = [
   'contextLost', 'contextRestored', 'contextLossCount', 'restoreMs', 'lostForMs', 'lostNoticeShown', 'lostNoticeReload',
   'gpu', 'gpuName', 'dpr', 'canvasW', 'canvasH', 'renderScalePct', 'msaaOff', 'drawDistanceSteps', 'worldDrawnMs', 'drawCalls', 'triangles',
   'landblock', 'browser', 'browserMajor', 'os', 'cores', 'memGb', 'zoomPct', 'entryIndex',
+  'gfxChosen', 'gfxActive', 'cardMs', 'slowPromptShown',
 ] as const;
 
 export type LightFirstMinuteEvent = Pick<FirstMinuteEvent, typeof LIGHT_FIRST_MINUTE_KEYS[number] | 'endCause' | 'closeCode'>;
@@ -1327,6 +1349,10 @@ export class WorldReporter {
       ...this.device,
       zoomPct: typeof zoom === 'number' && Number.isInteger(zoom) && zoom >= 25 && zoom <= 500 ? zoom : null,
       entryIndex: this.entries,
+      gfxChosen: gfxPresetOf(safe(this.src.gfxChosen, null)),
+      gfxActive: gfxPresetOf(safe(this.src.gfxActive, null)),
+      cardMs: cardMsOf(safe(this.src.cardMs, null)),
+      slowPromptShown: flagOf(safe(this.src.slowPromptShown, null)),
       ...(exit === 'disconnected' ? { endCause: detail.endCause ?? null, closeCode: detail.closeCode ?? null } : {}),
     };
     this.post(ev);

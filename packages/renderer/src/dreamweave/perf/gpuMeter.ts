@@ -3,9 +3,13 @@
  * read from acgl2's GPU timer. The timer times the 3D world only (not the HUD), and a card that idles at a reduced clock under a
  * frame cap takes longer per frame than it needs to, so the figure is a lower bound.
  *
- * Ownership: the meter turns the timer on only when nobody else has (it then turns it off when the meter is hidden). A timer someone
- * else turned on (a perf tool) is only read. While `/perfview record` runs, ownership is neither taken nor released: the recorder
- * restores what it saved, so the meter acts on the first call after the recording.
+ * Two things want the number: the `@framerate` display while it is shown, and the card watch (cardWatch.ts) behind the slow prompt
+ * and the first-minute report. The caller passes `wanted` = either of them.
+ *
+ * Ownership: the meter turns the timer on only when nobody else has (it then turns it off when it is no longer wanted). A timer someone
+ * else turned on (a perf tool) is only read, and one whose mode was changed while the meter held it is that tool's from then on. While
+ * `/perfview record` runs, ownership is neither taken nor released: the recorder restores what it saved, so the meter acts on the first
+ * call after the recording.
  */
 import type { GpuPassHandle } from '../acgl2/gpuPassHandle.js';
 
@@ -34,7 +38,7 @@ export class GpuMeter {
   private stale = 0;
 
   /** Call once per drawn frame. `recording`: a `/perfview record` is running. */
-  update(shown: boolean, gpu: GpuMeterSlice | null | undefined, recording: boolean): void {
+  update(wanted: boolean, gpu: GpuMeterSlice | null | undefined, recording: boolean): void {
     const h = gpu ?? null;
     if (h !== this.handle) {
       if (this.owned && !recording) this.release();
@@ -44,7 +48,7 @@ export class GpuMeter {
       this.lastFrame = -1;
       this.clearSamples();
     }
-    if (!shown) {
+    if (!wanted) {
       this.unsupported = false;
       this.clearSamples();
       if (this.owned && !recording) this.release();
@@ -100,12 +104,17 @@ export class GpuMeter {
     }
   }
 
-  /** Give the timer back: off, and the records nobody read are thrown away so a later tool does not get them. */
+  /**
+   * Give the timer back: off, and the records nobody read are thrown away so a later tool does not get them. A timer no longer in
+   * the mode the meter set has been taken over by a tool: ownership is dropped and nothing on it is touched.
+   */
   private release(): void {
     this.owned = false;
     try {
-      this.handle?.enable(false, { mode: this.modeWas });
-      this.handle?.drain();
+      const h = this.handle;
+      if (h === null || h.stats().mode !== 'frame') return;
+      h.enable(false, { mode: this.modeWas });
+      h.drain();
     } catch { /* the frame goes on; a dead handle has nothing to give back */ }
   }
 
