@@ -49,12 +49,13 @@ describe('DreamWeave: the loot dock draws over the combat window', () => {
     return Number(host!.style.zIndex);
   };
 
-  it('DreamWeave edition: the container dock is above the combat window and below the panels', () => {
+  it('DreamWeave edition: the container dock is above the combat window and Rynth\'s, and below the panels', () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
     ui.showContainerPanel(0x80001234, [{ guid: 1, name: 'Apple', iconDid: 0, stackSize: 1 }]);
     const z = dockZ();
     expect(z).toBeGreaterThan(ZLayer.HUD_COMBAT_BAR);
-    expect(z).toBeLessThan(ZLayer.PANEL_BASE);
+    expect(z).toBeGreaterThan(ZLayer.RYNTH_WINDOWS);
+    expect(z).toBeLessThanOrEqual(ZLayer.OPENED_WINDOW); // the panel counter starts here, so every panel is above it
   });
 
   it('DreamWeave edition: a non-container dock panel (salvage) is above the combat window too', () => {
@@ -63,7 +64,8 @@ describe('DreamWeave: the loot dock draws over the combat window', () => {
     try {
       const z = dockZ('salvage');
       expect(z).toBeGreaterThan(ZLayer.HUD_COMBAT_BAR);
-      expect(z).toBeLessThan(ZLayer.PANEL_BASE);
+      expect(z).toBeGreaterThan(ZLayer.RYNTH_WINDOWS);
+      expect(z).toBeLessThanOrEqual(ZLayer.OPENED_WINDOW);
     } finally { ui.hideSalvagePanel(); }
   });
 

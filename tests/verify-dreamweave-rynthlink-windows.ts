@@ -1,15 +1,16 @@
 // @vitest-environment happy-dom
 /**
  * RynthLink: Rynth's own windows over the game (dreamweave/rynthlink/windows), through the real link, world, gate and
- * action table. The page is a game canvas with a window of ours beside it; bodies on the wire are written here from the
+ * action table. The page is a game canvas with a HUD: a docked window of ours and one the player opened; bodies on the wire are written here from the
  * protocol's table, never taken from rynthPanels.ts. Nothing is drawn: there is no WebGL in the test's page.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetEdition, rynthWindowsAllowed, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import {
-  createRynthWindows, MAX_PICTURE_BYTES, PRESS_COUNTS_MS, RYNTH_WINDOWS_ID, RYNTH_WINDOWS_KEY,
+  createRynthWindows, MAX_PICTURE_BYTES, MAX_RYNTH_SCALE, PRESS_COUNTS_MS, RYNTH_WINDOWS_ID, RYNTH_WINDOWS_KEY, rynthScale,
 } from '../packages/renderer/src/dreamweave/rynthlink/windows/rynthWindows.js';
 import { parseUiFrame } from '../packages/renderer/src/dreamweave/rynthlink/windows/rynthPanels.js';
+import { raiseDocked } from '../packages/renderer/src/dreamweave/ui/raiseDocked.js';
 import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { FakeRynth } from './_harness/fakeRynth.js';
 import { RAT, rynthWorldRig, words } from './_harness/rynthWorldRig.js';
@@ -81,7 +82,10 @@ const FAR = { kind: 'move', x: -10000, y: -10000 } as const;
 const CLICK_AWAY: InputEvent[] = [FAR, { kind: 'button', button: 0, down: true }, { kind: 'button', button: 0, down: false }];
 
 let canvas: HTMLCanvasElement;
+/** A window of ours the player opened: painted above Rynth's layer. */
 let hud: HTMLElement;
+/** A window of ours that stays on screen: painted below it. */
+let docked: HTMLElement;
 let field: HTMLInputElement;
 let frames: Array<() => void> = [];
 let clock: { t: number };
@@ -104,9 +108,12 @@ beforeEach(() => {
     gone.push(() => window.removeEventListener(kind, fn, o));
   };
   vi.spyOn(window, 'addEventListener').mockImplementation(recorded as typeof window.addEventListener);
-  document.body.innerHTML = '<canvas id="game-canvas"></canvas><div id="game-hud"><div id="ours"><input id="field"></div></div>';
+  document.body.innerHTML = '<canvas id="game-canvas"></canvas><div id="game-hud">'
+    + `<div id="ours" style="position:absolute;z-index:${ZLayer.OPENED_WINDOW + 1}"><input id="field"></div>`
+    + `<div id="docked" style="position:absolute;z-index:${ZLayer.PANEL_BASE}"><span style="z-index:2000">row</span></div></div>`;
   canvas = document.querySelector('canvas')!;
   hud = document.querySelector('#ours')!;
+  docked = document.querySelector('#docked')!;
   field = document.querySelector('#field')!;
   frames = [];
   stored.clear();
@@ -115,6 +122,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const f of gone) f();
   gone = [];
+  delete (document as { elementsFromPoint?: unknown }).elementsFromPoint;
   document.body.innerHTML = '';
   resetEdition();
   vi.restoreAllMocks();
@@ -136,8 +144,13 @@ function rig() {
   const layer = (): HTMLElement | null => document.getElementById(RYNTH_WINDOWS_ID);
   const views = (peer: FakeRynth = r.rynth): Array<{ width: number; visible: boolean }> => peer.received.filter((f) => f.type === UI_VIEW)
     .map((f) => { const v = new DataView(f.body.buffer, f.body.byteOffset); return { width: v.getFloat32(0, true), visible: v.getUint8(12) === 1 }; });
+  const sizes = (): Array<{ width: number; height: number; scale: number }> => r.rynth.received.filter((f) => f.type === UI_VIEW)
+    .map((f) => { const v = new DataView(f.body.buffer, f.body.byteOffset); return { width: v.getFloat32(0, true), height: v.getFloat32(4, true), scale: v.getFloat32(8, true) }; });
   const mine = {
-    ...r, windows, layer, views,
+    ...r, windows, layer, views, sizes,
+    /** Rynth's canvas, and whether it takes the pointer from what lies under it. */
+    screen: (): HTMLCanvasElement => layer()!.querySelector('canvas')!,
+    takes: (): boolean => layer()!.querySelector('canvas')!.style.pointerEvents === 'auto',
     drawn: () => layer()?.querySelector('canvas')?.style.display === 'block',
     /** What Rynth has heard of the player's input since the last look. */
     heard(): InputEvent[] {
@@ -281,12 +294,72 @@ describe('when they are shown', () => {
     expect(later.views()).toEqual([{ width: 800, visible: true }]);
   });
 
-  it('over the world and its tunnel, under the HUD', () => {
+  it('in the HUD: over the docked windows, under every window the player opens', () => {
     shown();
-    const z = Number(document.getElementById(RYNTH_WINDOWS_ID)!.style.zIndex);
+    const layer = document.getElementById(RYNTH_WINDOWS_ID)!;
+    expect(layer.parentElement!.id).toBe('game-hud');
+    const z = Number(layer.style.zIndex);
     expect(z).toBe(ZLayer.RYNTH_WINDOWS);
-    expect(z).toBeGreaterThan(Math.max(ZLayer.GAME_CANVAS, ZLayer.COMBAT_OVERLAY, ZLayer.PORTAL_TUNNEL));
-    expect(z).toBeLessThan(ZLayer.HUD_CONTENT);
+    // The docked windows' tier and the five floaty chat windows' raises are under it.
+    expect(z).toBeGreaterThan(ZLayer.PANEL_BASE + 4);
+    expect(z).toBeGreaterThan(Math.max(ZLayer.HUD_BOTTOM_BAR, ZLayer.HUD_TOOLBAR, ZLayer.HUD_COMBAT_BAR, ZLayer.QUEST_DIRECTION));
+    // The dock and the pop-out windows, then the panel counter, which starts at OPENED_WINDOW and counts before it gives.
+    expect(ZLayer.OPENED_WINDOW).toBe(z + 1);
+    expect(ZLayer.TOOLTIP).toBeGreaterThan(z);
+  });
+
+  it('a clicked floaty chat window comes in front of the others and stays under Rynth\'s', () => {
+    const chats = [1, 2, 3, 4, 5].map(() => Object.assign(document.createElement('div'), { id: 'chat' }));
+    for (const c of chats) c.style.zIndex = String(ZLayer.PANEL_BASE);
+    const zs = (): number[] => chats.map((c) => Number(c.style.zIndex));
+    for (let round = 0; round < 6; round++) for (const c of chats) {
+      raiseDocked(c, chats);
+      expect(Math.max(...zs())).toBeLessThan(ZLayer.RYNTH_WINDOWS);
+      expect(chats.filter((o) => Number(o.style.zIndex) >= Number(c.style.zIndex))).toEqual([c]);
+    }
+    expect(zs()).toEqual([0, 1, 2, 3, 4].map((n) => ZLayer.PANEL_BASE + n)); // the order of the raises is kept
+    raiseDocked(chats[4]!, chats);
+    expect(zs()[4]).toBe(ZLayer.PANEL_BASE + 4);
+  });
+
+  it('back in the HUD after it has been built again, and on the body where there is none', async () => {
+    const r = shown();
+    document.getElementById('game-hud')!.innerHTML = '<div id="new"></div>';
+    await new Promise((done) => setTimeout(done, 0));
+    expect(r.layer()!.parentElement!.id).toBe('game-hud');
+    expect(r.drawn()).toBe(true);
+
+    document.body.innerHTML = '<canvas id="game-canvas"></canvas>';
+    const without = shown();
+    expect(without.layer()!.parentElement).toBe(document.body);
+  });
+});
+
+describe('their size', () => {
+  it('150%, less on a low page, in steps', () => {
+    expect([1200, 900, 899, 750, 749, 600].map(rynthScale)).toEqual([1.5, 1.5, 1.25, 1.25, 1, 1]);
+    expect(MAX_RYNTH_SCALE).toBe(3);
+  });
+
+  it.each([
+    [600, 1, { width: 800, height: 600, scale: 1 }],
+    [600, 1.5, { width: 1200, height: 900, scale: 1.5 }],
+    [900, 1, { width: 800, height: 900, scale: 1.5 }],
+    [900, 1.5, { width: 1200, height: 1350, scale: 2.25 }],
+    [900, 2.5, { width: 1600, height: 1800, scale: 3 }],
+  ])('a page %i high at device pixel ratio %f', (height, ratio, view) => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(height);
+    vi.spyOn(window, 'devicePixelRatio', 'get').mockReturnValue(ratio);
+    const r = rig();
+    r.start();
+    expect(r.sizes()).toEqual([view]);
+  });
+
+  it('read again when the page is resized', () => {
+    const r = shown();
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(900);
+    window.dispatchEvent(new Event('resize'));
+    expect(r.sizes().at(-1)).toEqual({ width: 800, height: 900, scale: 1.5 });
   });
 });
 
@@ -339,6 +412,149 @@ describe('whose click it is', () => {
     expect(release(hud, ON_WORLD)).toBe(false);
     expect(r.heard()).toEqual([{ kind: 'move', x: 500, y: 400 }, { kind: 'move', x: 500, y: 400 }, { kind: 'button', button: 0, down: false }]);
     expect(press(hud, ON_WORLD)).toBe(true);
+  });
+});
+
+describe('over a window of ours that stays on screen', () => {
+  const wheel = (target: EventTarget, at: object): boolean => reaches(target, 'wheel', { ...at, deltaX: 0, deltaY: 100, deltaMode: 0 });
+  /** What the browser finds at a point while Rynth's canvas takes the pointer there. */
+  const under = (r: ReturnType<typeof shown>, what: Element): void => {
+    Object.assign(document, { elementsFromPoint: () => [r.screen(), what, canvas] });
+  };
+
+  it('Rynth\'s where it has drawn something: the press, the other buttons and the wheel', () => {
+    const r = shown();
+    const row = docked.querySelector('span')!; // its own z-index counts inside the docked window only
+    expect(press(row, ON_RYNTH)).toBe(false);
+    expect(release(row, ON_RYNTH)).toBe(false);
+    expect(wheel(row, ON_RYNTH)).toBe(false);
+    expect(r.heard().filter((e) => e.kind === 'button')).toEqual([{ kind: 'button', button: 0, down: true }, { kind: 'button', button: 0, down: false }]);
+    expect(r.windows.playerActed).toBe(true);
+  });
+
+  it('ours where it has drawn nothing, as before, and Rynth\'s menus close', () => {
+    const r = shown(WANT_KEYS);
+    expect(press(docked, ON_WORLD)).toBe(true);
+    expect(release(docked, ON_WORLD)).toBe(true);
+    expect(wheel(docked, ON_WORLD)).toBe(true);
+    expect(r.heard()).toEqual(CLICK_AWAY);
+  });
+
+  it.each([
+    ['a window the player opened', () => hud],
+    ['a dialog on the body', () => document.body.appendChild(Object.assign(document.createElement('div'), { id: 'dialog' }))],
+  ])('ours on %s, over something of Rynth\'s', (_what, target) => {
+    const r = shown();
+    const t = target();
+    expect(press(t, ON_RYNTH)).toBe(true);
+    expect(release(t, ON_RYNTH)).toBe(true);
+    expect(wheel(t, ON_RYNTH)).toBe(true);
+    move(t, ON_RYNTH);
+    expect(r.takes()).toBe(false);
+    expect(r.heard()).toEqual([]);
+  });
+
+  it('the pointer is Rynth\'s only where it has drawn something; elsewhere over the window it has left', () => {
+    const r = shown();
+    move(docked, ON_RYNTH);
+    move(docked, ON_WORLD);
+    expect(r.heard()).toEqual([{ kind: 'move', x: 50, y: 40 }, FAR]);
+  });
+
+  it('that window does not react under Rynth\'s: the canvas takes the pointer, and only there', () => {
+    const r = shown();
+    expect(r.takes()).toBe(false);
+    move(docked, ON_RYNTH);
+    expect(r.takes()).toBe(true);
+    // The browser now hits the canvas; what is under it decides.
+    under(r, docked);
+    move(r.screen(), ON_RYNTH);
+    expect(r.takes()).toBe(true);
+    expect(wheel(r.screen(), ON_RYNTH)).toBe(false);
+    expect(press(r.screen(), ON_RYNTH)).toBe(false);
+    expect(release(r.screen(), ON_RYNTH)).toBe(false);
+    expect(r.heard().filter((e) => e.kind === 'button')).toHaveLength(2);
+    move(r.screen(), ON_WORLD);
+    expect(r.takes()).toBe(false);
+  });
+
+  it('never over the world, nor over a window the player opened', () => {
+    const r = shown();
+    move(canvas, ON_RYNTH);
+    expect(r.takes()).toBe(false);
+    move(hud, ON_RYNTH);
+    expect(r.takes()).toBe(false);
+  });
+
+  it('it lets go with the picture, the windows, the link and the drawing', () => {
+    const r = shown();
+    move(docked, ON_RYNTH);
+    r.rynth.frame(UI_FRAME, picture({ texture: 9n })); // nothing of Rynth's is drawn there any more
+    nextFrame();
+    expect(r.takes()).toBe(false);
+    r.picture(0, 2); // and it is back under the still pointer
+    expect(r.takes()).toBe(true);
+    r.windows.setWanted(false);
+    expect(r.takes()).toBe(false);
+    r.windows.setWanted(true);
+    r.picture(0, 3);
+    expect(r.takes()).toBe(true);
+    r.screen().dispatchEvent(new Event('webglcontextlost'));
+    expect(r.takes()).toBe(false);
+    r.screen().dispatchEvent(new Event('webglcontextrestored'));
+    expect(r.takes()).toBe(true);
+    r.rynth.close();
+    expect(r.takes()).toBe(false);
+  });
+
+  it('a drag of ours passes over Rynth\'s windows undisturbed', () => {
+    const r = shown();
+    expect(press(docked, ON_WORLD)).toBe(true); // a window of ours being moved, or an item taken from it
+    r.heard();
+    for (const target of [docked, hud]) {
+      expect(move(target, ON_RYNTH, 1)).toBe(true);
+      expect(r.takes()).toBe(false);
+    }
+    expect(release(docked, ON_RYNTH)).toBe(true);
+    expect(r.heard()).toEqual([]); // nor is Rynth told where it is
+  });
+
+  it('a drag of ours that starts while the canvas has the pointer is let through at once', () => {
+    const r = shown();
+    move(docked, ON_RYNTH);
+    under(r, docked);
+    move(r.screen(), ON_RYNTH, 1); // a button nothing of Rynth's holds
+    expect(r.takes()).toBe(false);
+  });
+
+  it('a drag from a Rynth window stays Rynth\'s to its end, over both kinds of window', () => {
+    const r = shown();
+    press(canvas, ON_RYNTH);
+    r.heard();
+    expect(move(docked, ON_WORLD, 1)).toBe(false);
+    expect(r.takes()).toBe(true); // nothing under the drag lights up
+    expect(move(hud, ON_WORLD, 1)).toBe(false);
+    expect(r.takes()).toBe(false); // a window the player opened is over the canvas anyway
+    expect(release(docked, ON_WORLD)).toBe(false);
+    expect(r.heard().at(-1)).toEqual({ kind: 'button', button: 0, down: false });
+    move(docked, ON_WORLD);
+    expect(r.takes()).toBe(false);
+  });
+
+  it('a press on a Rynth window takes the focus from a field of ours that lies under it', () => {
+    const r = shown();
+    const chat = docked.appendChild(document.createElement('input'));
+    chat.focus();
+    click(chat, ON_RYNTH);
+    expect(document.activeElement).not.toBe(chat);
+    r.picture(WANT_KEYS);
+    expect(key(document.body, 'KeyA', 65, 'a')).toBe(false);
+  });
+
+  it('a HUD that is not on the screen takes the windows\' clicks with it', () => {
+    shown();
+    document.getElementById('game-hud')!.style.display = 'none';
+    expect(press(canvas, ON_RYNTH)).toBe(true);
   });
 });
 

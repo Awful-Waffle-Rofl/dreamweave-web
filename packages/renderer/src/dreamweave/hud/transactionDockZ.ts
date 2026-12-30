@@ -7,14 +7,15 @@
  * loot strip behind the combat bar and could not click its items (owner report, 2026-12-01).
  *
  * In the DreamWeave edition every dock panel (container, vendor, trade, salvage, slumlord) draws above
- * the combat window instead (owner ruling 2026-12-01: all dock panels). The dock stays under the
- * floating panels (PANEL_BASE), so the inventory a player drags items into still covers it. The
+ * the combat window instead (owner ruling 2026-12-01: all dock panels). It is a window the player opened,
+ * so it is also over the docked windows and over Rynth's (ZLayer.OPENED_WINDOW, owner 2026-12-30). It
+ * stays under the floating panels, so the inventory a player drags items into still covers it. The
  * upstream edition keeps the retail tier.
  */
 import { ZLayer } from '../../ui/ZIndexRegistry.js';
 
-/** Above the combat window, below the floating panels. */
-export const DW_DOCK_Z = ZLayer.HUD_COMBAT_BAR + 10;
+/** Above the combat window, the docked windows and Rynth's; below the floating panels. */
+export const DW_DOCK_Z = ZLayer.OPENED_WINDOW;
 
 export function transactionDockZ(dreamWeave: boolean): number {
   return dreamWeave ? DW_DOCK_Z : ZLayer.HUD_BOTTOM_BAR;

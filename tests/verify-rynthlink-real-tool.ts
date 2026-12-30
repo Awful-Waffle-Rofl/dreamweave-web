@@ -46,12 +46,13 @@ describe('Rynth\'s own windows (step U)', () => {
   it('every one of its parts must hold', () => {
     const good: WindowsSeen = {
       windows: 1, dragged: { movedX: DRAG.x, movedY: DRAG.y, gamePresses: 0, rynthButtons: 2 }, beside: { gamePresses: 1, rynthButtons: 0 },
-      underOurs: { gamePresses: 0, rynthButtons: 0 }, hidden: { drawn: false, pictures: 0, gamePresses: 1, rynthButtons: 0 },
+      overDocked: { gamePresses: 0, rynthButtons: 2, panelPresses: 0, shielded: true }, underOurs: { gamePresses: 0, rynthButtons: 0 }, hidden: { drawn: false, pictures: 0, gamePresses: 1, rynthButtons: 0 },
       shownAgain: { drawn: true, pictures: 1 }, atSelect: { reached: true, drawn: false }, nextLogin: { drawn: true, pictures: 1, status: 'Connected.' }, pageErrors: 0,
     };
     eachBreaks(windowsVerdict, good, [
       { windows: 0 }, { dragged: { ...good.dragged, movedX: 0 } }, { dragged: { ...good.dragged, gamePresses: 1 } }, { beside: { gamePresses: 0, rynthButtons: 2 } },
-      { underOurs: { gamePresses: 0, rynthButtons: 2 } }, { hidden: { ...good.hidden, drawn: true } }, { hidden: { ...good.hidden, pictures: 3 } },
+      { underOurs: { gamePresses: 0, rynthButtons: 2 } }, { overDocked: { ...good.overDocked, rynthButtons: 0 } }, { overDocked: { ...good.overDocked, panelPresses: 1 } },
+      { overDocked: { ...good.overDocked, shielded: false } }, { overDocked: { ...good.overDocked, gamePresses: 1 } }, { hidden: { ...good.hidden, drawn: true } }, { hidden: { ...good.hidden, pictures: 3 } },
       { shownAgain: { drawn: true, pictures: 0 } }, { atSelect: { reached: true, drawn: true } }, { atSelect: { reached: false, drawn: false } }, { nextLogin: { ...good.nextLogin, status: 'Not connected.' } }, { pageErrors: 1 },
     ]);
   });

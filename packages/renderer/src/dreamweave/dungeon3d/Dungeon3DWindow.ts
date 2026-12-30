@@ -17,6 +17,7 @@ import { Dungeon3DView, type Dungeon3DViewDeps } from './Dungeon3DView';
 import { toScene, type V3 } from './dungeonFrame';
 import type { DungeonMeshSet } from './dungeonMesh';
 import { followTo, orbitBy, panBy, resetOrbit, zoomAt, type OrbitState } from './orbitCamera';
+import { ZLayer } from '../../ui/ZIndexRegistry.js';
 
 export const DUNGEON3D_STORAGE_PREFIX = 'dw.dungeon3d.window';
 export const dungeon3dStorageKey = (scope: string): string => `${DUNGEON3D_STORAGE_PREFIX}:${scope}`;
@@ -218,7 +219,7 @@ export class Dungeon3DWindow {
 
   private build(): void {
     const g = this.geo;
-    const root = this.el('div', `position:absolute;z-index:13;pointer-events:auto;box-sizing:border-box;left:${g.left}px;top:${g.top}px;width:${g.width}px;height:${g.height}px;background:${FRAME_FILL};border:2px solid ${FRAME_BORDER};color:#f1e2b8;font:13px Tahoma,Verdana,sans-serif;user-select:none;display:flex;flex-direction:column;resize:both;overflow:hidden;max-width:100%;max-height:100%;min-width:${MIN_W}px;min-height:${MIN_H}px;`);
+    const root = this.el('div', `position:absolute;z-index:${ZLayer.OPENED_WINDOW};pointer-events:auto;box-sizing:border-box;left:${g.left}px;top:${g.top}px;width:${g.width}px;height:${g.height}px;background:${FRAME_FILL};border:2px solid ${FRAME_BORDER};color:#f1e2b8;font:13px Tahoma,Verdana,sans-serif;user-select:none;display:flex;flex-direction:column;resize:both;overflow:hidden;max-width:100%;max-height:100%;min-width:${MIN_W}px;min-height:${MIN_H}px;`);
     root.dataset.d3Root = '';
     // Input isolation (see the file header).
     root.addEventListener('mousedown', (e) => e.stopPropagation());

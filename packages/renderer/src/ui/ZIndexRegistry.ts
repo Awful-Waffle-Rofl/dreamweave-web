@@ -7,6 +7,8 @@
  * Tier design:
  * - Game canvas is at z:0
  * - HUD elements (vitals, radar, chat) are at fixed low tiers
+ * - Inside #game-hud, from PANEL_BASE up: the docked windows that stay on screen (quests, kill tasks, pins, floaty chat),
+ *   then Rynth's windows (RYNTH_WINDOWS), then the windows the player opens (OPENED_WINDOW and the panel counter)
  * - Floating panels (inventory, character, spellbook) get dynamic z from LayoutRenderer.panelZCounter
  * - Overlays (loading, death, tooltips, context menus) are at high tiers
  * - Modals (confirmation dialogs) are highest
@@ -112,12 +114,6 @@ export const ZLayer = {
    */
   PORTAL_TUNNEL: 450,
 
-  /**
-   * DreamWeave RynthLink: Rynth's own windows (dreamweave/rynthlink/windows). One see-through canvas for all of them, so
-   * they are over the world and its overlays as one layer, and every HUD window (HUD_CONTENT) paints over them.
-   */
-  RYNTH_WINDOWS: 480,
-
   /** HUD content (vitals, radar, chat) */
   HUD_CONTENT: 500,
 
@@ -148,8 +144,21 @@ export const ZLayer = {
    */
   HUD_BOTTOM_BAR: 950,
 
-  /** Starting z for floating panels (LayoutRenderer.panelZCounter) */
+  /** The docked windows that stay on screen; clicked floaty chat windows climb a few steps above it (dreamweave/ui/raiseDocked.ts). */
   PANEL_BASE: 1000,
+
+  /**
+   * DreamWeave RynthLink: Rynth's own windows (dreamweave/rynthlink/windows), inside #game-hud. One see-through canvas for
+   * all of them, so they are one layer: over the HUD bars and the docked windows, under every window the player opens.
+   * The steps left above PANEL_BASE are for the floaty chat windows.
+   */
+  RYNTH_WINDOWS: 1010,
+
+  /**
+   * A window the player opens that takes no counter value (DreamWeave: the transaction dock, the world map and dungeon
+   * view windows, the random offer box). LayoutRenderer.panelZCounter counts up from here, so every panel is above it.
+   */
+  OPENED_WINDOW: 1011,
 
   /** Cap for panel z-ordering */
   PANEL_MAX: 1999,

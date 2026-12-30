@@ -47,6 +47,9 @@ export interface WindowsSeen {
   windows: number;
   dragged: { movedX: number; movedY: number; gamePresses: number; rynthButtons: number };
   beside: { gamePresses: number; rynthButtons: number };
+  /** A press on a Rynth window lying over a window of ours that stays on screen (the chat), and whether that window saw the pointer. */
+  overDocked: { gamePresses: number; rynthButtons: number; panelPresses: number; shielded: boolean };
+  /** A press where a window the player opened (the inventory) lies over a Rynth window. */
   underOurs: { gamePresses: number; rynthButtons: number };
   hidden: { drawn: boolean; pictures: number; gamePresses: number; rynthButtons: number };
   shownAgain: { drawn: boolean; pictures: number };
@@ -62,6 +65,7 @@ export function windowsVerdict(s: WindowsSeen): StepResult['verdict'] {
   return verdictOf(s.windows > 0
     && near(s.dragged.movedX, DRAG.x) && near(s.dragged.movedY, DRAG.y) && s.dragged.gamePresses === 0 && s.dragged.rynthButtons === 2
     && s.beside.gamePresses === 1 && s.beside.rynthButtons === 0
+    && s.overDocked.gamePresses === 0 && s.overDocked.rynthButtons === 2 && s.overDocked.panelPresses === 0 && s.overDocked.shielded
     && s.underOurs.gamePresses === 0 && s.underOurs.rynthButtons === 0
     && !s.hidden.drawn && s.hidden.pictures === 0 && s.hidden.gamePresses === 1 && s.hidden.rynthButtons === 0
     && s.shownAgain.drawn && s.shownAgain.pictures > 0
@@ -177,16 +181,36 @@ export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen
   if (!free) throw new Error('no free spot of the world');
   const beside = await click(free.x, free.y);
 
-  // Under ours: the window is pulled down until it lies under the chat window, then pressed where both are.
-  const chat = await ev<Rect>(page, `(() => { const r = document.getElementById('hud-chat').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
-  await drag(grip(after), { x: chat.x + chat.w / 2 - grip(after).x, y: chat.y - 40 - grip(after).y });
+  const rectOf = (selector: string): Promise<Rect> => ev(page, `(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
+  const within = (p: { x: number; y: number }, r: Rect): boolean => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
+  const topIsRynth = (p: { x: number; y: number }): Promise<boolean> => ev(page, `document.elementFromPoint(${p.x}, ${p.y}) === document.querySelector('${CANVAS}')`);
+
+  // Over a docked window: the window is pulled until its title bar lies on the chat window, and pressed there.
+  const chat = await rectOf('#hud-chat');
+  await drag(grip(after), { x: chat.x + chat.w / 2 - grip(after).x, y: chat.y + 30 - grip(after).y });
   const low = await now();
-  const both = { x: Math.max(low.x, chat.x) + 40, y: chat.y + 30 };
-  if (!(both.x < low.x + low.w && both.y < low.y + low.h) || await topIsWorld(page, both.x, both.y)) throw new Error('the window did not come to lie under the chat');
-  await rig.screenshot('windows-2-under-chat.png');
+  if (!within(grip(low), chat)) throw new Error('the window did not come to lie over the chat');
+  await ev(page, `(() => { window.__rlPanelPresses = 0; document.querySelector('#hud-chat').addEventListener('pointerdown', () => { window.__rlPanelPresses++; }, true); })()`);
+  await page.mouse.move(grip(low).x, grip(low).y);
+  await sleep(page, 300);
+  const shielded = await topIsRynth(grip(low));
+  await rig.screenshot('windows-2-over-chat.png');
+  const pressedOver = await click(grip(low).x, grip(low).y);
+  const overDocked = { ...pressedOver, panelPresses: await ev<number>(page, 'window.__rlPanelPresses'), shielded };
+
+  // Under ours: the inventory is opened, the window pulled under it, and pressed where both are.
+  await ev(page, 'window.__ac.gameUI.toggleInventory()');
+  await sleep(page, 1000);
+  const panel = await rectOf('[data-panels-window-frame]');
+  await drag(grip(low), { x: panel.x + panel.w / 2 - grip(low).x, y: panel.y + panel.h / 2 - grip(low).y });
+  const covered = await now();
+  const both = grip(covered);
+  if (!within(both, panel) || await topIsWorld(page, both.x, both.y) || await topIsRynth(both)) throw new Error('the window did not come to lie under the inventory');
+  await rig.screenshot('windows-2b-under-inventory.png');
   const underOurs = await click(both.x, both.y);
-  await page.keyboard.press('Escape');
-  await drag(grip(low), { x: grip(before).x - grip(low).x, y: grip(before).y - grip(low).y });
+  await ev(page, 'window.__ac.gameUI.toggleInventory()');
+  await sleep(page, 500);
+  await drag(grip(covered), { x: grip(before).x - grip(covered).x, y: grip(before).y - grip(covered).y });
 
   const cost = await costOf(page, rig);
 
@@ -216,7 +240,7 @@ export async function lookAtWindows(page: Page, rig: WindowsRig): Promise<{ seen
   await rig.screenshot('windows-4-next-login.png');
 
   return {
-    seen: { windows: first.length, dragged, beside, underOurs, hidden, shownAgain, atSelect, nextLogin, pageErrors: rig.pageErrors() - errorsFrom },
+    seen: { windows: first.length, dragged, beside, overDocked, underOurs, hidden, shownAgain, atSelect, nextLogin, pageErrors: rig.pageErrors() - errorsFrom },
     cost,
   };
 }
