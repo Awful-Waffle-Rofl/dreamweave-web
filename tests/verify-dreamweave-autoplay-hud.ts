@@ -588,7 +588,7 @@ describe('auto-play HUD while blocked (RynthLink)', () => {
   const PREF_KEYS = ['dw-autoplay-attack', 'dw-autoplay-nav', 'dw-autoplay-buff', 'dw-autoplay-loot'];
 
   it('the button and its arrow look off and say why, without the disabled attribute; the other icons stay', async () => {
-    const { win, doc, picker, setRun } = await setup();
+    const { doc, picker, setRun } = await setup();
     const market = doc.createElement('button');
     market.className = 'dwap-icon dwap-market';
     market.title = 'Market';
@@ -605,18 +605,20 @@ describe('auto-play HUD while blocked (RynthLink)', () => {
     expect(market.title).toBe('Market');
     expect(market.hasAttribute('aria-disabled')).toBe(false);
     const css = doc.getElementById('dw-autoplay-hud-style')!.textContent!;
-    expect(css).toContain('.dw-autoplay-blocked .dwap-more{opacity:.4}');
-    expect(win.getComputedStyle(market).opacity).not.toBe('.4');
+    expect(css).toContain('#dw-autoplay-hud.dw-autoplay-blocked .dwap-auto,#dw-autoplay-hud.dw-autoplay-blocked .dwap-more{opacity:.4}');
     hud.dispose();
   });
 
   it('a click keeps every preference and asks once for the stored modules, so the controller says its line', async () => {
-    const { win, hud, icon, nav, loot, tray, setRun, setAssist, hint } = await setup();
+    const { win, doc, hud, icon, nav, loot, tray, setRun, setAssist, hint } = await setup();
     nav.click();
     loot.click();
     const stored = PREF_KEYS.map((k) => win.localStorage.getItem(k));
     hud.setBlocked(WHY);
+    icon.focus();
+    expect(doc.activeElement).toBe(icon);
     icon.click();
+    expect(doc.activeElement).not.toBe(icon); // a focused button would swallow the movement keys
     expect(setRun).toHaveBeenCalledTimes(1);
     expect(setRun).toHaveBeenLastCalledWith({ attack: true, nav: false, buff: true, loot: false }, { buff: true, loot: null });
     expect(setAssist).not.toHaveBeenCalled();
@@ -637,9 +639,12 @@ describe('auto-play HUD while blocked (RynthLink)', () => {
   });
 
   it('the arrow and the switches do nothing', async () => {
-    const { win, hud, more, tray, attack, nav, buff, loot, setRun, setAssist } = await setup();
+    const { win, doc, hud, more, tray, attack, nav, buff, loot, setRun, setAssist } = await setup();
     hud.setBlocked(WHY);
+    more.focus();
+    expect(doc.activeElement).toBe(more);
     more.click();
+    expect(doc.activeElement).not.toBe(more);
     expect(tray.hidden).toBe(true);
     expect(more.getAttribute('aria-expanded')).toBe('false');
     for (const s of [attack, nav, buff, loot]) s.click();

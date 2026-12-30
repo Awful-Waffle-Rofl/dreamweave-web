@@ -358,8 +358,8 @@ export function killedVerdict(v: {
 }
 
 /** R9. That Auto Fight can start at all is R8's half. */
-export function refusesVerdict(v: { row: string; blockedLines: number; pressed: string | null }): Verdict {
-  return verdictOf(v.row === 'Connected.' && v.blockedLines === 1 && v.pressed === 'false');
+export function refusesVerdict(v: { row: string; blockedLines: number; pressed: string | null; ariaDisabled: string | null; title: string | null; line: string }): Verdict {
+  return verdictOf(v.row === 'Connected.' && v.blockedLines === 1 && v.pressed === 'false' && v.ariaDisabled === 'true' && v.title === v.line);
 }
 
 /** Bytes waiting to be sent on the link: enough samples, never large, and not higher at the end than at the start. */
