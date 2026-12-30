@@ -21,8 +21,16 @@ Named places where the client deliberately differs from the decompiled retail cl
   `effects/PortalSpaceModel.ts`). A LOGOFF keeps retail's CONTINUE timing exactly (`session/LogoutFlow.ts` relies on it while ACE's logout runs). `?portalfastexit=0` gives an arrival retail's timing back too, but the hold still wins there, as on origin/main.
   The 1 s tunnel zoom-out, the 1 s world zoom-in, the roll and the sounds are retail's. The hold (GPU warm and arrival ring) also stays: without
   it the fade-out's first world draw links every remaining program in one frame (PERF.firefox-cover-compile-stall). Its binding caps are the
-  ring's 4.5 s deadline and the 6 s `WORLD_READY_CAP_MS`; `TELEPORT_ANIM_WARM_HOLD_MAX_TIME` (30 s) is only the absolute backstop.
+  ring's 4.5 s deadline, the 6 s `WORLD_READY_CAP_MS` and, while shader programs are still linking, the 10 s `PROGRAM_HOLD_CAP_MS`
+  (`dreamweave/acgl2/worldReady.ts`); `TELEPORT_ANIM_WARM_HOLD_MAX_TIME` (30 s) is only the absolute backstop.
   LoginComplete goes out when the animation ends, so ACE keeps the player hidden and unable to act for that much less time too.
+- **Early shader programs (2026-12-29).** While the front door is up, `dreamweave/acgl2/earlyPrograms.ts` links the world's programs on the
+  game's own context into a `ProgramBank` (acgl2 `gl/ProgramBank.ts`); `ProgramSet` claims them by exact source text, so a wrong guess costs
+  time, never correctness, and unclaimed ones are deleted after the first world frame. A new program or compile switch must be added to
+  acgl2 `programPlan.ts` as well: `tests/verify-acgl2-program-plan.ts` fails when the plan and an instance differ. Off: `?earlyprograms=0`,
+  deployment `ACJS_EARLY_PROGRAMS=0`. Without parallel compile one link blocks every GL answer on the page, so the front door preview asks its
+  context only under a lease (`dreamweave/frontdoor/doorLinks.ts`; no game link is dispatched while one is held) and stands still, under "Loading
+  game assets", until the links are done. A new GL call path of the preview must take a turn too.
 - **Raise buttons (2026-12-26).** Retail frees them on the first quality change of any kind (m_bAwaitingRaise, gmStatManagementUI::ListenToElementMessage @ 004efbe0),
   so a fast second press could pay the old price into part of the next rank. In the DreamWeave edition they stay off until the server's answer to that raise shows (`dreamweave/ui/raiseInFlight.ts`).
 - **XP for next level (2026-12-26).** Retail reads "Infinity!" from level 275. The DreamWeave edition extends the dat's level chart as the server does (`dreamweave/levelChart.ts`), so it does so only at the server's ceiling.

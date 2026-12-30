@@ -15,7 +15,9 @@
  * A failed link (or an incomplete target) turns off this stage alone, said once: `prepare` returns false for the rest of the context and the frame carries on without rays.
  */
 import type { PostStage, PostStageContext } from './PostStage.js';
-import { compilePostProgram } from './shaders.js';
+import { compilePostProgram, queuePostProgram, type PostLink } from './shaders.js';
+import { deferredLinks, linkInFlight } from '../gl/LinkQueue.js';
+import { uniformOf } from '../gl/Locations.js';
 import {
   GODRAYS_BLUR_FRAGMENT, GODRAYS_COMPOSITE_FRAGMENT, GODRAYS_DECAY, GODRAYS_GAIN, GODRAYS_GAIN_MAX, GODRAYS_GAIN_MIN, GODRAYS_MASK_FRAGMENT, GODRAYS_REACH, GODRAYS_REACH_MAX, GODRAYS_REACH_MIN,
   GODRAYS_SKY_SHARE, GODRAYS_SKY_SHARE_MAX, GODRAYS_SKY_SHARE_MIN, GODRAYS_WINDOW,
@@ -98,6 +100,30 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
     }
   };
 
+  // Queue mode (gl/LinkQueue.ts): the three links on their way; the stage is out of the frame until all have linked.
+  let queued: PostLink[] | null = null;
+  const onItsWay = (l: PostLink): boolean => l.program === null && l.failure === null;
+  const takeQueued = (gl: WebGL2RenderingContext): boolean => {
+    const links = deferredLinks(gl)!;
+    queued ??= [queuePostProgram(gl, links, 'godraysMask', GODRAYS_MASK_FRAGMENT), queuePostProgram(gl, links, 'godraysBlur', GODRAYS_BLUR_FRAGMENT), queuePostProgram(gl, links, 'godraysComposite', GODRAYS_COMPOSITE_FRAGMENT)];
+    const bad = queued.find((l) => l.failure !== null);
+    if (bad !== undefined) {
+      failure = bad.failure;
+      for (const l of queued) l.drop();
+      return false;
+    }
+    if (queued.some((l) => l.program === null)) return false;
+    const [mask, blur, comp] = [queued[0]!.program!, queued[1]!.program!, queued[2]!.program!];
+    owner = gl;
+    progs = {
+      mask, blur, comp,
+      maskSun: uniformOf(gl, mask, 'u_sun'), maskSize: uniformOf(gl, mask, 'u_size'), blurSun: uniformOf(gl, blur, 'u_sun'), compTint: uniformOf(gl, comp, 'u_tint'),
+      maskWindow: uniformOf(gl, mask, 'u_window'), blurDecay: uniformOf(gl, blur, 'u_decay'), compSkyShare: uniformOf(gl, comp, 'u_skyShare'),
+      configured: false,
+    };
+    return true;
+  };
+
   const freeTargets = (): void => {
     const t = targets;
     targets = null;
@@ -131,6 +157,7 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
   /** The targets for a `w` x `h` drawing buffer: kept while the size stays, rebuilt when it changes. Null when the driver refuses them (the stage turns itself off). */
   const ensureTargets = (gl: WebGL2RenderingContext, w: number, h: number): Targets | null => {
     if (targets !== null && targets.w === w && targets.h === h) return targets;
+    if (linkInFlight(gl)) return null; // the status check below asks the context: the picture passes through until the link is done
     freeTargets();
     const qw = Math.max(1, ((w + GODRAYS_DIVISOR - 1) / GODRAYS_DIVISOR) | 0), qh = Math.max(1, ((h + GODRAYS_DIVISOR - 1) / GODRAYS_DIVISOR) | 0); // `| 0`, not Math.ceil: an int field passed to gl.viewport stays a Smi (a double there is boxed on every call)
     const a = makeTarget(gl, qw, qh), b = makeTarget(gl, qw, qh);
@@ -157,6 +184,11 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
     prepare(gl: WebGL2RenderingContext, log: (msg: string) => void): boolean {
       if (failure !== null) return false;
       if (progs !== null) return true;
+      if (deferredLinks(gl) !== null) {
+        const ready = takeQueued(gl);
+        if (failure !== null && !logged) { logged = true; log(`[acgl2] the god rays programs failed to link; the god rays are off (${failure})`); }
+        return ready;
+      }
       try { progs = link(gl); } catch (err) {
         failure = err instanceof Error ? err.message : String(err);
         progs = null;
@@ -165,6 +197,8 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
       }
       return true;
     },
+    // Asked of the links themselves: nothing builds `progs` until a frame or `prepare` asks again.
+    linking(): boolean { return failure === null && queued !== null && progs === null && (onItsWay(queued[0]!) || onItsWay(queued[1]!) || onItsWay(queued[2]!)); },
     render(c: PostStageContext): void {
       const gl = c.gl;
       const p = progs ??= link(gl); // a chain always calls `prepare` first; a caller that drives `render` itself still gets programs (and a throw on a failed link)
@@ -172,10 +206,10 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
       const t = ensureTargets(gl, c.width, c.height);
       if (!p.configured) {
         p.configured = true;
-        gl.useProgram(p.mask); gl.uniform1i(gl.getUniformLocation(p.mask, 'u_depth'), 1);
-        gl.useProgram(p.blur); gl.uniform1i(gl.getUniformLocation(p.blur, 'u_mask'), 0);
+        gl.useProgram(p.mask); gl.uniform1i(uniformOf(gl, p.mask, 'u_depth'), 1);
+        gl.useProgram(p.blur); gl.uniform1i(uniformOf(gl, p.blur, 'u_mask'), 0);
         gl.useProgram(p.comp);
-        gl.uniform1i(gl.getUniformLocation(p.comp, 'u_color'), 0); gl.uniform1i(gl.getUniformLocation(p.comp, 'u_depth'), 1); gl.uniform1i(gl.getUniformLocation(p.comp, 'u_rays'), 2);
+        gl.uniform1i(uniformOf(gl, p.comp, 'u_color'), 0); gl.uniform1i(uniformOf(gl, p.comp, 'u_depth'), 1); gl.uniform1i(uniformOf(gl, p.comp, 'u_rays'), 2);
       }
       if (t === null) {
         // The targets are refused: this frame's picture passes through untouched (tint 0), and `prepare` keeps the stage off from the next frame.
@@ -231,7 +265,11 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE0);
     },
-    contextLost(): void { progs = null; targets = null; failure = null; logged = false; },
-    release(): void { freeTargets(); freePrograms(); },
+    contextLost(): void { queued = null; progs = null; targets = null; failure = null; logged = false; },
+    release(): void {
+      freeTargets();
+      if (queued !== null) { for (const l of queued) l.drop(); queued = null; progs = null; } // the links own their programs
+      freePrograms();
+    },
   };
 }

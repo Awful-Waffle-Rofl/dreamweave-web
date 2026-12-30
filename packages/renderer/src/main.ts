@@ -210,6 +210,7 @@ import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOver
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
+import { startEarlyPrograms } from './dreamweave/acgl2/earlyPrograms.js';
 import { playerFocus } from './dreamweave/acgl2/coverLoad.js';
 import { createWorldReadyGate, type WorldReadySource } from './dreamweave/acgl2/worldReady.js';
 import type { Acgl2CreatureViews } from './dreamweave/acgl2/creatureViews.js';
@@ -4535,7 +4536,7 @@ async function main() {
   let autoPlayStatus: string[] = []; // agent test build only
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
   let frameRecorder: FrameRecorder | null = null; // DreamWeave `/perfview record`: built with the frame loop
-  let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
+  let gfxForReport: { get(): { active: string; chosen: string; effects: { readonly grade: boolean; readonly vividGrade: boolean } } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier and the colour look acgl2 builds for
   // The same controller and its pipeline, for the black-frame watcher's page probes (dreamweave/perf/blackFrameInstall.ts); read only.
   let gfxForBlackFrame: GfxController | null = null;
   /** The black-frame watcher's control (built in a diagnostics build only; installs nothing until enabled). Read by acDebug, /perfview and `__ac.blackFrame`. */
@@ -9369,6 +9370,8 @@ async function main() {
   }
   // DreamWeave front door: a login that skips the launcher (URL login, era reload) is not the door's; it steps aside.
   if (hookSkipsDoor(!!pendingEraLogin, !!urlLogin.autoLogin, frontDoorHandoff)) frontDoorHandoff.abandon();
+  // DreamWeave: the world's shader programs start linking while the front door is up (dreamweave/acgl2/earlyPrograms.ts); never waited for.
+  if (isDreamWeave()) startEarlyPrograms({ renderer: sceneManager.renderer, door: frontDoorHandoff, search: acgl2Search, softwareGpu: dwSoftwareGpu, noRender: noRenderMode, urlLogin: !!urlLogin.autoLogin, fastBoot, ac1999World: !!ac1999World });
   if (pendingEraLogin) {
     // The era reload of a launcher ENTER: log in where the player was going,
     // exactly as that ENTER would have on a page of this era.
@@ -9607,6 +9610,7 @@ async function main() {
       return;
     }
     sessionLifecycle.noteEnterRequestSent();
+    acgl2WorldReady.noteLogin(performance.now());
     aceConnection.sendMessage(buildCharacterEnterWorldRequest(), GameMessageGroup.UIQueue);
     enterRequestTimer.schedule(() => {
       if (!sessionLifecycle.enterRequestTimedOut(REQUEST_TIMEOUT_S * 1000)) return;
@@ -24042,6 +24046,7 @@ async function main() {
     // The destination is fed to acgl2 under the same cover, a few ms a frame (coverLoad.ts), before the gate looks at what is left.
     if (!gameUI.portalTunnelRevealPending) acgl2CoverLoad?.step(gameUI.portalSpaceCovering, !skipWorldDraw(draw, sceneManager.capturePending, gameUI.worldHiddenByPortalSpace));
     if (gameUI.portalSpaceCovering && !gameUI.portalTunnelRevealPending) acgl2WorldReady.tick(now);
+    acgl2WorldReady.noteFrame(now, gameUI.worldHiddenByPortalSpace);
     framePhases.mark(PHASE.warmup);
 
     // Render 3D scene — retail SmartBox::Draw @ 00455570 draws nothing while
@@ -24194,7 +24199,7 @@ async function main() {
     get gameFov() { return sceneManager.gameFov; },
     setViewDistanceRatio: (ratio: number | null) => sceneManager.setViewDistanceRatio(ratio),
     worldFramePresented: () => sceneManager.worldFramePresented,
-    // C0w: the tunnel's CONTINUE waits for the arrival ring, then for acgl2's uploads of what it was fed (programs are linked at build; waitingBlocks counts blocks still owed a file), capped (WORLD_READY_CAP_MS).
+    // C0w: the tunnel's CONTINUE waits for the arrival ring, then for acgl2's programs and its uploads of what it was fed (waitingBlocks counts blocks still owed a file), capped (WORLD_READY_CAP_MS; programs PROGRAM_HOLD_CAP_MS).
     portalTunnelHold: () => arrivalRing.holdTunnel(performance.now()) || acgl2WorldReady.hold(performance.now()),
     setDegradePrefs,
     setDetailTexturing,
@@ -24431,6 +24436,7 @@ async function main() {
     let acgl2FailurePlate: BootNoticeHandle | null = null;
     const acgl2Install: Acgl2Installation = installAcgl2({
       host: sceneManager, search: acgl2Search,
+      gfxEffects: () => gfxForReport?.get().effects, // the colour look the programs are compiled for at start
       // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
       notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showRendererFailureNotice(document, text); },
       debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,

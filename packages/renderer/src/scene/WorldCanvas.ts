@@ -142,19 +142,15 @@ function fnv1a(text: string): string {
  * A program has no name in GL, so the hint is made from its sources: `name` is `glsl-<hash of the vertex and fragment source>` (stable across runs and builds that
  * link the same shaders, so two runs' program lists line up) and `key` carries the two source lengths. Read once per link, after linkProgram.
  */
-function programHint(gl: WebGL2RenderingContext, program: WebGLProgram): { name: string; key: string } {
-  try {
-    const shaders = gl.getAttachedShaders(program) ?? [];
-    let vs = '', fs = '';
-    for (const sh of shaders) {
-      const src = gl.getShaderSource(sh) ?? '';
-      if (gl.getShaderParameter(sh, gl.SHADER_TYPE) === gl.VERTEX_SHADER) vs = src; else fs = src;
-    }
-    return { name: `glsl-${fnv1a(`${vs}\u0000${fs}`)}`, key: `shaders:${vs.length}/${fs.length}` };
-  } catch { return { name: '(unreadable)', key: 'shaders:?' }; }
+function programHint(shaders: ReadonlyArray<{ vertex: boolean; source: string }> | undefined): { name: string; key: string } {
+  if (shaders === undefined) return { name: '(unreadable)', key: 'shaders:?' };
+  let vs = '', fs = '';
+  for (const sh of shaders) if (sh.vertex) vs = sh.source; else fs = sh.source;
+  return { name: `glsl-${fnv1a(`${vs}\u0000${fs}`)}`, key: `shaders:${vs.length}/${fs.length}` };
 }
 
 /** Wrap the context's create / delete / link calls with the counters. A context missing a method (a test fake) simply counts less. */
+// The sources a program hint is made from are recorded as they are handed to GL: reading them back asks the graphics side, which waits for every queued link.
 function installGlCounters(gl: WebGL2RenderingContext, stats: WorldGlStats): void {
   const g = gl as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined>;
   const ids = new WeakMap<object, number>();
@@ -169,7 +165,12 @@ function installGlCounters(gl: WebGL2RenderingContext, stats: WorldGlStats): voi
     };
   };
   wrap('createProgram', (r) => { if (r) { const id = nextId++; ids.set(r as object, id); stats.addProgram(id); } });
-  wrap('linkProgram', (_r, a) => { const p = a[0] as object | null; const id = p ? ids.get(p) : undefined; if (id !== undefined) { const h = programHint(gl, p as WebGLProgram); stats.linkProgram(id, h.name, h.key); } });
+  const shaders = new WeakMap<object, { vertex: boolean; source: string }>();
+  const attached = new WeakMap<object, Array<{ vertex: boolean; source: string }>>();
+  wrap('createShader', (r, a) => { if (r) shaders.set(r as object, { vertex: a[0] === gl.VERTEX_SHADER, source: '' }); });
+  wrap('shaderSource', (_r, a) => { const s = shaders.get(a[0] as object); if (s) s.source = String(a[1]); });
+  wrap('attachShader', (_r, a) => { const s = shaders.get(a[1] as object); if (!s) return; const p = a[0] as object; const list = attached.get(p); if (list) list.push(s); else attached.set(p, [s]); });
+  wrap('linkProgram', (_r, a) => { const p = a[0] as object | null; const id = p ? ids.get(p) : undefined; if (id !== undefined) { const h = programHint(attached.get(p as object)); stats.linkProgram(id, h.name, h.key); } });
   wrap('deleteProgram', (_r, a) => { const p = a[0] as object | null; const id = p ? ids.get(p) : undefined; if (id !== undefined) { ids.delete(p as object); stats.removeProgram(id); } }); // after a reset removeProgram finds no live entry and counts nothing
   let tex = new WeakSet<object>(), buf = new WeakSet<object>();
   stats.onReset.push(() => { tex = new WeakSet<object>(); buf = new WeakSet<object>(); });

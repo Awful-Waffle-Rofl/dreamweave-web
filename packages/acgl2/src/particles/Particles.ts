@@ -53,6 +53,8 @@ import { GpuEmitter, type GpuStore } from './GpuStore.js';
 import { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './ParticleEmitter.js';
 import { PART_CELL } from '../world/PartFlags.js';
 import { Frustum, sphereVisibleIn } from '../world/Frustum.js';
+import { uniformOf } from '../gl/Locations.js';
+import { linkInFlight } from '../gl/LinkQueue.js';
 
 /** `CPhysicsObj::update_object` @ 00515d10's constants (.rdata `MAX_QUANTUM` = 0.2, `MIN_QUANTUM` = 1/30; the 0.0002 and 2.0 are immediates in the function). */
 export const PARTICLE_MAX_QUANTUM = 0.2;
@@ -1268,6 +1270,7 @@ export class Particles {
     const pl = this.pipelines();
     if (!pl || !h.arena || !h.textures || !h.surfaces || !h.parts || !h.ubos) return false;
     if (this.recordsPending) { // a caller that bound its target itself (`Acgl2` has flushed by now): keep its viewport, which the store may not know
+      if (linkInFlight(gl)) return false; // that read asks the context: these particles sit the frame out
       const box = gl.getParameter(gl.VIEWPORT) as Int32Array;
       this.flushRecords();
       cache.viewport(box[0], box[1], box[2], box[3]);
@@ -1329,7 +1332,7 @@ export class Particles {
         const exec = pl[p];
         if (p !== curPl) {
           h.executor.applyPipeline(exec); curPl = p; curSlot = -1;
-          if (this.fogLocFor !== exec.program.handle) { this.fogLoc = gl.getUniformLocation(exec.program.handle, 'u_partFog'); this.fogLocFor = exec.program.handle; }
+          if (this.fogLocFor !== exec.program.handle) { this.fogLoc = uniformOf(gl, exec.program.handle, 'u_partFog'); this.fogLocFor = exec.program.handle; }
           gl.uniform4f(this.fogLoc, this.partFogMode, 0, 0, 0); // every layer states its fog rule: the program is shared and its uniform persists between draws
         }
         const bucket = this.recBucket[q];

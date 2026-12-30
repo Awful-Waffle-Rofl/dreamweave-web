@@ -23,6 +23,7 @@ import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { TEX_UNIT_MARKER } from '../gl/Units.js';
 import { SOFT_DECAL } from '../draw/Pipelines.js';
+import { uniformOf } from '../gl/Locations.js';
 
 /** Floats per vertex: position, normal, colour. */
 const FLOATS = 9;
@@ -371,7 +372,7 @@ export class MarkerPass {
     if (this.locProgram !== prog.handle) {
       this.locProgram = prog.handle;
       const L = this.loc;
-      for (const k of ['pos', 'scale', 'tint', 'mode', 'vx', 'vy', 'vz', 'litSky', 'litGround'] as const) L[k] = gl.getUniformLocation(prog.handle, `u_${k}`);
+      for (const k of ['pos', 'scale', 'tint', 'mode', 'vx', 'vy', 'vz', 'litSky', 'litGround'] as const) L[k] = uniformOf(gl, prog.handle, `u_${k}`);
       this.pipelines.clear();
     }
     // The draw order: opaque first (any order), then blended by renderOrder and far to near (three's transparent list).

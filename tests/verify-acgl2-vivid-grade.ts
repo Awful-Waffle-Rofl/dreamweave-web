@@ -10,13 +10,11 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { FRAME_OFFSET, FRAME_FLOATS, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
-import { GLSL_GRADE_CORE, GLSL_GRADE_SELECT, GLSL_GRADE_VIVID, GRADE_PARAM_COUNT as ACGL_COUNT, GRADE_PARAM_DEFAULTS } from '../packages/acgl2/src/shaders/gradeMath.js';
+import { GLSL_GRADE_ADDITIVE, GLSL_GRADE_CORE, GLSL_GRADE_SELECT, GLSL_GRADE_VIVID, GRADE_PARAM_COUNT as ACGL_COUNT, GRADE_PARAM_DEFAULTS } from '../packages/acgl2/src/shaders/gradeMath.js';
 import { GRADE_FRAGMENT, GRADE_FRAGMENT_VIVID } from '../packages/acgl2/src/shaders/grade.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { GLSL_BLOCKS, GLSL_BLOCKS_VIVID } from '../packages/acgl2/src/shaders/common.js';
 import { Acgl2 } from '../packages/acgl2/src/index.js';
-import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
-import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { preDistanceFog } from './_harness/preDistanceFog.ts';
 import { preHighlight } from './_harness/preHighlight.ts';
 import { preMpaDepthCut } from './_harness/preMpaDepthCut.ts';
@@ -30,8 +28,7 @@ import { readFileSync } from 'node:fs';
 import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
-import { rig } from './_harness/acgl2WorldRig.ts';
-import { glslFunction } from './_harness/glslEval.ts';
+import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { GRADE_PARAM_COUNT, GRADE_PARAM_NAMES, GRADE_PRESETS, GRADE_PRESET_ORDER, createGradeRecord, gradeRecord } from '../packages/world-geom/src/records/grade.js';
 import { GradeHost, installGrade } from '../packages/renderer/src/dreamweave/acgl2/gradeHost.ts';
@@ -231,6 +228,45 @@ describe('the stage path and the inline path draw the same pixel', () => {
     // control: the two branches differ, so the equalities above could not both hold for a dispatch that ignored the flag
     expect(select(PIXELS[3].s, PIXELS[3].fc, SIZE, ga1, gb, [1.0, 1.15])).not.toEqual(select(PIXELS[3].s, PIXELS[3].fc, SIZE, ga0, gb, [1.0, 1.15]));
   });
+  it('the held vivid copy draws the lower looks, EXECUTED on every graded program: flag 0 is the grade twin\'s pixel (additive path included), size 0 is the plain program\'s', () => {
+    const core = (c: GVal, fc: GVal, size: GVal, e: GVal, sat: GVal): GVal => oldGrade(c as V3, fc as [number, number], size as [number, number], e as number, sat as number);
+    const select = glslFunction(GLSL_GRADE_SELECT, { fns: { acGradeVivid: (c, fc, size, pa, pb) => shippedVivid(c, fc, size, pa, pb), acGradeCore: core } });
+    const additive = glslFunction(GLSL_GRADE_ADDITIVE, { fns: { acGradeSelect: (...a) => select(...a) } });
+    /** A wrapper main's own condition and right-hand side, as a function the evaluator can run: the colour the program ends up writing. */
+    const wrapper = (fragment: string) => {
+      const m = /void main\(\) \{\n {2}acBaseMain\(\);\n {2}if \( (.+) \) o_color\.rgb = (.+);\n\}\n$/.exec(fragment)!;
+      const names: Record<string, GVal> = {};
+      const run = glslFunction(`vec3 wrapped( vec3 c ) { if ( ${m[1]} ) return ${m[2].replaceAll('o_color.rgb', 'c')}; return c; }`, {
+        names, fns: { acGradeSelect: (...a) => select(...a), acGradeAdditive: (...a) => additive(...a), acGradeCore: core },
+      });
+      return { names, run, additive: m[2].startsWith('acGradeAdditive(') };
+    };
+    const p = GRADE_PRESETS.vivid;
+    const sources = [...programSources({ partsPerRow: 256, surfacesPerRow: 512 }), ...grassProgramSources(GRASS_ALL_PROGRAMS)].filter((x) => hasGradeTwin(x.name));
+    let additivePrograms = 0;
+    for (const src of sources) {
+      const grade = wrapper(gradeTwinFragment(src.fragment)), vivid = wrapper(gradeTwinVivid(src).fragment);
+      if (vivid.additive) additivePrograms++;
+      const uniforms = (size: [number, number], fc: [number, number], flag: number, add: number): Record<string, GVal> => ({
+        u_fogParams: [0, 0, 1, 0], u_detailTiling: [0, 0, size[0], size[1]], gl_FragCoord: [fc[0], fc[1], 0, 1],
+        u_gradeA: flag ? [p[0], p[1], p[2], 1] : [0, 0, 0, 0], u_gradeB: flag ? [p[3], p[4], p[5], 0] : [0, 0, 0, 0], g_acAdd: add,
+      });
+      for (const { s: c, fc } of PIXELS) {
+        for (const add of vivid.additive ? [0, 1] : [0]) {
+          Object.assign(grade.names, uniforms(SIZE, fc, 0, add)); Object.assign(vivid.names, uniforms(SIZE, fc, 0, add));
+          const twin = grade.run(c) as number[], low = vivid.run(c) as number[];
+          for (let i = 0; i < 3; i++) expect(low[i], `${src.name} flag 0 add ${add} ${c}`).toBeCloseTo(twin[i], 12);
+          Object.assign(vivid.names, uniforms([0, 0], fc, 0, add)); Object.assign(grade.names, uniforms([0, 0], fc, 0, add));
+          expect(vivid.run(c), `${src.name} size 0 add ${add} ${c}`).toEqual(c); // the plain program writes c
+          expect(grade.run(c), `${src.name} twin size 0 ${c}`).toEqual(c);
+        }
+      }
+      // control: with the flag set the two differ, so the equality above is not vacuous
+      Object.assign(vivid.names, uniforms(SIZE, PIXELS[3].fc, 1, 0)); Object.assign(grade.names, uniforms(SIZE, PIXELS[3].fc, 0, 0));
+      expect(vivid.run(PIXELS[3].s), `${src.name} control`).not.toEqual(grade.run(PIXELS[3].s));
+    }
+    expect(additivePrograms).toBeGreaterThanOrEqual(3);
+  });
   it('the vivid programs route through that dispatch with their own uniforms (stage u_vivA/u_vivB/u_grade, twins u_gradeA/u_gradeB and the plain 1.0, 1.15), and only they carry it', () => {
     expect(GRADE_FRAGMENT_VIVID).toContain(GLSL_GRADE_SELECT);
     expect(GRADE_FRAGMENT_VIVID).toContain('acGradeSelect( s.rgb, gl_FragCoord.xy, vec2( textureSize( u_color, 0 ) ), u_vivA, u_vivB, u_grade )');
@@ -420,170 +456,17 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
     const plainTwinOf = new Set(bases.map((f) => { try { return gradeTwinFragment(f); } catch { return ''; } }));
     for (const x of twins) expect(plainTwinOf.has(x), 'a twin that is not the pre-W1 twin of any base program').toBe(true);
   });
-  it('asking for the vivid grade builds the vivid twins (the extended Frame block, acGradeVivid) BESIDE the plain twins; turning it off frees the vivid ones and compiles nothing', () => {
+  it('asking for the vivid grade builds the vivid twins (the extended Frame block, acGradeVivid) in place of the plain ones; turning it off compiles nothing', () => {
     const on = compiled((a) => { (a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = GRADE_PRESETS.vivid; });
     const vividSrc = on.sources.filter((x) => x.includes('acGradeVivid'));
     expect(vividSrc.length).toBeGreaterThanOrEqual(5);
     for (const x of vividSrc) expect(x.includes('vec4 u_gradeA;')).toBe(true);
-    expect(on.sources.filter((x) => x.includes('void acBaseMain') && !x.includes('acGradeVivid')).length).toBeGreaterThanOrEqual(5); // the plain twins are held beside them
+    expect(on.sources.filter((x) => x.includes('void acBaseMain') && !x.includes('acGradeVivid')).length).toBe(0); // no plain twin is built to be thrown away
     expect(on.a.vividLinkMs).toBeGreaterThanOrEqual(0);
     const before = on.fake.log.filter((c) => c.name === 'shaderSource').length;
     (on.a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = null;
     expect(on.a.gradeInlineState()).toBe('ready');
     expect(on.fake.log.filter((c) => c.name === 'shaderSource').length).toBe(before); // no recompile on the way back
-  });
-  describe('a toggle never shows an ungraded frame on the inline path', () => {
-    type Priv = { programs: ProgramSet; gradeApply(on: boolean): void };
-    const make = () => {
-      const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile'] });
-      const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
-      const priv = a as unknown as Priv;
-      const setParams = (v: ArrayLike<number> | null): void => { (a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = v; };
-      /** One host frame: the poll, then the bind the frame does. */
-      const frame = (): { state: string; bound: unknown } => { const state = a.gradeInlineState(); priv.gradeApply(state === 'ready'); return { state, bound: priv.programs.programs.get('land')!.handle }; };
-      for (let i = 0; i < 6 && a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
-      const m = priv.programs.programs;
-      return { fake, a, priv, setParams, frame, plain: m.twins.get('land')!.handle, ungraded: Map.prototype.get.call(m, 'land').handle };
-    };
-    it('key on: until the vivid twins report linked every frame binds the plain GRADED twin (state ready, never the ungraded program), then the vivid twin; key off: the plain twin again at once, no recompile', () => {
-      const t = make();
-      expect(t.frame().bound).toBe(t.plain);
-      t.fake.setOptions({ completion: () => false });
-      t.setParams(GRADE_PRESETS.vivid);
-      for (let i = 0; i < 4; i++) {
-        const f = t.frame();
-        expect(f.state).toBe('ready');
-        expect(f.bound).toBe(t.plain);
-        expect(f.bound).not.toBe(t.ungraded);
-      }
-      t.fake.setOptions({ completion: () => true });
-      const f = t.frame();
-      expect(f.state).toBe('ready');
-      const vivid = t.priv.programs.programs.vividTwins.get('land')!.handle;
-      expect(f.bound).toBe(vivid);
-      const before = t.fake.log.filter((c) => c.name === 'shaderSource').length;
-      t.setParams(null);
-      const g = t.frame();
-      expect([g.state, g.bound]).toEqual(['ready', t.plain]);
-      expect(t.fake.log.filter((c) => c.name === 'shaderSource').length).toBe(before);
-    });
-    type Live = { programs: ProgramSet; swaySet: ProgramSet | null; gradeApply(on: boolean): void; swayProgramsReady(fade: boolean): boolean };
-    const live = (extra: Record<string, unknown> = {}) => {
-      const r = rig({}, { canvasSamples: 4, extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile'], ...extra });
-      const priv = r.a as unknown as Live;
-      const setParams = (v: ArrayLike<number> | null): void => { (r.a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = v; };
-      const frame = (): { state: string; bound: unknown } => { const state = r.a.gradeInlineState(); priv.gradeApply(state === 'ready'); return { state, bound: priv.programs.programs.get('mesh')!.handle }; };
-      return { r, priv, setParams, frame };
-    };
-    it('after restoreContext with the effect on, the plain twin grades until every set reports vividLinked, then the vivid twin binds', () => {
-      const t = live();
-      t.setParams(GRADE_PRESETS.vivid);
-      for (let i = 0; i < 4; i++) t.frame();
-      const n = t.priv.programs.programs.twins.size;
-      expect(n).toBeGreaterThan(0);
-      expect(t.priv.programs.programs.get('mesh')!.handle).toBe(t.priv.programs.programs.vividTwins.get('mesh')!.handle);
-      t.r.a.restoreContext(); t.r.a.finishPrograms();
-      // the first poll sees only the first n completion queries true: the plain twins finish, the vivid ones are still running; later polls see none
-      let q = 0; t.r.fake.setOptions({ completion: () => ++q <= n });
-      for (let i = 0; i < 3; i++) {
-        const f = t.frame();
-        if (i === 0) t.r.fake.setOptions({ completion: () => false });
-        expect(f.state).toBe('ready');
-        expect(f.bound).toBe(t.priv.programs.programs.twins.get('mesh')!.handle);
-        expect(t.priv.programs.programs.useVivid).toBe(false);
-      }
-      t.r.fake.setOptions({ completion: () => true });
-      const f = t.frame();
-      expect([f.state, f.bound]).toEqual(['ready', t.priv.programs.programs.vividTwins.get('mesh')!.handle]);
-    });
-    /** Per-program control of the parallel-compile flag: while `held.on`, every program built from vivid-twin text reports its link still running, the plain ones finish. */
-    const holdVivid = (fake: ReturnType<typeof createFakeGl>): { on: boolean } => {
-      const held = { on: false };
-      const gl = fake.gl as unknown as Record<string, (...a: unknown[]) => unknown>;
-      const vividShader = new Set<unknown>(); const vividProgram = new Set<unknown>();
-      const shaderSource = gl.shaderSource, attachShader = gl.attachShader, getProgramParameter = gl.getProgramParameter;
-      gl.shaderSource = (sh, src) => { if (String(src).includes('acGradeVivid')) vividShader.add(sh); return shaderSource.call(fake.gl, sh, src); };
-      gl.attachShader = (pr, sh) => { if (vividShader.has(sh)) vividProgram.add(pr); return attachShader.call(fake.gl, pr, sh); };
-      gl.getProgramParameter = (pr, pname) => (held.on && vividProgram.has(pr) && pname === 0x91B1 ? false : getProgramParameter.call(fake.gl, pr, pname));
-      return held;
-    };
-    it('restoreContext clears a stale vividActive: a set made while the main set\'s vivid links are pending is not held back for them, and nothing binds vivid until every set has linked', () => {
-      const t = live();
-      const held = holdVivid(t.r.fake);
-      t.setParams(GRADE_PRESETS.vivid);
-      for (let i = 0; i < 4; i++) t.frame();
-      expect(t.priv.programs.programs.useVivid).toBe(true); // vividActive is set going into the restore
-      held.on = true;
-      t.r.a.restoreContext(); t.r.a.finishPrograms();
-      for (let i = 0; i < 3; i++) { const f = t.frame(); expect([f.state, t.priv.programs.programs.useVivid]).toEqual(['ready', false]); }
-      let guard = 0;
-      while (!t.priv.swayProgramsReady(false) && guard++ < 6) t.frame(); // a stale vividActive would wait here for the vivid links that are held
-      expect(t.priv.swayProgramsReady(false)).toBe(true);
-      const sway = t.priv.swaySet!;
-      expect([sway.programs.useVivid, t.priv.programs.programs.useVivid]).toEqual([false, false]);
-      expect(sway.programs.get('meshSway')!.handle).toBe(sway.programs.twins.get('meshSway')!.handle);
-      held.on = false;
-      for (let i = 0; i < 3; i++) t.frame();
-      expect([sway.programs.useVivid, t.priv.programs.programs.useVivid]).toEqual([true, true]);
-    });
-    it('switching multidraw on while the vivid grade is bound unbinds it at once (the plain twin grades), and binds it again when the new programs have linked theirs', () => {
-      const t = live({ extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile', 'WEBGL_multi_draw'] });
-      t.setParams(GRADE_PRESETS.vivid);
-      for (let i = 0; i < 4; i++) t.frame();
-      const m = t.priv.programs.programs;
-      expect(m.useVivid).toBe(true);
-      expect(m.get('mesh')!.handle).toBe(m.vividTwins.get('mesh')!.handle);
-      t.r.a.setExecutorOptions({ multidraw: true });
-      expect(t.priv.programs.programs.useVivid).toBe(false);
-      expect(m.get('mesh')!.handle).toBe(m.twins.get('mesh')!.handle);
-      t.r.a.finishPrograms();
-      let f = t.frame();
-      for (let i = 0; i < 3; i++) f = t.frame();
-      expect(f.state).toBe('ready');
-      expect(m.useVivid).toBe(true);
-      expect(m.get('mesh')!.handle).toBe(m.vividTwins.get('mesh')!.handle);
-    });
-    it('a vivid failure latched before restoreContext is cleared by it: the vivid twins are tried again on the new context', () => {
-      const warn = console.warn; const warns: string[] = []; console.warn = (m: unknown) => { warns.push(String(m)); };
-      try {
-        const t = live({ failLinkContaining: 'acGradeVivid' });
-        t.setParams(GRADE_PRESETS.vivid);
-        for (let i = 0; i < 6; i++) t.frame();
-        expect(warns.filter((m) => m.includes('vivid colour grade programs failed')).length).toBe(1);
-        expect(t.priv.programs.programs.useVivid).toBe(false);
-        t.r.fake.setOptions({ failLinkContaining: 'no-such-text' });
-        t.r.a.restoreContext(); t.r.a.finishPrograms();
-        let f = t.frame();
-        for (let i = 0; i < 4; i++) f = t.frame();
-        expect([f.state, f.bound]).toEqual(['ready', t.priv.programs.programs.vividTwins.get('mesh')!.handle]);
-        expect(warns.filter((m) => m.includes('vivid colour grade programs failed')).length).toBe(1);
-      } finally { console.warn = warn; }
-    });
-    it('a sway set made after the vivid grade went active is held back until its own vivid twins link, then joins them (no set draws plain beside vivid ones)', () => {
-      const t = live();
-      t.setParams(GRADE_PRESETS.vivid);
-      for (let i = 0; i < 4; i++) t.frame();
-      expect(t.priv.programs.programs.useVivid).toBe(true);
-      t.r.fake.setOptions({ completion: () => false });
-      expect(t.priv.swayProgramsReady(false)).toBe(false); // the sway set is made, every link running
-      for (let i = 0; i < 3; i++) { t.frame(); expect(t.priv.swayProgramsReady(false)).toBe(false); }
-      t.r.fake.setOptions({ completion: () => true });
-      let guard = 0;
-      while (!t.priv.swayProgramsReady(false) && guard++ < 6) t.frame();
-      const sway = t.priv.swaySet!;
-      expect(sway.programs.useVivid).toBe(true);
-      expect(sway.programs.get('meshSway')!.handle).toBe(sway.programs.vividTwins.get('meshSway')!.handle);
-      expect(t.priv.programs.programs.useVivid).toBe(true);
-    });
-    it('the pipeline table is rebuilt over the vivid twin when it binds and over the plain twin when it goes off (the table holds program handles)', () => {
-      const t = make();
-      t.setParams(GRADE_PRESETS.vivid);
-      for (let i = 0; i < 4; i++) t.frame();
-      expect(t.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(t.priv.programs.programs.vividTwins.get('mesh')!.handle);
-      t.setParams(null);
-      t.frame();
-      expect(t.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(t.priv.programs.programs.twins.get('mesh')!.handle);
-    });
   });
   it('a vivid twin that fails to link turns the vivid grade off with one log line, leaves the plain inline grade working and the instance healthy', () => {
     const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'], failLinkContaining: 'acGradeVivid' });

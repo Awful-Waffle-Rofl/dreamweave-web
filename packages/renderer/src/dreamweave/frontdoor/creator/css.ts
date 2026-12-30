@@ -120,7 +120,7 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;position:absolute;inset:0}
 
 .dwfc-doll{position:relative;min-height:600px;border-radius:16px;border:1px solid var(--dw-border);background:radial-gradient(420px 340px at 50% 40%,#1d3157 0%,#0c1526 75%);overflow:hidden}
 .dwfc-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
-.dwfc-chipstatus{position:absolute;top:14px;left:14px;display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(12,21,38,.85);border:1px solid var(--dw-border-strong);font-size:13px;color:var(--dw-text-2);max-width:calc(100% - 28px)}
+.dwfc-chipstatus{position:absolute;top:14px;left:14px;display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(12,21,38,.85);border:1px solid var(--dw-border-strong);font-size:13px;color:var(--dw-text-2);max-width:calc(100% - 28px);pointer-events:none}
 .dwfc-chipstatus[hidden]{display:none}
 .dwfc-tools{position:absolute;bottom:14px;left:0;right:0;display:flex;justify-content:center;gap:8px;pointer-events:none}
 .dwfc-tools .dwfc-step{pointer-events:auto}

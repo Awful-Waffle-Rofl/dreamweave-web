@@ -14,7 +14,7 @@
  * A page reads each switch once and caches it. The switches that predate this
  * file (arrivalslice, hudfirst) keep their own parsers.
  */
-import { isDreamWeave, portalWorkerConfigOff } from '../edition.js';
+import { earlyProgramsConfigOff, isDreamWeave, portalWorkerConfigOff } from '../edition.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 
 /** The values that turn a switch off / on (compared lower-cased). */
@@ -60,6 +60,29 @@ export function pagePerfSwitch(name: string, dreamWeaveDefault: boolean): () => 
     return on;
   };
 }
+
+/** One copy of each acgl2 scene program, at the highest colour look wanted (`Acgl2Init.oneCopy`). `?onecopy=0` brings back the plain, grade and vivid copies side by side, for a paired measurement. */
+export const ONE_COPY_DREAMWEAVE_DEFAULT = true;
+export const oneCopyOn: () => boolean = pagePerfSwitch('onecopy', ONE_COPY_DREAMWEAVE_DEFAULT);
+
+/**
+ * No wait for a shader link with the page stopped (acgl2 `Acgl2Init.linkQueue`): the build does not wait, the programs the settings will draw start under the portal
+ * tunnel, and the tunnel waits for them. `?linkqueue=0` brings back the waiting, for a paired measurement.
+ */
+export const LINK_QUEUE_DREAMWEAVE_DEFAULT = true;
+export const linkQueueOn: () => boolean = pagePerfSwitch('linkqueue', LINK_QUEUE_DREAMWEAVE_DEFAULT);
+
+/**
+ * The front door preview's acgl2 instance builds only the programs a creature viewport draws (`Acgl2Init.family` 'viewport') and waits for their links without
+ * stopping the page (dreamweave/frontdoor/preview/stage.ts). `?dollprograms=0` brings back the whole family and the blocking wait.
+ */
+export const DOLL_PROGRAMS_DREAMWEAVE_DEFAULT = true;
+export const dollProgramsOn: () => boolean = pagePerfSwitch('dollprograms', DOLL_PROGRAMS_DREAMWEAVE_DEFAULT);
+/** The world's programs start linking while the front door is up (dreamweave/acgl2/earlyPrograms.ts): on in the DreamWeave edition. */
+export const EARLY_PROGRAMS_DREAMWEAVE_DEFAULT = true;
+const earlyProgramsPage = pagePerfSwitch('earlyprograms', EARLY_PROGRAMS_DREAMWEAVE_DEFAULT);
+/** `?earlyprograms=0` is a player's own kill switch; config.json `"earlyPrograms": false` turns it off for a whole deployment, whatever the URL says. */
+export const earlyProgramsOn: () => boolean = () => !earlyProgramsConfigOff() && earlyProgramsPage();
 
 /** Candidate 1 (budgeted backlog drain after a gate release): the DreamWeave default, off until measured. */
 export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;

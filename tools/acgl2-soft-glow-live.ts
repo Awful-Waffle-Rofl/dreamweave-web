@@ -41,7 +41,7 @@ const SET_JS = (soft: boolean, grade: boolean): string => `(() => { const g = wi
 const POST_JS = `(() => { try { const p = window.__ac.acgl2.debugInstance().post.info(); return { active: p.active, stages: p.stages, format: p.format, frames: p.frames, lastPasses: p.lastPasses }; } catch (e) { return { error: String(e) }; } })()`;
 /** The post chain's diagnostics knob (acgl2.knobs.post): 'identity' keeps the chain on with no stage that needs the sun, so the markers draw in the deferred pass after it. */
 /** The vivid grade's state in the core (High: vividGrade + softGlow): the soft variants' vivid twins must link, else the core latches the vivid grade off for the whole context (`vividFailure`). */
-const VIVID_JS = `(() => { try { const g = window.__ac.acgl2.debugInstance(); return { gradeVivid: g.gradeVivid === true, vividActive: g.vividActive === true, vividFailure: g.vividFailure === undefined ? 'unreadable' : g.vividFailure }; } catch (e) { return { error: String(e) }; } })()`;
+const VIVID_JS = `(() => { try { const g = window.__ac.acgl2.debugInstance(); return { gradeVivid: g.vividActive === true, vividActive: g.vividActive === true, vividFailure: g.vividFailure === undefined ? 'unreadable' : g.vividFailure }; } catch (e) { return { error: String(e) }; } })()`;
 const KNOB_JS = (v: string): string => `(() => { const k = window.__ac.acgl2.knobs; if (!k) return null; const was = k.post; k.post = ${JSON.stringify(v)}; return was; })()`;
 const STATS_JS = `(() => { const a = window.__ac && window.__ac.acgl2; const g = a && typeof a.debugInstance === 'function' ? a.debugInstance() : null; return g && g.softGlowStats ? JSON.parse(JSON.stringify(g.softGlowStats)) : null; })()`;
 

@@ -97,6 +97,8 @@ export function buildConfig(env) {
       ...(env.shadowIndoorSkip === false ? { shadowIndoorSkip: false } : {}),
       // The worker-drawn portal tunnel's kill switch, only from an env file saying `"portalWorker": false` (RuntimeConfig.ts portalWorker).
       ...(env.portalWorker === false ? { portalWorker: false } : {}),
+      // The front door's early shader programs, likewise (RuntimeConfig.ts earlyPrograms).
+      ...(env.earlyPrograms === false ? { earlyPrograms: false } : {}),
       // World telemetry (the light first_minute event) is on only where the env file says `"telemetry": true` (RuntimeConfig.ts telemetry).
       ...(env.telemetry === true ? { telemetry: true } : {}),
     };

@@ -521,6 +521,8 @@ describe('the middle column', () => {
     expect(chip.textContent).toBe('Loading Aluvian styles');
     p.emit({ state: 'ready' });
     expect(chip.hidden).toBe(true);
+    p.emit({ state: 'assets' });
+    expect([chip.hidden, chip.textContent, chip.getAttribute('role')]).toEqual([false, 'Loading game assets', 'status']);
     p.emit({ state: 'unavailable', reason: 'no webgl' });
     expect(chip.textContent).toBe(C.previewUnavailable);
   });

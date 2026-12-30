@@ -12,7 +12,11 @@
  * default framebuffer and does not bind or change any framebuffer.
  *
  * It takes the GL context through the small SamplerGL interface below, so tests drive it with a fake.
+ *
+ * The black-screen check's sample (asyncLuma.ts) reuses it with its own row count and reduction (PboRowSamplerOptions).
  */
+import { linkInFlight } from '@ac/acgl2/gl/LinkQueue.js';
+
 
 /** Rows read per frame, spread evenly down the canvas. */
 export const SAMPLE_ROWS = 8;
@@ -62,6 +66,13 @@ export function luma709(r: number, g: number, b: number): number {
   return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 }
 
+export interface PboRowSamplerOptions {
+  /** Rows read per frame instead of SAMPLE_ROWS. */
+  rows?: number;
+  /** Gets the rows' RGBA bytes (a view of the sampler's scratch: use it at once) instead of the watcher's mean, peak and alpha. */
+  reduce?: (rgba: Uint8Array) => void;
+}
+
 export class PboRowSampler {
   private readonly slots: Slot[] = [];
   private scratch = new Uint8Array(0);
@@ -80,12 +91,18 @@ export class PboRowSampler {
     private readonly onResult: (frame: number) => void,
     /** A frame that will get no result (no free slot, lost context, a size change under the read). */
     private readonly onSkipped: (frame: number) => void,
+    options: PboRowSamplerOptions = {},
   ) {
+    this.rows = options.rows ?? SAMPLE_ROWS;
+    this.custom = options.reduce;
     for (let i = 0; i < SAMPLE_SLOTS; i++) {
       this.slots.push({ buf: null, capacity: 0, sync: null, frame: 0, w: 0, h: 0 });
       this.freeStack[this.freeCount++] = i;
     }
   }
+
+  private readonly rows: number;
+  private readonly custom: ((rgba: Uint8Array) => void) | undefined;
 
   /** The latest result: mean luminance, brightest sample, mean alpha (0..1). Fields, not callback arguments: a stored double field does not allocate. */
   mean = 0;
@@ -97,6 +114,7 @@ export class PboRowSampler {
 
   /** Collect every read whose fence has signalled (oldest first; stops at the first that has not). Call before issue(). */
   poll(): void {
+    if (linkInFlight(this.gl as unknown as WebGL2RenderingContext)) return; // reading a result back asks the context
     const gl = this.gl;
     while (this.flightCount > 0) {
       const idx = this.flightRing[this.flightHead];
@@ -114,7 +132,7 @@ export class PboRowSampler {
         this.onSkipped(slot.frame);
         continue;
       }
-      const bytes = SAMPLE_ROWS * slot.w * 4;
+      const bytes = this.rows * slot.w * 4;
       if (this.scratch.length < bytes) this.scratch = new Uint8Array(bytes);
       // The slot is released and the binding restored whatever the read does (a throw must not leave PIXEL_PACK_BUFFER bound).
       try {
@@ -127,24 +145,25 @@ export class PboRowSampler {
         this.popFlight();
         this.freeStack[this.freeCount++] = idx;
       }
-      this.reduce(slot.frame, slot.w);
+      if (this.custom) { this.custom(this.scratch.subarray(0, bytes)); this.onResult(slot.frame); } else this.reduce(slot.frame, slot.w);
     }
   }
 
   /** Queue the read of the canvas as composited for `frame`. Returns false when no slot is free (reported through onSkipped). */
   issue(frame: number, width: number, height: number): boolean {
     const gl = this.gl;
-    if (this.disposed || width < 1 || height < SAMPLE_ROWS || gl.isContextLost()) { this.onSkipped(frame); return false; }
+    // A link in flight on a queueing context (acgl2 gl/LinkQueue.ts): the reads below would wait for it with the page stopped.
+    if (this.disposed || width < 1 || height < this.rows || gl.isContextLost() || linkInFlight(gl as unknown as WebGL2RenderingContext)) { this.onSkipped(frame); return false; }
     if (this.freeCount === 0) { this.onSkipped(frame); return false; }
     const idx = this.freeStack[--this.freeCount];
     const slot = this.slots[idx];
-    const bytes = SAMPLE_ROWS * width * 4;
+    const bytes = this.rows * width * 4;
     try {
       if (!slot.buf) slot.buf = gl.createBuffer();
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.buf);
       if (slot.capacity < bytes) { gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ); slot.capacity = bytes; }
-      for (let i = 0; i < SAMPLE_ROWS; i++) {
-        const y = Math.min(height - 1, Math.floor(((i + 0.5) * height) / SAMPLE_ROWS));
+      for (let i = 0; i < this.rows; i++) {
+        const y = Math.min(height - 1, Math.floor(((i + 0.5) * height) / this.rows));
         gl.readPixels(0, y, width, 1, gl.RGBA, gl.UNSIGNED_BYTE, i * width * 4);
       }
     } catch (e) {

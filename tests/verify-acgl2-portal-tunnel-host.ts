@@ -305,3 +305,38 @@ describe('SceneManager.worldFramePresented (the tunnel mounts ahead only when th
     expect(sm.worldFramePresented).toBe(false);
   });
 });
+
+describe('PortalTunnelHost tells the front door', () => {
+  function told() {
+    let pictures = 0;
+    const fault = { on: false };
+    const host = new PortalTunnelHost({
+      instance: () => ({ createPortalTunnel: () => { const t = new FakeTunnel(); t.throwOnRender = fault.on; return t; }, invalidateGlState: () => undefined }),
+      wanted: () => true, contextLost: () => false, drawingBufferSize: () => ({ width: 8, height: 8 }), log: () => undefined, onPicture: () => { pictures++; },
+    });
+    return { host, fault, n: () => pictures };
+  }
+
+  it('of a picture drawn, and of a tunnel closed before or after one', () => {
+    const r = told();
+    r.host.close(); // never opened: nothing to say
+    r.host.open(1);
+    expect(r.n()).toBe(0);
+    r.host.draw();
+    expect(r.n()).toBe(1);
+    r.host.close();
+    r.host.close();
+    expect(r.n()).toBe(2);
+    r.host.open(2);
+    r.host.close();
+    expect(r.n()).toBe(3);
+  });
+
+  it('of a tunnel that faults and will give no picture', () => {
+    const r = told();
+    r.fault.on = true;
+    r.host.open(1);
+    expect(r.host.draw()).toBe(false);
+    expect(r.n()).toBe(1);
+  });
+});

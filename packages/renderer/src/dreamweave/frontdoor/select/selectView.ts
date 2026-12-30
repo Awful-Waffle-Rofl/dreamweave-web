@@ -421,7 +421,7 @@ class SelectView {
     this.previewKey = key;
     // At once: the kit's own 'loading' only follows after 150 ms. A kit that said it cannot run (no WebGL) says so once and
     // never again, so that stays.
-    if (this.status?.state !== 'unavailable') this.status = { state: 'loading' };
+    if (this.status?.state !== 'unavailable' && this.status?.state !== 'assets') this.status = { state: 'loading' };
     void this.preview.setLook(sum.look, owner, { useLocal }).catch(() => undefined);
   }
 
@@ -429,6 +429,7 @@ class SelectView {
     const s = this.status;
     if (s?.state === 'loading') { this.chipEl.textContent = C.previewLoading; this.chipEl.hidden = false; }
     else if (s?.state === 'unavailable') { this.chipEl.textContent = C.previewUnavailable; this.chipEl.hidden = false; }
+    else if (s?.state === 'assets') { this.chipEl.textContent = C.previewAssets; this.chipEl.hidden = false; }
     else { this.chipEl.textContent = ''; this.chipEl.hidden = true; }
     this.renderGearNote();
   }

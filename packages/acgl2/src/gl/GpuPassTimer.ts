@@ -27,6 +27,8 @@
  * `sumMs` (their sum) and, for a FRAME frame, `frameMs`. A key that was not timed is absent, never 0.
  */
 
+import { linkInFlight } from './LinkQueue.js';
+
 /** The pass names acgl2 times. A post stage is `post.<stage id>`. */
 export const GPU_PASS = {
   shadow: 'shadow',
@@ -342,7 +344,7 @@ export class GpuPassTimer {
 
   /** Read every frame whose last query has landed, oldest first. Called when a frame opens; a tool calls it after its task ended. */
   poll(): void {
-    if (!this.on || this.inflight.length === 0) return;
+    if (!this.on || this.inflight.length === 0 || linkInFlight(this.gl as unknown as WebGL2RenderingContext)) return; // a result read asks the context: the frames are read after the link
     const gl = this.gl, ext = this.ext!;
     let flagRead = false;
     while (this.inflight.length > 0) {

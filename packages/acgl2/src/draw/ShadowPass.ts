@@ -20,6 +20,8 @@ import { REC_INTS } from './Executor.js';
 import type { FrameInput } from '../index.js';
 import { SHADOW_CASTER_IN_M, SHADOW_CASTER_OUT_M, SHADOW_COVER_MIN_SUN_Y, SHADOW_COVER_SLACK_M, SHADOW_COVER_TERMS, shadowCoverPrepare, shadowWholeIn } from './ShadowCoverage.js';
 import { PIPE_SHADOW, PIPE_SHADOW_CLIP } from './Pipelines.js';
+import { uniformOf } from '../gl/Locations.js';
+import { linkInFlight } from '../gl/LinkQueue.js';
 
 export interface ShadowReceiverInput {
   /** Override: a depth texture the caller drew into itself (compare mode left to the sampler object this class binds). Absent: the map `drawCasters` filled. */
@@ -143,6 +145,8 @@ export class ShadowPass {
    */
   ensureMap(size: number): boolean {
     if (!(size >= 1) || !Number.isFinite(size) || this.dead) return false;
+    // Making the map asks the context (a limit, a framebuffer status): with a link in flight only a map already of this size is used.
+    if (linkInFlight(this.gl) && !(this.mapTex !== null && this.mapSide === Math.floor(size))) return false;
     if (this.maxSide === 0) this.maxSide = (this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number) | 0;
     let side = Math.floor(size);
     if (this.cap > 0 && side > this.cap) side = this.cap;
@@ -207,7 +211,7 @@ export class ShadowPass {
     let l = this.locs.get(p.handle);
     if (!l) {
       const gl = this.gl;
-      l = { mat: gl.getUniformLocation(p.handle, 'u_shMat'), a: gl.getUniformLocation(p.handle, 'u_shA'), b: undefined, program: p.handle, sun: gl.getUniformLocation(p.handle, 'u_shSun'), epoch: -1, on: false };
+      l = { mat: uniformOf(gl, p.handle, 'u_shMat'), a: uniformOf(gl, p.handle, 'u_shA'), b: undefined, program: p.handle, sun: uniformOf(gl, p.handle, 'u_shSun'), epoch: -1, on: false };
       this.locs.set(p.handle, l);
       this.cache.note(3); // the three getUniformLocation calls (u_shB is asked for at the first write that turns the receiver on)
     }
@@ -272,7 +276,7 @@ export class ShadowPass {
     if (on) {
       if (l.mat) gl.uniformMatrix4fv(l.mat, false, this.recvMat);
       if (l.sun) gl.uniform3fv(l.sun, this.recvSun);
-      if (l.b === undefined) { l.b = gl.getUniformLocation(l.program, 'u_shB'); this.cache.note(1); } // a frame without a shadow never asks, so it makes the GL calls it made before
+      if (l.b === undefined) { l.b = uniformOf(gl, l.program, 'u_shB'); this.cache.note(1); } // a frame without a shadow never asks, so it makes the GL calls it made before
       if (l.b) gl.uniform2fv(l.b, this.recvB);
     }
     this.cache.note(on ? 4 : 1);
@@ -408,7 +412,7 @@ export class ShadowPass {
   /** Set `u_lightVP` of the shadow program from the last `build` (the program must be linked). */
   applyLight(): void {
     const p = this.swayPrograms?.programs.get('shadowSway') ?? this.programs.get('shadow'); // the caster program the frame draws with (the foliage-sway variant while the switch is on and linked)
-    if (this.lightLocFor !== p.handle) { this.lightLoc = this.gl.getUniformLocation(p.handle, 'u_lightVP'); this.lightLocFor = p.handle; }
+    if (this.lightLocFor !== p.handle) { this.lightLoc = uniformOf(this.gl, p.handle, 'u_lightVP'); this.lightLocFor = p.handle; }
     this.cache.useProgram(p.handle);
     this.gl.uniformMatrix4fv(this.lightLoc, false, this.rel);
     this.cache.note(2);

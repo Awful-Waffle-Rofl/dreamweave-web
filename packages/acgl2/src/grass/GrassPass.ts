@@ -31,6 +31,7 @@ import {
 import { GRASS_I, GRASS_MAX_INSTANCES, GRASS_U, GRASS_VERTS_PER_BLADE } from '../shaders/grass.js';
 import { GRASS_S, GRASS_W, grassBladeVerts, grassCardVerts, grassShellVerts } from '../shaders/grassStyles.js';
 import { writeAnchorRel } from '../anchorRel.js';
+import { uniformOf } from '../gl/Locations.js';
 
 /** The lowest density the pass honours (blades per square metre): a knob of 0 or less would otherwise make an infinite spacing. */
 export const GRASS_MIN_DENSITY = 0.05;
@@ -278,7 +279,7 @@ export class GrassPass {
     let c = this.locs[k] ?? null;
     if (c && c.handle === prog.handle) return c;
     const gl = this.d.gl;
-    c = { handle: prog.handle, i: gl.getUniformLocation(prog.handle, 'u_gI'), g: gl.getUniformLocation(prog.handle, 'u_g'), s: p === 'grass' ? null : gl.getUniformLocation(prog.handle, 'u_gS'), w: p === 'grass' ? null : gl.getUniformLocation(prog.handle, 'u_gW') };
+    c = { handle: prog.handle, i: uniformOf(gl, prog.handle, 'u_gI'), g: uniformOf(gl, prog.handle, 'u_g'), s: p === 'grass' ? null : uniformOf(gl, prog.handle, 'u_gS'), w: p === 'grass' ? null : uniformOf(gl, prog.handle, 'u_gW') };
     this.locs[k] = c;
     return c;
   }
