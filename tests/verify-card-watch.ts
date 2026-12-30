@@ -17,13 +17,16 @@ interface F {
 class Rig {
   t = 1000;
   readonly w: CardWatch;
-  constructor(o: { enabled?: boolean; telemetry?: boolean } = {}) {
+  /** `fresh`: from page load. Otherwise the display has already shown it can go fast, on covered frames. */
+  constructor(o: { enabled?: boolean; telemetry?: boolean; fresh?: boolean } = {}) {
     this.w = new CardWatch({ enabled: o.enabled ?? true, telemetry: o.telemetry ?? true });
+    if (!o.fresh) this.frames(61, { every: 16, drawn: false });
   }
   frame(f: F): void {
     this.t += f.every;
     const c = f.card === undefined ? null : f.card;
     const reading = c === 'unsupported' ? 'unsupported' : c === null ? 'waiting' : 1000 / c;
+    this.w.displayFrame(this.t);
     this.w.frame(this.t, f.drawn ?? true, f.work ?? 5, reading);
   }
   /** `n` equal frames. */
@@ -81,6 +84,63 @@ describe('CardWatch.cardLimited', () => {
     expect(r.w.cardLimited).toBe(true);
     r.run(4100, { every: 10, card: 8 });
     expect(r.w.cardLimited).toBe(false);
+  });
+});
+
+describe('CardWatch needs a display seen to go faster than 30 FPS', () => {
+  const CAP = 1000 / 30;
+  it.each([17, 20])('30 FPS from page load with a %s ms card is never the card', (card) => {
+    const r = new Rig({ fresh: true });
+    for (let i = 0; i < 3000; i++) { r.frame({ every: CAP, card }); expect(r.w.cardLimited).toBe(false); }
+    expect(r.w.cardMs).toBeCloseTo(card, 6); // judged on everything else: only the display's evidence is missing
+  });
+  it.each([17, 20])('the same after 60 fast covered intervals is the card (%s ms)', (card) => {
+    const r = new Rig({ fresh: true }).frames(61, { every: 1000 / 60, drawn: false });
+    expect(r.run(2100, { every: CAP, card }).w.cardLimited).toBe(true);
+  });
+  it('59 fast intervals are not enough, the 60th is', () => {
+    const r = new Rig({ fresh: true }).frames(60, { every: 1000 / 60, drawn: false });
+    r.run(2100, { every: CAP, card: 20 });
+    expect(r.w.cardLimited).toBe(false);
+    r.frame({ every: 1000 / 60, drawn: false });
+    expect(r.w.cardLimited).toBe(true);
+  });
+  it('a 60 Hz machine with fast covered frames and 25 ms world frames is the card', () => {
+    const r = new Rig({ fresh: true }).frames(120, { every: 1000 / 60, drawn: false });
+    expect(r.run(2100, { every: 25, card: 20 }).w.cardLimited).toBe(true);
+  });
+  it('the jitter of a 30 Hz cap, 28 to 39 ms, is not fast', () => {
+    const r = new Rig({ fresh: true });
+    for (let i = 0; i < 3000; i++) r.frame({ every: [28, 39, 33, 31, 36][i % 5], card: 20, drawn: i % 500 > 100 });
+    expect(r.w.meanMs).toBeGreaterThan(22);
+    expect(r.w.cardLimited).toBe(false);
+  });
+  it('a broken chain (hidden tab, no timestamp) or a repeated timestamp counts nothing', () => {
+    const r = new Rig({ fresh: true });
+    for (let i = 0; i < 200; i++) { r.w.displayFrame(i * 16); r.w.displayFrame(undefined); }
+    for (let i = 0; i < 200; i++) r.w.displayFrame(5000);
+    r.run(2100, { every: CAP, card: 20 });
+    expect(r.w.cardLimited).toBe(false);
+  });
+  it('the evidence is the page\'s: a world entry does not ask for it again', () => {
+    const r = new Rig();
+    r.w.onWorldEntered();
+    expect(r.run(2100, { every: CAP, card: 20 }).w.cardLimited).toBe(true);
+  });
+});
+
+describe('CardWatch.onWorldEntered', () => {
+  it('drops the last window\'s verdict and means, and asks for no timer on their account', () => {
+    const r = new Rig({ telemetry: false }).run(2100, { every: 33, card: 25 });
+    expect([r.w.cardLimited, r.w.wantsTimer]).toEqual([true, true]);
+    r.w.onWorldEntered();
+    expect([r.w.cardLimited, r.w.wantsTimer, r.w.meanMs, r.w.workMs, r.w.cardMs]).toEqual([false, false, 0, 0, null]);
+  });
+  it('drops the open window too', () => {
+    const r = new Rig().frames(50, { every: 33, card: 25 }); // 1617 ms of a window
+    r.w.onWorldEntered();
+    r.run(2100, { every: 10, card: 4 });
+    expect(r.w.meanMs).toBeCloseTo(10, 6);
   });
 });
 

@@ -24105,7 +24105,7 @@ async function main() {
       const worldDrawn = worldShown && !gameUI.worldHiddenByPortalSpace && document.visibilityState === 'visible';
       // DreamWeave: before frameSignals, so the slow prompt's sample sees this frame's card state. It runs when nothing wants
       // the card's time too, so the meter gives the GPU timer back.
-      if (isDreamWeave()) cardFrame(gpuMeter, cardWatch, framerateMeter?.shown === true, acgl2Handle?.gpuPass, frameRecorder?.recording === true, now, worldDrawn, frameWorkMs);
+      if (isDreamWeave()) cardFrame(gpuMeter, cardWatch, framerateMeter?.shown === true, acgl2Handle?.gpuPass, frameRecorder?.recording === true, now, worldDrawn, frameWorkMs, document.visibilityState === 'visible' ? frameTime : undefined);
       frameSignals({ world: worldReporter, dynamicResolution: sceneManager.dynamicResolution, slowPrompt: dwSlowPrompt }, {
         now, workMs: frameWorkMs, worldShown,
         worldDrawn,

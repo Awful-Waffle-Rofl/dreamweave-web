@@ -2,6 +2,9 @@
  * DreamWeave: is the graphics card what keeps the frame rate down? Fed one call per drawn frame with the GPU meter's reading
  * (gpuMeter.ts). The slow prompt (gfx/slowCheck.ts) reads `cardLimited`, the first-minute report reads `minuteCardMs`, and
  * `wantsTimer` says when the card's timer has to run for them. It changes no setting. Nothing here allocates per frame.
+ *
+ * The card only counts as the limit on a display that has been seen to go faster: under a 30 FPS cap a card that drops its
+ * clock can read a long time for a light load, and no setting raises a capped rate.
  */
 import type { GpuMeter, GpuMeterReading, GpuMeterSlice } from './gpuMeter.js';
 
@@ -23,6 +26,10 @@ export const CARD_WATCH = {
   timerFrameMs: 20,
   /** Past this much drawn-world time on the page a slow window no longer turns the timer on (the slow check has given up). */
   timerUntilMs: 300_000,
+  /** A frame interval under this is one no 30 FPS cap (33.3 ms) delivers. */
+  fastFrameMs: 25,
+  /** This many of them since page load show the display can go faster: more than stray short intervals add up to. */
+  fastFramesNeeded: 60,
 } as const;
 
 export interface CardWatchOptions {
@@ -37,6 +44,9 @@ export class CardWatch {
   private readonly telemetry: boolean;
   private lastNow: number | null = null;
   private lastWasLong = false;
+  /** The display's own pace, for the whole page: never reset by a world entry. */
+  private lastDisplayMs: number | null = null;
+  private fastFrames = 0;
   /** Drawn-world time: on this page, and since the last world entry (null before the first). */
   private pageMs = 0;
   private entryMs: number | null = null;
@@ -65,7 +75,7 @@ export class CardWatch {
   get workMs(): number { return this._workMs; }
   /** The last window's mean card time, or null when the timer gave nothing. */
   get cardMs(): number | null { return this._cardMs; }
-  get cardLimited(): boolean { return this._cardLimited; }
+  get cardLimited(): boolean { return this._cardLimited && this.fastFrames >= CARD_WATCH.fastFramesNeeded; }
 
   get wantsTimer(): boolean {
     if (!this.enabled) return false;
@@ -78,12 +88,31 @@ export class CardWatch {
     return this.entryCardFrames > 0 ? this.entryCardMs / this.entryCardFrames : null;
   }
 
+  /** A new entry is judged on its own frames: the open window and the last one's results are dropped. */
   onWorldEntered(): void {
     this.lastNow = null;
     this.lastWasLong = false;
+    this.clearWindow();
+    this._meanMs = 0;
+    this._workMs = 0;
+    this._cardMs = null;
+    this._cardLimited = false;
     this.entryMs = 0;
     this.entryCardMs = 0;
     this.entryCardFrames = 0;
+  }
+
+  /**
+   * Every drawn frame, covered or not (character select, loading covers and portals run at the display's own rate).
+   * `rafMs`: the animation-frame timestamp in a visible tab; undefined (hidden, or no timestamp) breaks the chain.
+   */
+  displayFrame(rafMs: number | undefined): void {
+    if (!this.enabled || this.fastFrames >= CARD_WATCH.fastFramesNeeded) return;
+    const last = this.lastDisplayMs;
+    this.lastDisplayMs = rafMs ?? null;
+    if (last === null || rafMs === undefined) return;
+    const interval = rafMs - last;
+    if (interval > 0 && interval < CARD_WATCH.fastFrameMs) this.fastFrames++;
   }
 
   /** `worldDrawn`: as dynamic resolution counts it. `workMs`: the frame's main-thread work. */
@@ -122,6 +151,10 @@ export class CardWatch {
       && cardMs > CARD_WATCH.cardFloorMs
       && cardMs >= CARD_WATCH.cardShare * meanMs
       && cardMs > workMs; // the card, not the processor
+    this.clearWindow();
+  }
+
+  private clearWindow(): void {
     this.winMs = 0;
     this.winFrames = 0;
     this.winWorkMs = 0;
@@ -130,11 +163,15 @@ export class CardWatch {
   }
 }
 
-/** One drawn frame: the meter first (on when the display or the watch asks), then the watch over this frame's reading. */
+/**
+ * One drawn frame: the meter first (on when the display asks, or the watch over a drawn world), then the watch over this
+ * frame's reading. `rafMs`: as CardWatch.displayFrame.
+ */
 export function cardFrame(
   meter: GpuMeter, watch: CardWatch, displayShown: boolean, gpu: GpuMeterSlice | null | undefined, recording: boolean,
-  nowMs: number, worldDrawn: boolean, workMs: number,
+  nowMs: number, worldDrawn: boolean, workMs: number, rafMs: number | undefined,
 ): void {
-  meter.update(displayShown || watch.wantsTimer, gpu, recording);
+  meter.update(displayShown || (worldDrawn && watch.wantsTimer), gpu, recording);
+  watch.displayFrame(rafMs);
   watch.frame(nowMs, worldDrawn, workMs, meter.reading);
 }

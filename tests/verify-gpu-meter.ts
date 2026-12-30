@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GpuMeter, GPU_METER_SAMPLES, GPU_METER_STALE_UPDATES } from '../packages/renderer/src/dreamweave/perf/gpuMeter.js';
-import { cardFrame, type CardWatch } from '../packages/renderer/src/dreamweave/perf/cardWatch.js';
+import { CardWatch, cardFrame } from '../packages/renderer/src/dreamweave/perf/cardWatch.js';
 import { makeGpuPassHandle } from '../packages/renderer/src/dreamweave/acgl2/gpuPassHandle.js';
 import { FrameRecorder, type RecorderDeps } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
 import { FramePhaseTimer, HandlerMeter } from '../packages/renderer/src/telemetry/MainThreadCost.js';
@@ -347,11 +347,11 @@ describe('GpuMeter over the real GpuPassTimer', () => {
 describe('GpuMeter wanted by the display or the card watch (cardFrame)', () => {
   function rig() {
     const m = new GpuMeter(), g = fake();
-    const watch = { wantsTimer: false, seen: [] as unknown[], frame(_n: number, _d: boolean, _w: number, reading: unknown) { this.seen.push(reading); } };
+    const watch = { wantsTimer: false, seen: [] as unknown[], displayFrame() {}, frame(_n: number, _d: boolean, _w: number, reading: unknown) { this.seen.push(reading); } };
     const frame = (display: boolean, wants: boolean): void => {
       watch.wantsTimer = wants;
       g.record(4);
-      cardFrame(m, watch as unknown as CardWatch, display, g.handle, false, 0, true, 1);
+      cardFrame(m, watch as unknown as CardWatch, display, g.handle, false, 0, true, 1, 0);
     };
     return { m, g, watch, frame };
   }
@@ -378,6 +378,79 @@ describe('GpuMeter wanted by the display or the card watch (cardFrame)', () => {
     frame(false, true);
     expect(watch.seen[0]).toBe('waiting');
     expect(watch.seen[1]).toBeCloseTo(250, 2);
+  });
+});
+
+describe('cardFrame out of the drawn world', () => {
+  /** A real watch and meter; `frame` is one 33 ms frame with a 25 ms card record when the timer is on. */
+  function rig(telemetry: boolean) {
+    const m = new GpuMeter(), g = fake(), watch = new CardWatch({ enabled: true, telemetry });
+    let t = 0;
+    const frame = (worldDrawn: boolean, display = false): void => {
+      t += 33;
+      g.record(25);
+      cardFrame(m, watch, display, g.handle, false, t, worldDrawn, 5, t);
+    };
+    const run = (n: number, worldDrawn: boolean, display = false): void => { for (let i = 0; i < n; i++) frame(worldDrawn, display); };
+    return { m, g, watch, run };
+  }
+  it('logout to character select after a slow session leaves the timer off', () => {
+    const { g, watch, run } = rig(false);
+    watch.onWorldEntered();
+    run(200, true);
+    expect(g.state.enabled).toBe(true);
+    run(500, false);
+    expect(watch.wantsTimer).toBe(true); // the window is still the slow one: only the world's absence releases it
+    expect(g.state).toMatchObject({ enabled: false, mode: 'passes' });
+    expect(g.count('enable:true')).toBe(1);
+  });
+  it('a logout inside the 20 to 30 s sample leaves it off too', () => {
+    const { g, watch, run } = rig(true);
+    watch.onWorldEntered();
+    run(700, true); // about 23 s
+    run(100, false);
+    expect(g.state.enabled).toBe(false);
+  });
+  it('short portals inside the sample window keep the sample', () => {
+    const { g, watch, run } = rig(true);
+    watch.onWorldEntered();
+    run(600, true); // about 20 s
+    for (let i = 0; i < 10; i++) { run(5, false); run(5, true); }
+    expect(watch.minuteCardMs).toBeCloseTo(25, 6);
+    run(5, false);
+    run(400, true);
+    expect(watch.minuteCardMs).toBeCloseTo(25, 6);
+    expect(g.count('enable:true')).toBeGreaterThan(1);
+  });
+  it('a shown framerate display keeps the timer and its number through a portal', () => {
+    const { m, g, run } = rig(false);
+    run(100, true, true);
+    for (let i = 0; i < 100; i++) { run(1, false, true); expect(m.reading).toBeCloseTo(40, 2); }
+    expect(g.count('enable:false')).toBe(0);
+  });
+  it('over the real GpuPassTimer, portals every few frames still give each entry its card time', () => {
+    let task = 0;
+    const timer = new GpuPassTimer({
+      QUERY_RESULT: 1, QUERY_RESULT_AVAILABLE: 2,
+      getExtension: () => ({ TIME_ELAPSED_EXT: 3, GPU_DISJOINT_EXT: 4 }),
+      createQuery: () => ({ at: 0 }),
+      deleteQuery: () => {},
+      beginQuery: (_t: number, q: { at: number }) => { q.at = task; },
+      endQuery: () => {},
+      getQueryParameter: (q: { at: number }, p: number) => (p === 2 ? task > q.at : 5e6),
+      getParameter: () => false,
+    } as unknown as TimerGl);
+    const handle = makeGpuPassHandle(timer);
+    const m = new GpuMeter(), watch = new CardWatch({ enabled: true, telemetry: true });
+    watch.onWorldEntered();
+    for (let i = 1; i <= 2000; i++) {
+      task++;
+      timer.frameBegin();
+      timer.frameEnd();
+      const drawn = i <= 1000 || i % 8 < 4; // from 16 s on, in and out of portals
+      cardFrame(m, watch, false, handle, false, i * 16, drawn, 2, i * 16);
+    }
+    expect(watch.minuteCardMs).toBeCloseTo(5, 2);
   });
 });
 

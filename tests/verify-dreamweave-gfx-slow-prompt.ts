@@ -272,8 +272,8 @@ describe('the driver over a CardWatch and a card timer', () => {
       stats: () => ({ enabled: on, mode, capacity: 8 }) as unknown as ReturnType<GpuMeterSlice['stats']>,
     };
   }
-  /** Drawn-world time at which the prompt started, over 320 s of frames; null: never. */
-  function stream(o: { every: number; cardMs: number; workMs: number; enabled?: boolean }): number | null {
+  /** Drawn-world time at which the prompt started, over 320 s of world frames; null: never. `covered`: fast frames before the world. */
+  function stream(o: { every: number; cardMs: number; workMs: number; enabled?: boolean; covered?: number }): number | null {
     const meter = new GpuMeter();
     const watch = new CardWatch({ enabled: o.enabled ?? true, telemetry: false });
     const gpu = timer(o.cardMs);
@@ -285,9 +285,12 @@ describe('the driver over a CardWatch and a card timer', () => {
       start: () => { at = d.worldMs; return () => true; },
       postChat: () => {}, storage: () => null,
     });
+    const covered = o.covered ?? 61;
+    let raf = 0;
+    for (let i = 0; i < covered; i++) { raf += 1000 / 60; cardFrame(meter, watch, false, gpu, false, raf, false, o.workMs, raf); }
     watch.onWorldEntered();
     for (let t = 0; t <= 320_000; t += o.every) {
-      cardFrame(meter, watch, false, gpu, false, t, true, o.workMs);
+      cardFrame(meter, watch, false, gpu, false, raf + o.every + t, true, o.workMs, raf + o.every + t);
       d.frameAt(t, true);
     }
     return at;
@@ -296,6 +299,13 @@ describe('the driver over a CardWatch and a card timer', () => {
     const at = stream({ every: 33, cardMs: 25, workMs: 5 });
     expect(at).toBeGreaterThanOrEqual(90_000);
     expect(at).toBeLessThan(90_100);
+  });
+  it.each([17, 20])('30 FPS from page load with a %s ms card never does, and does once the display has gone fast', (cardMs) => {
+    expect(stream({ every: 1000 / 30, cardMs, workMs: 5, covered: 0 })).toBeNull();
+    expect(stream({ every: 1000 / 30, cardMs, workMs: 5 })).toBeGreaterThanOrEqual(90_000);
+  });
+  it('a 60 Hz machine whose world frames are 25 ms does', () => {
+    expect(stream({ every: 25, cardMs: 20, workMs: 5 })).toBeGreaterThanOrEqual(90_000);
   });
   it('a processor-limited stream never does', () => {
     expect(stream({ every: 33, cardMs: 16, workMs: 28 })).toBeNull();
