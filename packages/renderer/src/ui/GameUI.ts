@@ -273,7 +273,7 @@ import {
   CHAT_FILTER_CHANNELS, GAMEPLAY_FILTER_MASK, MAIN_CHAT_WINDOW_ID, MAIN_CHAT_WINDOW, FLOATY_CHAT_TEMPLATE_LAYOUT_ID,
   CHAT_INTERFACE_CTOR_OPACITY, MAIN_CHAT_CTOR_OPACITY, CHAT_OPACITY_FADE_MS,
   resolveChatOpacity, chatOpacityFor,
-  toggleMainChatMaximize, MAIN_CHAT_MAXIMIZE_STATE_NORMAL,
+  toggleMainChatMaximize, MAIN_CHAT_MAXIMIZE_STATE_MAXIMIZED, MAIN_CHAT_MAXIMIZE_STATE_NORMAL,
 } from './FloatyChatModel.js';
 import type { MainChatMaximizeState, ChatWindowRect } from './FloatyChatModel.js';
 import type { ChatOpacityOptions, ChatOpacityState } from './FloatyChatModel.js';
@@ -583,6 +583,7 @@ import { findNameInLines, markChatStamp, parseNameRange, senderLinkName, wrapCha
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { setRynthTier, tierChats } from '../dreamweave/ui/rynthTiers.js';
 import { RaiseInFlight, type RaiseKind } from '../dreamweave/ui/raiseInFlight.js';
+import { loadMainChatMaximize, saveMainChatMaximize } from '../dreamweave/ui/mainChatMaximizeStore.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
 import { CHAT_TABS_ENABLED } from '../dreamweave/ui/chatTabs/flag.js';
@@ -12037,6 +12038,7 @@ export class GameUI {
     const { width: w, height: h } = MAIN_CHAT_WINDOW;
     if (cur.w === w && cur.h === h && !this.mainChatMaximize.maximized) return;
     this.mainChatMaximize = { maximized: false, oldY: 0, oldHeight: 0 };
+    this.keepMainChatMaximize();
     this.chatHandle?.setState(MAIN_CHAT_WINDOW.maximizeButtonId, MAIN_CHAT_MAXIMIZE_STATE_NORMAL);
     const x = Math.max(0, Math.min(cur.x, this.hudLogicalWidth() - w));
     const y = Math.max(this.mainChatMinTop(), Math.min(cur.y + cur.h - h, this.hudLogicalHeight() - h));
@@ -12470,7 +12472,8 @@ export class GameUI {
    * toggleMainChatMaximize for the exact rule read from the disassembly).
    * Both branches go through ResizeTo/MoveTo, so the resulting geometry
    * persists as chat-window options 0x10000086-89 under WindowID 8; the
-   * maximized flag itself never does.
+   * maximized flag itself never does in retail (DreamWeave keeps it in the
+   * browser: dreamweave/ui/mainChatMaximizeStore.ts).
    */
   handleMainChatMaximize(): void {
     if (!this.chatContainer || !this.chatHandle) return;
@@ -12483,9 +12486,15 @@ export class GameUI {
     this.chatHandle.setState(MAIN_CHAT_WINDOW.maximizeButtonId, r.buttonState);
     this.applyMainChatGeometry(r.rect);
     this.persistFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID, { x: r.rect.x, y: r.rect.y, w: r.rect.w, h: r.rect.h });
+    this.keepMainChatMaximize();
     // Window snapping: windows stuck to main chat follow its new size. Only the followers move and are saved here;
     // the hook's answer for main chat itself is not used (maximized is not part of the saved layout).
     this.windowSnap?.adjustResize(MAIN_CHAT_WINDOW_ID, r.rect);
+  }
+
+  /** DreamWeave: the maximized flag outlives the session. Called after each change of the flag or of the window's height. */
+  private keepMainChatMaximize(): void {
+    if (isDreamWeave()) saveMainChatMaximize(pageStorage('local'), this.floatyChatScope, this.mainChatMaximize, this.mainChatRect().h);
   }
 
   /** gmMainChatUI::m_Maximized — test/debug hook. */
@@ -12513,10 +12522,15 @@ export class GameUI {
     const h = hasSize ? clampH(Math.round(g.h!)) : cur.h;
     const x = hasPos ? Math.max(0, Math.min(Math.round(g.x!), this.hudLogicalWidth() - w)) : cur.x;
     const y = hasPos ? Math.max(this.mainChatMinTop(), Math.min(Math.round(g.y!), this.hudLogicalHeight() - h)) : cur.y;
-    // A restored geometry is the window's normal size — m_Maximized is
-    // not part of the PlayerModule, so it always comes back un-maximized.
-    this.mainChatMaximize = { maximized: false, oldY: 0, oldHeight: 0 };
-    this.chatHandle?.setState(MAIN_CHAT_WINDOW.maximizeButtonId, MAIN_CHAT_MAXIMIZE_STATE_NORMAL);
+    // Retail: a restored geometry is the window's normal size - m_Maximized
+    // is not part of the PlayerModule, so it always comes back un-maximized.
+    // DreamWeave: still maximized when this browser saved it so at this
+    // height; the place it goes back to is clamped to the screen like y above.
+    const max = hasSize && isDreamWeave() ? loadMainChatMaximize(pageStorage('local'), this.floatyChatScope, g.h!) : null;
+    this.mainChatMaximize = max
+      ? { ...max, oldY: Math.max(this.mainChatMinTop(), Math.min(max.oldY, this.hudLogicalHeight() - max.oldHeight)) }
+      : { maximized: false, oldY: 0, oldHeight: 0 };
+    this.chatHandle?.setState(MAIN_CHAT_WINDOW.maximizeButtonId, max ? MAIN_CHAT_MAXIMIZE_STATE_MAXIMIZED : MAIN_CHAT_MAXIMIZE_STATE_NORMAL);
     this.applyMainChatGeometry({ x, y, w, h });
     this.floatyWindowGeometry.set(MAIN_CHAT_WINDOW_ID, { x, y, w, h });
   }
@@ -13480,6 +13494,7 @@ export class GameUI {
           onResizeEnd: () => {
             this.onMainChatResized(undefined, 'rest', this.mainChatDragEnds ?? undefined);
             this.mainChatDragEnds = null;
+            this.keepMainChatMaximize();
           },
           minTop: () => this.mainChatMinTop(),
         });

@@ -34,3 +34,4 @@ Named places where the client deliberately differs from the decompiled retail cl
 - **Raise buttons (2026-12-26).** Retail frees them on the first quality change of any kind (m_bAwaitingRaise, gmStatManagementUI::ListenToElementMessage @ 004efbe0),
   so a fast second press could pay the old price into part of the next rank. In the DreamWeave edition they stay off until the server's answer to that raise shows (`dreamweave/ui/raiseInFlight.ts`).
 - **XP for next level (2026-12-26).** Retail reads "Infinity!" from level 275. The DreamWeave edition extends the dat's level chart as the server does (`dreamweave/levelChart.ts`), so it does so only at the server's ceiling.
+- **Main chat maximize (2026-12-30).** Retail forgets m_Maximized at logout but keeps the grown size, so the next click grows the window again. The DreamWeave edition keeps the flag, and the place and height it goes back to, per character in the browser (`dreamweave/ui/mainChatMaximizeStore.ts`).
