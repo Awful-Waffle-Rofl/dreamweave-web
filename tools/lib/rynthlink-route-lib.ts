@@ -103,7 +103,9 @@ export function routeDrawnVerdict(s: RouteSeen): StepResult['verdict'] {
     && s.standing.rebuilds === 0
     // Rynth's bytes change as the character moves: with none heard, nothing was put to the test. Its guide line moves with
     // the character, so a run rebuilds: no more often than the sets differ, and then only the end of the set.
-    && s.running.rebuilds <= s.running.movedSets && s.running.rebuilt * 4 <= s.running.vertices
+    // With RynthAi's guide line off nothing moves, so nothing may be built; else only the end that moved.
+    && (s.running.movedSets === 0 ? s.running.rebuilds === 0
+      : s.running.rebuilds > 0 && s.running.rebuilds <= s.running.movedSets && s.running.rebuilt * 4 <= s.running.vertices)
     && s.running.frames > 0 && s.running.movedM >= MIN_RUN_M
     && !s.hidden.shown && s.shownAgain.shown
     && s.atSelect.reached && s.atSelect.groups === 0 && s.nextLogin.shown && s.nextLogin.vertices > 0

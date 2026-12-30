@@ -60,7 +60,9 @@ exactly where `ui` is, so the route never goes live without the windows (owner r
 - **Only the changed end is rebuilt.** The guide line moves with every step (about 20 sets a second while running) and
   comes last in the set. The built set is kept in two parts with meshes of their own, a front and an end: a change after
   the split builds the end alone. A change before it (a waypoint reached) moves the split there and builds both, the next
-  step moves it on to the guide line with one more full build, and then only the end is built again.
+  step moves it on to the guide line with one more full build, and then only the end is built again. A small set (up to
+  1024 numbers before the guide line) is not split: all of it is built again, which is as cheap. A see-through triangle
+  whose two windings fall on either side of the split is drawn twice; RynthAi's flat rings are not see-through.
 - **Paced.** Built in a drawn frame, at most one a frame and only of the newest set, no sooner after the last than 50 ms
   or 20 times what the last one took.
 - **Shown** only while linked, in the world, with the gate open and the windows wanted (the strip icon hides both), and

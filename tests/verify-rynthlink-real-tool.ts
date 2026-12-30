@@ -99,10 +99,14 @@ describe('Rynth\'s route in the world (step M)', () => {
     };
     eachBreaks(routeDrawnVerdict, good, [
       { draw3d: 0 }, { drawn: null }, { drawn: { ...good.drawn!, shown: false } }, { drawn: { ...good.drawn!, vertices: 0 } },
-      { standing: { rebuilds: 1, frames: 1 } }, { running: { ...good.running, rebuilds: 21 } }, { running: { ...good.running, rebuilt: 185 } }, { running: { ...good.running, frames: 0 } },
+      { standing: { rebuilds: 1, frames: 1 } }, { running: { ...good.running, rebuilds: 21 } }, { running: { ...good.running, rebuilt: 185 } }, { running: { ...good.running, rebuilds: 0 } }, { running: { ...good.running, frames: 0 } },
       { running: { ...good.running, movedM: 0 } }, { hidden: { shown: true } }, { shownAgain: { shown: false } }, { atSelect: { reached: false, groups: 0 } },
       { atSelect: { reached: true, groups: 2 } }, { nextLogin: { shown: false, vertices: 90 } }, { camera: { sent: 0, zero: 2 } }, { camera: { sent: 12, zero: 0 } }, { pageErrors: 1 },
     ]);
+    // The guide line off: nothing moves, so the last build is still the first one, of everything.
+    const still = { ...good.running, movedSets: 0, rebuilds: 0, rebuilt: 736 };
+    expect(routeDrawnVerdict({ ...good, running: still })).toBe(routeDrawnVerdict(good));
+    expect(routeDrawnVerdict({ ...good, running: { ...still, rebuilds: 1 } })).not.toBe(routeDrawnVerdict(good));
   });
 });
 
