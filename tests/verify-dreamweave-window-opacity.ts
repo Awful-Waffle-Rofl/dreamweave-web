@@ -257,6 +257,9 @@ describe('UI Options: Quests checkbox and Window opacity labels', () => {
     k.wanted = true;
     wiring.onKillTasksWantedChanged(true);
     expect(row(KT_OPTION_KEY)!.dataset.optionOn).toBe('1');
+    k.wanted = false; // turned off away from the page
+    wiring.onKillTasksWantedChanged(false);
+    expect(row(KT_OPTION_KEY)!.dataset.optionOn).toBe('0');
     H.ui.onWindowOpacityChanged!();
     expect(k.refreshed).toBe(1);
   });

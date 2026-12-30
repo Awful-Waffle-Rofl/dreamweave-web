@@ -355,7 +355,7 @@ import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
 import { WEB_PAGE_FAILURE, closeWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
 import { ReportIssueSender, collectDiagnostics } from './dreamweave/reportissue/reportIssue.js';
-import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
+import { buildHudIcons, closeReportIssueForm, setWindowIconVisible, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { createPlannerHolder, datsOf, planDungeonFromSelf } from './dreamweave/autoplay/planner/plannerWiring.js';
@@ -10256,6 +10256,7 @@ async function main() {
     return s ? { x: s.x, y: s.y, w: s.w, h: s.h } : null;
   };
   let questsIcon: HTMLElement | null = null; // set where the HUD icons are built
+  let killTasksIcon: HTMLElement | null = null; // likewise
   // Directions for the current quest step (dreamweave/quests/questDirections.ts): local only; rides Nav-to indicator 0, the quest pin.
   const questDirections = new QuestDirections({
     nav: () => navSession?.store.state ?? NAV_NONE,
@@ -10288,7 +10289,7 @@ async function main() {
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(QUEST_TRACKER_WINDOW_ID, w, h) ?? null,
     adjustResize: (r) => gameUI.windowSnap?.adjustResize(QUEST_TRACKER_WINDOW_ID, r) ?? r,
     snapHooks: () => gameUI.windowSnap,
-    onIconVisible: (v) => { if (questsIcon) setQuestsIconVisible(questsIcon, v); questWindowOptions.onWantedChanged(!v); },
+    onIconVisible: (v) => { if (questsIcon) setWindowIconVisible(questsIcon, v); questWindowOptions.onWantedChanged(!v); },
     windowOpacity: questWindowOptions.windowOpacity,
     nav: {
       state: () => navSession?.store.state ?? NAV_NONE,
@@ -10342,6 +10343,7 @@ async function main() {
     now: () => performance.now(),
     windowOpacity: questWindowOptions.windowOpacity,
     onWantedChanged: questWindowOptions.onKillTasksWantedChanged,
+    onIconVisible: (v) => { if (killTasksIcon) setWindowIconVisible(killTasksIcon, v); },
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(KILL_TASKS_WINDOW_ID, w, h) ?? null,
     adjustResize: (r) => gameUI.windowSnap?.adjustResize(KILL_TASKS_WINDOW_ID, r) ?? r,
     keepClear: () => keepClearOf(gameUI.snapWindowRects(), KILL_TASKS_KEEP_CLEAR_IDS),
@@ -10557,8 +10559,9 @@ async function main() {
         }),
       });
     };
-    const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm, openQuests: () => questsPinsPanel.reopen() });
+    const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm, openQuests: () => questsPinsPanel.reopen(), openKillTasks: () => killTasks.reopen() });
     questsIcon = extraIcons.find((e) => e.classList.contains('dwap-quests')) ?? null;
+    killTasksIcon = extraIcons.find((e) => e.classList.contains('dwap-kill-tasks')) ?? null;
     // The Loot switch's filter: the files are this browser's, the choice is the character's on this server (the launcher's
     // name for the world, else the connect address).
     const lootPicker = createLootFilterPicker({
@@ -10573,7 +10576,8 @@ async function main() {
       extraIcons,
     });
     autoPlayHud = hud;
-    if (questsIcon) setQuestsIconVisible(questsIcon, false); // shown by the window while it is closed
+    if (questsIcon) setWindowIconVisible(questsIcon, false); // shown by the window while it is closed
+    if (killTasksIcon) setWindowIconVisible(killTasksIcon, false); // the same
     autoPlay.onChange = (st) => hud.render(st);
     // Patrol's ground markers: the route and its next point, placed by updatePatrolMarkers.
     autoPlay.onRouteProgress = (points, next) => { patrolRoute = points; patrolNext = next; patrolMarkersAt = -Infinity; };

@@ -15430,7 +15430,7 @@ export class GameUI {
   /** The Kill Tasks window as its checkbox sees it; set by main.ts (DreamWeave only). */
   private killTasksControl: KillTasksWindowControl | null = null;
   setKillTasksWindowControl(c: KillTasksWindowControl | null): void { this.killTasksControl = c; }
-  /** The window was turned on from outside the page (a Track): the checkbox follows, and it is not an unsaved edit. */
+  /** The window was turned on or off from outside the page (its x, the HUD icon, a Track): the checkbox follows, and it is not an unsaved edit. */
   killTasksWindowChanged(wanted: boolean): void {
     if (!this.killTasksControl) return;
     this.optionsSettings[KT_OPTION_KEY] = wanted;

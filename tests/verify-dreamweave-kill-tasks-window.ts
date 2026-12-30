@@ -51,11 +51,13 @@ function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, str
   const calls: string[] = [];
   const who = { scope: 'acct:One' };
   const net = { sends: true };
+  const icon: boolean[] = [];
   const kt = createKillTasks(doc, o.host ?? doc.body, {
     store, tracker, storage: () => storage, scope: () => who.scope, now: () => clock.ms, directions: o.directions,
     track: (id) => { calls.push(`track ${id}`); return net.sends; },
     revealQuests: () => calls.push('reveal'),
     onWantedChanged: (on) => calls.push(`wanted ${on}`),
+    onIconVisible: (on) => { icon.push(on); },
     placeFor: o.placeFor, adjustResize: o.adjustResize, keepClear: o.keepClear, snapHooks: o.snapHooks,
   });
   const send = (parts: number, rows: KillTaskRow[]) => store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts, rows });
@@ -65,6 +67,10 @@ function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, str
   const control = (key: string): HTMLButtonElement | null => all(`[data-key="${key}"]`)[0] as HTMLButtonElement ?? null;
   return {
     kt, store, tracker, calls, who, clock, data, storage, net, root, frame, all, control,
+    /** Every change the HUD icon was told of; it starts hidden. */
+    icon,
+    /** A pointer press on the x of the title bar. */
+    pressClose: () => { const x = all('.dwkt-close')[0]!; for (const t of ['mousedown', 'mouseup', 'click']) x.dispatchEvent(new win.MouseEvent(t, { detail: 1, bubbles: true, cancelable: true })); },
     list: (...rows: KillTaskRow[]) => { send(1, rows); frame(); },
     change: (...rows: KillTaskRow[]) => { send(0, rows); frame(); },
     pass: (ms: number) => { clock.ms += ms; frame(); },
@@ -81,8 +87,8 @@ describe('kill tasks window: what is on screen', () => {
     const d = fakeDirections();
     const r = rig({ directions: d });
     r.list(...example());
-    expect(r.root()!.querySelector('.dwkt-title')!.textContent).toBe('Kill Tasks');
-    expect(r.root()!.querySelectorAll('.dwkt-title button')).toHaveLength(0);
+    expect(r.root()!.querySelector('.dwkt-title-text')!.textContent).toBe('Kill Tasks');
+    expect(r.all('.dwkt-title button').map((b) => b.getAttribute('aria-label'))).toEqual(['Close Kill Tasks']);
     expect(r.shown()).toEqual(['A', 'B', 'C']);
     expect(r.control('ready')!.textContent).toBe('5 ready to turn inShow');
     expect(r.control('ready')!.getAttribute('aria-expanded')).toBe('false');
@@ -210,6 +216,98 @@ describe('kill tasks window: what is on screen', () => {
     expect(again.root()).toBeNull();
     again.kt.setWanted(true);
     expect(again.root()).not.toBeNull();
+  });
+});
+
+describe('kill tasks window: closed by its x, brought back by the HUD icon', () => {
+  it('the x closes it at once and for good, saved for the character; the checkbox and the icon follow', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    expect(r.icon).toEqual([]);
+    r.pressClose();
+    expect(r.root()).toBeNull();
+    expect([r.kt.wanted, r.calls, r.icon]).toEqual([false, ['wanted false'], [true]]);
+    r.change(at('A', 0), at('B', 0)); // a kill and a new task open nothing
+    r.pass(60_000);
+    expect(r.root()).toBeNull();
+    const again = rig({ storage: r.data });
+    again.list(at('A', 10));
+    expect(again.root()).toBeNull();
+    expect(again.icon).toEqual([true]);
+  });
+
+  it('the icon brings it back where it was, and goes', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 120, y: 130 });
+    r.pressClose();
+    r.kt.window.forgetPosition(); // the place is read again from what is saved
+    r.kt.reopen();
+    expect([r.root()!.style.left, r.root()!.style.top]).toEqual(['120px', '130px']);
+    expect(r.shown()).toEqual(['A']);
+    expect([r.kt.wanted, r.calls, r.icon]).toEqual([true, ['wanted false', 'wanted true'], [true, false]]);
+    r.kt.reopen(); // nothing to do
+    expect(r.calls).toHaveLength(2);
+  });
+
+  it('the icon is there only while there is a kill task to come back to', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.pressClose();
+    r.change(ktRow('A', { state: 'gone' }));
+    expect(r.icon).toEqual([true, false]);
+    r.change(at('B', 0));
+    expect(r.icon).toEqual([true, false, true]);
+    r.kt.endSession();
+    expect(r.icon).toEqual([true, false, true, false]);
+  });
+
+  it('follows the checkbox and a Track, and the next character has its own choice', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.kt.setWanted(false);
+    expect([r.icon, r.calls]).toEqual([[true], []]); // the checkbox needs no telling
+    r.change(at('A', 0, { asked: true }));
+    expect(r.root()).not.toBeNull();
+    expect(r.icon).toEqual([true, false]);
+    r.pressClose();
+    r.who.scope = 'acct:Two';
+    r.list(at('A', 10));
+    expect(r.root()).not.toBeNull();
+    expect(r.icon).toEqual([true, false, true, false]);
+  });
+
+  it('ends a running route: the button that would stop it is gone', () => {
+    const d = fakeDirections();
+    const r = rig({ directions: d });
+    r.list(at('A', 10, full()));
+    r.click('go:A');
+    r.pressClose();
+    expect(d.active).toBeNull();
+  });
+
+  it('a press on the x never starts a drag', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    const drag = (sel: string) => {
+      const before = r.root()!.style.left;
+      r.root()!.querySelector(sel)!.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 0, clientY: 0, bubbles: true }));
+      win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 200, clientY: 200 }));
+      const moved = r.root()!.style.left !== before;
+      win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 200, clientY: 200 }));
+      return moved;
+    };
+    expect(drag('.dwkt-close')).toBe(false);
+    expect(drag('.dwkt-title-text')).toBe(true);
+  });
+
+  it('a redraw leaves the focus on the x', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    const x = r.all('.dwkt-close')[0]!;
+    x.focus();
+    r.change(at('A', 0), at('B', 0));
+    expect(doc.activeElement).toBe(x);
   });
 });
 
