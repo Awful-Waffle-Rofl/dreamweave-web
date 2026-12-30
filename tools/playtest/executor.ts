@@ -291,8 +291,8 @@ class GuideFailure extends Error {
 
 class StuckWalking extends Error {}
 
-/** The server's own refusal of a weapon for this character: the only failed equip that brings out the fallback weapon. */
-const EQUIP_REFUSED = /not skilled enough|not powerful enough|not experienced enough|another race|cannot wield|can't be wielded/i;
+/** The server's own refusal of a weapon for this character: the only failed equip that brings out the fallback weapon. With an ending (" - action cancelled"), the client's words name another cause. */
+const EQUIP_REFUSED = /not skilled enough|not powerful enough|not experienced enough|another race|cannot wield|can't be wielded(?! - )/i;
 /** Another move still out: the client says the item can't be wielded then too, and it is no refusal of the weapon. */
 const EQUIP_BUSY = /only move or use one item at a time|too busy/i;
 const EQUIP_RETRY_WAIT_MS = 2000;
@@ -2521,7 +2521,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
     // A death sends the body to its lifestone, so the walk reads as stuck and Auto Fight as stopped by a teleport: the failure is the death.
     if (f.result === 'fail' && deathMark !== null && !/^died:/.test(f.message) && await ports.agent.diedSince?.(deathMark).catch(() => false)) {
       a.noteLast(`before the death was read, the step reported: ${f.message}`);
-      f = new GuideFailure(f.step, 'content', `died: the character died during this attempt, at step ${f.step}; what the step reported is in its record`);
+      f = new GuideFailure(f.step, 'content', `died: the character died during this attempt, at step ${f.step}; the step reported: ${f.message}`);
     }
     log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
     const dumpDir = f.result !== 'skipped' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;

@@ -607,6 +607,20 @@ describe('a hand-in that takes every listed item (`each`)', () => {
     expect(s.note).not.toContain('item 700');
   });
 
+  it('an item used up getting another of the listed ones is a gap that names it, not a hand-in of what is no longer carried', () => {
+    // 701 is made by using tool 710 on 700, which uses the 700 up. Got after 700 it takes that one; got before, a second 700 is fetched.
+    const pb = (handIn: number[]): Playbook => ({
+      ...pbOf([step('a', { handIn, npc: 600, each: true })], { items: { ...items, '701': [{ kind: 'recipe', recipe: 5 }], '710': [create(604, 9, 1)] }, weenies: { ...weenies, '604': { type: 10, name: 'D' } } }),
+      recipes: { '5': { pairs: [[710, 700]], toolUse: 0, targetUse: 1 } },
+    });
+    const at = (handIn: number[]) => byId(planS(pb(handIn), { combine: true }), 'a');
+    const s = at([700, 701]);
+    expect(s.note).toMatch(/each hand-in, item 700[^:]*: used up getting another of the items/);
+    expect(s.mode).toBe('gap');
+    expect(s.actions).toEqual([]);
+    expect(at([701, 700]).mode).toBe('real');
+  });
+
   it('every listed item counts as needed by the step: an earlier any-one hand-in does not give away a held one', () => {
     const p = planS(pbOf([
       step('get', { hasItem: 701 }),
