@@ -20763,6 +20763,7 @@ async function main() {
       autoPlay: () => autoPlay,
       chatLine: rynthChatLine(rynthConnector(), gameUI), // held for the next chat log while no world is on screen
       windows: rynthWindows(),
+      route: rynthRuntime()?.route ?? null,
       log: (line) => console.warn(`[AC] ${line}`),
     }));
     rynthRuntime()?.bindWorld(rynthWorld);
@@ -22822,7 +22823,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); if (DW_AGENT_BUILD) updateAgentRoute(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); rynthRuntime()?.route?.emit(markerRecord, sceneManager.cameraRecord); if (DW_AGENT_BUILD) updateAgentRoute(now); goArrow?.frame(); }
     updatePinMapIcons(); // DOM (the radar's pin dots), not a 3D overlay: it runs on a norender or hidden-tab beat too
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).

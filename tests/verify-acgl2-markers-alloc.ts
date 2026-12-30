@@ -18,6 +18,8 @@ import { WalkRouteTracker } from '../packages/renderer/src/agent/walkRoute.js';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { NavLinesOverlay } from '../packages/renderer/src/scene/NavLines.js';
 import { NametagOverlay } from '../packages/renderer/src/scene/Nametags.js';
+import { createRynthRoute } from '../packages/renderer/src/dreamweave/rynthlink/route/rynthRoute.js';
+import { draw3dBody, triangleShape } from './_harness/fakeRynth.js';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
@@ -164,6 +166,41 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     console.log(`Patrol emit + copy: ${describeAlloc(got)}`);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+  });
+  it('RynthLink route: RynthRoute.emit + the adopter copy loop over a set that does not change, the camera still: under the probe ceiling', () => {
+    const rec = new MarkerRecord();
+    let t = 0;
+    const route = createRynthRoute({ now: () => (t += 40), log: () => {}, windows: { wanted: true, viewWidth: 800, viewHeight: 600 } });
+    let sent = 0;
+    route.connected(() => { sent++; });
+    route.receive(draw3dBody(0xa9b40000, [
+      triangleShape(0xffff0000, [10, 1, 20], [11, 1, 20], [10, 1, 21]), triangleShape(0x8000ff00, [30, 1, 20], [31, 1, 20], [30, 1, 21]),
+    ]));
+    const camera = { viewProj: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) };
+    const items: MarkerItemShape[] = [];
+    let n = 0;
+    const target: MarkerTarget = {
+      active: false,
+      defineMesh: () => true, removeMesh: () => true, defineTexture: () => true, removeTexture: () => true,
+      begin: () => { n = 0; },
+      next: () => {
+        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
+        return items[n++];
+      },
+    };
+    const adopter = new MarkerAdopter(rec);
+    let queued = 0;
+    const step = (): void => { route.world(true, 0xa9b40019); rec.begin(); route.emit(rec, camera); queued = adopter.frame(target); };
+    for (let i = 0; i < 8; i++) step();
+    expect(queued).toBe(2); // one item per opacity
+    expect(sent).toBe(1); // the camera did not move
+    const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    console.log(`Rynth route emit + copy: ${describeAlloc(got)}`);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(40);
+    expect(sent).toBe(1);
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });

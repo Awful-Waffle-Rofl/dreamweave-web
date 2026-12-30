@@ -206,7 +206,7 @@ describe('the switch', () => {
     r.login();
     r.open();
     const { capabilities } = r.rynth.received[0].json as { capabilities: string[] };
-    expect(capabilities).toEqual(['move', 'jump', 'select', 'own_actions', 'action_results', 'ui']);
+    expect(capabilities).toEqual(['move', 'jump', 'select', 'own_actions', 'action_results', 'ui', 'draw3d']);
   });
 });
 

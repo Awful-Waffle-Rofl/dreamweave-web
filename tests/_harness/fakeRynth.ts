@@ -60,6 +60,29 @@ function pack(...fields: Array<['u8' | 'u32' | 'f32', number] | Uint8Array>): Ui
   return Uint8Array.from(out);
 }
 
+/** One shape of a DRAW3D: its kind (1 line, 2 ring, 3 triangle), its colour 0xAARRGGBB and its floats. */
+export type FakeShape = readonly [kind: number, argb: number, ...floats: number[]];
+type Xyz = readonly [number, number, number];
+export const lineShape = (argb: number, a: Xyz, b: Xyz, thickness: number): FakeShape => [1, argb, ...a, ...b, thickness];
+export const ringShape = (argb: number, c: Xyz, radius: number, thickness: number, height: number): FakeShape => [2, argb, ...c, radius, thickness, height];
+export const triangleShape = (argb: number, a: Xyz, b: Xyz, c: Xyz): FakeShape => [3, argb, ...a, ...b, ...c];
+
+/** A DRAW3D body, from SPEC.md: u32 landblock, u32 count, then per shape u8 kind, u32 colour and f32s. */
+export function draw3dBody(landblock: number, shapes: readonly FakeShape[], count = shapes.length): Uint8Array {
+  const out = new Uint8Array(8 + shapes.reduce((n, s) => n + 5 + 4 * (s.length - 2), 0));
+  const v = new DataView(out.buffer);
+  v.setUint32(0, landblock, true);
+  v.setUint32(4, count, true);
+  let at = 8;
+  for (const [kind, argb, ...floats] of shapes) {
+    v.setUint8(at, kind);
+    v.setUint32(at + 1, argb, true);
+    at += 5;
+    for (const f of floats) { v.setFloat32(at, f, true); at += 4; }
+  }
+  return out;
+}
+
 export class FakeRynth {
   readonly received: Received[] = [];
   /** send() returns false while set. */
@@ -122,6 +145,17 @@ export class FakeRynth {
     this.frame(0x94, pack(['f32', extent], ['f32', vx], ['f32', vy], ['f32', vz]));
   }
   select(objectId: number): void { this.frame(0xa0, pack(['u32', objectId])); }
+  draw3d(landblock: number, shapes: readonly FakeShape[]): void { this.frame(0xc0, draw3dBody(landblock, shapes)); }
+  /** The CAMERAs received: u32 landblock, 16 x f32 by row, f32 width, f32 height. */
+  cameras(): Array<{ landblock: number; m: number[]; width: number; height: number; bytes: number }> {
+    return this.received.filter((r) => r.type === 0x0d).map((r) => {
+      const v = new DataView(r.body.buffer, r.body.byteOffset, r.body.byteLength);
+      return {
+        landblock: v.getUint32(0, true), m: Array.from({ length: 16 }, (_, i) => v.getFloat32(4 + 4 * i, true)),
+        width: v.getFloat32(68, true), height: v.getFloat32(72, true), bytes: r.body.length,
+      };
+    });
+  }
 
   /** Rynth closes the connection. */
   close(why = 'closed'): void { this.closed = true; this.transport.onClose?.(why); }

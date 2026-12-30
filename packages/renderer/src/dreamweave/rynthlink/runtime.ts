@@ -14,6 +14,7 @@ import { rynthLinkAllowed, rynthWindowsAllowed } from '../edition.js';
 import { createRynthConnector, createRynthSetting, type RynthConnector } from './connector.js';
 import { ERR_TOO_BUSY, RESULT, type RynthTap } from './contracts.js';
 import type { RynthLinkPort, RynthWorld } from './controller.js';
+import { createRynthRoute, type RynthRoute } from './route/rynthRoute.js';
 import { accountFromCharacterList, LinkSession, type CloseReason, type LinkState } from './session.js';
 import { rynthTap, tapConnection } from './tap.js';
 import type { LinkTransport } from './transport.js';
@@ -22,8 +23,8 @@ import { createRynthWindows, type RynthWindows } from './windows/rynthWindows.js
 
 export const CLIENT_NAME = 'DreamWeave Web';
 export const CAPABILITIES: readonly string[] = ['move', 'jump', 'select', 'own_actions', 'action_results'];
-/** Offered as well where Rynth's own windows are allowed (edition.ts rynthWindowsAllowed). */
-const WINDOWS_CAPABILITY = 'ui';
+/** Offered as well where Rynth's own windows are allowed (edition.ts rynthWindowsAllowed): the windows and its route. */
+const WINDOWS_CAPABILITIES: readonly string[] = ['ui', 'draw3d'];
 /** How often a link being opened is checked against its time limit: there is no frame loop at the front door. */
 export const TICK_MS = 1000;
 const PLAYER_CREATE = 0xf746;
@@ -37,8 +38,8 @@ export interface RuntimeDeps {
   /** Runs `fn` every `ms` until the returned function is called. */
   every(fn: () => void, ms: number): () => void;
   log(line: string): void;
-  /** Rynth's own windows; without them their capability is not offered and their frames are dropped. */
-  windows?: Pick<RynthWindows, 'connected' | 'receive' | 'disconnected'> | null;
+  /** Rynth's own windows; without them neither they nor its route are offered, and their frames are dropped. */
+  windows?: Pick<RynthWindows, 'connected' | 'receive' | 'disconnected' | 'wanted' | 'viewWidth' | 'viewHeight'> | null;
 }
 
 /** Told what the session has just handled. */
@@ -54,6 +55,8 @@ export interface RynthRuntime {
   /** As LinkSession's. */
   readonly late: boolean;
   readonly accountKnown: boolean;
+  /** Rynth's route in the world; null without the windows. */
+  readonly route: RynthRoute | null;
   observe(observer: RynthObserver): void;
   open(transport: LinkTransport, token: string): void;
   close(): void;
@@ -66,6 +69,8 @@ const isMessage = (b: Uint8Array, opcode: number): boolean =>
 
 export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
   const windows = deps.windows ?? null;
+  // One switch for both: the route is never live without the windows (owner).
+  const route = windows ? createRynthRoute({ now: () => deps.now(), log: (line) => deps.log(line), windows }) : null;
   let world: RynthWorld | null = null;
   let stopTick: (() => void) | null = null;
   const observers: RynthObserver[] = [];
@@ -89,22 +94,35 @@ export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
     try { call(windows); } catch (err) { deps.log(`rynthlink: the windows threw: ${err instanceof Error ? err.name : typeof err}`); }
   };
 
+  /** Nor one in the route. */
+  const toRoute = (call: (r: RynthRoute) => void): void => {
+    if (!route) return;
+    try { call(route); } catch (err) { deps.log(`rynthlink: the route threw: ${err instanceof Error ? err.name : typeof err}`); }
+  };
+
   const session: LinkSession = new LinkSession({
     now: () => deps.now(),
     client: CLIENT_NAME,
-    capabilities: windows ? [...CAPABILITIES, WINDOWS_CAPABILITY] : CAPABILITIES,
+    capabilities: windows ? [...CAPABILITIES, ...WINDOWS_CAPABILITIES] : CAPABILITIES,
     accountOf: accountFromCharacterList,
     log: (line) => deps.log(line),
     onFrame: (f) => {
       if (f.kind === 'ui') toWindows((w) => w.receive(f.type, f.body));
+      else if (f.kind === 'draw3d') toRoute((r) => r.receive(f.body));
       else if (world) toWorld((w) => w.linkFrame(f));
       else if (f.kind === 'sendAction' && f.id !== null) session.actionResult(f.id, { status: RESULT.busy, code: ERR_TOO_BUSY });
     },
     onState: (state, why) => {
       if (state === 'waiting' || state === 'handshake') stopTick ??= deps.every(() => session.tick(), TICK_MS);
       else { stopTick?.(); stopTick = null; }
-      if (state === 'linked') toWindows((w) => w.connected((type, body) => { session.ui(type, body); }));
-      else if (state === 'idle') toWindows((w) => w.disconnected());
+      if (state === 'linked') {
+        const send = (type: number, body: Uint8Array): void => { session.ui(type, body); };
+        toWindows((w) => w.connected(send));
+        toRoute((r) => r.connected(send));
+      } else if (state === 'idle') {
+        toWindows((w) => w.disconnected());
+        toRoute((r) => r.disconnected());
+      }
       toWorld((w) => w.linkState(state, why));
       tell((o) => o.linkState(state, why));
     },
@@ -145,6 +163,7 @@ export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
     get state() { return session.state; },
     get late() { return session.late; },
     get accountKnown() { return session.accountKnown; },
+    route,
     observe: (observer) => { observers.push(observer); },
     open: (transport, token) => session.open(transport, token),
     close: () => session.close(),
@@ -258,7 +277,11 @@ export function rynthConnection(c: NetConnection, build?: boolean): NetConnectio
       log: (line) => console.log(`[AC] ${line}`),
     });
     // A player build folds this branch away (tools/check-built-assets.mjs checks the built output).
-    if (DW_AGENT_BUILD) (globalThis as { __acRynth?: unknown }).__acRynth = rynthTestConnector(page);
+    // Beside the connector, what the page has made of Rynth's route: the live check reads it (tools/rynthlink-real.ts).
+    if (DW_AGENT_BUILD) {
+      const made = page;
+      (globalThis as { __acRynth?: unknown }).__acRynth = Object.assign(rynthTestConnector(made), { route: () => made.route?.stats() ?? null });
+    }
   }
   return tapConnection(c, build);
 }
