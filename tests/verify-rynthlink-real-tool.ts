@@ -10,6 +10,7 @@ import {
   refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, suiteFiles, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 import { DRAG, buttonsIn, pictureRects, windowToDrag, windowsVerdict, type WindowsSeen } from '../tools/lib/rynthlink-windows-lib.js';
+import { MIN_RUN_M, ROUTE_FRAMES, routeCounts, routeDrawnVerdict, routeEar, zeroCamera, type RouteSeen } from '../tools/lib/rynthlink-route-lib.js';
 import { parseUtl } from '../packages/shared/src/routines/vtank.js';
 import { openWebSocketTransport } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.ts';
 
@@ -51,6 +52,39 @@ describe('Rynth\'s own windows (step U)', () => {
       { windows: 0 }, { dragged: { ...good.dragged, movedX: 0 } }, { dragged: { ...good.dragged, gamePresses: 1 } }, { beside: { gamePresses: 0, rynthButtons: 2 } },
       { underOurs: { gamePresses: 0, rynthButtons: 2 } }, { hidden: { ...good.hidden, drawn: true } }, { hidden: { ...good.hidden, pictures: 3 } },
       { shownAgain: { drawn: true, pictures: 0 } }, { atSelect: { reached: true, drawn: true } }, { atSelect: { reached: false, drawn: false } }, { nextLogin: { ...good.nextLogin, status: 'Not connected.' } }, { pageErrors: 1 },
+    ]);
+  });
+});
+
+describe('Rynth\'s route in the world (step M)', () => {
+  it('keeps of the wire only the route\'s frames, and knows a camera that places nothing', () => {
+    const camera = new Uint8Array(76);
+    camera[0] = 0x19;
+    expect(zeroCamera(camera)).toBe(true); // the landblock and the size are not the matrix
+    camera[72] = 1;
+    expect(zeroCamera(camera)).toBe(true);
+    camera[67] = 1;
+    expect(zeroCamera(camera)).toBe(false);
+    expect(zeroCamera(new Uint8Array(8))).toBe(false);
+    expect(routeEar(true, 0xb1, camera)).toBeNull();
+    const heard = [
+      routeEar(false, ROUTE_FRAMES.draw3d, new Uint8Array(8))!, routeEar(true, ROUTE_FRAMES.camera, camera)!,
+      routeEar(true, ROUTE_FRAMES.camera, new Uint8Array(76))!,
+    ];
+    expect(routeCounts(heard)).toEqual({ draw3d: 1, camera: 1, zeroCamera: 1 });
+  });
+
+  it('every one of its parts must hold', () => {
+    const good: RouteSeen = {
+      draw3d: 4, drawn: { groups: 2, vertices: 90, builds: 1, lastBuildMs: 1, shown: true }, standing: { rebuilds: 0, frames: 0 },
+      running: { rebuilds: 0, frames: 30, movedM: MIN_RUN_M }, hidden: { shown: false }, shownAgain: { shown: true }, atSelect: { reached: true, groups: 0 },
+      nextLogin: { shown: true, vertices: 90 }, camera: { sent: 12, zero: 2 }, pageErrors: 0,
+    };
+    eachBreaks(routeDrawnVerdict, good, [
+      { draw3d: 0 }, { drawn: null }, { drawn: { ...good.drawn!, shown: false } }, { drawn: { ...good.drawn!, vertices: 0 } },
+      { standing: { rebuilds: 1, frames: 1 } }, { running: { ...good.running, rebuilds: 1 } }, { running: { ...good.running, frames: 0 } },
+      { running: { ...good.running, movedM: 0 } }, { hidden: { shown: true } }, { shownAgain: { shown: false } }, { atSelect: { reached: false, groups: 0 } },
+      { atSelect: { reached: true, groups: 2 } }, { nextLogin: { shown: false, vertices: 90 } }, { camera: { sent: 0, zero: 2 } }, { pageErrors: 1 },
     ]);
   });
 });

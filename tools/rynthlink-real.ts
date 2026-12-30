@@ -17,8 +17,8 @@
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).
  * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: until RynthLink is released it is compiled in only there.
  * `--leftovers <guid,guid>` names items an earlier, cut-short run left in the pack, to be deleted with this run's own.
- * `--windows` asks the page for Rynth's own windows, which players do not have yet, and runs step U on them; it needs a
- * rynth-host with RynthCore PR 7.
+ * `--windows` asks the page for Rynth's own windows, which players do not have yet, and runs step U on them and step M
+ * on Rynth's route in the world; it needs a rynth-host with RynthCore PR 7.
  * `--only standing` records how RynthAi treats creatures that stood before it started (about 5 minutes).
  * Step W (the server switch) needs an Admin account and a server with `web_rynth_enabled`; it is skipped, and said so,
  * where the server does not answer for it. `--others-ok` runs it with other characters in the world.
@@ -63,6 +63,7 @@ import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, recoverMarker, reco
 import { ask, fetchSwitch, pageOps, population, readServer, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
 import { copiedObjects, firstBack, OBJECT_CREATED, OBJECT_DELETED, onSpot, PLAYER_TELEPORT, treeState, AIMED_ACTIONS, jumpsSinceMade, standingAttack, standingVerdict, stoodThroughSwitchVerdict, type Aim, type Copied } from './lib/rynthlink-run-lib.ts';
 import { lookAtWindows, UI, windowsVerdict, type WindowsEar } from './lib/rynthlink-windows-lib.ts';
+import { lookAtRoute, routeDrawnVerdict, routeEar, type RouteEar } from './lib/rynthlink-route-lib.ts';
 import { accountOf } from './lib/account-lock.ts';
 import { queueCharacterName } from './lib/queue-context.ts';
 
@@ -124,6 +125,8 @@ const policySeen = { subscribes: 0, zoneAnswers: 0, policyAnswers: 0 };
 const rynthFrames: Array<{ fromPage: boolean; type: number; act?: number }> = [];
 /** The frames of Rynth's own windows, the textures without their pixels. */
 const windowFrames: WindowsEar[] = [];
+/** DRAW3D and CAMERA, without their bodies. */
+const routeFrames: RouteEar[] = [];
 const WINDOW_FRAMES: readonly number[] = Object.values(UI);
 /** The objects the client told Rynth of and took back. */
 const copied: Copied[] = [];
@@ -288,6 +291,8 @@ function listen(page: Page): void {
           // A long run draws thousands of pictures: only the newest keep their bytes.
           const old = windowFrames.at(-600);
           if (old?.type === UI.frame) old.body = old.body.slice(0, 0);
+          const ofRoute = routeEar(fromPage, frame.type, frame.body);
+          if (ofRoute) routeFrames.push(ofRoute);
           // What Rynth asks the client to do: the action's code, second in a tracked one.
           const actAt = !fromPage && frame.type === 0x82 ? 0 : !fromPage && frame.type === 0x84 ? 4 : -1;
           if (actAt >= 0 && frame.body.length >= actAt + 4) {
@@ -1058,6 +1063,19 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
         log,
       });
       record('U', 'Rynth\'s own windows live beside ours', windowsVerdict(seen), { ...seen, cost });
+    });
+    await step(page, 'M', 'Rynth\'s route is drawn in the world', async () => {
+      await goTo(page, FIELD);
+      // R7's route, loaded and not walked: RynthAi draws the route it holds.
+      await typeAll(page, ['/ra stop', '/ra nav load walk']);
+      const seen = await lookAtRoute(page, {
+        heard: routeFrames,
+        pageErrors: () => pageErrors,
+        relog: async (atSelect) => { await logOut(page); await atSelect(); await enterAgain(page); await sleep(page, 2000); },
+        screenshot: async (name) => { mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: resolve(OUT, name) }); },
+        log,
+      });
+      record('M', 'Rynth\'s route is drawn in the world', routeDrawnVerdict(seen), { ...seen });
     });
   }
 

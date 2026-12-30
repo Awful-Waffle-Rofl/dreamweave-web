@@ -272,6 +272,8 @@ something to be judged on.
 `--windows` also shows Rynth's own windows, which players do not have yet, and runs step U on them: a window is dragged,
 clicks beside it and on a window of ours over it stay the game's, the strip icon hides it, and it comes back after a
 relog. It needs a `rynth-host` with RynthCore PR 7 (`docs/superpowers/specs/2026-12-28-rynth-windows.md`).
+Step M then draws R7's route in the world without walking it, and checks that standing and running rebuild nothing,
+that the icon hides it and that it returns after a relog.
 Both live checks give their dev server's origin the browser's permission to reach this computer, as a player who chose
 Allow has, and print the state they run with.
 
