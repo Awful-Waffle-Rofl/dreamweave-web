@@ -18,8 +18,9 @@ Chrome) and in a test build of Firefox 150. Edge and Safari were not tried.
 
 ## Connecting
 
-The program to run is **RynthHost**. It is installed with RynthCore, in the folder `RynthHost`. Its browser bridge is
-being built into it by its author.
+The program to run is **RynthHost**. It is installed with RynthCore, in the folder `RynthHost`.
+
+**Update Rynth first, to 2026.12.28.1 or newer.** An older RynthHost can stop when you connect a second time.
 
 1. Start RynthHost on your PC.
 2. In the game, click the Rynth icon at the top left, between the burden icon and the gold X.
@@ -33,8 +34,8 @@ being built into it by its author.
 | Colour | Means | A click |
 |---|---|---|
 | Dull | Not connected, and Rynth was not heard from. | Looks for Rynth again. |
-| Yellow | Rynth is on this PC, but not connected yet. With today's separate bridge: the bridge answered. | Offers to log out to character select, where it connects. |
-| Green | Connected. | Offers to disconnect. |
+| Yellow | Rynth is on this PC, but not connected yet. | Offers to log out to character select, where it connects. |
+| Green | Connected. | Hides Rynth's windows and its route, or shows them again. A right-click offers to disconnect. |
 
 Point at the icon to read what is going on. Once you have clicked it, the page checks in the game whether RynthHost is
 there, at world entry and every half minute while the page is on screen: it opens the connection and closes it again
@@ -46,13 +47,36 @@ without sending anything.
   uses (such as `/ra`, `/rynth`, `/vt`, `/mt` and `/ub`) go to Rynth. Everything else is typed to the game as always.
 - Lines that Rynth prints in chat start with `[Rynth`.
 - Automations are off while Rynth is connected, and the Automations button shows as off.
-- Older versions of Rynth, before 2026.12.28.1, may ignore monsters that were already near you after a short jump that
-  lands close by: move out of their sight for about half a minute and come back, or update Rynth.
 - Inside Threads Rynth cannot act, because automation is not allowed there. It still receives what the server sends.
-  After you leave a Thread it stays off until you type a Rynth command (such as `/ra help`) or log out.
+  After you leave a Thread it stays off, and its route stays hidden, until you type a Rynth command (such as `/ra help`),
+  click in one of its windows or log out.
 - While connected, Rynth receives what the server sends your character, chat you receive included. It also gets your
   account name, your character list, your character's position, what you have selected, and what kinds of action your
-  character takes.
+  character takes. While its windows are shown it also gets where your mouse pointer is over the game, your presses of
+  Shift, Ctrl, Alt and the Windows key, what you type in its windows, and where your camera looks.
+
+## Rynth's windows
+
+While Rynth is connected and you are in the world, its own windows show over the game.
+
+- Click, drag and scroll in them as in any window. They always lie under DreamWeave's own windows: if one covers what
+  you need, move it or the DreamWeave window away. Rynth's main window opens at the top left, where the Quests panel
+  may cover it.
+- Click a text box of Rynth's to type in it. Your keys then go to Rynth, so your character stays still. Click the world
+  or the chat box to get the keyboard back.
+- For a new character RynthAi opens a setup window, "How do you fight?". Skip it if you like: `/ra setup` opens it again.
+- `/ra find` opens a search over everything RynthAi can do.
+- Click the green icon to hide all of Rynth's windows, and again to show them. Rynth keeps running while they are hidden.
+
+## Rynth's route
+
+When RynthAi has a route loaded, for example with `/ra nav load <name>`, you see it on the ground: blue lines, a ring on
+each waypoint (green for the one it goes to next), a yellow line from you to that waypoint, and labels with the number
+and the distance. Hills and walls hide the lines. The orange line is the trail you walked.
+
+- `/ra navoverlay off` hides the route, `/ra navoverlay on` shows it again.
+- `/ra navtrail off` hides the trail.
+- The green icon hides both, together with Rynth's windows.
 
 ## What the icon says
 
@@ -73,7 +97,7 @@ Point at the icon. The first line of its text is one of these:
 
 ## Turning it off
 
-Click the green icon and answer Yes. While it is not connected, right-click the icon: the page then stops looking for
+Right-click the green icon and answer Yes. While it is not connected, right-click the icon: the page then stops looking for
 Rynth, and stops saying at each login that it is not connected.
 
 ## If your browser blocks it

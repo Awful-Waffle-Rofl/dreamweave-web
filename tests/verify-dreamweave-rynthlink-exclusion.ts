@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * RynthLink client P6: what never happens together or at all. With the switch off nothing is created; Auto Fight / Patrol
  * and a linked Rynth never run at once; with no link the agent host is not built and nothing is taken or done. Also the
@@ -70,9 +71,11 @@ describe('the page\'s runtime', () => {
     (first as unknown as { processMessage(b: Uint8Array): void }).processMessage(charList('alpha'));
     m.rynthConnection(new ClientConnection('ws://fake'), true);
     expect(m.rynthRuntime()).toBe(page);
-    const got: number[] = [];
-    m.rynthTestConnector(page!)({ token: 'REDACTED', onFrame: (type) => got.push(type) });
-    expect(got).toEqual([0x01]); // HELLO at once: the character list was heard before any link
+    const got: Array<[number, string]> = [];
+    m.rynthTestConnector(page!)({ token: 'REDACTED', onFrame: (type, body) => got.push([type, body]) });
+    expect(got.map(([type]) => type)).toEqual([0x01]); // HELLO at once: the character list was heard before any link
+    // The runtime of a player's page has the windows and the route, not only one that a test hands them to.
+    expect(JSON.parse(atob(got[0][1])).capabilities).toEqual(expect.arrayContaining(['ui', 'draw3d']));
     page!.close();
     expect(testSurface()).toBeUndefined();
   });

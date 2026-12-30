@@ -183,14 +183,13 @@ const keyUp = (target: EventTarget, code: string, keyCode: number): boolean => r
 const click = (target: EventTarget, at: object): void => { press(target, at); release(target, at); };
 
 describe('the switch', () => {
-  it('is off for players, on where the test build asks, and never on upstream', () => {
-    expect(rynthWindowsAllowed()).toBe(false);
-    expect(rynthWindowsAllowed(true)).toBe(true);
+  it('is on in the DreamWeave edition, and never on upstream', () => {
+    expect(rynthWindowsAllowed()).toBe(true);
     resetEdition();
-    expect(rynthWindowsAllowed(true)).toBe(false);
+    expect(rynthWindowsAllowed()).toBe(false);
   });
 
-  it('off: the windows are not offered, and what Rynth sends of them is dropped', () => {
+  it('a runtime made without them: the windows are not offered, and what Rynth sends of them is dropped', () => {
     const r = rynthWorldRig();
     r.start();
     expect((r.rynth.received.find((f) => f.type === HELLO)!.json as { capabilities: string[] }).capabilities).not.toContain('ui');

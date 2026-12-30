@@ -135,22 +135,15 @@ const RYNTH_LINK_RELEASED: boolean = true;
 export function rynthLinkAllowed(build: boolean = DW_AGENT_BUILD): boolean { return isDreamWeave() && (RYNTH_LINK_RELEASED || build); }
 
 /**
- * Rynth's own windows are not released: a rynth-host from before RynthCore PR 7 can stop when a page that shows them
- * connects again, and no Rynth release has that fix yet (docs/superpowers/specs/2026-12-28-rynth-windows.md).
+ * Rynth's own windows are released, and with them its route (`draw3d`), by this one switch: the route never goes live
+ * without the windows (owner ruling). They need a Rynth from 2026.12.28.1 on: an older `rynth-host` can stop when a page
+ * with windows connects again, and the page cannot tell the version before it offers them.
  */
-const RYNTH_WINDOWS_RELEASED: boolean = false;
+const RYNTH_WINDOWS_RELEASED: boolean = true;
 
-function rynthWindowsAsked(): boolean {
-  return typeof location !== 'undefined' && new URLSearchParams(location.search).get('rynthwindows') === '1';
-}
-
-/**
- * The switch for Rynth's own windows over the game (dreamweave/rynthlink/windows). Until they are released: the agent
- * test build alone, and only where the address asks with `rynthwindows=1`, so the other live checks run what players
- * have. A code constant, never a config value. `asked` is a test seam.
- */
-export function rynthWindowsAllowed(asked: boolean = DW_AGENT_BUILD && rynthWindowsAsked()): boolean {
-  return rynthLinkAllowed() && (RYNTH_WINDOWS_RELEASED || asked);
+/** The switch for Rynth's own windows over the game (dreamweave/rynthlink/windows). A code constant, never a config value. */
+export function rynthWindowsAllowed(): boolean {
+  return rynthLinkAllowed() && RYNTH_WINDOWS_RELEASED;
 }
 
 /**
