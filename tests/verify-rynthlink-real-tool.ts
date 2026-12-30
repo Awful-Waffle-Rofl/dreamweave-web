@@ -10,7 +10,8 @@ import {
   refusesVerdict, routeVerdict, rulesRead, soakVerdict, stopVerdict, suiteFiles, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 import { DRAG, buttonsIn, pictureRects, windowToDrag, windowsVerdict, type WindowsSeen } from '../tools/lib/rynthlink-windows-lib.js';
-import { MIN_RUN_M, ROUTE_FRAMES, routeCounts, routeDrawnVerdict, routeEar, zeroCamera, type RouteSeen } from '../tools/lib/rynthlink-route-lib.js';
+import { draw3dBody, lineShape, ringShape, type FakeShape } from './_harness/fakeRynth.js';
+import { MIN_RUN_M, ROUTE_FRAMES, routeChanges, routeCounts, routeDrawnVerdict, routeEar, zeroCamera, type RouteSeen } from '../tools/lib/rynthlink-route-lib.js';
 import { parseUtl } from '../packages/shared/src/routines/vtank.js';
 import { openWebSocketTransport } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.ts';
 
@@ -72,6 +73,18 @@ describe('Rynth\'s route in the world (step M)', () => {
       routeEar(true, ROUTE_FRAMES.camera, new Uint8Array(76))!,
     ];
     expect(routeCounts(heard)).toEqual({ draw3d: 1, camera: 1, zeroCamera: 1 });
+  });
+
+  it('says which shapes moved between two sets, and from where to where', () => {
+    const line = (x: number, argb = 0xffff0000) => lineShape(argb, [x, 1, 0], [5, 1, 0], 0.05);
+    const ring = ringShape(0xffff0000, [5, 1, 0], 1.5, 0.05, 0.5);
+    const body = (...shapes: FakeShape[]): Uint8Array => routeEar(false, ROUTE_FRAMES.draw3d, draw3dBody(0xa9b40000, shapes))!.body!;
+    const [jitter, moved, recoloured] = routeChanges([
+      body(line(1), ring), body(line(1.001), ring), body(line(1.5), ring), body(line(1.5, 0xff00ff00), ring),
+    ]);
+    expect(jitter).toMatchObject({ shapes: [2, 2], landblocks: ['a9b40000', 'a9b40000'], moved: 0, which: [] });
+    expect(moved).toMatchObject({ moved: 1, which: [{ k: 0, kind: 1, by: 0.499 }], was: [1.001, 1, 0, 5, 1, 0, 0.05], is: [1.5, 1, 0, 5, 1, 0, 0.05] });
+    expect(recoloured).toMatchObject({ moved: 1, which: [{ k: 0, kind: 1, by: null }] });
   });
 
   it('every one of its parts must hold', () => {

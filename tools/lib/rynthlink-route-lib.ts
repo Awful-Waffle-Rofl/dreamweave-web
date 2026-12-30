@@ -9,8 +9,8 @@ import { round, verdictOf, type StepResult } from './rynthlink-live-lib.ts';
 
 export const ROUTE_FRAMES = { camera: 0x0d, draw3d: 0xc0 } as const;
 
-/** One frame of the route as the tool's ear keeps it. `zero`: a CAMERA with an all-zero matrix. */
-export interface RouteEar { fromPage: boolean; type: number; zero: boolean }
+/** One frame of the route as the tool's ear keeps it. `zero`: a CAMERA with an all-zero matrix. `body`: a DRAW3D's. */
+export interface RouteEar { fromPage: boolean; type: number; zero: boolean; body?: Uint8Array }
 
 /** Whether a CAMERA body carries an all-zero matrix, with which Rynth places nothing. */
 export function zeroCamera(body: Uint8Array): boolean {
@@ -20,7 +20,46 @@ export function zeroCamera(body: Uint8Array): boolean {
 /** A frame for the ear; null for any other type. */
 export function routeEar(fromPage: boolean, type: number, body: Uint8Array): RouteEar | null {
   if (type !== ROUTE_FRAMES.camera && type !== ROUTE_FRAMES.draw3d) return null;
-  return { fromPage, type, zero: type === ROUTE_FRAMES.camera && zeroCamera(body) };
+  return { fromPage, type, zero: type === ROUTE_FRAMES.camera && zeroCamera(body), ...(type === ROUTE_FRAMES.draw3d ? { body: body.slice() } : {}) };
+}
+
+/** Numbers after the colour, by kind: a line, a ring, a triangle (SPEC.md, DRAW3D). */
+const NUMBERS = [0, 7, 6, 9] as const;
+
+/** The shapes of a DRAW3D body: the kind, the colour, the numbers. */
+export function shapesOf(body: Uint8Array): Array<{ kind: number; argb: number; n: number[] }> {
+  const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const out: Array<{ kind: number; argb: number; n: number[] }> = [];
+  for (let at = 8; at < body.length;) {
+    const kind = body[at];
+    const count = NUMBERS[kind];
+    if (!count || at + 5 + 4 * count > body.length) break;
+    out.push({ kind, argb: view.getUint32(at + 1, true), n: Array.from({ length: count }, (_, i) => view.getFloat32(at + 5 + 4 * i, true)) });
+    at += 5 + 4 * count;
+  }
+  return out;
+}
+
+/**
+ * What differs between a set and the next one, for a run in which the page built again: how many shapes moved by more
+ * than a centimetre, which (kind and place in the set), by how much, and what the first of them was and became.
+ */
+export function routeChanges(bodies: readonly Uint8Array[]): Array<Record<string, unknown>> {
+  return bodies.slice(1).map((body, i) => {
+    const [a, b] = [shapesOf(bodies[i]), shapesOf(body)];
+    const block = (x: Uint8Array): string => new DataView(x.buffer, x.byteOffset, x.byteLength).getUint32(0, true).toString(16);
+    const moved = b.flatMap((s, k): Array<{ k: number; kind: number; by: number | null }> => {
+      const was = a[k];
+      if (!was || was.kind !== s.kind || was.argb !== s.argb) return [{ k, kind: s.kind, by: null }];
+      const by = Math.max(...s.n.map((x, m) => Math.abs(x - was.n[m])));
+      return by > 0.01 ? [{ k, kind: s.kind, by: round(by, 3) }] : [];
+    });
+    const first = moved[0]?.k;
+    return {
+      shapes: [a.length, b.length], landblocks: [block(bodies[i]), block(body)], moved: moved.length, which: moved.slice(0, 6),
+      ...(first === undefined ? {} : { was: a[first]?.n.map((x) => round(x, 3)), is: b[first].n.map((x) => round(x, 3)) }),
+    };
+  });
 }
 
 export function routeCounts(heard: readonly RouteEar[]): { draw3d: number; camera: number; zeroCamera: number } {
@@ -40,7 +79,7 @@ export interface RouteSeen {
   drawn: PageRoute | null;
   /** Rebuilds and DRAW3Ds heard while the character stood, and while it ran. */
   standing: { rebuilds: number; frames: number };
-  running: { rebuilds: number; frames: number; movedM: number };
+  running: { rebuilds: number; frames: number; movedM: number; changes?: Array<Record<string, unknown>> };
   hidden: { shown: boolean };
   shownAgain: { shown: boolean };
   atSelect: { reached: boolean; groups: number };
@@ -95,6 +134,7 @@ export async function lookAtRoute(page: Page, rig: RouteRig): Promise<RouteSeen>
   };
   const standing = await watch(() => sleep(page, 5000));
   const start = await place(page);
+  const ranFrom = rig.heard.length;
   const run = await watch(async () => {
     await page.keyboard.down('w');
     await sleep(page, 2000);
@@ -102,7 +142,10 @@ export async function lookAtRoute(page: Page, rig: RouteRig): Promise<RouteSeen>
     await sleep(page, 1500);
   });
   const end = await place(page);
-  const running = { ...run, movedM: round(Math.hypot(end.x - start.x, end.y - start.y), 1) };
+  // Why the page built again, if it did.
+  const changes = run.rebuilds > 0
+    ? routeChanges(rig.heard.slice(ranFrom).flatMap((f) => (f.body ? [f.body] : []))).filter((c) => c.moved !== 0).slice(0, 4) : [];
+  const running = { ...run, movedM: round(Math.hypot(end.x - start.x, end.y - start.y), 1), ...(changes.length ? { changes } : {}) };
 
   const icon = rynthIcon(page);
   await icon.click();
