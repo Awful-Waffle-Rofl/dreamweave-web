@@ -50,6 +50,8 @@ export interface PostStage {
   readonly needsDepth?: boolean;
   /** Whether the stage runs this frame. Read once per frame, before the world is drawn; keep it allocation-free. */
   enabled(): boolean;
+  /** Queue mode (gl/LinkQueue.ts): `prepare` has a link on its way. */
+  linking?(): boolean;
   /**
    * Called once per frame, before the world is drawn, only for a stage whose `enabled()` is true: make whatever the stage needs to draw (link its program) and answer whether it can run
    * this frame. false = it cannot (a failed link): the chain leaves that stage out of the frame, so a stage's own failure turns off that stage and not the frame. Must not throw, must not

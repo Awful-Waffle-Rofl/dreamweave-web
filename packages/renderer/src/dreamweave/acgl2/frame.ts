@@ -232,7 +232,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     }
     if (!gradeWanted) gradeMode = post !== null ? 'staged' : 'none';
     gradeFrames[gradeMode]++;
-    // Set EVERY frame (cleared when the grade is not inline): the host's input object is one reused instance, so a flag left from an inline frame would keep the twins bound and the size packed on
+    // Set EVERY frame (cleared when the grade is not inline): the host's input object is one reused instance, so a flag left from an inline frame would keep the size packed on
     // every later frame, and the grade could never be switched off.
     if (input) { input.gradeInline = gradeInline; input.gradeWidth = gradeInline ? width : 0; input.gradeHeight = gradeInline ? height : 0; }
     if (input && input.hdrCeiling !== undefined && input.hdrCeiling > 1 && !gradeInline && !(post !== null && post.hdrTarget?.() === true)) input.hdrCeiling = 1;

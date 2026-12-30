@@ -17,6 +17,7 @@
  * TIME_ELAPSED_EXT, a different target.)
  */
 import { GateQueryBook } from '@ac/world-geom';
+import { linkInFlight } from '../gl/LinkQueue.js';
 
 /** The WebGL2 surface used (a test passes a fake). */
 export interface QueryGL {
@@ -91,6 +92,7 @@ export class DoorwayQueries {
   /** Start a frame at camera pose `cam` (position, unit view direction): reads what finished, then advances the book. */
   beginFrame(cam: ArrayLike<number>): void {
     if (this.isOpen) this.abandonOpen(); // a draw threw between begin and end
+    if (this.linkHeld()) return; // the whole rule rests while a program link is in flight (below): its book does not count these frames either
     this.book.beginFrame(cam);
     if (!this.active) { if (this.slots.size > 0 && !this.lost) this.releaseAll(); return; } // switched off or latched by the watchdog: the answers in flight will never be read, so free them
 
@@ -119,14 +121,17 @@ export class DoorwayQueries {
   drop(key: number): void { this.book.forget(key); }
 
   /** The verdict: doorway `key` is hidden (its gate stays closed). */
-  hidden(key: number): boolean { return this.active && !this.dry && this.book.hidden(key); }
+  hidden(key: number): boolean { return this.active && !this.dry && !this.linkHeld() && this.book.hidden(key); }
+
+  /** A program link is in flight (gl/LinkQueue.ts): a query read would ask the context, and an answer not re-read goes stale, so no doorway is hidden and none is probed. */
+  private linkHeld(): boolean { return this.gl !== null && linkInFlight(this.gl as unknown as WebGL2RenderingContext); }
 
   /**
    * Open the query of doorway `key` around the draws that follow. False when no query was opened (off, no ring entry free, another tool's query open): the draws then
    * still run, and the doorway simply gets no answer this frame (unknown = open). Always pair a true with `end`.
    */
   begin(key: number): boolean {
-    if (!this.active) { this.glStats.skippedOff++; return false; }
+    if (!this.active || this.linkHeld()) { this.glStats.skippedOff++; return false; }
     if (this.isOpen) { this.glStats.skippedBusy++; return false; }
     const gl = this.gl!;
     let slot = this.slots.get(key);

@@ -13,6 +13,7 @@ import { drawAcgl2Frame, type Acgl2FrameApi } from '../packages/renderer/src/dre
 import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { frame as worldFrame, rig } from './_harness/acgl2WorldRig.ts';
+import { lookOfProgram } from './_harness/acgl2Looks.ts';
 
 const fogOff = { on: false, color: new Float32Array(3), near: 0, far: 0 };
 const worldOf = (gl: WebGL2RenderingContext) => ({ getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 32; return v; }, getContext: () => gl });
@@ -58,7 +59,7 @@ describe('C3: the real FrameInputBuilder never writes the grade fields', () => {
 });
 
 describe('C1: a frame whose late set\'s twin fails inside beginFrame counts plain, not graded', () => {
-  it('the sway set is made while the grade is inline; its twin fails to link when the links resolve; that second frame is drawn plain and counted plain', () => {
+  it('the sway set is made while the grade is inline; its twin fails to link when the links resolve; the frame in which its plain program links is drawn ungraded and counted plain', () => {
     const r = rig({}, { canvasSamples: 4, extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile'] });
     expect(r.a.gradeInlineState()).toBe('ready');
     const warn = console.warn; console.warn = () => {};
@@ -70,10 +71,12 @@ describe('C1: a frame whose late set\'s twin fails inside beginFrame counts plai
       expect(r.a.gradeInlineState()).toBe('ready');
       expect({ ...r.a.gradeStats }).toEqual({ graded: 1, twinsNoSize: 0, plain: 0 });
       r.fake.setOptions({ completion: () => true });
-      r.a.beginFrame(inp); // the links resolve inside applySway: the twin fails, gradeFail binds the plain programs
+      r.a.beginFrame(inp); // the links resolve inside applySway: the twin fails and the plain copy is started; the sway is not drawn yet, so the frame stays graded
+      expect({ ...r.a.gradeStats }).toEqual({ graded: 2, twinsNoSize: 0, plain: 0 });
+      r.a.beginFrame(inp); // the plain copy links inside applySway: the grade is now known to be at fault, and this frame draws ungraded
       expect(r.a.gradeInlineState()).toBe('failed');
-      expect((r.a as unknown as { programs: ProgramSet }).programs.programs.useTwins).toBe(false);
-      expect({ ...r.a.gradeStats }).toEqual({ graded: 1, twinsNoSize: 0, plain: 1 });
+      expect(lookOfProgram(r.fake, (r.a as unknown as { programs: ProgramSet }).programs.programs.get('land')!.handle)).toBe(1); // the one held copy, drawn ungraded (no picture size)
+      expect({ ...r.a.gradeStats }).toEqual({ graded: 2, twinsNoSize: 0, plain: 1 });
     } finally { console.warn = warn; }
   });
 });

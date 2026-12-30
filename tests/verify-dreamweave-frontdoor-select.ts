@@ -391,6 +391,20 @@ describe('the view: the live look preview', () => {
       expect(shown(r)).toBe(false);
     });
 
+    it('the loading-assets text stands, politely, while another character is picked', async () => {
+      const r = await viewRig();
+      const p = r.previews[0];
+      p.emit({ state: 'assets' });
+      const chip = r.q('.dwfs-chip');
+      expect([chip.hidden, chip.textContent, chip.getAttribute('role'), r.win.getComputedStyle(chip).pointerEvents]).toEqual([false, 'Loading game assets', 'status', 'none']);
+      const asked = p.looks?.length;
+      r.card("Tal'mor").click(); // a new look is asked for: that must not put the preview's own loading text back
+      expect(p.looks?.length).not.toBe(asked);
+      expect(chip.textContent).toBe('Loading game assets');
+      p.emit({ state: 'ready' });
+      expect(chip.hidden).toBe(true);
+    });
+
     it('hidden for ready, loading and unavailable (their own chips stay), and for the silhouette or no selection', async () => {
       const r = await viewRig();
       const p = r.previews[0];

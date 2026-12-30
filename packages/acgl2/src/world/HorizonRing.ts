@@ -24,6 +24,7 @@ import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { TEX_UNIT_HAZE } from '../gl/Units.js';
 import { Frustum, sphereVisibleIn } from './Frustum.js';
+import { uniformOf } from '../gl/Locations.js';
 
 /** Floats per vertex of the interleaved buffer: position, normal, colour. */
 const FLOATS = 9;
@@ -200,8 +201,8 @@ export class HorizonRing {
     const gl = this.d.gl, cache = this.d.cache;
     if (this.locProgram !== prog.handle) {
       this.locProgram = prog.handle;
-      this.uRel = gl.getUniformLocation(prog.handle, 'u_ringRel');
-      this.uHaze = gl.getUniformLocation(prog.handle, 'u_haze');
+      this.uRel = uniformOf(gl, prog.handle, 'u_ringRel');
+      this.uHaze = uniformOf(gl, prog.handle, 'u_haze');
       this.pipeline = {
         program: prog, blend: null, depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: true, colorWrite: true, pass: 0,
         polygonOffset: { factor: RING_POLY_OFFSET_FACTOR, units: RING_POLY_OFFSET_UNITS },

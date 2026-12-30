@@ -22,6 +22,7 @@ import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import { SOFT_DEPTH_UNIT } from '../gl/Units.js';
 import { softProjConstants } from '../shaders/softDepth.js';
+import { linkInFlight } from '../gl/LinkQueue.js';
 
 export class SoftDepth {
   private tex: WebGLTexture | null = null;
@@ -79,6 +80,8 @@ export class SoftDepth {
   /** The blit itself (leaves the snapshot framebuffer as the draw target). A new snapshot texture, or a different source framebuffer, gets its first blit's GL error read: a failure latches the effect off. */
   private copyDepth(src: WebGLFramebuffer | null, width: number, height: number): boolean {
     const gl = this.gl, cache = this.cache;
+    // A new snapshot texture and a first blit are checked with the context (a status, an error): not while a link is in flight. The frame draws its glow edges hard.
+    if (linkInFlight(gl) && !(this.tex !== null && this.w === width && this.h === height && this.checked && this.checkedSrc === src)) return false;
     if (!this.ensure(width, height)) return false;
     const verify = !this.checked || this.checkedSrc !== src;
     if (verify) gl.getError(); // drain whatever an earlier pass left, so this blit's verdict is its own

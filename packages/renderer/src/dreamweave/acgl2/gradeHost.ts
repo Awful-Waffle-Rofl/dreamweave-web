@@ -17,6 +17,12 @@ export interface GradeHostOptions {
   record?: GradeRecord;
 }
 
+/** The colour look the graphics settings ask acgl2 to build its programs for at start (`Acgl2Init.look`): the rule `GradeHost.frame` applies each frame. No settings (or none yet): `none`, and the first frame that asks raises it. */
+export function initGradeLook(effects: { readonly grade: boolean; readonly vividGrade?: boolean } | null | undefined): 'none' | 'grade' | 'vivid' {
+  if (!effects?.grade) return 'none';
+  return effects.vividGrade === true ? 'vivid' : 'grade';
+}
+
 export class GradeHost {
   private readonly record: GradeRecord;
   /** The selected `vividGrade` preset (W1; debug-pickable, default Vivid) and the live per-parameter overrides on top of it (NaN = none). */

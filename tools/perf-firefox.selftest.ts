@@ -41,11 +41,11 @@ check('winToWsl', winToWsl('C:\\Users\\jdoe\\x') === '/mnt/c/Users/jdoe/x');
 check('encodePs is UTF-16LE base64', Buffer.from(encodePs('echo 1')[3]!, 'base64').toString('utf16le') === 'echo 1');
 const prefs = firefoxPrefs(downloadsWinPath(HOME));
 const byName = Object.fromEntries(prefs.map((p) => [p.name, p.value]));
-check('pref list is exactly the confirmed five', prefs.length === 5 && byName['privacy.reduceTimerPrecision'] === false && byName['media.volume_scale'] === '0.0' && byName['webgl.sanitize-unmasked-renderer'] === false && byName['browser.download.folderList'] === 2 && byName['browser.download.dir'] === 'C:\\Users\\jdoe\\perf-lab-ff\\downloads', JSON.stringify(byName));
+check('pref list is exactly the confirmed seven', prefs.length === 7 && byName['ui.primaryPointerCapabilities'] === 6 && byName['ui.allPointerCapabilities'] === 6 && byName['privacy.reduceTimerPrecision'] === false && byName['media.volume_scale'] === '0.0' && byName['webgl.sanitize-unmasked-renderer'] === false && byName['browser.download.folderList'] === 2 && byName['browser.download.dir'] === 'C:\\Users\\jdoe\\perf-lab-ff\\downloads', JSON.stringify(byName));
 check('no autoplay and no app-update pref (autoplay stays blocked; update prefs unverified)', !prefs.some((p) => /autoplay|app\.update/.test(p.name)));
 const js = renderUserJs(prefs);
 check('user.js: volume_scale is a string, booleans bare, path escaped', js.includes('user_pref("media.volume_scale", "0.0");') && js.includes('user_pref("privacy.reduceTimerPrecision", false);') && js.includes('user_pref("browser.download.folderList", 2);') && js.includes('"C:\\\\Users\\\\jdoe\\\\perf-lab-ff\\\\downloads"'), js);
-check('user.js: one line per pref', js.trimEnd().split('\n').length === 5);
+check('user.js: one line per pref', js.trimEnd().split('\n').length === 7);
 
 // --- record read/write (real deps over a temp dir)
 const tmp = mkdtempSync(join(tmpdir(), 'perf-firefox-selftest-'));
@@ -78,8 +78,10 @@ check('decide: profile name as a prefix of another folder is not a match', decid
 check('both PowerShell scripts stop on error (a CIM failure must not read as ABSENT)', procInfoScript(7).startsWith("$ErrorActionPreference = 'Stop'") && verifyKillScript(7, 9346, PROFILE).startsWith("$ErrorActionPreference = 'Stop'"));
 check('taskkill: PID + /F, never /T', taskkillArgs(4242).join(' ') === '/PID 4242 /F');
 const vk = verifyKillScript(4242, 9346, PROFILE);
-check('verify+kill script: one run checks port, profile, parent, then taskkill /PID n /F (no /T)', vk.includes('taskkill.exe /PID 4242 /F') && !/\/T\b/.test(vk) && vk.includes("ProcessId=4242") && vk.includes('$port = 9346') && vk.includes('perf-lab-ff') && vk.indexOf('MISMATCH') < vk.indexOf('taskkill'), vk);
-check('procInfoScript: numeric pid only, ABSENT sentinel', procInfoScript(77).includes("ProcessId=77") && procInfoScript(77).includes("'ABSENT'") && throws(() => procInfoScript(NaN)) && throws(() => verifyKillScript(1, 9346.5, PROFILE)));
+check('verify+kill script: one run checks port, profile, parent, then taskkill /PID n /F (no /T)', vk.includes('taskkill.exe /PID 4242 /F') && !/\/T\b/.test(vk) && vk.includes('Get-LabProc 4242;') && vk.includes('$port = 9346') && vk.includes('perf-lab-ff') && vk.indexOf('MISMATCH') < vk.indexOf('taskkill'), vk);
+check('procInfoScript: numeric pid only, ABSENT sentinel', procInfoScript(77).includes('Get-LabProc 77;') && procInfoScript(77).includes("'ABSENT'") && throws(() => procInfoScript(NaN)) && throws(() => verifyKillScript(1, 9346.5, PROFILE)));
+check('both scripts read a pid through CIM first and then without it (the alt PC denies CIM)', [procInfoScript(7), verifyKillScript(7, 9346, PROFILE)].every((x) => x.indexOf('Get-CimInstance') > 0 && x.indexOf('NtQueryInformationProcess') > x.indexOf('Get-CimInstance') && x.includes('Get-LabProc 7;')));
+check('verify+kill script: a refused taskkill is not read as KILLED, Stop-Process ends that one pid', /taskkill\.exe \/PID 7 \/F \| Out-Null; if \(\$LASTEXITCODE -ne 0\) \{ Stop-Process -Id 7 -Force \}; 'KILLED'/.test(verifyKillScript(7, 9346, PROFILE)));
 check('verify script escapes an apostrophe in the profile path', verifyKillScript(5, 9346, "C:\\Users\\O'Neil\\perf-lab-ff\\x").includes("O''Neil"));
 check('decide: lab main process with a null parent (parent already exited) -> kill', decideStop(rec0(), 9346, 'dw-perf-ff', { commandLine: LAB_CL, parentPid: 1, parentCommandLine: null }).action === 'kill');
 function rec0(): FirefoxRecord { return { pid: 4242, port: 9346, profileWin: PROFILE, commandLine: LAB_CL, startedAt: '' }; }

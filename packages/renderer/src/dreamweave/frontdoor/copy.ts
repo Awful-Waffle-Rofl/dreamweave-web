@@ -214,6 +214,7 @@ export const CREATOR_FD_COPY = {
 
   previewLabel: 'Character preview',
   previewLoading: 'Loading {heritage} styles',
+  previewAssets: 'Loading game assets',
   // TODO(owner copy): shown over the doll when the 3D view cannot start.
   previewUnavailable: 'The 3D preview isn\'t available here. You can still make your character.',
   turnLeft: 'Turn left', zoomIn: 'Zoom in', zoomOut: 'Zoom out', turnRight: 'Turn right',
@@ -298,6 +299,7 @@ export const SELECT_COPY = {
   // Reuses the creator's wording for the same condition (the 3D view cannot start).
   previewUnavailable: 'The 3D preview isn\'t available here.',
   previewLoading: 'Loading the preview',
+  previewAssets: 'Loading game assets',
   // Under the doll when worn gear fell back to the base figure and the player's own game files are not ready yet.
   gearNeedsFiles: 'Your gear appears here once your game files are ready.',
   // TODO(owner copy): a character marked for deletion (greyed, cannot be played).

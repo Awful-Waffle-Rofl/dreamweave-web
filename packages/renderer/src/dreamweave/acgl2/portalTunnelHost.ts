@@ -24,8 +24,14 @@ export interface PortalTunnelLike {
 }
 
 export interface PortalTunnelHostDeps {
+  /** A tunnel picture was drawn, or this tunnel gives no more (closed or faulted): the front door stops waiting for it. */
+  onPicture?(): void;
   /** The built instance (null while there is none, or the switch is off). */
-  instance(): { createPortalTunnel?(rect: { x: number; y: number; width: number; height: number }): PortalTunnelLike; invalidateGlState(): void } | null;
+  instance(): {
+    createPortalTunnel?(rect: { x: number; y: number; width: number; height: number }): PortalTunnelLike; invalidateGlState(): void;
+    /** The link queue's say (`Acgl2.tunnelFrameDue` / `tunnelFrameDone`; optional: a fake draws every time). */
+    tunnelFrameDue?(): boolean; tunnelFrameDone?(): void;
+  } | null;
   wanted(): boolean;
   contextLost(): boolean;
   /** The page canvas's drawing-buffer size in pixels. */
@@ -94,6 +100,7 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
   }
 
   close(): void {
+    if (this.wantedOpen) this.deps.onPicture?.();
     this.wantedOpen = false;
     this.release();
   }
@@ -106,6 +113,8 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
     const size = d.drawingBufferSize();
     if (!a || !a.createPortalTunnel || !size || !(size.width > 0 && size.height > 0)) return false;
     try {
+      // Its program still linking, or two of its frames still unfinished behind a link: this pass draws nothing, and the canvas keeps the last picture.
+      if (a.tunnelFrameDue?.() === false) return false;
       if (this.tunnel === null) {
         // Dats not attached yet: ask again next frame; after ~900 consecutive misses (15 s at 60 fps) say so once and ask only about once a second.
         if (this.misses >= MISS_LOG_AFTER && (this.misses - MISS_LOG_AFTER) % MISS_BACKOFF_FRAMES !== MISS_BACKOFF_FRAMES - 1) { this.misses++; return false; }
@@ -124,12 +133,15 @@ export class PortalTunnelHost implements Acgl2PortalTunnel {
       }
       a.invalidateGlState();
       t.render(this.target, this.frame);
+      a.tunnelFrameDone?.();
       this.draws++;
+      d.onPicture?.();
       return true;
     } catch (err) {
       d.log('[acgl2] portal tunnel threw; no tunnel for this session', err);
       this.faulted = true;
       this.release();
+      d.onPicture?.();
       return false;
     }
   }

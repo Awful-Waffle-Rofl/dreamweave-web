@@ -50,7 +50,7 @@ ${R}[data-fit="fit"] .dwfd-main{flex:1 1 0;min-height:0;width:100%;box-sizing:bo
 .dwfs-bonus-head{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--dw-gold-light)}
 .dwfs-bonus-value{font-size:20px;font-weight:700;margin-top:4px;line-height:1.25}
 .dwfs-bonus-sub{font-size:12px;color:#e8d9b0;margin-top:2px}
-.dwfs-chip{position:absolute;left:24px;bottom:68px;display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(12,21,38,.85);border:1px solid var(--dw-border-strong);font-size:13px;color:var(--dw-text-2);max-width:calc(100% - 48px)}
+.dwfs-chip{position:absolute;left:24px;bottom:68px;display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(12,21,38,.85);border:1px solid var(--dw-border-strong);font-size:13px;color:var(--dw-text-2);max-width:calc(100% - 48px);pointer-events:none}
 .dwfs-chip[hidden]{display:none}
 .dwfs-gearnote{position:absolute;left:24px;bottom:72px;font-size:13px;color:var(--dw-text-4);max-width:calc(100% - 48px)}
 .dwfs-gearnote[hidden]{display:none}

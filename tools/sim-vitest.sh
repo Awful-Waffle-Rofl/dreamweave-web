@@ -2,7 +2,8 @@
 # Run vitest (or tsc) on whichever machine runs it, finding the client dats there.
 #
 # usage: bash tools/sim-vitest.sh <vitest args...>      e.g. tests/verify-foo.ts (at least one path)
-#        bash tools/sim-vitest.sh --tsc [args]          runs: npx tsc -p . --noEmit [args] (--tsc must be first)
+#        bash tools/sim-vitest.sh --tsc [args]          runs: npx tsc -p . --noEmit [args] (--tsc must be first). Submit it with `--mem 6`:
+#                                                       node may use up to 6144 MB (SIM_TSC_HEAP_MB in the job's own environment changes that)
 #        bash tools/sim-vitest.sh --cache-trace [--cache-major N] [--cache-skip-gz B64] -- <vitest args...>
 #                                                       the gate cache's job side (tools/gate-vitest.sh builds this command): vitest with the
 #                                                       read tracer, minus the files in the skip list (gzip+base64, one path per line), then
@@ -52,6 +53,11 @@ if [ ! -x node_modules/.bin/vitest ]; then
 fi
 
 if [ "$mode" = tsc ]; then
+  # Node's default heap is too small for this tree on some machines (exit 134), so ask for the size tools/sim-tsc.sh uses. A caller's own size wins.
+  case "${NODE_OPTIONS:-}" in
+    *max-old-space-size*|*max_old_space_size*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=${SIM_TSC_HEAP_MB:-6144}" ;;
+  esac
   npx tsc -p . --noEmit "$@"
   rc=$?
   echo "TSC_EXIT=$rc"

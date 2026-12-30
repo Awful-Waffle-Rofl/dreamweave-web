@@ -47,6 +47,8 @@ export interface MainTunnel extends Acgl2PortalTunnel {
 }
 
 export interface TunnelOverlayDeps {
+  /** The worker's picture is shown (the main thread's own report is `PortalTunnelHostDeps.onPicture`). */
+  onPicture?(): void;
   main: MainTunnel;
   /** A new worker (null: the page has none). Throws like `new Worker`. */
   makeWorker(): TunnelWorkerPort | null;
@@ -248,6 +250,7 @@ export class PortalTunnelOverlay implements Acgl2PortalTunnel {
 
   /** The worker's picture is the tunnel from now. */
   private take(): void {
+    this.deps.onPicture?.();
     this.workerShows = true;
     this.stalled = false;
     this.silentMs = 0;

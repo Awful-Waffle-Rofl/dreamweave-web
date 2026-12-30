@@ -2279,11 +2279,14 @@ export class World implements GrassTerrainSource {
     u.fogOrigin = fo;
     u.haze = this.ambientOverride ? 0 : this.hazeStrength; // no sky behind a sealed interior's fog: off whatever the host says
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
-    u.gradeInline = f.gradeInline === true; u.gradeWidth = f.gradeWidth; u.gradeHeight = f.gradeHeight; u.gradeParams = f.gradeParams;
+    // The look the bound programs may draw (Acgl2 sets it: a vivid copy reads Frame.gradeA/detail.zw, so a frame held to a lower look must not carry them).
+    u.gradeInline = f.gradeInline === true && this.gradeLimit >= 1; u.gradeWidth = f.gradeWidth; u.gradeHeight = f.gradeHeight; u.gradeParams = this.gradeLimit >= 2 ? f.gradeParams : null;
     u.hdrCeiling = this.ambientOverride ? 1 : f.hdrCeiling ?? 1; // a sealed interior (ambientOverride, cell frame mode 2) keeps retail's clamp whatever the host says (the old `hdrActive`: not sealed)
     u.mpaDepthCut = f.multiPassAlpha === true && f.multiPassAlphaDepthFirst !== false ? f.multiPassAlphaDepthCut ?? 0 : 0;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
+  /** The highest colour look the next `updateUniforms` may ask the programs for: 0 none, 1 the grade, 2 (default: no limit) the vivid grade. */
+  gradeLimit = 2;
   /** The haze colour tint's strength for the next `updateUniforms` (Frame.look.z; `Acgl2.beginFrame` sets it): 0 = off. */
   hazeStrength = 0;
   /** The Frame block's input as `updateUniforms` last wrote it (read-only; the sky probe copies the light, fog and clock out of it, `sky/SkyProbe.ts`). */

@@ -159,7 +159,9 @@ export function overlayRig(options: RigOptions) {
     offscreen: true, hasWorker: true, workerThrows: false, anisotropy: 4, highRes: null as TunnelFilesDat['highRes'],
   };
   let collects = 0;
+  const pictures = { main: 0, worker: 0 };
   const main = new PortalTunnelHost({
+    onPicture: () => { pictures.main++; },
     instance: () => ({ createPortalTunnel: () => { const t = new FakeMainTunnel(); mains.push(t); return t; }, invalidateGlState: () => {} }),
     wanted: () => state.wanted,
     contextLost: () => state.lost,
@@ -194,12 +196,12 @@ export function overlayRig(options: RigOptions) {
     timeOrigin: PAGE_ORIGIN,
     log: (m, e) => { logs.push([m, e]); },
   };
-  const overlay = new PortalTunnelOverlay(deps);
+  const overlay = new PortalTunnelOverlay({ ...deps, onPicture: () => { pictures.worker++; } });
 
   const worker = (): FakeWorker => workers[workers.length - 1];
   const canvas = (): FakeOverlayCanvas => canvases[canvases.length - 1];
   return {
-    overlay, main, clock, cores, workers, canvases, mains, logs, arrivals, state, worker, canvas,
+    overlay, main, pictures, clock, cores, workers, canvases, mains, logs, arrivals, state, worker, canvas,
     get collects() { return collects; },
     mainRenders: () => mains.reduce((n, t) => n + t.renders, 0),
     /** The file walk's module load resolves on a microtask. */
