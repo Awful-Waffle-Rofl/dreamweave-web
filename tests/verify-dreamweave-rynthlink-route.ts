@@ -108,7 +108,7 @@ function shown(shapes: FakeShape[] = [flat(10), flat(30)]): Rig {
 }
 
 describe('the capability', () => {
-  it('off: HELLO is what it was, and a DRAW3D is dropped', () => {
+  it('a runtime made without the windows: HELLO is what it was, and a DRAW3D is dropped', () => {
     const r = rynthWorldRig();
     r.start();
     const hello = r.rynth.received.find((f) => f.type === HELLO)!;

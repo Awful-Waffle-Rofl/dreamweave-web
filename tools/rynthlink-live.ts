@@ -631,7 +631,8 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       await shoot('connected');
       record('12h-c', 'yellow: No stays, Yes logs out, links and turns green', iconLogOutVerdict(out), out);
 
-      await icon.click();
+      // With Rynth's windows on the page a click shows or hides them: a right-click asks.
+      await icon.click({ button: 'right' });
       const askedDisconnect = await asked(RYNTH_COPY.askDisconnect);
       await answer(true);
       await until(page, () => bridge.open === 0, 5000);

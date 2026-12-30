@@ -13,7 +13,7 @@ import {
 import type { TapSink } from '../packages/renderer/src/dreamweave/rynthlink/contracts.js';
 import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.js';
 import type { RynthPermissionState } from '../packages/renderer/src/dreamweave/rynthlink/permission.js';
-import { createRynthRuntime, rynthConnection, rynthConnector } from '../packages/renderer/src/dreamweave/rynthlink/runtime.js';
+import { createRynthRuntime, rynthConnection, rynthConnector, rynthWindows } from '../packages/renderer/src/dreamweave/rynthlink/runtime.js';
 import { mountRynthStripIcon, rynthIconText, type RynthStripHost } from '../packages/renderer/src/dreamweave/rynthlink/stripIcon.js';
 import type { LinkTransport } from '../packages/renderer/src/dreamweave/rynthlink/transport.js';
 import { INDICATORS_STRIP_WIDTH } from '../packages/renderer/src/ui/FloatyWindowModel.js';
@@ -744,6 +744,11 @@ describe('GameUI\'s status strip', () => {
     return {
       connector, setEnabled,
       click: () => press(doc().getElementById('hud-indicator-rynth')!),
+      rightClick: () => {
+        const icon = doc().getElementById('hud-indicator-rynth')!;
+        icon.dispatchEvent(new H.win.Event('pointerdown', { bubbles: true }));
+        icon.dispatchEvent(new H.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      },
       dialogs: () => [...doc().querySelectorAll('.ac-dialog-plate')].map((d) => d.textContent ?? ''),
       answer: (yes: boolean) => press(doc().querySelectorAll('.ac-dialog-button')[yes ? 0 : 1]),
       tooltip: () => doc().querySelector<HTMLElement>('[data-ac-tooltip-for="hud-indicator-rynth"]')?.dataset.acText ?? null,
@@ -766,13 +771,18 @@ describe('GameUI\'s status strip', () => {
     expect([m.dialogs(), loggedOut.mock.calls.length]).toEqual([[], 1]);
   });
 
-  it('green: a click asks; No keeps it; Yes turns the setting off', () => {
+  it('green: a click shows or hides Rynth\'s windows; a right-click asks; No keeps it; Yes turns the setting off', () => {
     const m = mounted({ now: 'connected' });
+    const wanted = rynthWindows()!.wanted;
     m.click();
+    expect([rynthWindows()!.wanted, m.dialogs()]).toEqual([!wanted, []]);
+    m.click();
+    expect(rynthWindows()!.wanted).toBe(wanted);
+    m.rightClick();
     expect(m.dialogs()).toEqual([expect.stringContaining(RYNTH_COPY.askDisconnect)]);
     m.answer(false);
     expect(m.setEnabled).not.toHaveBeenCalled();
-    m.click();
+    m.rightClick();
     m.answer(true);
     expect(m.setEnabled.mock.calls).toEqual([[false]]);
     expect(loggedOut).not.toHaveBeenCalled();

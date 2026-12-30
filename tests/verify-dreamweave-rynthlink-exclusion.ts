@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * RynthLink client P6: what never happens together or at all. With the switch off nothing is created; Auto Fight / Patrol
  * and a linked Rynth never run at once; with no link the agent host is not built and nothing is taken or done. Also the

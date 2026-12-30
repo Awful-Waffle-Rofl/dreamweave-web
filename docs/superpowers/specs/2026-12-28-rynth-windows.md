@@ -1,8 +1,8 @@
 # Rynth's own windows in DreamWeave Web
 
-Status: built, switched off (`RYNTH_WINDOWS_RELEASED` in `packages/renderer/src/dreamweave/edition.ts`). The owner chose on
-2026-12-26 to add them, and on 2026-12-28 to build them before a Rynth release has the fixes they need. The link itself is
-`2026-12-21-rynthlink-phase1-design.md`; this is its Phase 2 capability `ui`.
+Status: built and released (`RYNTH_WINDOWS_RELEASED` in `packages/renderer/src/dreamweave/edition.ts`), checked with Rynth
+2026.12.28.1. The owner chose on 2026-12-26 to add them, and on 2026-12-28 to build them before a Rynth release had the
+fixes they needed. The link itself is `2026-12-21-rynthlink-phase1-design.md`; this is its Phase 2 capability `ui`.
 
 ## What it is
 
@@ -88,25 +88,16 @@ link.
 - After a relog the route returns when Rynth next sends a set. rynth-host sends one only when the bytes differ from the
   last; step `M` of the live check shows whether that is enough with the real Rynth.
 
-## Trying it before the release
+## Checked before the release
 
-An agent test build (`ACJS_AGENT_TEST_BUILD=1`) with `rynthwindows=1` in the address. A player build has neither
-(`tools/check-built-assets.mjs`). The live checks are steps `U` (the windows) and `M` (the route) of
-`tools/rynthlink-real.ts`, run with `--windows`.
+The live checks of the windows and the route are steps `U` and `M` of `tools/rynthlink-real.ts`.
 
-## Releasing it
-
-1. A Rynth release has RynthCore PR 7 (branch `rynthhost`, 5a5e7b8). Before it, `rynth-host` can stop when a page with
-   windows connects again, and drops the link when its font passes 16 MiB.
-2. Run `tools/rynthlink-real.ts --windows` with that release.
-3. See RynthAi's dashboard with its contents, and type into one of its text boxes, on a Windows PC with a player's own
-   Rynth. In the Linux sandbox of 2026-12-28 every window of RynthAi said only "Waiting for RynthAi...", cause unknown, so
-   the live check used windows without contents.
-4. Rynth's bar of window buttons starts at 12, 12, under our own icons at the top left, and rynth-host does not remember
-   where the player puts it (`RemoteWindows.DrawBar`). It needs a place the player can reach.
-5. Decide what a player with an older `rynth-host` gets: the page cannot tell the version before it offers `ui`.
-6. Set `RYNTH_WINDOWS_RELEASED` to true, and say in `docs/rynthlink.md` what the icon's click and right-click do.
-7. `maxScale` in `windows/rynthPanels.ts` (1.25) can then go up, for sharper text on a sharp display.
-8. The same switch releases the route. Before that, look at it by day and by night, behind a hill, in a dungeon, and
-   with a route of about 50 waypoints.
-9. Rynth's main window opens under our Quests panel, and the two texts overlap (seen 2026-12-29).
+- The full real check with Rynth 2026.12.28.1 ran 27 of 28 steps clean on 2026-12-30; the 28th (frame rate after a
+  five-minute fight) passed when repeated.
+- Typing into Rynth's Find a Feature box works, the game's keys stay quiet meanwhile, and our chat box and walking get
+  the keyboard back after a click.
+- The route was looked at by day, at midnight, behind a hill, in a dungeon and with 50 waypoints.
+- Rynth's bar of window buttons is remembered since that release.
+- An older `rynth-host` cannot be told apart, so the player guide says to update Rynth first.
+- `maxScale` in `windows/rynthPanels.ts` (1.25) can go up later.
+- Rynth's main window opens under our Quests panel and stays so (owner ruling 2026-12-30: leave it).

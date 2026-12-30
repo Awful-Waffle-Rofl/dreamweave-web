@@ -17,8 +17,7 @@
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).
  * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: until RynthLink is released it is compiled in only there.
  * `--leftovers <guid,guid>` names items an earlier, cut-short run left in the pack, to be deleted with this run's own.
- * `--windows` asks the page for Rynth's own windows, which players do not have yet, and runs step U on them and step M
- * on Rynth's route in the world; it needs a rynth-host with RynthCore PR 7.
+ * Step U (Rynth's own windows) and step M (its route in the world) need a Rynth from 2026.12.28.1 on.
  * `--only standing` records how RynthAi treats creatures that stood before it started (about 5 minutes).
  * Step W (the server switch) needs an Admin account and a server with `web_rynth_enabled`; it is skipped, and said so,
  * where the server does not answer for it. `--others-ok` runs it with other characters in the world.
@@ -107,8 +106,6 @@ const only = arg('--only')?.split(',');
 const maxMinutes = Number(arg('--max-minutes') ?? 40);
 /** Only remove what earlier runs left (with --leftovers) and their creatures near the field: Rynth is not started. */
 const cleanupOnly = process.argv.includes('--cleanup-only');
-/** Step U: the page shows Rynth's own windows. */
-const withWindows = process.argv.includes('--windows');
 /** W: run although other characters are in the world. */
 const othersOk = process.argv.includes('--others-ok');
 /** A second Admin account: its session puts the switch back if this page cannot, and flips it in W4. */
@@ -1054,34 +1051,32 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     });
   });
 
-  if (withWindows) {
-    await step(page, 'U', 'Rynth\'s own windows live beside ours', async () => {
-      await goTo(page, FIELD);
-      // Ordinary windows of RynthAi: its dashboard may have nothing to show, and Rynth's bar starts under our own icons.
-      await typeAll(page, ['/ra timed show', '/ra mstats show']);
-      const { seen, cost } = await lookAtWindows(page, {
-        heard: windowFrames,
-        pageErrors: () => pageErrors,
-        relog: async (atSelect) => { await logOut(page); await atSelect(); await enterAgain(page); await sleep(page, 2000); },
-        screenshot: async (name) => { mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: resolve(OUT, name) }); },
-        log,
-      });
-      record('U', 'Rynth\'s own windows live beside ours', windowsVerdict(seen), { ...seen, cost });
+  await step(page, 'U', 'Rynth\'s own windows live beside ours', async () => {
+    await goTo(page, FIELD);
+    // Ordinary windows of RynthAi: its dashboard may have nothing to show, and Rynth's bar starts under our own icons.
+    await typeAll(page, ['/ra timed show', '/ra mstats show']);
+    const { seen, cost } = await lookAtWindows(page, {
+      heard: windowFrames,
+      pageErrors: () => pageErrors,
+      relog: async (atSelect) => { await logOut(page); await atSelect(); await enterAgain(page); await sleep(page, 2000); },
+      screenshot: async (name) => { mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: resolve(OUT, name) }); },
+      log,
     });
-    await step(page, 'M', 'Rynth\'s route is drawn in the world', async () => {
-      await goTo(page, FIELD);
-      // R7's route, loaded and not walked: RynthAi draws the route it holds.
-      await typeAll(page, ['/ra stop', '/ra nav load walk']);
-      const seen = await lookAtRoute(page, {
-        heard: routeFrames,
-        pageErrors: () => pageErrors,
-        relog: async (atSelect) => { await logOut(page); await atSelect(); await enterAgain(page); await sleep(page, 2000); },
-        screenshot: async (name) => { mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: resolve(OUT, name) }); },
-        log,
-      });
-      record('M', 'Rynth\'s route is drawn in the world', routeDrawnVerdict(seen), { ...seen });
+    record('U', 'Rynth\'s own windows live beside ours', windowsVerdict(seen), { ...seen, cost });
+  });
+  await step(page, 'M', 'Rynth\'s route is drawn in the world', async () => {
+    await goTo(page, FIELD);
+    // R7's route, loaded and not walked: RynthAi draws the route it holds.
+    await typeAll(page, ['/ra stop', '/ra nav load walk']);
+    const seen = await lookAtRoute(page, {
+      heard: routeFrames,
+      pageErrors: () => pageErrors,
+      relog: async (atSelect) => { await logOut(page); await atSelect(); await enterAgain(page); await sleep(page, 2000); },
+      screenshot: async (name) => { mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: resolve(OUT, name) }); },
+      log,
     });
-  }
+    record('M', 'Rynth\'s route is drawn in the world', routeDrawnVerdict(seen), { ...seen });
+  });
 
   await step(page, 'R10', 'five minutes of fighting', async () => {
     const countsFrom = rynthCounts.length;
@@ -1577,7 +1572,7 @@ async function main(): Promise<number> {
   if (!script || !existsSync(script)) { console.error('[rl-real] --real <run-rynth.sh> is required and must exist'); return 2; }
   const commandsFile = arg('--commands');
   const cmds: RynthCommands = commandsFile ? parseCommands(JSON.parse(readFileSync(commandsFile, 'utf8'))) : DEFAULT_COMMANDS;
-  const url = gameUrl({ autoenter: false, params: [['fastboot', '0'], ['diag', '1'], ...(withWindows ? [['rynthwindows', '1'] as [string, string]] : [])] });
+  const url = gameUrl({ autoenter: false, params: [['fastboot', '0'], ['diag', '1']] });
   // Admin commands go to whatever server the URL names, and Rynth plays on it: anything but the local one ends here.
   assertLocalTarget('rl-real', url);
   try { assertLocalCrowdTarget(url); } catch (e) { console.error(`[rl-real] refusing non-local target: ${clean(e)}`); return 2; }

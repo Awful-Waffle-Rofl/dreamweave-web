@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * DreamWeave fork, RynthLink: the message copy (dreamweave/rynthlink/tap.ts, design "Copying server messages", "The player's own
  * actions", "When the connection changes").
