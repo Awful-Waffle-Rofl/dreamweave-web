@@ -363,6 +363,8 @@ describe('the window step U drags', () => {
   it('is the first one where nothing is in the way, and none where every title bar is covered', async () => {
     const apart = [WINDOWS[0], WINDOWS[2]];
     expect(await windowToDrag(apart, async () => true)).toEqual(WINDOWS[0]);
+    // The first one's title bar is covered where it stands, and only there.
+    expect(await windowToDrag(apart, async (x, y) => !(x === 160.5 && y === 69))).toEqual(WINDOWS[2]);
     expect(await windowToDrag(apart, async () => false)).toBeNull();
     expect(await windowToDrag([], async () => true)).toBeNull();
   });

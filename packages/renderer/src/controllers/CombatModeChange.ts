@@ -288,7 +288,7 @@ export interface CombatModeSession {
  *
  * ACE starts every login in NonCombat (Creature.cs SetEphemeralValues), and its PlayerDescription does not say so: CombatMode is
  * a field there, not a stored property. DreamWeave's server sends the mode about half a second after LoginComplete (Player_Location.cs
- * ResendStanceToSelf); a server without that never does. A client that kept the last session's mode showed combat over a body in
+ * ResyncStanceToSelf); a server without that never does. A client that kept the last session's mode showed combat over a body in
  * peace until then, and its next request for that mode was no change, so it did nothing.
  */
 export function endCombatModeSession(s: CombatModeSession): void {
