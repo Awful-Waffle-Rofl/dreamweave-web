@@ -52,7 +52,8 @@ without sending anything.
   click in one of its windows or log out.
 - While connected, Rynth receives what the server sends your character, chat you receive included. It also gets your
   account name, your character list, your character's position, what you have selected, and what kinds of action your
-  character takes.
+  character takes. While its windows are shown it also gets where your mouse pointer is over the game, your presses of
+  Shift, Ctrl, Alt and the Windows key, what you type in its windows, and where your camera looks.
 
 ## Rynth's windows
 

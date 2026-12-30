@@ -86,7 +86,7 @@ link.
 - A set is shown by the landblock rule alone: after a teleport to a neighbouring landblock the old set shows until
   Rynth sends the next one.
 - After a relog the route returns when Rynth next sends a set. rynth-host sends one only when the bytes differ from the
-  last; step `M` of the live check shows whether that is enough with the real Rynth.
+  last; with 2026.12.28.1 it came back by itself (step `M` of the live check).
 
 ## Checked before the release
 

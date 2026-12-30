@@ -160,7 +160,7 @@ export function iconOffVerdict(v: { light: Light; connections: number }): Verdic
 export function iconLogOutVerdict(v: { asked: boolean; stayedOnNo: boolean; atSelectOnYes: boolean; hellos: number; light: Light }): Verdict {
   return verdictOf(v.asked && v.stayedOnNo && v.atSelectOnYes && v.hellos >= 1 && v.light === 'connected');
 }
-/** Green asks first: Yes closes the link and leaves the setting off. */
+/** A right-click on green asks first: Yes closes the link and leaves the setting off. */
 export function iconDisconnectVerdict(v: { asked: boolean; open: number; light: Light; setting: string | null }): Verdict {
   return verdictOf(v.asked && v.open === 0 && v.light === 'dull' && v.setting !== '1');
 }
