@@ -98,7 +98,8 @@ describe('real Rynth verdicts', () => {
       { before: still }, { before: refused }, { portFreed: false }, { lostLines: 0 }, { lostLines: 2 }, { after: busy }, { aliveAfter: 0 }, { autoFightStarted: false }, { linkedAgain: false },
       { lockdown: { asked: 20, confirmed: 19 } }, { lockdown: { asked: 0, confirmed: 0 } },
     ]);
-    eachBreaks(refusesVerdict, { row: 'Connected.', blockedLines: 1, pressed: 'false' as string | null }, [{ row: 'Not connected.' }, { blockedLines: 0 }, { pressed: 'true' }, { pressed: null }]);
+    eachBreaks(refusesVerdict, { row: 'Connected.', blockedLines: 1, pressed: 'false' as string | null, ariaDisabled: 'true' as string | null, title: 'Off.' as string | null, line: 'Off.' }, [
+      { row: 'Not connected.' }, { blockedLines: 0 }, { pressed: 'true' }, { pressed: null }, { ariaDisabled: null }, { title: 'Automations' }, { title: null }]);
   });
 
   it('judges five minutes of fighting', () => {
