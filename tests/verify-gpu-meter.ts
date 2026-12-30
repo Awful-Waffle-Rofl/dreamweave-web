@@ -17,12 +17,13 @@ function fake(o: { available?: boolean } = {}) {
   let last: GpuPassRecord | null = null;
   let frame = 0;
   let throws = false;
+  let available = o.available ?? true;
   const handle = {
     enable(on: boolean, opt?: { mode?: GpuTimerMode; capacity?: number }): boolean {
       calls.push(`enable:${on}`);
       if (opt?.mode !== undefined) state.mode = opt.mode;
       if (opt?.capacity !== undefined) state.capacity = opt.capacity;
-      state.enabled = on && (o.available ?? true);
+      state.enabled = on && available;
       return state.enabled;
     },
     latest(): GpuPassRecord | null { calls.push('latest'); if (throws) throw new Error('boom'); return last; },
@@ -34,7 +35,7 @@ function fake(o: { available?: boolean } = {}) {
   const record = (ms: number | null): void => {
     last = { frame: ++frame, kind: ms === null ? 'passes' : 'frame', ms: {}, sumMs: 0, frameMs: ms };
   };
-  return { handle, state, calls, record, fail: () => { throws = true; }, count: (c: string) => calls.filter((x) => x === c).length };
+  return { handle, state, calls, record, fail: () => { throws = true; }, lose: () => { available = false; state.enabled = false; }, count: (c: string) => calls.filter((x) => x === c).length };
 }
 
 /** `n` shown frames, a record of `ms` landing before each. */
@@ -145,6 +146,50 @@ describe('GpuMeter', () => {
     expect(m.reading).toBeCloseTo(125, 2);
   });
 
+  it('(h) a long portal (timer on, no frames timed) stays waiting and is not taken again', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 3);
+    const asked = g.count('stats');
+    for (let i = 0; i < 5 * GPU_METER_STALE_UPDATES; i++) m.update(true, g.handle, false);
+    expect(m.reading).toBe('waiting');
+    expect(g.count('enable:true')).toBe(1);
+    expect(g.count('enable:false')).toBe(0);
+    expect(g.count('stats') - asked).toBe(5); // once per stale point, not once per frame
+  });
+
+  it('a timer switched off under the meter is taken again at the stale point', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 3);
+    g.state.enabled = false; // a perf tool's enable(false)
+    for (let i = 0; i < GPU_METER_STALE_UPDATES - 1; i++) m.update(true, g.handle, false);
+    expect(g.count('enable:true')).toBe(1);
+    m.update(true, g.handle, false); // the stale point drops ownership
+    m.update(true, g.handle, false);
+    expect(g.count('enable:true')).toBe(2);
+    expect(g.state.enabled).toBe(true);
+    feed(m, g, 8, 1);
+    expect(m.reading).toBeCloseTo(125, 2);
+  });
+
+  it('a timer switched off under the meter that cannot come back reads unsupported', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 3);
+    g.lose();
+    for (let i = 0; i <= GPU_METER_STALE_UPDATES; i++) m.update(true, g.handle, false);
+    expect(m.reading).toBe('unsupported');
+    expect(g.count('enable:true')).toBe(2);
+  });
+
+  it('a timer found off at the stale point during a recording is left until the recording ends', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 3);
+    g.state.enabled = false;
+    for (let i = 0; i < 2 * GPU_METER_STALE_UPDATES; i++) m.update(true, g.handle, true);
+    expect(g.count('enable:true')).toBe(1);
+    for (let i = 0; i <= GPU_METER_STALE_UPDATES; i++) m.update(true, g.handle, false);
+    expect(g.count('enable:true')).toBe(2);
+  });
+
   it('(i) once owning, a frame does not call stats', () => {
     const m = new GpuMeter(), g = fake();
     feed(m, g, 4, 1);
@@ -231,6 +276,38 @@ describe('GpuMeter (f) while /perfview record runs', () => {
 });
 
 describe('GpuMeter over the real GpuPassTimer', () => {
+  it('a refused take (lost context) is withdrawn: a later restore leaves the timer off, hide and show recovers', () => {
+    let lost = true, task = 0;
+    const timer = new GpuPassTimer({
+      QUERY_RESULT: 1, QUERY_RESULT_AVAILABLE: 2,
+      getExtension: () => (lost ? null : { TIME_ELAPSED_EXT: 3, GPU_DISJOINT_EXT: 4 }),
+      createQuery: () => ({ at: 0 }),
+      deleteQuery: () => {},
+      beginQuery: (_t: number, q: { at: number }) => { q.at = task; },
+      endQuery: () => {},
+      getQueryParameter: (q: { at: number }, p: number) => (p === 2 ? task > q.at : 5e6),
+      getParameter: () => false,
+    } as unknown as TimerGl);
+    const handle = makeGpuPassHandle(timer);
+    const m = new GpuMeter();
+    const frame = (shown: boolean): void => {
+      task++;
+      timer.frameBegin();
+      timer.frameEnd();
+      m.update(shown, handle, false);
+    };
+    frame(true);
+    expect(m.reading).toBe('unsupported');
+    lost = false;
+    timer.contextLost(); // acgl2 restoreContext calls these two
+    timer.restore();
+    expect(timer.enabled).toBe(false);
+    expect(timer.stats().mode).toBe('passes');
+    frame(false);
+    for (let i = 0; i < 4; i++) frame(true);
+    expect(m.reading).toBeCloseTo(200, 2);
+  });
+
   it('shown then hidden leaves no active query, no live query and the timer off', () => {
     let task = 0, active = 0;
     const live = new Set<object>();

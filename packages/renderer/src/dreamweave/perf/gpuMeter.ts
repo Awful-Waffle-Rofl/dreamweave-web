@@ -53,7 +53,7 @@ export class GpuMeter {
     if (h === null || this.unsupported) return;
     try {
       if (!this.owned && !recording) this.take(h);
-      if (!this.unsupported) this.read(h);
+      if (!this.unsupported) this.read(h, recording);
     } catch {
       this.unsupported = true;
       this.clearSamples();
@@ -73,6 +73,7 @@ export class GpuMeter {
     const s = h.stats();
     if (s.enabled) return;
     if (!h.enable(true, { mode: 'frame' })) {
+      h.enable(false, { mode: s.mode }); // withdraw the refused ask, or a context restore turns the timer on with no owner
       this.unsupported = true;
       this.clearSamples();
       return;
@@ -83,7 +84,7 @@ export class GpuMeter {
     this.lastFrame = h.latest()?.frame ?? -1;
   }
 
-  private read(h: GpuMeterSlice): void {
+  private read(h: GpuMeterSlice, recording: boolean): void {
     const rec = h.latest();
     if (rec !== null && rec.frame !== this.lastFrame && rec.frameMs !== null) {
       this.lastFrame = rec.frame;
@@ -93,6 +94,9 @@ export class GpuMeter {
       this.stale = 0;
     } else if (this.stale < GPU_METER_STALE_UPDATES && ++this.stale === GPU_METER_STALE_UPDATES) {
       this.clearSamples();
+      // Turned off under us (a tool's enable(false), a restore that failed): take() runs next frame. A timer still on is only
+      // not timing frames (portal space, a lost context). Asked at this point only, as stats() allocates.
+      if (this.owned && !recording && !h.stats().enabled) this.owned = false;
     }
   }
 
