@@ -15,6 +15,7 @@ import { PortalTunnelHost } from '../packages/renderer/src/dreamweave/acgl2/port
 import { PortalTunnelOverlay, WORKER_OVERLAP_PASSES } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlay.ts';
 import { portalTunnelDrawer } from '../packages/renderer/src/dreamweave/acgl2/portalTunnelDrawer.ts';
 import { mountOverlayCanvas } from '../packages/renderer/src/dreamweave/acgl2/tunnelOverlayPage.ts';
+import { DoorLinks } from '../packages/renderer/src/dreamweave/frontdoor/doorLinks.ts';
 import { ZLayer, zLayer } from '../packages/renderer/src/ui/ZIndexRegistry.ts';
 import { loadDomWindow } from './_harness/dom.js';
 import { PORTAL_WORKER_DREAMWEAVE_DEFAULT, perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.ts';
@@ -649,7 +650,7 @@ describe('the switch', () => {
   });
 });
 
-async function install(portalWorker?: Parameters<typeof installAcgl2>[0]['portalWorker']) {
+async function install(portalWorker?: Parameters<typeof installAcgl2>[0]['portalWorker'], links?: DoorLinks) {
   const a = {
     health: { ok: true }, programsReady: () => true, finishPrograms: () => null, stats: {}, profile: false, dispose: () => undefined,
     invalidateGlState: () => undefined, beginFrame: () => undefined, drawOpaque: () => undefined, drawAlpha: () => undefined,
@@ -667,7 +668,7 @@ async function install(portalWorker?: Parameters<typeof installAcgl2>[0]['portal
     sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 8 },
     dats: () => ({ cell: { getFileData: () => null }, portal: fakePortal().dat, region: {} }) as never, outdoors: () => true,
     load: () => Promise.resolve(() => a), log: () => undefined, now: () => 0,
-    ...(portalWorker ? { portalWorker } : {}),
+    ...(portalWorker ? { portalWorker } : {}), ...(links ? { links } : {}),
   });
   inst.setEnabled(true);
   await new Promise<void>((r) => setTimeout(r, 0));
@@ -710,6 +711,30 @@ describe('install.ts', () => {
     inst.dispose();
     expect(workers[1].terminated).toBe(true);
     expect(canvases.every((c) => c.removed)).toBe(true);
+  });
+
+  it('the worker\'s first picture tells the front door, also when the main thread has drawn none', async () => {
+    const clock = new FakeClock();
+    const workers: FakeWorker[] = [];
+    const links = new DoorLinks();
+    const arrived = vi.spyOn(links, 'arrived');
+    const { inst } = await install({
+      makeWorker: () => { const w = new FakeWorker(clock, new FakeCores()); workers.push(w); return w; },
+      makeCanvas: () => new FakeOverlayCanvas(),
+      now: () => clock.page, timeOrigin: 0, onFilesArrived: () => () => {}, loadCollect: () => Promise.resolve(tunnelFiles),
+    }, links);
+    await new Promise<void>((r) => setTimeout(r, 0));
+    const tunnel = inst.portalTunnel as PortalTunnelOverlay;
+    tunnel.open(clock.page);
+    tunnel.setView(clock.page, 10, null, 90);
+    tunnel.setSnapshot(snapshot(TeleportAnimState.Tunnel));
+    expect(tunnel.draw(), 'the main thread has no picture: the instance cannot build a tunnel').toBe(false);
+    const mount = workers[0].inbox.map((m) => (m as { mount?: number }).mount).find((n) => n !== undefined);
+    expect(mount).toBeDefined();
+    expect(arrived).not.toHaveBeenCalled();
+    workers[0].onmessage!({ data: { t: 'drawn', mount } } as never);
+    expect(arrived).toHaveBeenCalledTimes(1);
+    inst.dispose();
   });
 });
 

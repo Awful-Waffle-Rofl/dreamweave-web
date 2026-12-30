@@ -1,7 +1,7 @@
 /**
  * The world's shader programs, started while the front door is up: linked into the game context's program bank (acgl2 gl/ProgramBank.ts), where the `Acgl2` built after Play
- * claims them. A browser without parallel compile (Firefox) links one program at a time, longest first while the door is up and in the tunnel's order once Play is pressed;
- * a browser with it gets every link at once. Nothing here is waited for: a program that is not ready, or was guessed wrong, is compiled as it always was.
+ * claims them. A browser without parallel compile (Firefox) links one program at a time: longest first while the door is up, shortest first while the character preview waits
+ * for its figure, and after Play only the tunnel's own until the tunnel has a picture (frontdoor/doorLinks.ts). A browser with it gets every link at once. Nothing here is waited for: a program that is not ready, or was guessed wrong, is compiled as it always was.
  * `?earlyprograms=0` and config.json `"earlyPrograms": false` turn it off (perfSwitch.ts `earlyProgramsOn`).
  */
 import type { LinkQueue, ProgramBank, ProgramPlanInput } from '@ac/acgl2';

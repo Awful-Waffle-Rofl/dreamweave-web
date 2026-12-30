@@ -1049,8 +1049,8 @@ const diff = (a: unknown, b: unknown): number | null => (num(a) !== null && num(
  * handoff.waitMs = window A (Play pressed -> runLauncher resolves). handoff.connectWindowMs = window B (runLauncher resolves -> the engine's
  * onEnterWorld override runs, `enterAt`): the connect, login and CharacterList round trips plus the 500 ms auto-enter timer. handoff.enterMs =
  * enterAt -> the startGame frame (worldEntered): the enter-world round trip and the world pack wait. handoff.releaseToWorldMs = release ->
- * startGame, the two together (what connectWindowMs was named before enterAt existed). door.suspendMs = door.suspend() inside the startGame
- * frame. door.dollFramesPlay2Release / door.dollFramesRelease2World = frames the select doll DREW between those marks (null with no doll; the
+ * startGame, the two together (what connectWindowMs was named before enterAt existed). door.suspendMs = door.suspend(), inside the startGame
+ * frame, or in a later one where the door waits for the tunnel's first picture (Firefox, frontdoor/doorLinks.ts `holdDoor`): null in marks read before it. door.dollFramesPlay2Release / door.dollFramesRelease2World = frames the select doll DREW between those marks (null with no doll; the
  * doll cannot draw once the startGame frame suspends the door, so "Play to suspend" is the whole of R4).
  */
 export function handoffMeasures(marks: unknown): RunMeasures {
