@@ -1,0 +1,266 @@
+/**
+ * The `@framerate` meter's MaxFPS GPU (packages/renderer/src/dreamweave/perf/gpuMeter.ts): when it takes and gives back acgl2's
+ * GPU timer, and the number it makes. Driven against a fake page handle, the real FrameRecorder (deferral while it records) and
+ * the real GpuPassTimer over a fake query context.
+ */
+import { describe, expect, it } from 'vitest';
+import { GpuMeter, GPU_METER_SAMPLES, GPU_METER_STALE_UPDATES } from '../packages/renderer/src/dreamweave/perf/gpuMeter.js';
+import { makeGpuPassHandle } from '../packages/renderer/src/dreamweave/acgl2/gpuPassHandle.js';
+import { FrameRecorder, type RecorderDeps } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
+import { FramePhaseTimer, HandlerMeter } from '../packages/renderer/src/telemetry/MainThreadCost.js';
+import { GpuPassTimer, type GpuPassRecord, type GpuTimerMode, type GpuTimerStats, type TimerGl } from '../packages/acgl2/src/gl/GpuPassTimer.js';
+
+/** A page handle that records what it was asked. `record(ms)` lands the next frame's record. */
+function fake(o: { available?: boolean } = {}) {
+  const state = { enabled: false, mode: 'passes' as GpuTimerMode, capacity: 8 };
+  const calls: string[] = [];
+  let last: GpuPassRecord | null = null;
+  let frame = 0;
+  let throws = false;
+  const handle = {
+    enable(on: boolean, opt?: { mode?: GpuTimerMode; capacity?: number }): boolean {
+      calls.push(`enable:${on}`);
+      if (opt?.mode !== undefined) state.mode = opt.mode;
+      if (opt?.capacity !== undefined) state.capacity = opt.capacity;
+      state.enabled = on && (o.available ?? true);
+      return state.enabled;
+    },
+    latest(): GpuPassRecord | null { calls.push('latest'); if (throws) throw new Error('boom'); return last; },
+    drain(): GpuPassRecord[] { calls.push('drain'); return []; },
+    stats(): GpuTimerStats { calls.push('stats'); return { ...state } as unknown as GpuTimerStats; },
+    setSink(): void { calls.push('setSink'); },
+    hostFrame(): number { return frame; },
+  };
+  const record = (ms: number | null): void => {
+    last = { frame: ++frame, kind: ms === null ? 'passes' : 'frame', ms: {}, sumMs: 0, frameMs: ms };
+  };
+  return { handle, state, calls, record, fail: () => { throws = true; }, count: (c: string) => calls.filter((x) => x === c).length };
+}
+
+/** `n` shown frames, a record of `ms` landing before each. */
+function feed(m: GpuMeter, g: ReturnType<typeof fake>, ms: number | null, n: number): void {
+  for (let i = 0; i < n; i++) { g.record(ms); m.update(true, g.handle, false); }
+}
+
+describe('GpuMeter', () => {
+  it('(a) hidden and not owning: no call at all', () => {
+    const m = new GpuMeter(), g = fake();
+    for (let i = 0; i < 5; i++) m.update(false, g.handle, false);
+    expect(g.calls).toEqual([]);
+  });
+
+  it('(b) shown with the timer off: takes it once, in frame mode', () => {
+    const m = new GpuMeter(), g = fake();
+    m.update(true, g.handle, false);
+    m.update(true, g.handle, false);
+    expect(g.count('enable:true')).toBe(1);
+    expect(g.state).toMatchObject({ enabled: true, mode: 'frame' });
+    expect(m.reading).toBe('waiting');
+  });
+
+  it('(b) a timer someone else turned on is only read, shown or hidden', () => {
+    const m = new GpuMeter(), g = fake();
+    g.state.enabled = true;
+    g.state.mode = 'alternate';
+    feed(m, g, 5, 3);
+    expect(m.reading).toBeCloseTo(200, 2);
+    m.update(false, g.handle, false);
+    expect(g.count('enable:true') + g.count('enable:false') + g.count('drain')).toBe(0);
+    expect(g.state).toMatchObject({ enabled: true, mode: 'alternate' });
+  });
+
+  it('(c) reads with latest, never drain; each record counts once; a per-pass record is skipped, not 0', () => {
+    const m = new GpuMeter(), g = fake();
+    m.update(true, g.handle, false);
+    g.record(4);
+    for (let i = 0; i < 5; i++) m.update(true, g.handle, false); // the same record five times
+    g.record(8);
+    m.update(true, g.handle, false);
+    expect(m.reading).toBeCloseTo(2 / 0.012, 2);
+    feed(m, g, null, 3);
+    expect(m.reading).toBeCloseTo(2 / 0.012, 2);
+    expect(g.count('drain')).toBe(0);
+  });
+
+  it('(d) averages the last 20 whole-frame records, dividing by the number recorded', () => {
+    const m = new GpuMeter(), g = fake();
+    m.update(true, g.handle, false); // takes the timer
+    feed(m, g, 100, 1);
+    expect(m.reading).toBeCloseTo(10, 3);
+    feed(m, g, 4, GPU_METER_SAMPLES - 1);
+    expect(m.reading).toBeCloseTo(20 / (0.1 + 19 * 0.004), 2);
+    feed(m, g, 4, 1);
+    expect(m.reading).toBeCloseTo(250, 2);
+  });
+
+  it('(d) a sum at or below the epsilon reads 0', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 0.1, 2);
+    expect(m.reading).toBe(0);
+  });
+
+  it('(e) hidden while owning: disables, drains once, forgets the samples and the old record', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 3);
+    for (let i = 0; i < 4; i++) m.update(false, g.handle, false);
+    expect(g.count('enable:false')).toBe(1);
+    expect(g.count('drain')).toBe(1);
+    expect(g.state).toMatchObject({ enabled: false, mode: 'passes' });
+    expect(m.reading).toBe('waiting');
+    m.update(true, g.handle, false); // the handle still holds the last record from before
+    expect(m.reading).toBe('waiting');
+  });
+
+  it('(g) enable refused: unsupported, asked once, asked again after a hide or a new handle', () => {
+    const m = new GpuMeter(), g = fake({ available: false });
+    for (let i = 0; i < 5; i++) m.update(true, g.handle, false);
+    expect(m.reading).toBe('unsupported');
+    expect(g.count('enable:true')).toBe(1);
+    m.update(false, g.handle, false);
+    m.update(true, g.handle, false);
+    expect(g.count('enable:true')).toBe(2);
+    const h = fake();
+    m.update(true, h.handle, false);
+    expect(h.count('enable:true')).toBe(1);
+    expect(m.reading).toBe('waiting');
+  });
+
+  it('(g) no handle yet is waiting, not unsupported', () => {
+    const m = new GpuMeter(), g = fake();
+    m.update(true, undefined, false);
+    expect(m.reading).toBe('waiting');
+    m.update(true, g.handle, false); // the handle arrives: taken
+    feed(m, g, 4, 1);
+    expect(m.reading).toBeCloseTo(250, 2);
+  });
+
+  it('(h) 120 updates with no new whole-frame record drop the old number', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 3);
+    for (let i = 0; i < GPU_METER_STALE_UPDATES - 1; i++) m.update(true, g.handle, false);
+    expect(m.reading).toBeCloseTo(250, 2);
+    m.update(true, g.handle, false);
+    expect(m.reading).toBe('waiting');
+    feed(m, g, 8, 1);
+    expect(m.reading).toBeCloseTo(125, 2);
+  });
+
+  it('(i) once owning, a frame does not call stats', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 1);
+    const before = g.count('stats');
+    feed(m, g, 4, 50);
+    expect(g.count('stats')).toBe(before);
+  });
+
+  it('(j) a throwing handle leaves the frame alone and reads unsupported; hiding still gives the timer back', () => {
+    const m = new GpuMeter(), g = fake();
+    feed(m, g, 4, 2);
+    g.fail();
+    expect(() => m.update(true, g.handle, false)).not.toThrow();
+    expect(m.reading).toBe('unsupported');
+    m.update(false, g.handle, false);
+    expect(g.state.enabled).toBe(false);
+  });
+
+  it('(k) a new handle: the old one is given back, the new one taken, the samples start over', () => {
+    const m = new GpuMeter(), g = fake(), h = fake();
+    feed(m, g, 4, 3);
+    m.update(true, h.handle, false);
+    expect(g.state.enabled).toBe(false);
+    expect(h.state.enabled).toBe(true);
+    expect(m.reading).toBe('waiting');
+    feed(m, h, 8, 1);
+    expect(m.reading).toBeCloseTo(125, 2);
+  });
+});
+
+/** The real recorder over the fake handle: only what `start` and `stop` touch matters here. */
+function recorder(gpu: NonNullable<ReturnType<RecorderDeps['gpu']>>): FrameRecorder {
+  const clock = (): number => 0;
+  const deps: RecorderDeps = {
+    phases: new FramePhaseTimer(clock, false), streamMeter: new HandlerMeter(clock),
+    gpu: () => gpu,
+    particles: () => null, drawStats: () => undefined, shadowDrawn: () => false, canvas: () => undefined,
+    objects: () => [], emitters: () => ({ forEachSystem: () => {} }),
+    viewer: () => ({ x: 0, z: 0, guid: 1 }), camera: () => ({ yaw: 0, pitchRad: 0, distance: 1 }),
+    chatLines: () => 0, leaving: () => false, hidden: () => false,
+    info: () => ({} as ReturnType<RecorderDeps['info']>),
+    print: () => {}, download: () => {}, now: () => new Date(0), clock,
+  };
+  return new FrameRecorder(deps);
+}
+
+describe('GpuMeter (f) while /perfview record runs', () => {
+  it('owning, hidden mid-recording: left alone until the recording ends, then switched off', () => {
+    const m = new GpuMeter(), g = fake();
+    const r = recorder(g.handle);
+    m.update(true, g.handle, r.recording);
+    r.start('a');
+    expect(r.recording).toBe(true);
+    m.update(false, g.handle, r.recording);
+    expect(g.state.enabled).toBe(true);
+    expect(g.count('drain')).toBe(0);
+    r.stop('test'); // the recorder puts back what it found: ON
+    expect(g.state.enabled).toBe(true);
+    m.update(false, g.handle, r.recording);
+    expect(g.state.enabled).toBe(false);
+  });
+
+  it('shown mid-recording: not taken until the recording ends, then enabled', () => {
+    const m = new GpuMeter(), g = fake();
+    const r = recorder(g.handle);
+    r.start('a');
+    const asks = g.count('enable:true');
+    m.update(true, g.handle, r.recording);
+    m.update(true, g.handle, r.recording);
+    expect(g.count('enable:true')).toBe(asks);
+    r.stop('test'); // back to OFF
+    expect(g.state.enabled).toBe(false);
+    m.update(true, g.handle, r.recording);
+    expect(g.state).toMatchObject({ enabled: true, mode: 'frame' });
+    m.update(false, g.handle, r.recording);
+    expect(g.state.enabled).toBe(false); // it was the meter's own
+  });
+
+  it('a timer that is off while a recording runs is not taken', () => {
+    const m = new GpuMeter(), g = fake();
+    m.update(true, g.handle, true);
+    expect(g.count('enable:true')).toBe(0);
+  });
+});
+
+describe('GpuMeter over the real GpuPassTimer', () => {
+  it('shown then hidden leaves no active query, no live query and the timer off', () => {
+    let task = 0, active = 0;
+    const live = new Set<object>();
+    const timer = new GpuPassTimer({
+      QUERY_RESULT: 1, QUERY_RESULT_AVAILABLE: 2,
+      getExtension: () => ({ TIME_ELAPSED_EXT: 3, GPU_DISJOINT_EXT: 4 }),
+      createQuery: () => { const q = { at: 0 }; live.add(q); return q; },
+      deleteQuery: (q: object) => { live.delete(q); },
+      beginQuery: (_t: number, q: { at: number }) => { if (active) throw new Error('already active'); active++; q.at = task; },
+      endQuery: () => { if (!active) throw new Error('none active'); active--; },
+      getQueryParameter: (q: { at: number }, p: number) => (p === 2 ? task > q.at : 5e6),
+      getParameter: () => false,
+    } as unknown as TimerGl);
+    const handle = makeGpuPassHandle(timer);
+    const m = new GpuMeter();
+    const frame = (): void => {
+      task++;
+      timer.frameBegin();
+      timer.frameEnd();
+      m.update(true, handle, false);
+    };
+    for (let i = 0; i < 10; i++) frame();
+    expect(m.reading).toBeCloseTo(200, 2);
+    expect(live.size).toBeGreaterThan(0);
+    timer.frameBegin(); // hidden while a whole-frame query is open
+    expect(active).toBe(1);
+    m.update(false, handle, false);
+    expect(active).toBe(0);
+    expect(live.size).toBe(0);
+    expect(timer.enabled).toBe(false);
+    expect(handle.drain()).toEqual([]);
+  });
+});

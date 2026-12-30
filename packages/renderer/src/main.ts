@@ -666,6 +666,7 @@ import { RetailCommandSystem, type TellCandidate } from './chat/commands/index.j
 import { LocalChatGate, speakerInHearingRange } from './chat/LocalChatGate.js';
 import { recruitFellow, recruitPress, dismissFellow, type FellowshipStep } from './ui/FellowshipPanelActions.js';
 import { FramerateMeter, framerateMeterTemplate } from './ui/FramerateMeter.js';
+import { GpuMeter } from './dreamweave/perf/gpuMeter.js';
 import { framerateStartsShown } from './dreamweave/framerateDefault.js';
 import { string2command } from './chat/commands/RetailCommandStrings.js';
 import { RETAIL_VERBOSE_VERSION } from './chat/commands/EmoteStatusCommands.js';
@@ -2655,6 +2656,7 @@ async function main() {
   degradeLod.degradeDistanceShift = eraRules.world.degradeDistanceShift;
   /** SceneTool::UpdateFPSCounter + gmSmartBoxUI's @framerate meter (ui/FramerateMeter.ts). */
   let framerateMeter: FramerateMeter | null = null;
+  const gpuMeter = new GpuMeter(); // DreamWeave: the meter's MaxFPS GPU line
   const framerate = (): FramerateMeter => (framerateMeter ??= new FramerateMeter(framerateMeterTemplate()));
   // CORE.18.b.a.a.a.a.a — Map View: SmartBox::DisableDegrades / DisableFogging.
   cameraController.onMapModeChange = (on) => {
@@ -24101,11 +24103,13 @@ async function main() {
     // SceneTool::UpdateFPSCounter runs after every flip; gmSmartBoxUI::UseTime redraws the meter each frame.
     if (framerateMeter) {
       framerateMeter.frame(now / 1000);
-      // DreamWeave: MaxFPS replaces the retail DEG line. The sample (frameWorkMs) covers workStart to after render submission;
-      // it excludes the rAF re-arm, the tail (frameSignals, HUD, meter) and GPU time.
+      // DreamWeave: MaxFPS CPU and GPU replace the retail DEG line. The CPU sample (frameWorkMs) covers workStart to after render
+      // submission; it excludes the rAF re-arm, the tail (frameSignals, HUD, meter) and GPU time, which gpuMeter reads.
       if (isDreamWeave()) {
         framerateMeter.work(frameWorkMs / 1000);
-        gameUI.setFramerateText(framerateMeter.maxFpsText());
+        // Runs while hidden too, so the meter gives the GPU timer back.
+        if (draw) gpuMeter.update(framerateMeter.shown, acgl2Handle?.gpuPass, frameRecorder?.recording === true);
+        gameUI.setFramerateText(framerateMeter.maxFpsText(gpuMeter.reading));
       } else {
         gameUI.setFramerateText(framerateMeter.text(degradeLod.bias));
       }
