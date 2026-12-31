@@ -249,7 +249,7 @@ describe('blank world (HARNESS.scene-capture-blank-world)', () => {
     expect(dominantColour(PNG.sync.read(blank), 50)).toEqual({ rgb: 0xffffff, fraction: 0.6 });
     expect(dominantColour(PNG.sync.read(blankDark), 0, 80)).toEqual({ rgb: 0x111111, fraction: 1 });
   });
-  it('isBlankWorld: the background behind the HUD (white, #111 or the canvas's #010101, with or without an open panel) is blank', () => {
+  it('isBlankWorld: the background behind the HUD (white, #111 or the canvas colour #010101, with or without an open panel) is blank', () => {
     expect(isBlankWorld(blank)).toBe(true);
     expect(isBlankWorld(blankDark)).toBe(true);
     expect(isBlankWorld(blankCanvas)).toBe(true);
