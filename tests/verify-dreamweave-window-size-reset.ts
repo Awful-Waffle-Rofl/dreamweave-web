@@ -1,24 +1,20 @@
 /**
  * DreamWeave "Reset window layout" restores default SIZES too: the real GameUI HUD, the real snap wiring and the real
- * Quests, Quest List and Kill Tasks windows. The layout renderer is a stub that records resizeSubtree.
+ * Quests and Quest List windows. The layout renderer is a stub that records resizeSubtree.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
-import { KT_NOW, ktRow } from './_harness/killTasks.js';
 import { qpDeps } from './_harness/questsPins.js';
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { wireWindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/wireWindowSnap.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
 import { QP_WIDTH_DEFAULT } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
-import { createKillTasks } from '../packages/renderer/src/dreamweave/quests/killTasksWiring.js';
-import { KILL_TASKS_ROOT_ID } from '../packages/renderer/src/dreamweave/quests/KillTasksWindow.js';
-import { KillTaskStore } from '../packages/renderer/src/dreamweave/quests/killTaskStore.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import { FLOATY_CHAT_WINDOWS, MAIN_CHAT_WINDOW, loadFloatyChatStates, saveFloatyChatState } from '../packages/renderer/src/ui/FloatyChatModel.js';
 import {
-  KILL_TASKS_WINDOW_ID, loadFloatyWindowStates, saveFloatyWindowState,
+  loadFloatyWindowStates, saveFloatyWindowState,
 } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 import { MAIN_FLOATY_DEF } from '../packages/renderer/src/dreamweave/ui/chatTabs/popout.js';
 import { loadChatTabsRecord } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
@@ -27,8 +23,8 @@ import { PANELS_WINDOW } from '../packages/renderer/src/ui/PanelsWindow.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const SCOPE = 'acct:A';
-/** Window ids: floaty chat 2, main chat 8, panels 9, toolbar 10, stacked vitals 11, side vitals 17, power bar 13, radar 14, Quests 21, Quest List 22, Kill Tasks 24. */
-const SIZED = [2, 3, 8, 9, 10, 11, 17, 13, 14, 15, 21, 22, 24];
+/** Window ids: floaty chat 2, main chat 8, panels 9, toolbar 10, stacked vitals 11, side vitals 17, power bar 13, radar 14, Quests 21, Quest List 22. (24 is the retired Kill Tasks window.) */
+const SIZED = [2, 3, 8, 9, 10, 11, 17, 13, 14, 15, 21, 22];
 
 describe('window layout reset restores default sizes', () => {
   let H: GameUIFixture;
@@ -66,7 +62,7 @@ describe('window layout reset restores default sizes', () => {
   const local = () => loadFloatyWindowStates(H.win.localStorage, SCOPE) as Record<number, any>;
   const chatStored = () => loadFloatyChatStates(H.win.localStorage, SCOPE) as Record<number, any>;
 
-  /** Stores a size the player chose for every kind of window, then builds the HUD and the three DOM windows from it. */
+  /** Stores a size the player chose for every kind of window, then builds the HUD and the two DOM windows from it. */
   function rig(opts: { sideBySide?: boolean; folded?: boolean } = {}) {
     const ui = H.ui;
     const doc = H.win.document;
@@ -106,11 +102,6 @@ describe('window layout reset restores default sizes', () => {
       loadGeometry: qpGeo,
       saveGeometry: (g) => saveFloatyWindowState(storage(), SCOPE, 21, { ...qpGeo(), ...g }),
     }));
-    const store = new KillTaskStore(() => 0);
-    const kill = createKillTasks(doc, doc.body, {
-      store, tracker: { tracker: null }, track: () => true, revealQuests: () => {}, storage, scope: () => SCOPE, now: () => 0,
-    });
-    store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts: 1, rows: [ktRow('T0', { touchedAtUnix: KT_NOW })] });
     const log = new QuestLogPanel(doc, doc.body, {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 50,
@@ -120,9 +111,6 @@ describe('window layout reset restores default sizes', () => {
     });
     ui.registerSnapPagePanel(21, () => doc.getElementById(QUESTS_PINS_ROOT_ID), { resetSize: () => quests.resetSize() });
     ui.registerSnapPagePanel(22, () => doc.getElementById(QUEST_LOG_ROOT_ID), { forgotten: () => log.forgetPosition(), resetSize: () => log.resetSize() });
-    ui.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => doc.getElementById(KILL_TASKS_ROOT_ID), {
-      placed: () => kill.window.markPlaced(), forgotten: () => kill.window.forgetPosition(), resetSize: () => kill.window.resetSize(),
-    });
     const state: TrackerState = {
       quest: {
         hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, manualFinish: false, tier: 1,
@@ -133,10 +121,9 @@ describe('window layout reset restores default sizes', () => {
       pin: null, serverNowUnix: 1000, skewSec: 0,
     };
     quests.update(0, 1, 0, () => ({ tracker: buildTrackerView(state, false, 1_000_000), pins: { rows: [], enabled: false } }));
-    kill.update(0);
     const wiring = wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: () => {}, log: () => {} });
     wiring.controller.onLayoutLoaded(null);
-    return { ui, doc, quests, kill, log, wiring, reset: () => wiring.controller.resetLayout() };
+    return { ui, doc, quests, log, wiring, reset: () => wiring.controller.resetLayout() };
   }
 
   const el = (id: string) => H.win.document.getElementById(id) as any;
@@ -165,14 +152,13 @@ describe('window layout reset restores default sizes', () => {
     expect(ui.squareRadar.element.style.width).toBe('310px');
     expect(size(el(QUESTS_PINS_ROOT_ID))).toEqual([`${QP_WIDTH_DEFAULT}px`, '']);
     expect(el(QUESTS_PINS_ROOT_ID).classList.contains('dwqp-sized')).toBe(false);
-    expect(size(el(KILL_TASKS_ROOT_ID))).toEqual([`${QP_WIDTH_DEFAULT}px`, '']);
   }
 
   it('resizes every window now, puts it at its default place, and stores no size', () => {
     const r = rig();
     r.log.open();
     expect(r.ui.squareRadar.side).toBe(200);
-    expect(size(el(KILL_TASKS_ROOT_ID))).toEqual(['420px', '400px']);
+    expect(size(el(QUESTS_PINS_ROOT_ID))).toEqual(['420px', '400px']);
     expect(el(QUEST_LOG_ROOT_ID).classList.contains('dwql-sized')).toBe(true);
     // The same HUD with nothing stored is what "default" means.
     r.reset();
@@ -213,12 +199,12 @@ describe('window layout reset restores default sizes', () => {
 
   it('a window closed during the reset opens at its default size', () => {
     const r = rig();
-    r.kill.window.close();
+    r.quests.close();
     r.reset();
     r.log.open();
     expect(el(QUEST_LOG_ROOT_ID).classList.contains('dwql-sized')).toBe(false);
-    r.kill.update(0);
-    expect(size(el(KILL_TASKS_ROOT_ID))).toEqual([`${QP_WIDTH_DEFAULT}px`, '']);
+    r.quests.open();
+    expect(el(QUESTS_PINS_ROOT_ID).style.height).toBe('');
     const def = FLOATY_CHAT_WINDOWS[1].defaultRect;
     expect(size(chatPanel(2))).toEqual([`${def.w}px`, `${def.h}px`]);
     expect(chatPanel(2).style.display).toBe('none');
@@ -251,15 +237,17 @@ describe('window layout reset restores default sizes', () => {
 
   it('a save carries no DreamWeave-only window, moved here or already stored, and keeps their local places', () => {
     const r = rig();
-    r.ui.applySnapPositions(new Map([[21, { x: 40, y: 50 }], [24, { x: 60, y: 300 }]]));
+    r.ui.applySnapPositions(new Map([[21, { x: 40, y: 50 }]]));
     r.ui.serverChatOptions.chatWindows.set(23, { x: 5, y: 6 });
+    // What an older client left for the retired Kill Tasks window (24): held in memory, in the options and in storage.
+    r.ui.floatyWindowGeometry.set(24, { x: 60, y: 300 });
+    r.ui.serverChatOptions.chatWindows.set(24, { x: 60, y: 300 });
     expect([...r.ui.floatyWindowGeometry.keys()]).toEqual(expect.arrayContaining([21, 24]));
     const windows = r.ui.buildChatWindowOptionsData().chatWindows;
     expect([...windows.keys()].filter((id) => id >= 21 && id <= 24)).toEqual([]);
     expect([windows.get(8)?.x, windows.get(10)?.h, windows.get(14)?.w, windows.get(2)?.w]).toEqual([0, 132, 200, 500]);
     expect(r.ui.storedWindowPosition(21)).toEqual({ x: 40, y: 50 });
-    expect(r.ui.storedWindowPosition(24)).toEqual({ x: 60, y: 300 });
-    expect([local()[21]?.x, local()[24]?.x]).toEqual([40, 60]);
+    expect([local()[21]?.x, local()[24]?.x]).toEqual([40, 8]);
   });
 
   it('keeps folded Quests, chat names, filters and opacity, radar zoom and the UI lock', () => {
@@ -304,13 +292,5 @@ describe('window layout reset restores default sizes', () => {
     r.reset();
     expect(frame().style.height).toBe(`${PANELS_WINDOW.height}px`);
     expect(r.ui.optionsPanelVisible).toBe(true);
-  });
-
-  it('the dock migration still forgets only the Kill Tasks position', () => {
-    const r = rig();
-    r.ui.resetSnapWindowGeometry([KILL_TASKS_WINDOW_ID]);
-    expect(local()[24].x).toBeUndefined();
-    expect([local()[24].w, local()[24].h]).toEqual([420, 400]);
-    expect(size(el(KILL_TASKS_ROOT_ID))).toEqual(['420px', '400px']);
   });
 });

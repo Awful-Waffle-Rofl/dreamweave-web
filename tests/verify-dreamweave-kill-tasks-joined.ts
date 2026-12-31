@@ -1,5 +1,5 @@
 /**
- * DreamWeave Kill Tasks: the window with the REAL directions object, over a real nav session, store and model, wired as main.ts
+ * DreamWeave Kill Tasks: the Quests window's tab with the REAL directions object, over a real nav session, store and model, wired as main.ts
  * wires them. A server that says only what the test makes it say, a simulated clock, made-up tasks only.
  */
 import { readFileSync } from 'node:fs';
@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { KT_NOW, full, ktRow } from './_harness/killTasks.js';
+import { qpDeps } from './_harness/questsPins.js';
 import { NAV_ROUTE, NavClearReason, NavOp, CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { wireNav } from '../packages/renderer/src/dreamweave/nav/wireNav.js';
 import { TeleportHandoff } from '../packages/renderer/src/dreamweave/nav/navHost.js';
@@ -20,7 +21,9 @@ import { buildLegBox } from '../packages/renderer/src/dreamweave/quests/questDir
 import { KillTaskDirections } from '../packages/renderer/src/dreamweave/quests/killTaskDirections.js';
 import { KillTaskStore } from '../packages/renderer/src/dreamweave/quests/killTaskStore.js';
 import { createKillTasks } from '../packages/renderer/src/dreamweave/quests/killTasksWiring.js';
-import { KILL_TASKS_ROOT_ID } from '../packages/renderer/src/dreamweave/quests/KillTasksWindow.js';
+import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
+import { DEFAULT_QP_UI, type QpUiState } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
+import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import type { KillTaskRow } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -63,12 +66,19 @@ function rig() {
     },
   });
   const directions = new KillTaskDirections({ store, nav: () => session, tripRunning: () => false });
-  const kt = createKillTasks(doc, doc.body, {
+  let ui: QpUiState = { ...DEFAULT_QP_UI, heightRev: 1, tab: 'killTasks' };
+  const panel: QuestsPinsPanel = new QuestsPinsPanel(doc, doc.body, qpDeps({
+    loadUi: () => ({ ...ui }), saveUi: (u) => { ui = { ...u }; },
+    tabs: () => ({ killTasks: kt.tab }), closed: () => directions.stop(),
+  }));
+  const kt = createKillTasks(doc, {
     store, tracker, directions, storage: () => ({ getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } }),
-    scope: () => 'acct:One', now: () => now, track: () => true, revealQuests: () => {},
+    scope: () => 'acct:One', now: () => now, track: () => true,
+    showTab: (tab) => panel.showTab(tab), questsHidden: () => ui.closed || ui.collapsed, sizedHeight: () => panel.sizedHeight,
   });
-  const frame = (): void => kt.update(now);
-  const all = (sel: string): HTMLElement[] => Array.from(doc.getElementById(KILL_TASKS_ROOT_ID)?.querySelectorAll<HTMLElement>(sel) ?? []);
+  const input = (): QuestsPinsInput => ({ tracker: buildTrackerView(null, false, KT_NOW * 1000), pins: { rows: [], enabled: false } });
+  const frame = (): void => { kt.update(now); panel.update(now, 1, 0, input); };
+  const all = (sel: string): HTMLElement[] => Array.from(doc.getElementById(QUESTS_PINS_ROOT_ID)?.querySelector('.dwkt-body')?.querySelectorAll<HTMLElement>(sel) ?? []);
   const control = (key: string): HTMLButtonElement | null => (all(`[data-key="${key}"]`)[0] as HTMLButtonElement | undefined) ?? null;
   const pass = (ms: number): void => {
     const until = now + ms;
@@ -94,7 +104,7 @@ function rig() {
   session.onLoginComplete();
   frame();
   return {
-    kt, directions, session, requests, say, pass, frame, all, control,
+    kt, panel, directions, session, requests, say, pass, frame, all, control,
     /** A whole list; a task not taken gets its row as a Track would give it one. */
     list: (...rows: KillTaskRow[]) => { send(1, rows); if (rows.includes(fresh)) { kt.model.show('Fresh'); frame(); } },
     openReady: () => { const b = control('ready'); if (b && b.getAttribute('aria-expanded') === 'false') { b.click(); frame(); } },
@@ -106,7 +116,7 @@ function rig() {
   };
 }
 
-/** The window on the hunts, the ready list open, with a route to `id` asked for and answered. */
+/** The tab on the hunts, the ready list open, with a route to `id` asked for and answered. */
 function running(id = 'Hunt', ...rows: KillTaskRow[]) {
   const r = rig();
   r.list(...(rows.length ? rows : [fresh, hunt, other]));
@@ -125,7 +135,7 @@ const ended = (r: ReturnType<typeof rig>): void => {
   expect(r.all('.dwkt-leg')).toHaveLength(0);
 };
 
-describe('kill tasks window with the real directions', () => {
+describe('kill tasks tab with the real directions', () => {
   it('a click on an NPC asks with op 3 and draws the legs under that task, and the turn-in ends it', () => {
     const r = rig();
     r.list(fresh, hunt, other);
@@ -179,15 +189,27 @@ describe('a route never outlives its way to stop it', () => {
     expect(r.state.kind).toBe('route');
   });
 
-  it('turning the window off ends it, and turning it on again shows no route', () => {
+  it('closing the Quests window ends it, and opening it again shows no route', () => {
     const r = running();
-    r.kt.setWanted(false);
+    r.panel.userClose();
     r.frame();
-    expect(doc.getElementById(KILL_TASKS_ROOT_ID)).toBeNull();
+    expect(doc.getElementById(QUESTS_PINS_ROOT_ID)).toBeNull();
     ended(r);
-    r.kt.setWanted(true);
+    r.panel.showTab('killTasks');
+    r.frame();
     expect(r.control('go:Hunt')!.textContent).toBe('Hunter Hunt');
     expect(r.requests()).toHaveLength(1);
+  });
+
+  it('a change of tab keeps it running', () => {
+    const r = running();
+    r.panel.showTab('quest');
+    r.pass(1000);
+    expect(r.directions.activeId()).toBe('Hunt');
+    expect(r.state.kind).toBe('route');
+    r.panel.showTab('killTasks');
+    expect(r.control('go:Hunt')!.textContent).toBe('Stop directions to Hunter Hunt');
+    expect(r.under('Hunt').legs).toHaveLength(3);
   });
 
   it('a new list without the task ends it', () => {

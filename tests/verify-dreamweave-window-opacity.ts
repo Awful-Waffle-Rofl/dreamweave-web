@@ -9,7 +9,7 @@ import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/ga
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { windowBackground, windowBackgroundAlpha } from '../packages/renderer/src/dreamweave/ui/windowOpacity.js';
 import { QUESTS_PINS_ROOT_ID, QUEST_TOAST_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
-import { KT_OPTION_KEY, KT_OPTION_LABEL, createQuestWindowOptions } from '../packages/renderer/src/dreamweave/quests/questWindowOptions.js';
+import { createQuestWindowOptions } from '../packages/renderer/src/dreamweave/quests/questWindowOptions.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { DEFAULT_QP_UI, QP_OPTION_HINT, QP_OPTION_KEY, QP_OPTION_LABEL, questsPinsBackgroundAlpha, type QpUiState } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
@@ -202,7 +202,7 @@ describe('UI Options: Quests checkbox and Window opacity labels', () => {
   });
   afterAll(() => { H.teardown(); resetEdition(); });
   beforeEach(() => { resetEdition(); });
-  afterEach(() => { H.ui.setQuestsPinsWindowControl(null); H.ui.setKillTasksWindowControl(null); H.ui.onWindowOpacityChanged = null; resetEdition(); });
+  afterEach(() => { H.ui.setQuestsPinsWindowControl(null); H.ui.onWindowOpacityChanged = null; resetEdition(); });
 
   const dw = (): void => setEdition({ edition: 'dreamweave', features: { automation: false } });
   const row = (k: string): HTMLElement | null => H.ui.optionsPanel?.querySelector(`[data-option-key="${k}"]`) ?? null;
@@ -230,48 +230,6 @@ describe('UI Options: Quests checkbox and Window opacity labels', () => {
     panel.update(0, 1, 0, emptyView);
     return { win, doc, panel, listRefreshes, isOpen: () => doc.getElementById(QUESTS_PINS_ROOT_ID) !== null };
   }
-
-  /** A stand-in for the Kill Tasks window as the checkbox sees it. */
-  const killTasks = (supported: boolean) => {
-    const k = { supported, wanted: true, refreshed: 0, setWanted: (on: boolean) => { k.wanted = on; }, refreshOpacity: () => { k.refreshed++; } };
-    return k;
-  };
-  const attachKt = async (k: ReturnType<typeof killTasks>, dreamWeave = true) => {
-    const wiring = createQuestWindowOptions(H.ui);
-    const win = await loadDomWindow();
-    const panel = new QuestsPinsPanel(win.document, win.document.body, qpDeps({ windowOpacity: wiring.windowOpacity }));
-    wiring.attach(panel, { refreshOpacity: () => {} }, dreamWeave, undefined, k);
-    return wiring;
-  };
-
-  it('Kill Tasks: a row that ticks and unticks the window, and follows a change made outside the page', async () => {
-    dw();
-    const k = killTasks(true);
-    const wiring = await attachKt(k);
-    openConfig();
-    expect(KT_OPTION_LABEL).toBe('Show Kill Tasks window');
-    expect(row(KT_OPTION_KEY)!.dataset.optionOn).toBe('1');
-    row(KT_OPTION_KEY)!.click();
-    expect(k.wanted).toBe(false);
-    expect(row(KT_OPTION_KEY)!.dataset.optionOn).toBe('0');
-    k.wanted = true;
-    wiring.onKillTasksWantedChanged(true);
-    expect(row(KT_OPTION_KEY)!.dataset.optionOn).toBe('1');
-    k.wanted = false; // turned off away from the page
-    wiring.onKillTasksWantedChanged(false);
-    expect(row(KT_OPTION_KEY)!.dataset.optionOn).toBe('0');
-    H.ui.onWindowOpacityChanged!();
-    expect(k.refreshed).toBe(1);
-  });
-  it('Kill Tasks: no row on a server that sends none, nor off DreamWeave', async () => {
-    dw();
-    await attachKt(killTasks(false));
-    openConfig();
-    expect(row(KT_OPTION_KEY)).toBeNull();
-    await attachKt(killTasks(true), false);
-    openConfig();
-    expect(row(KT_OPTION_KEY)).toBeNull();
-  });
 
   it('a slider move repaints the Pins window too (attach takes it as the fourth window)', async () => {
     dw();

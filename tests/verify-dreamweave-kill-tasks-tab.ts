@@ -1,17 +1,23 @@
-/** DreamWeave Kill Tasks: the window and the hookups main.ts makes, driven through a real store and model. Made-up tasks only. */
+/**
+ * DreamWeave Kill Tasks: the Quests window's Kill tasks tab and the hookups main.ts makes, driven through the real window,
+ * store and model. Made-up tasks only.
+ */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { KT_NOW, full, ktRow } from './_harness/killTasks.js';
+import { qpDeps } from './_harness/questsPins.js';
 import { createKillTasks, KT_TRACK_WAIT_MS } from '../packages/renderer/src/dreamweave/quests/killTasksWiring.js';
-import { KILL_TASKS_ROOT_ID, rowsThatFit, type KillTaskDirectionsLike } from '../packages/renderer/src/dreamweave/quests/KillTasksWindow.js';
+import { KT_EMPTY_TEXT, rowsThatFit, type KillTaskDirectionsLike } from '../packages/renderer/src/dreamweave/quests/KillTasksTab.js';
+import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsDeps, type QuestsPinsInput } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
+import { DEFAULT_QP_UI, parseQpUi } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
+import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { KillTaskStore } from '../packages/renderer/src/dreamweave/quests/killTaskStore.js';
 import { KT_HIDDEN_PREFIX, loadKillTasksHidden } from '../packages/renderer/src/dreamweave/quests/killTasksStorage.js';
 import type { LegBoxView } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
 import type { KillTaskRow } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import type { WindowSnapHooks } from '../packages/renderer/src/dreamweave/ui/snap/snapController.js';
 import { heightAnchor, resolveLayout, type WindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
-import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
-import { KILL_TASKS_WINDOW_ID, isClientLocalWindowId, loadFloatyWindowStates, saveFloatyWindowState } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+import { QUEST_TRACKER_WINDOW_ID, loadFloatyWindowStates, saveFloatyWindowState } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let win: any;
@@ -41,54 +47,73 @@ function fakeDirections() {
 }
 
 type Box = { x: number; y: number; w: number; h: number };
-type Deps = Parameters<typeof createKillTasks>[2];
-function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string>; host?: HTMLElement } & Partial<Pick<Deps, 'placeFor' | 'adjustResize' | 'keepClear' | 'snapHooks'>> = {}) {
+const noQuest = (): QuestsPinsInput => ({ tracker: buildTrackerView(null, false, KT_NOW * 1000), pins: { rows: [], enabled: false } });
+/** The window and the tab wired as main.ts wires them. The character's saved tab is Kill tasks, so its rows are on screen. */
+function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string> } & Partial<Pick<QuestsPinsDeps, 'placeFor' | 'adjustResize' | 'keepClear' | 'snapHooks'>> = {}) {
   const clock = { ms: 1000 };
   const store = new KillTaskStore(() => KT_NOW * 1000);
   const data = o.storage ?? new Map<string, string>();
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } };
   const tracker: { tracker: any } = { tracker: null };
+  /** The Track requests, and 'reveal' for each time the Quest tab was asked for. */
   const calls: string[] = [];
+  /** Each time the Kill tasks tab was asked for. */
+  const hunts: string[] = [];
   const who = { scope: 'acct:One' };
   const net = { sends: true };
-  const icon: boolean[] = [];
-  const kt = createKillTasks(doc, o.host ?? doc.body, {
+  const uiKey = (): string => `dw-quest-tracker-ui:${who.scope}`;
+  const geometry = () => loadFloatyWindowStates(storage, who.scope)[QUEST_TRACKER_WINDOW_ID] ?? null;
+  const panel: QuestsPinsPanel = new QuestsPinsPanel(doc, doc.body, qpDeps({
+    loadUi: () => (data.has(uiKey()) ? parseQpUi(data.get(uiKey())) : { ...DEFAULT_QP_UI, heightRev: 1, tab: 'killTasks' }),
+    saveUi: (u) => { storage.setItem(uiKey(), JSON.stringify(u)); },
+    loadGeometry: geometry,
+    saveGeometry: (g) => saveFloatyWindowState(storage, who.scope, QUEST_TRACKER_WINDOW_ID, { ...geometry(), ...g }),
+    tabs: () => ({ killTasks: kt.tab }),
+    closed: () => o.directions?.stop(),
+    placeFor: o.placeFor, adjustResize: o.adjustResize, keepClear: o.keepClear, snapHooks: o.snapHooks,
+  }));
+  const kt = createKillTasks(doc, {
     store, tracker, storage: () => storage, scope: () => who.scope, now: () => clock.ms, directions: o.directions,
     track: (id) => { calls.push(`track ${id}`); return net.sends; },
-    revealQuests: () => calls.push('reveal'),
-    onWantedChanged: (on) => calls.push(`wanted ${on}`),
-    onIconVisible: (on) => { icon.push(on); },
-    placeFor: o.placeFor, adjustResize: o.adjustResize, keepClear: o.keepClear, snapHooks: o.snapHooks,
+    showTab: (tab) => { if (tab === 'quest') calls.push('reveal'); else hunts.push(tab); panel.showTab(tab); },
+    questsHidden: () => panel.uiState.closed || panel.uiState.collapsed,
+    sizedHeight: () => panel.sizedHeight,
   });
   const send = (parts: number, rows: KillTaskRow[]) => store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts, rows });
-  const root = (): HTMLElement | null => doc.getElementById(KILL_TASKS_ROOT_ID);
-  const frame = () => kt.update(clock.ms);
-  const all = (sel: string): HTMLElement[] => Array.from(root()?.querySelectorAll<HTMLElement>(sel) ?? []);
+  const root = (): HTMLElement | null => doc.getElementById(QUESTS_PINS_ROOT_ID);
+  const body = (): HTMLElement | null => root()?.querySelector<HTMLElement>('.dwkt-body') ?? null;
+  const frame = (): void => { kt.update(clock.ms); panel.update(clock.ms, 1, 0, noQuest); };
+  const all = (sel: string): HTMLElement[] => Array.from(body()?.querySelectorAll<HTMLElement>(sel) ?? []);
   const control = (key: string): HTMLButtonElement | null => all(`[data-key="${key}"]`)[0] as HTMLButtonElement ?? null;
   return {
-    kt, store, tracker, calls, who, clock, data, storage, net, root, frame, all, control,
-    /** Every change the HUD icon was told of; it starts hidden. */
-    icon,
-    /** A pointer press on the x of the title bar. */
-    pressClose: () => { const x = all('.dwkt-close')[0]!; for (const t of ['mousedown', 'mouseup', 'click']) x.dispatchEvent(new win.MouseEvent(t, { detail: 1, bubbles: true, cancelable: true })); },
+    kt, panel, store, tracker, calls, hunts, who, clock, data, storage, net, root, body, frame, all, control,
     list: (...rows: KillTaskRow[]) => { send(1, rows); frame(); },
     change: (...rows: KillTaskRow[]) => { send(0, rows); frame(); },
     pass: (ms: number) => { clock.ms += ms; frame(); },
     click: (key: string) => { const b = control(key); if (!b) throw new Error(`no control ${key}`); b.click(); },
+    /** The world session ends, in main.ts's order. */
+    end: () => { panel.endSession(); kt.endSession(); },
+    /** The player closes the Quests window by its x. */
+    close: () => { (root()!.querySelector('.dwqp-x') as HTMLElement).click(); },
+    /** The Kill tasks tab's number and whether its gold dot shows. */
+    label: (): [string, boolean] => {
+      const b = root()!.querySelector('.dwqp-tab[data-tab="killTasks"]')!;
+      return [b.querySelector('.dwqp-tab-count')!.textContent!, !(b.querySelector('.dwqp-tab-dot') as HTMLElement).hidden];
+    },
     /** The ids of the tasks on screen, in order. */
     shown: () => all('[data-task]').map((e) => e.dataset.task),
-    text: () => root()?.textContent ?? '',
+    text: () => body()?.textContent ?? '',
     focused: () => (doc.activeElement as HTMLElement | null)?.dataset.key ?? null,
   };
 }
 
-describe('kill tasks window: what is on screen', () => {
+describe('kill tasks tab: what is on screen', () => {
   it('shows the owner example as three rows and one line, and reaches an NPC in two clicks', () => {
     const d = fakeDirections();
     const r = rig({ directions: d });
     r.list(...example());
-    expect(r.root()!.querySelector('.dwkt-title-text')!.textContent).toBe('Kill Tasks');
-    expect(r.all('.dwkt-title button').map((b) => b.getAttribute('aria-label'))).toEqual(['Close Kill Tasks']);
+    r.frame();
+    expect(r.label()).toEqual(['3', true]); // in progress; the five ready to turn in are the dot
     expect(r.shown()).toEqual(['A', 'B', 'C']);
     expect(r.control('ready')!.textContent).toBe('5 ready to turn inShow');
     expect(r.control('ready')!.getAttribute('aria-expanded')).toBe('false');
@@ -123,7 +148,7 @@ describe('kill tasks window: what is on screen', () => {
     r.list(at('B', 20, full()));
     expect(r.text()).toContain('Hunter B');
     expect(r.control('go:B')).toBeNull();
-    r.kt.endSession();
+    r.end();
     const s = rig({ directions: fakeDirections() });
     s.who.scope = 'acct:Two';
     s.list(at('C', 20, { ...full(), directions: false }), at('D', 30, { ...full(), npc: '', text: 'Give the trophies to the collector.' }));
@@ -170,7 +195,7 @@ describe('kill tasks window: what is on screen', () => {
     const evil = '<img src=x onerror="boom()">';
     r.list(at('A', 10, { title: evil, npc: '', counters: [{ have: 1, need: 5, label: evil }, { have: 2, need: 5, label: '<b>b</b>' }] }),
       at('B', 20, { ...full(), title: evil, npc: '<i>npc</i>' }));
-    expect(r.root()!.querySelector('img, b')).toBeNull();
+    expect(r.body()!.querySelector('img, b')).toBeNull();
     expect(r.all('i').every((i) => i.parentElement!.className === 'dwkt-bar')).toBe(true);
     expect(r.text()).toContain(evil);
     expect(r.control('go:B')!.textContent).toBe('<i>npc</i>');
@@ -183,135 +208,83 @@ describe('kill tasks window: what is on screen', () => {
     const r = rig();
     r.list(at('A', 10, { counters: [{ have: 34, need: 50, label: 'Sample Beast' }] }));
     expect(r.all('.dwkt-count')[0].textContent).toBe('34 / 50');
-    expect((r.root()!.querySelector('.dwkt-bar i') as HTMLElement).style.width).toBe('68%');
+    expect((r.body()!.querySelector('.dwkt-bar i') as HTMLElement).style.width).toBe('68%');
     r.change(at('A', 0, full()));
     expect(r.all('.dwkt-row')[0].className).toContain('dwkt-filled');
   });
 
-  it('is not there without a list or without a row', () => {
+  it('is not listed without a list, and says so with a list and no row', () => {
     const r = rig();
     r.frame();
-    expect(r.root()).toBeNull();
+    expect(r.body()).toBeNull();
     r.change(at('A', 0)); // an older server never sends a list
-    expect(r.kt.supported).toBe(false);
-    expect(r.root()).toBeNull();
+    expect([r.kt.supported, r.kt.tab.available]).toEqual([false, false]);
+    expect(r.root()!.querySelector('.dwqp-tabs')).toBeNull();
     r.list();
-    expect(r.root()).toBeNull();
+    expect(r.text()).toBe(KT_EMPTY_TEXT);
+    expect(KT_EMPTY_TEXT).toBe('No kill tasks yet.');
     r.change(at('A', 0));
-    expect(r.root()).not.toBeNull();
+    expect(r.shown()).toEqual(['A']);
+    expect(r.text()).not.toContain(KT_EMPTY_TEXT);
     r.change(ktRow('A', { state: 'gone' }));
-    expect(r.root()).toBeNull();
+    expect(r.text()).toBe(KT_EMPTY_TEXT);
   });
 
-  it('follows the checkbox, saved for the character', () => {
+  it('counts the hunts in progress, under "more" included, without the hidden and the ready ones', () => {
     const r = rig();
-    r.list(at('A', 10));
-    r.kt.setWanted(false);
-    expect(r.root()).toBeNull();
+    r.list(...[1, 2, 3, 4, 5, 6, 7].map((n) => at(`T${n}`, n)), at('R', 1, full()), ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }));
     r.frame();
-    expect(r.root()).toBeNull();
-    const again = rig({ storage: r.data });
-    again.list(at('A', 10));
-    expect(again.kt.wanted).toBe(false);
-    expect(again.root()).toBeNull();
-    again.kt.setWanted(true);
-    expect(again.root()).not.toBeNull();
+    expect(r.all('.dwkt-row')).toHaveLength(5);
+    expect(r.control('more')!.textContent).toBe('2 more, 1 timer');
+    expect(r.label()).toEqual(['7', true]);
+    r.click('hide:T1');
+    r.frame();
+    expect(r.label()).toEqual(['6', true]);
+    r.change(at('R', 1, { state: 'gone' }), at('T2', 0, full())); // gold first, in its slot: neither in progress nor in the ready line
+    r.frame();
+    expect(r.label()).toEqual(['5', false]);
+    r.pass(5000);
+    r.frame();
+    expect(r.label()).toEqual(['5', true]);
   });
 });
 
-describe('kill tasks window: closed by its x, brought back by the HUD icon', () => {
-  it('the x closes it at once and for good, saved for the character; the checkbox and the icon follow', () => {
+describe('kill tasks: the Quests window closed or on another tab', () => {
+  it('a kill or a new task opens nothing and changes no tab', () => {
     const r = rig();
     r.list(at('A', 10));
-    expect(r.icon).toEqual([]);
-    r.pressClose();
-    expect(r.root()).toBeNull();
-    expect([r.kt.wanted, r.calls, r.icon]).toEqual([false, ['wanted false'], [true]]);
-    r.change(at('A', 0), at('B', 0)); // a kill and a new task open nothing
+    r.panel.showTab('quest');
+    r.change(at('A', 0), at('B', 0));
+    r.pass(60_000);
+    expect(r.panel.shownTab).toBe('quest');
+    r.close();
+    r.change(at('C', 0));
     r.pass(60_000);
     expect(r.root()).toBeNull();
     const again = rig({ storage: r.data });
     again.list(at('A', 10));
     expect(again.root()).toBeNull();
-    expect(again.icon).toEqual([true]);
   });
 
-  it('the icon brings it back where it was, and goes', () => {
-    const r = rig();
-    r.list(at('A', 10));
-    saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 120, y: 130 });
-    r.pressClose();
-    r.kt.window.forgetPosition(); // the place is read again from what is saved
-    r.kt.reopen();
-    expect([r.root()!.style.left, r.root()!.style.top]).toEqual(['120px', '130px']);
-    expect(r.shown()).toEqual(['A']);
-    expect([r.kt.wanted, r.calls, r.icon]).toEqual([true, ['wanted false', 'wanted true'], [true, false]]);
-    r.kt.reopen(); // nothing to do
-    expect(r.calls).toHaveLength(2);
-  });
-
-  it('the icon is there only while there is a kill task to come back to', () => {
-    const r = rig();
-    r.list(at('A', 10));
-    r.pressClose();
-    r.change(ktRow('A', { state: 'gone' }));
-    expect(r.icon).toEqual([true, false]);
-    r.change(at('B', 0));
-    expect(r.icon).toEqual([true, false, true]);
-    r.kt.endSession();
-    expect(r.icon).toEqual([true, false, true, false]);
-  });
-
-  it('follows the checkbox and a Track, and the next character has its own choice', () => {
-    const r = rig();
-    r.list(at('A', 10));
-    r.kt.setWanted(false);
-    expect([r.icon, r.calls]).toEqual([[true], []]); // the checkbox needs no telling
-    r.change(at('A', 0, { asked: true }));
-    expect(r.root()).not.toBeNull();
-    expect(r.icon).toEqual([true, false]);
-    r.pressClose();
-    r.who.scope = 'acct:Two';
-    r.list(at('A', 10));
-    expect(r.root()).not.toBeNull();
-    expect(r.icon).toEqual([true, false, true, false]);
-  });
-
-  it('ends a running route: the button that would stop it is gone', () => {
+  it('closing the window ends a running route; another tab or a fold does not', () => {
     const d = fakeDirections();
     const r = rig({ directions: d });
     r.list(at('A', 10, full()));
     r.click('go:A');
-    r.pressClose();
-    expect(d.active).toBeNull();
-  });
-
-  it('a press on the x never starts a drag', () => {
-    const r = rig();
-    r.list(at('A', 10));
-    const drag = (sel: string) => {
-      const before = r.root()!.style.left;
-      r.root()!.querySelector(sel)!.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 0, clientY: 0, bubbles: true }));
-      win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 200, clientY: 200 }));
-      const moved = r.root()!.style.left !== before;
-      win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 200, clientY: 200 }));
-      return moved;
-    };
-    expect(drag('.dwkt-close')).toBe(false);
-    expect(drag('.dwkt-title-text')).toBe(true);
-  });
-
-  it('a redraw leaves the focus on the x', () => {
-    const r = rig();
-    r.list(at('A', 10));
-    const x = r.all('.dwkt-close')[0]!;
-    x.focus();
-    r.change(at('A', 0), at('B', 0));
-    expect(doc.activeElement).toBe(x);
+    r.panel.showTab('quest');
+    r.frame();
+    (r.root()!.querySelector('.dwqp-fold') as HTMLElement).click();
+    r.frame();
+    (r.root()!.querySelector('.dwqp-fold') as HTMLElement).click();
+    r.panel.showTab('killTasks');
+    expect([d.active, d.stops]).toEqual(['A', 0]);
+    expect(r.control('go:A')!.textContent).toBe('Stop directions to Hunter A');
+    r.close();
+    expect([d.active, d.stops]).toEqual([null, 1]);
   });
 });
 
-describe('kill tasks window: hiding, focus and redraws', () => {
+describe('kill tasks tab: hiding, focus and redraws', () => {
   it('hides the row pressed and no other; Undo brings it back where it was and takes the focus there', () => {
     const r = rig();
     r.list(at('A', 10), at('B', 20), at('C', 30));
@@ -356,7 +329,7 @@ describe('kill tasks window: hiding, focus and redraws', () => {
   it('keeps focus and scroll over a count update', () => {
     const r = rig();
     r.list(at('A', 10), at('B', 20), at('C', 30));
-    const body = r.root()!.querySelector('.dwkt-body') as HTMLElement;
+    const body = r.body()!;
     r.control('hide:C')!.focus();
     body.scrollTop = 40;
     const swap = body.replaceChildren.bind(body);
@@ -367,7 +340,7 @@ describe('kill tasks window: hiding, focus and redraws', () => {
     expect(r.control('hide:C')).not.toBe(before); // it was redrawn
     expect(r.focused()).toBe('hide:C');
     expect(doc.activeElement).toBe(r.control('hide:C'));
-    expect((r.root()!.querySelector('.dwkt-body') as HTMLElement).scrollTop).toBe(40);
+    expect(r.body()!.scrollTop).toBe(40);
   });
 
   it('keeps focus on the ready line when it opens and when its count changes', () => {
@@ -414,57 +387,49 @@ describe('kill tasks window: hiding, focus and redraws', () => {
   });
 });
 
-describe('kill tasks window: size and place', () => {
-  it('opens at the Quests default spot, 340 wide, and holds five rows', () => {
+describe('kill tasks tab: how many rows', () => {
+  const seven = () => [1, 2, 3, 4, 5, 6, 7].map((n) => at(`T${n}`, n));
+  const many = () => Array.from({ length: 15 }, (_, i) => at(`T${i}`, 10 + i));
+
+  it('holds five rows in a window that fits its content, the rest under "2 more"', () => {
     const r = rig();
-    r.list(...[1, 2, 3, 4, 5, 6, 7].map((n) => at(`T${n}`, n)));
-    const root = r.root()!;
-    expect([root.style.width, root.style.left, root.style.top, root.style.height]).toEqual(['340px', '8px', '84px', '']);
+    r.list(...seven());
     expect(r.all('.dwkt-row')).toHaveLength(5);
+    expect(r.control('more')!.textContent).toBe('2 more');
+    expect(r.root()!.style.height).toBe('');
   });
 
-  it('holds as many rows as a resized window fits, at least one', () => {
-    expect([rowsThatFit(0), rowsThatFit(140), rowsThatFit(200), rowsThatFit(438)]).toEqual([1, 1, 3, 10]);
-    for (const [h, rows] of [[200, 3], [140, 1], [438, 7]]) {
+  it('holds more in a window the player made taller, and never fewer than five', () => {
+    expect([rowsThatFit(0), rowsThatFit(140), rowsThatFit(232), rowsThatFit(470)]).toEqual([1, 1, 3, 10]);
+    for (const [h, rows] of [[140, 5], [200, 5], [470, 10], [600, 13]] as const) {
       const r = rig();
-      saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 10, y: 10, w: 300, h });
-      r.list(...[1, 2, 3, 4, 5, 6, 7].map((n) => at(`T${n}`, n)));
+      saveFloatyWindowState(r.storage, 'acct:One', QUEST_TRACKER_WINDOW_ID, { x: 10, y: 10, w: 300, h });
+      r.list(...many());
       expect(r.all('.dwkt-row'), `${h}`).toHaveLength(rows);
       expect(r.root()!.style.width).toBe('300px');
-      r.kt.endSession();
+      r.end();
     }
   });
 
-  it('a resize by the corner saves the height and changes the row count; a title drag saves no height', () => {
+  it('a resize by the corner changes the row count', () => {
     const r = rig();
-    r.list(...[1, 2, 3, 4, 5, 6, 7].map((n) => at(`T${n}`, n)));
-    const drag = (sel: string, dx: number, dy: number) => {
-      r.root()!.querySelector(sel)!.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 0, clientY: 0, bubbles: true }));
-      win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: dx, clientY: dy }));
-      win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: dx, clientY: dy }));
-    };
-    const saved = () => loadFloatyWindowStates(r.storage, 'acct:One')[KILL_TASKS_WINDOW_ID];
-    drag('.dwkt-title', 30, 40);
-    expect(saved()).toMatchObject({ x: 30, y: 40 });
-    expect(saved()!.h).toBeUndefined();
-    drag('.dwkt-grip', 300, 200);
+    r.list(...many());
+    expect(r.all('.dwkt-row')).toHaveLength(5);
+    r.root()!.querySelector('.dwqp-grip')!.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 0, clientY: 0, bubbles: true }));
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 0, clientY: 470 }));
+    win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 0, clientY: 470 }));
     r.frame();
-    expect(saved()).toMatchObject({ w: 300, h: 200 });
-    expect(r.all('.dwkt-row')).toHaveLength(3);
-  });
-
-  it('is our own window id, kept out of the server options', () => {
-    expect(KILL_TASKS_WINDOW_ID).toBe(24);
-    expect(isClientLocalWindowId(KILL_TASKS_WINDOW_ID)).toBe(true);
+    expect(loadFloatyWindowStates(r.storage, 'acct:One')[QUEST_TRACKER_WINDOW_ID]).toMatchObject({ h: 470 });
+    expect(r.all('.dwkt-row')).toHaveLength(10);
   });
 });
 
-describe('kill tasks window: characters and reconnects', () => {
+describe('kill tasks tab: characters and reconnects', () => {
   it('shows nothing of the last character, and keeps each one\'s hidden tasks', () => {
     const r = rig();
     r.list(at('A', 10), at('B', 20));
     r.click('hide:B');
-    r.kt.endSession();
+    r.end();
     expect(r.root()).toBeNull();
     r.store.clear();
     r.who.scope = 'acct:Two';
@@ -486,7 +451,7 @@ describe('kill tasks window: characters and reconnects', () => {
     r.change(at('A', 0)); // a shown row does not move: N stays above A
     r.click('ready');
     expect(r.shown()).toEqual(['N', 'A', 'B', 'C', 'D']);
-    r.kt.endSession();
+    r.end();
     r.store.clear();
     r.who.scope = 'acct:Two';
     r.list(at('A', 1), at('B', 20), at('C', 30, full()), at('D', 40, full()), at('N', 5));
@@ -501,7 +466,7 @@ describe('kill tasks window: characters and reconnects', () => {
     r.change(at('C', 0));
     r.change(at('N', 0));
     expect(r.shown()).toEqual(['N', 'A', 'B', 'C']);
-    r.kt.endSession();
+    r.end();
     r.store.clear();
     r.list(...rows, at('N', 5));
     expect(r.shown()).toEqual(['N', 'A', 'B', 'C']);
@@ -523,18 +488,17 @@ describe('kill tasks: Track in the Quest List', () => {
     expect(r.calls).toEqual(['track SampleQuest', 'reveal']);
   });
 
-  it('a kill task turns the window on and shows its row, and leaves Quests alone', () => {
+  it('a kill task opens the Quests window on Kill tasks with its row, and asks for no quest', () => {
     const r = rig();
     r.list(at('A', 10), ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }));
-    r.kt.setWanted(false);
+    r.close();
     r.kt.track('W');
     r.frame();
     expect(r.calls).toEqual(['track W']);
     expect(r.root()).toBeNull();
     r.tracker.tracker = { quest: { hasQuest: false, questId: '' } };
     r.change(ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200, asked: true })); // the answer: the row, marked
-    expect(r.calls).toEqual(['track W', 'wanted true']);
-    expect(r.kt.wanted).toBe(true);
+    expect([r.calls, r.hunts, r.panel.shownTab]).toEqual([['track W'], ['killTasks'], 'killTasks']);
     r.frame();
     expect(r.control('more')!.getAttribute('aria-expanded')).toBe('true');
     expect(r.shown()).toContain('W');
@@ -566,12 +530,12 @@ describe('kill tasks: Track in the Quest List', () => {
   it('stops waiting, so a kill much later opens nothing', () => {
     const r = rig();
     r.list(at('A', 10));
-    r.kt.setWanted(false);
+    r.close();
     r.kt.track('A');
     r.pass(KT_TRACK_WAIT_MS);
     r.change(at('A', 0));
-    expect(r.calls).toEqual(['track A']);
-    expect(r.kt.wanted).toBe(false);
+    expect([r.calls, r.hunts]).toEqual([['track A'], []]);
+    expect(r.root()).toBeNull();
   });
 
   it('a Track that did not go out reveals only for what is no known kill task', () => {
@@ -584,13 +548,13 @@ describe('kill tasks: Track in the Quest List', () => {
   });
 });
 
-describe('kill tasks window: docks that grow upward', () => {
+describe('kill tasks tab: docks that grow upward', () => {
   /** A screen 1024 by 768 with the real snap resolver; `lead` is window 10, what the dock follows. */
   const dock = (snap: WindowSnap, lead: Box = { x: 600, y: 600, w: 340, h: 120 }) => {
     const resolve = (w: number, h: number) => resolveLayout(
-      { windows: new Map<number, WindowSnap>([[KILL_TASKS_WINDOW_ID, snap]]) },
-      new Map([[KILL_TASKS_WINDOW_ID, { w, h }], [10, { w: lead.w, h: lead.h }]]), new Map([[10, lead]]), { w: 1024, h: 768 },
-    ).get(KILL_TASKS_WINDOW_ID) ?? null;
+      { windows: new Map<number, WindowSnap>([[QUEST_TRACKER_WINDOW_ID, snap]]) },
+      new Map([[QUEST_TRACKER_WINDOW_ID, { w, h }], [10, { w: lead.w, h: lead.h }]]), new Map([[10, lead]]), { w: 1024, h: 768 },
+    ).get(QUEST_TRACKER_WINDOW_ID) ?? null;
     const hooks = { heightAnchor: () => heightAnchor(snap, lead, { w: 1024, h: 768 }), followsChain: () => false, isDragging: () => false };
     return { placeFor: resolve, adjustResize: (b: Box) => ({ ...b, ...resolve(b.w, b.h) }), snapHooks: () => hooks as unknown as WindowSnapHooks };
   };
@@ -627,18 +591,18 @@ describe('kill tasks window: docks that grow upward', () => {
     layOut();
     const r = rig(dock({ h: 'right', v: 'bottom', dx: 0, dy: 0 }));
     r.list(at('A', 10), at('B', 20), at('C', 30));
-    r.root()!.querySelector('.dwkt-grip')!.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 0, clientY: 0, bubbles: true }));
+    r.root()!.querySelector('.dwqp-grip')!.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 0, clientY: 0, bubbles: true }));
     win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 0, clientY: 200 }));
     win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 0, clientY: 200 }));
     expect(box(r)).toEqual({ top: 768 - 380, height: 380 });
   });
 
-  it('at its smallest the list gives way, not the title bar it is dragged by', () => {
+  it('at its smallest the list gives way and scrolls, not the tab row over it', () => {
     const r = rig();
     r.list(at('A', 10));
-    const title = win.getComputedStyle(r.root()!.querySelector('.dwkt-title')!);
-    expect(title.flexShrink).toBe('0');
-    expect(win.getComputedStyle(r.root()!.querySelector('.dwkt-body')!).flexShrink).toBe('1');
+    const list = win.getComputedStyle(r.body()!);
+    expect([list.minHeight, list.overflowY]).toEqual(['0', 'auto']);
+    expect(win.getComputedStyle(r.root()!.querySelector('.dwqp-tabs')!).flexShrink).toBe('0');
   });
 
   it('growing downward it stops above a window it is told to keep clear, and only one it is beside', () => {
@@ -648,14 +612,14 @@ describe('kill tasks window: docks that grow upward', () => {
     const r = rig({ ...under, keepClear: () => [{ x: 714, y: 420, w: 310, h: 132 }] });
     r.list(...rows);
     expect(box(r)).toEqual({ top: 180, height: 240 });
-    r.kt.endSession();
+    r.end();
     const s = rig({ ...under, keepClear: () => [{ x: 0, y: 420, w: 310, h: 132 }] });
     s.list(...rows);
     expect(box(s)).toEqual({ top: 180, height: 260 });
   });
 });
 
-describe('kill tasks window: a press and a redraw', () => {
+describe('kill tasks tab: a press and a redraw', () => {
   it('a redraw between mouse down and mouse up does not lose the click', () => {
     const r = rig();
     r.list(at('A', 10), at('B', 20));
@@ -668,6 +632,31 @@ describe('kill tasks window: a press and a redraw', () => {
     x.dispatchEvent(new win.MouseEvent('click', { detail: 1, bubbles: true }));
     expect(r.shown()).toEqual(['A']);
     expect(r.text()).toContain('11 / 50');
+  });
+
+  it('a count, the tab row or the title changing under a press does not lose the click', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20));
+    const body = r.body()!;
+    const watch = new win.MutationObserver(() => {});
+    watch.observe(r.root()!, { childList: true });
+    const x = r.control('hide:B')!;
+    x.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true }));
+    r.change(at('C', 0), at('D', 0, full())); // the tab's number and dot change
+    r.frame();
+    expect(r.label()).toEqual(['3', true]);
+    r.pass(1000);
+    const removed = (watch.takeRecords() as Array<{ removedNodes: ArrayLike<Node> }>).flatMap((m) => Array.from(m.removedNodes));
+    watch.disconnect();
+    // A pressed control that leaves the page, even for a moment, gets no click in a browser.
+    expect(removed.length).toBeGreaterThan(0);
+    expect(removed).not.toContain(body);
+    expect(x.isConnected).toBe(true);
+    x.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true }));
+    x.dispatchEvent(new win.MouseEvent('click', { detail: 1, bubbles: true }));
+    expect(r.shown()).toEqual(['C', 'A', 'D']);
+    expect(r.text()).not.toContain('Hunt B (');
+    expect(r.text()).toContain('Hidden: Hunt B');
   });
 
   it('a press let go somewhere else holds nothing up', () => {
@@ -722,14 +711,16 @@ describe('kill tasks: a row the server marks as asked for', () => {
     expect(r.calls).toEqual([]);
   });
 
-  it('turns the window on, and the checkbox follows; a chat command with no click does too', () => {
+  it('opens a closed Quests window on Kill tasks; a chat command with no click does too', () => {
     for (const click of [true, false]) {
       const r = hunting();
-      r.kt.setWanted(false);
+      r.close();
       if (click) r.kt.randomSent(true);
       r.change(pick());
-      expect(r.calls, `${click}`).toEqual(['wanted true']);
+      r.frame();
+      expect([r.calls, r.hunts, r.panel.shownTab], `${click}`).toEqual([[], ['killTasks'], 'killTasks']);
       expect(r.shown()[0]).toBe('P');
+      r.end(); // the two rigs share one document
     }
   });
 
@@ -755,9 +746,9 @@ describe('kill tasks: a row the server marks as asked for', () => {
 
   it('a mark in a whole list is no request', () => {
     const r = hunting();
-    r.kt.setWanted(false);
+    r.close();
     r.list(...five(), pick());
-    expect(r.kt.wanted).toBe(false);
+    expect([r.root(), r.hunts]).toEqual([null, []]);
     expect(r.store.rows.get('P')).not.toHaveProperty('asked');
   });
 
@@ -829,7 +820,7 @@ describe('kill tasks: a row the server marks as asked for', () => {
     r.tracker.tracker = tracked('Other');
     r.pass(16);
     expect(r.calls).toEqual(['reveal']);
-    r.kt.endSession(); // the two rigs share one document
+    r.end(); // the two rigs share one document
     const s = hunting();
     s.kt.randomSent(true);
     s.kt.randomSent(true);
@@ -860,7 +851,7 @@ describe('kill tasks: a row the server marks as asked for', () => {
   });
 });
 
-describe('kill tasks window: a task that has to be taken from its NPC', () => {
+describe('kill tasks tab: a task that has to be taken from its NPC', () => {
   const NEW_COUNT = 'Talk to the NPC to start a new count:';
   const again = ktRow('R', { state: 'readyAgain', availableAtUnix: KT_NOW - 60, counters: [{ have: 50, need: 50, label: 'Sample Beast' }] });
   const untaken = ktRow('N', { state: 'notTaken', touchedAtUnix: 0, counters: [{ have: 0, need: 50, label: 'Sample Beast' }], asked: true });
@@ -909,19 +900,17 @@ describe('kill tasks window: a task that has to be taken from its NPC', () => {
   });
 });
 
-describe('kill tasks window: the asked row is on screen', () => {
+describe('kill tasks tab: the asked row is on screen', () => {
   const TOP = 100, HIGH = 400, PITCH = 40;
   /** happy-dom lays nothing out: each child of the body is one pitch high, moved by the body's scroll. */
   const layOut = () => {
     win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
       const parent = this.parentElement;
-      // The rig's HUD is the page body: not scaled, so its rect is its layout size.
-      if (this.tagName === 'BODY') return { left: 0, top: 0, width: this.offsetWidth, height: this.offsetHeight, right: this.offsetWidth, bottom: this.offsetHeight };
-      const top = parent?.className === 'dwkt-body' ? TOP + Array.from(parent.children).indexOf(this) * PITCH - parent.scrollTop : TOP;
+      const top = parent?.classList.contains('dwkt-body') ? TOP + Array.from(parent.children).indexOf(this) * PITCH - parent.scrollTop : TOP;
       return { left: 0, top, width: 300, height: PITCH, right: 300, bottom: top + PITCH };
     };
   };
-  const body = (r: ReturnType<typeof rig>) => r.root()!.querySelector('.dwkt-body') as HTMLElement;
+  const body = (r: ReturnType<typeof rig>) => r.body()!;
   const inView = (r: ReturnType<typeof rig>, id: string) => {
     const at = r.all(`[data-task="${id}"]`)[0]!.getBoundingClientRect().top - TOP;
     return at >= 0 && at + PITCH <= HIGH;
@@ -962,20 +951,25 @@ describe('kill tasks window: the asked row is on screen', () => {
     expect(body(r).scrollTop).toBe(120);
   });
 
-  it('in a window that was turned off', () => {
+  it('in a window that was closed, and from the Quest tab, at the top of the list exactly', () => {
     layOut();
-    const r = rig();
-    r.list(...many(), again);
-    r.kt.setWanted(false);
-    r.change({ ...again, asked: true });
-    expect(inView(r, 'R')).toBe(true);
+    for (const away of ['closed', 'quest'] as const) {
+      const r = rig();
+      r.list(...many(), again);
+      if (away === 'closed') r.close(); else r.panel.showTab('quest');
+      r.change({ ...again, asked: true });
+      r.frame();
+      expect(inView(r, 'R'), away).toBe(true);
+      expect(r.all('[data-task="R"]')[0]!.getBoundingClientRect().top, away).toBe(body(r).getBoundingClientRect().top);
+      r.end();
+    }
   });
 });
 
-describe('kill tasks window: the Undo line takes the hidden row\'s place', () => {
+describe('kill tasks tab: the Undo line takes the hidden row\'s place', () => {
   const tall = () => Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', { configurable: true, get(this: HTMLElement) { return this.className.includes('dwkt-row') ? 47 : 300; } });
   /** The body's lines in order: a task's id, or 'undo'. */
-  const lines = (r: ReturnType<typeof rig>) => Array.from(r.root()!.querySelector('.dwkt-body')!.children)
+  const lines = (r: ReturnType<typeof rig>) => Array.from(r.body()!.children)
     .map((e) => (e as HTMLElement).dataset.task ?? (e.querySelector('[data-key="undo"]') ? 'undo' : null)).filter(Boolean);
 
   it('where the row was, as high as the row, so nothing below comes up under the pointer', () => {
@@ -1005,186 +999,5 @@ describe('kill tasks window: the Undo line takes the hidden row\'s place', () =>
     r.click('hide:T6');
     expect(lines(r)).toEqual(['T1', 'T2', 'T3', 'T4', 'T5', 'undo']);
     expect(r.all('.dwkt-head').map((e) => e.textContent)).toEqual(['Also in progress', 'Hidden by you']);
-  });
-});
-
-describe('kill tasks window: under the game\'s panels', () => {
-  const hud = () => {
-    const el = doc.createElement('div');
-    el.style.pointerEvents = 'none'; // the HUD layer lets the world be clicked through
-    doc.body.appendChild(el);
-    return el;
-  };
-
-  it('is a floaty window of the HUD layer: below every panel the player opens, and still clickable', () => {
-    const host = hud();
-    const r = rig({ host });
-    r.list(at('A', 10));
-    expect(r.root()!.parentElement).toBe(host);
-    expect(r.root()!.style.pointerEvents).toBe('auto');
-    // A game panel takes PANEL_BASE + 1 and up (LayoutRenderer), so this tier is under all of them and over the toolbar.
-    expect(Number(r.root()!.style.zIndex)).toBe(ZLayer.PANEL_BASE);
-    expect(r.root()!.dataset.dwTier).toBe('docked'); // makes way for Rynth's windows while they show
-  });
-
-  it('built while the HUD is hidden, it is placed once it can be measured', () => {
-    let height = 0; // nothing in a hidden layer has a size
-    Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => height });
-    const r = rig({ host: hud(), placeFor: (_w, h) => ({ x: 100, y: 500 - h }) });
-    r.list(at('A', 10));
-    expect(r.root()!.style.top).toBe('500px');
-    height = 200;
-    r.pass(16);
-    expect(r.root()!.style.top).toBe('300px');
-  });
-
-  it('comes back after the HUD is built again', () => {
-    const host = hud();
-    const r = rig({ host });
-    r.list(at('A', 10));
-    host.innerHTML = '';
-    r.pass(16);
-    expect(r.root()!.parentElement).toBe(host);
-    expect(r.shown()).toEqual(['A']);
-  });
-});
-
-describe('kill tasks window: a HUD scaled down below 800x600', () => {
-  const W = 800, H = 600, TOP = 100, PITCH = 40;
-  /**
-   * The HUD of an 800x600 design screen drawn at `s`: the window, the pointer and every rect are in page px, styles and
-   * scrollTop in design px. happy-dom lays nothing out, so a window is as high as it is sized to or as its rows.
-   */
-  const hud = async (s: number) => {
-    win = await loadDomWindow({ innerWidth: W * s, innerHeight: H * s });
-    doc = win.document;
-    const host = doc.createElement('div');
-    doc.body.appendChild(host);
-    const state = { shown: true };
-    Object.defineProperty(host, 'offsetWidth', { configurable: true, get: () => (state.shown ? W : 0) });
-    Object.defineProperty(host, 'offsetHeight', { configurable: true, get: () => (state.shown ? H : 0) });
-    host.getBoundingClientRect = () => (state.shown ? { left: 0, top: 0, width: W * s, height: H * s } : { left: 0, top: 0, width: 0, height: 0 }) as DOMRect;
-    Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (!state.shown) return 0;
-        const natural = parseInt(this.style.height, 10) || 60 + PITCH * this.querySelectorAll('[data-task]').length;
-        return Math.min(natural, parseInt(this.style.maxHeight, 10) || Infinity);
-      },
-    });
-    win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-      const parent = this.parentElement;
-      let left = parseInt(this.style.left, 10) || 0;
-      let top = parseInt(this.style.top, 10) || 0;
-      let height = this.offsetHeight;
-      if (parent?.className === 'dwkt-body') { top = TOP + Array.from(parent.children).indexOf(this) * PITCH - parent.scrollTop; height = PITCH; }
-      else if (this.className === 'dwkt-body') top = TOP;
-      const width = parseInt(this.style.width, 10) || 300;
-      return { left: left * s, top: top * s, width: width * s, height: height * s, right: (left + width) * s, bottom: (top + height) * s };
-    };
-    return { host: host as HTMLElement, state };
-  };
-  const style = (r: ReturnType<typeof rig>) => {
-    const t = r.root()!.style;
-    return { x: parseInt(t.left, 10), y: parseInt(t.top, 10), w: parseInt(t.width, 10) };
-  };
-  /** A press on `sel` at a design point, the pointer moved by (dx, dy) design px, then released. */
-  const drag = (r: ReturnType<typeof rig>, s: number, sel: string, dx: number, dy: number) => {
-    const from = style(r);
-    const at = (x: number, y: number) => ({ clientX: (from.x + 10 + x) * s, clientY: (from.y + 5 + y) * s, bubbles: true });
-    r.root()!.querySelector(sel)!.dispatchEvent(new win.MouseEvent('mousedown', at(0, 0)));
-    win.dispatchEvent(new win.MouseEvent('mousemove', at(dx, dy)));
-    win.dispatchEvent(new win.MouseEvent('mouseup', at(dx, dy)));
-  };
-  const saved = (r: ReturnType<typeof rig>) => loadFloatyWindowStates(r.storage, 'acct:One')[KILL_TASKS_WINDOW_ID];
-  const five = () => [1, 2, 3, 4, 5].map((n) => at(`T${n}`, n));
-  /** A character whose window is saved clear of the screen's edges, so a drag has room either way. */
-  const placed = () => {
-    const data = new Map<string, string>();
-    saveFloatyWindowState({ getItem: (k) => data.get(k) ?? null, setItem: (k, v) => { data.set(k, v); } }, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 460, y: 320 });
-    return data;
-  };
-
-  it.each([1, 0.8])('at scale %s a title drag follows the pointer, by a little and to the right and bottom edges', async (s) => {
-    const { host } = await hud(s);
-    const r = rig({ host, storage: placed() });
-    r.list(...five());
-    expect(style(r)).toEqual({ x: 460, y: 320, w: 340 });
-    drag(r, s, '.dwkt-title', -2, -2);
-    expect(style(r)).toEqual({ x: 458, y: 318, w: 340 });
-    drag(r, s, '.dwkt-title', -100, -100);
-    expect(saved(r)).toMatchObject({ x: 358, y: 218, w: 340 });
-    drag(r, s, '.dwkt-title', 5000, 5000);
-    expect(style(r)).toEqual({ x: W - 340, y: H - 260, w: 340 });
-  });
-
-  it.each([1, 0.8])('at scale %s the corner grip sizes by what the pointer moved, down to the bottom edge', async (s) => {
-    const { host } = await hud(s);
-    const r = rig({ host, storage: placed() });
-    r.list(...five());
-    drag(r, s, '.dwkt-title', -100, -200);
-    drag(r, s, '.dwkt-grip', -30, 0);
-    expect(saved(r)).toMatchObject({ x: 360, y: 120, w: 310, h: 260 });
-    drag(r, s, '.dwkt-grip', 0, 40);
-    expect(saved(r)).toMatchObject({ w: 310, h: 300 });
-    drag(r, s, '.dwkt-grip', 0, 5000);
-    expect(saved(r)).toMatchObject({ y: 120, h: H - 120 });
-  });
-
-  it.each([1, 0.8])('at scale %s a window with no saved height grows as far as the design screen goes', async (s) => {
-    const { host } = await hud(s);
-    const r = rig({ host, storage: placed() });
-    r.list(...five());
-    expect(r.root()!.style.maxHeight).toBe(`${H - 320}px`);
-  });
-
-  it.each([1, 0.8])('at scale %s an asked row is scrolled to the top of the list exactly', async (s) => {
-    const { host } = await hud(s);
-    const r = rig({ host });
-    const again = ktRow('R', { state: 'readyAgain', availableAtUnix: KT_NOW - 60 });
-    r.list(...Array.from({ length: 11 }, (_, i) => at(`T${i}`, 10 + i)), again);
-    r.change({ ...again, asked: true });
-    const body = r.root()!.querySelector('.dwkt-body') as HTMLElement;
-    body.scrollTop = 800;
-    r.change({ ...again, asked: false });
-    r.change({ ...again, asked: true });
-    const row = r.all('[data-task="R"]')[0]!;
-    expect(row.getBoundingClientRect().top).toBeCloseTo(body.getBoundingClientRect().top, 6);
-    expect(body.scrollTop).toBe(Array.from(body.children).indexOf(row) * PITCH);
-  });
-
-  it('a place and a height saved on a bigger screen are brought onto the design screen, and kept as saved', async () => {
-    const { host } = await hud(0.8);
-    const r = rig({ host });
-    saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 1000, y: 500, w: 340, h: 900 });
-    r.list(...five());
-    expect(style(r)).toEqual({ x: W - 340, y: H - 140, w: 340 });
-    expect(r.root()!.style.height).toBe(`${H}px`);
-    expect(saved(r)).toMatchObject({ x: 1000, y: 500, h: 900 });
-  });
-
-  it.each([1, 0.8])('at scale %s a window built while the HUD is hidden takes its saved place when shown', async (s) => {
-    const { host, state } = await hud(s);
-    state.shown = false;
-    const r = rig({ host });
-    saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 460, y: 440, w: 340, h: 600 });
-    r.list(...five());
-    state.shown = true;
-    r.frame();
-    expect(style(r)).toEqual({ x: 460, y: 440, w: 340 });
-    expect(r.root()!.style.height).toBe('600px');
-  });
-
-  it('also when a row changes in the very frame the HUD appears', async () => {
-    const { host, state } = await hud(0.8);
-    state.shown = false;
-    const r = rig({ host });
-    saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 460, y: 440, w: 340, h: 600 });
-    r.list(...five());
-    state.shown = true;
-    r.change(at('T9', 1));
-    expect(style(r)).toEqual({ x: 460, y: 440, w: 340 });
-    expect(r.root()!.style.height).toBe('600px');
-    expect(r.shown()).toContain('T9');
   });
 });

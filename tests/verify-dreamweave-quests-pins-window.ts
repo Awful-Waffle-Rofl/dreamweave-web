@@ -923,12 +923,8 @@ describe('the Quests HUD icon', () => {
     expect(opened).toEqual(['quests']);
     setWindowIconVisible(q, false);
     expect(q.hidden).toBe(true);
-    const both = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openReport: () => {}, openQuests: () => {}, openKillTasks: () => opened.push('kill tasks') });
-    expect(both.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['report', 'quests', 'kill-tasks']);
-    const kt = both.at(-1)!;
-    expect([kt.hidden, kt.getAttribute('aria-label'), kt.title]).toEqual([true, 'Kill Tasks', 'Kill Tasks']);
-    click(kt);
-    expect(opened).toEqual(['quests', 'kill tasks']);
+    const both = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openReport: () => {}, openQuests: () => {} });
+    expect(both.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['report', 'quests']);
     const noQuests = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openReport: () => {} });
     expect(noQuests.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['report']);
   });

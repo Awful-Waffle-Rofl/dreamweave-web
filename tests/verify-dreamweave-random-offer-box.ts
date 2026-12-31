@@ -50,8 +50,10 @@ function rig(o: { wire?: number; rewardMask?: number } = {}) {
   store.noteWireVersion(wire as 8 | 9);
   sent.length = 0;
   const data = new Map<string, string>();
-  const killTasks = createKillTasks(doc, doc.body, {
-    store: killStore, tracker: store, track: (id) => feed.track(id), revealQuests: () => { reveals.push(now); },
+  // A show of the Quest tab is a reveal; this file's subject is the offer box, so the window itself is left alone.
+  const killTasks = createKillTasks(doc, {
+    store: killStore, tracker: store, track: (id) => feed.track(id), showTab: (tab) => { if (tab === 'quest') reveals.push(now); },
+    questsHidden: () => false, sizedHeight: () => null,
     storage: () => ({ getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } }),
     scope: () => 'acct:One', now: () => now,
   });

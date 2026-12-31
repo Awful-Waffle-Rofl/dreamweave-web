@@ -1,6 +1,6 @@
 /**
  * DreamWeave UI window snapping: how tall a panel that grows with its content may get. It stops above the windows it has to
- * keep clear and scrolls instead (Kill Tasks, Pins). Everything is in the px of the panel's own layer.
+ * keep clear and scrolls instead (the Quests window's tabs, Pins). Everything is in the px of the panel's own layer.
  */
 import type { WindowSnapHooks } from './snapController.js';
 
