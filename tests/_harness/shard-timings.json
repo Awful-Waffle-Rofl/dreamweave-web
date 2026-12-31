@@ -668,8 +668,6 @@
   "tests/verify-dreamweave-charinfo-augs-gameui.ts": 0.5,
   "tests/verify-dreamweave-charinfo-augs-golden.ts": 0.4,
   "tests/verify-dreamweave-charinfo-augs.ts": 1.5,
-  "tests/verify-dreamweave-charinfo-stamps-model.ts": 0,
-  "tests/verify-dreamweave-charinfo-stamps-panel.ts": 0.1,
   "tests/verify-dreamweave-chat-command-list-wiring.ts": 0,
   "tests/verify-dreamweave-chat-command-list.ts": 0,
   "tests/verify-dreamweave-chat-command-suggest-ui.ts": 0.3,

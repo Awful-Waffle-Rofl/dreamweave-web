@@ -227,8 +227,6 @@ import { AC1999_SPELLBAR_DRAG_SCROLL, DragScrollClock, dragScrollRegion, layoutD
 import { isUseTargetCompatible, spellFormulaTargetingType, inqSpellTargetType } from '@ac/shared';
 import { buildCharacterInfoReport } from './CharacterInfoReport.js';
 import type { CharacterInfoSource } from './CharacterInfoReport.js';
-import { mountStampsSection, type StampsSectionHandle } from '../dreamweave/ui/charInfoStamps/stampsPanel.js';
-import type { StampsState } from '../dreamweave/quests/questTracker.js';
 import { AUG_IDS, charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
 import { buildVitaePanelText, vitaePenaltyPercent, VITAE_STRING_IDS } from './VitaePanelText.js';
 import type { VitaePanelSource } from './VitaePanelText.js';
@@ -3156,9 +3154,6 @@ export class GameUI {
   characterInfoSource: (() => CharacterInfoSource) | null = null;
   /** DreamWeave: the augmentation list under the Character Information text (null elsewhere and while the panel is shut). */
   private charInfoAugList: AugListHandle | null = null;
-  private charInfoStampsList: StampsSectionHandle | null = null;
-  /** DreamWeave Quest Stamps section data (main.ts wires the quest tracker store); null leaves the section out. */
-  charInfoStampsSource: { stamps: () => StampsState | null; subscribe: (fn: () => void) => () => void } | null = null;
 
   // Vitae panel (gmVitaeUI, element class 0x10000020, layout 0x21000020 —
   // CORE.5.b.a). A 300x362 window whose body is one text element
@@ -27293,7 +27288,6 @@ export class GameUI {
 
   private disposeCharInfoAugs(): void {
     this.charInfoAugList?.dispose(); this.charInfoAugList = null;
-    this.charInfoStampsList?.dispose(); this.charInfoStampsList = null;
   }
 
   /** A property value arrived: the augmentation list (when shown) redraws if it is one of its counts. */
@@ -27396,12 +27390,6 @@ export class GameUI {
           viewer: () => inqPlayerCoords(this.playerMapCell.x, this.playerMapCell.y, this.playerMapCell.outside),
         },
       });
-    }
-    if (isDreamWeave() && this.charInfoStampsSource) {
-      // Quest Stamps (kind 4 of the quest tracker feed): after the augmentation list; hidden until a v2 server sends it.
-      const src = this.charInfoStampsSource;
-      this.charInfoStampsList = mountStampsSection({ doc: document, stamps: src.stamps, subscribe: src.subscribe, width: WRAP_W });
-      content.appendChild(this.charInfoStampsList.el);
     }
     body.appendChild(viewport);
     const bar = handle.elements.get(0x1000011e);
