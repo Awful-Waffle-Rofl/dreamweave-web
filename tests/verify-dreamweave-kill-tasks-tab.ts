@@ -49,7 +49,7 @@ function fakeDirections() {
 type Box = { x: number; y: number; w: number; h: number };
 const noQuest = (): QuestsPinsInput => ({ tracker: buildTrackerView(null, false, KT_NOW * 1000), pins: { rows: [], enabled: false } });
 /** The window and the tab wired as main.ts wires them. The character's saved tab is Kill tasks, so its rows are on screen. */
-function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string> } & Partial<Pick<QuestsPinsDeps, 'placeFor' | 'adjustResize' | 'keepClear' | 'snapHooks'>> = {}) {
+function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string>; stamps?: boolean } & Partial<Pick<QuestsPinsDeps, 'placeFor' | 'adjustResize' | 'keepClear' | 'snapHooks'>> = {}) {
   const clock = { ms: 1000 };
   const store = new KillTaskStore(() => KT_NOW * 1000);
   const data = o.storage ?? new Map<string, string>();
@@ -63,12 +63,13 @@ function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, str
   const net = { sends: true };
   const uiKey = (): string => `dw-quest-tracker-ui:${who.scope}`;
   const geometry = () => loadFloatyWindowStates(storage, who.scope)[QUEST_TRACKER_WINDOW_ID] ?? null;
+  const stampsTab = { available: true, count: 0, dot: false, mount: () => {}, unmount: () => {}, update: () => false };
   const panel: QuestsPinsPanel = new QuestsPinsPanel(doc, doc.body, qpDeps({
     loadUi: () => (data.has(uiKey()) ? parseQpUi(data.get(uiKey())) : { ...DEFAULT_QP_UI, heightRev: 1, tab: 'killTasks' }),
     saveUi: (u) => { storage.setItem(uiKey(), JSON.stringify(u)); },
     loadGeometry: geometry,
     saveGeometry: (g) => saveFloatyWindowState(storage, who.scope, QUEST_TRACKER_WINDOW_ID, { ...geometry(), ...g }),
-    tabs: () => ({ killTasks: kt.tab }),
+    tabs: () => (o.stamps ? { killTasks: kt.tab, stamps: stampsTab } : { killTasks: kt.tab }),
     closed: () => o.directions?.stop(),
     placeFor: o.placeFor, adjustResize: o.adjustResize, keepClear: o.keepClear, snapHooks: o.snapHooks,
   }));
@@ -999,5 +1000,118 @@ describe('kill tasks tab: the Undo line takes the hidden row\'s place', () => {
     r.click('hide:T6');
     expect(lines(r)).toEqual(['T1', 'T2', 'T3', 'T4', 'T5', 'undo']);
     expect(r.all('.dwkt-head').map((e) => e.textContent)).toEqual(['Also in progress', 'Hidden by you']);
+  });
+});
+
+describe('kill tasks: where a Track or a Random lands', () => {
+  const FROM = ['closed', 'folded', 'quest', 'killTasks', 'stamps'] as const;
+  const tracked = (questId: string) => ({ quest: { hasQuest: true, questId } });
+  const from = (state: (typeof FROM)[number]) => {
+    const r = rig({ stamps: true });
+    r.tracker.tracker = tracked('Main');
+    r.list(at('A', 10), at('B', 20));
+    if (state === 'closed') r.close();
+    else if (state === 'folded') (r.root()!.querySelector('.dwqp-fold') as HTMLElement).click();
+    else r.panel.showTab(state);
+    r.frame();
+    return r;
+  };
+  const pick = () => ktRow('P', { state: 'notTaken', touchedAtUnix: 0, asked: true });
+
+  it.each(FROM)('a kill task, from %s: the window opens unfolded on Kill tasks with the row', (state) => {
+    for (const how of ['track', 'random', 'chat command'] as const) {
+      const r = from(state);
+      if (how === 'track') r.kt.track('P');
+      if (how === 'random') r.kt.randomSent(true);
+      r.change(pick());
+      r.frame();
+      expect([r.panel.shownTab, r.panel.uiState.closed, r.panel.uiState.collapsed], how).toEqual(['killTasks', false, false]);
+      expect(r.shown()[0], how).toBe('P');
+      r.pass(KT_TRACK_WAIT_MS);
+      expect(r.calls.filter((c) => c === 'reveal'), how).toEqual([]);
+      r.end();
+    }
+  });
+
+  it.each(FROM)('a quest, from %s: the Quest tab, the window opened but not unfolded', (state) => {
+    for (const how of ['track', 'random'] as const) {
+      const r = from(state);
+      if (how === 'track') r.kt.track('Other'); else r.kt.randomSent(true);
+      r.tracker.tracker = tracked('Other');
+      r.pass(16);
+      const folded = state === 'folded';
+      expect([r.panel.shownTab, r.panel.uiState.closed, r.panel.uiState.collapsed, r.panel.uiState.tab], how).toEqual([folded ? null : 'quest', false, folded, 'quest']);
+      expect(r.root(), how).not.toBeNull();
+      r.end();
+    }
+  });
+});
+
+describe('kill tasks: the first list since hunts moved into the Quests window', () => {
+  const UI = 'dw-quest-tracker-ui:acct:One';
+  const FLAG = 'dw-qp-kill-tab:acct:One';
+  const data = (ui: Record<string, unknown> | null, more: Record<string, string> = {}) =>
+    new Map<string, string>([...(ui ? [[UI, JSON.stringify({ heightRev: 1, tab: 'quest', ...ui })] as [string, string]] : []), ...Object.entries(more)]);
+
+  it.each([['closed', { closed: true }], ['folded', { collapsed: true }]] as const)('opens a %s Quests window on the hunts, once', (_name, ui) => {
+    const storage = data(ui);
+    const r = rig({ storage });
+    r.frame();
+    expect([r.panel.shownTab, storage.has(FLAG)]).toEqual([null, false]);
+    r.list(at('A', 10));
+    r.frame();
+    expect([r.panel.shownTab, r.panel.uiState.closed, r.panel.uiState.collapsed, r.shown()]).toEqual(['killTasks', false, false, ['A']]);
+    expect(storage.get(FLAG)).toBe('1');
+    r.close();
+    r.end();
+    r.store.clear();
+    r.list(at('A', 10)); // a reconnect
+    expect(r.root()).toBeNull();
+    const again = rig({ storage }); // the next visit
+    again.list(at('A', 10));
+    expect(again.root()).toBeNull();
+  });
+
+  it('never for a player who had Kill Tasks closed, nor without hunts, and then never later either', () => {
+    for (const [name, more, rows] of [['closed by its x', { 'dw-kill-tasks-closed:acct:One': '1' }, [at('A', 10)]], ['no hunts', {}, []]] as const) {
+      const storage = data({ closed: true }, more);
+      const r = rig({ storage });
+      r.list(...rows);
+      r.frame();
+      expect([r.root(), storage.get(FLAG)], name).toEqual([null, '1']);
+      storage.delete('dw-kill-tasks-closed:acct:One');
+      const again = rig({ storage });
+      again.list(at('A', 10));
+      expect(again.root(), name).toBeNull();
+    }
+  });
+
+  it('leaves an open Quests window as it is, and one closed later stays closed', () => {
+    const storage = data(null);
+    storage.set(UI, JSON.stringify({ heightRev: 1, tab: 'quest' }));
+    const r = rig({ storage });
+    r.list(at('A', 10));
+    r.frame();
+    expect([r.panel.shownTab, r.hunts, storage.get(FLAG)]).toEqual(['quest', [], '1']);
+    r.close();
+    const again = rig({ storage });
+    again.list(at('A', 10));
+    expect(again.root()).toBeNull();
+  });
+
+  it('is asked for each character, and a server without kill tasks writes nothing', () => {
+    const storage = data({ closed: true });
+    storage.set('dw-quest-tracker-ui:acct:Two', JSON.stringify({ closed: true, heightRev: 1 }));
+    const r = rig({ storage });
+    r.change(at('A', 10)); // no list: an older server
+    expect([r.root(), storage.has(FLAG)]).toEqual([null, false]);
+    r.list(at('A', 10));
+    expect(r.panel.shownTab).toBe('killTasks');
+    r.end();
+    r.store.clear();
+    r.who.scope = 'acct:Two';
+    r.list(at('A', 10));
+    r.frame();
+    expect([r.panel.shownTab, storage.get('dw-qp-kill-tab:acct:Two')]).toEqual(['killTasks', '1']);
   });
 });
