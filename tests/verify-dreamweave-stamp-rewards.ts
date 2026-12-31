@@ -28,6 +28,15 @@ describe('waiting at Watari Jun', () => {
     const w = waitingRewards(ladderState(960, { highWater: 1000, claimed: [100, 250, 500, 750] }));
     expect(w.map((r) => r.name)).toEqual(['Low crate', 'Drift Pack']);
   });
+  it('rows in any order give the same list, in threshold order', () => {
+    const s = ladderState(612, { claimed: [100] });
+    expect(waitingRewards({ ...s, rows: [...s.rows].reverse() })).toEqual(waitingRewards(s));
+  });
+  it('a gem row whose label names no place is still named and waiting', () => {
+    const s = ladderState(100);
+    const rows = s.rows.map((r) => (r.threshold === 100 ? { ...r, label: 'Market listings +5' } : r));
+    expect(waitingRewards({ ...s, rows })).toEqual([reward(100, 'gem', 'Portal gem')]);
+  });
   it('an alt with the account crates collected and its own gem not: the gem alone', () => {
     const s = ladderState(260, { claimed: [100], claimedCrates: [250] });
     expect(waitingRewards(s)).toEqual([reward(250, 'gem', 'Town Network gem')]);
@@ -70,6 +79,15 @@ describe('stamps view', () => {
     expect(at(v, '750')).toMatchObject({ what: 'Mines gem, Low crate', muted: '', tag: 'in 138', tone: 'next', shape: 'diamond' });
     expect(at(v, '800')).toMatchObject({ tag: 'in 188', tone: 'ahead' });
     expect(at(v, '1,000')).toMatchObject({ what: 'Plateau gem, Low crate, Drift Pack', muted: 'Pickup speed cap +0.10' });
+  });
+  it('the bar never reads full while a payout is still ahead', () => {
+    expect(buildStampsView(ladderState(1999), CLOSED).barPct).toBe(99);
+    expect(buildStampsView(ladderState(612), CLOSED).barPct).toBe(45);
+  });
+  it('rows in any order give the same view', () => {
+    const s = ladderState(612, { claimed: [100, 250] });
+    const open = { earlier: true, later: true };
+    expect(buildStampsView({ ...s, rows: [...s.rows].reverse() }, open)).toEqual(buildStampsView(s, open));
   });
   it('earlier and later open the whole ladder; a collected rung says so', () => {
     const v = buildStampsView(ladderState(612, { claimed: [100, 250] }), { earlier: true, later: true });

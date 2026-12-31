@@ -94,6 +94,26 @@ describe('Stamps tab', () => {
     expect(button(body, 'Show the rest, up to 5,000')).toBeDefined();
   });
 
+  it('a keyboard press gets its focus back without moving the scroll', () => {
+    const { tab, body } = setup();
+    tab.mount(body);
+    const later = button(body, 'Show the rest, up to 5,000');
+    later.focus();
+    const focus = vi.spyOn(win.HTMLElement.prototype as HTMLElement, 'focus');
+    later.dispatchEvent(new win.MouseEvent('click', { bubbles: true, detail: 0 }));
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+    expect(win.document.activeElement).toBe(button(body, 'Show fewer'));
+    focus.mockRestore();
+  });
+
+  it('a ladder that lost its rows empties the body', () => {
+    const { held, tab, body } = setup();
+    tab.mount(body);
+    held.state = { ...ladderState(612), rows: [] };
+    expect(tab.update(0)).toBe(true);
+    expect(body.textContent).toBe('');
+  });
+
   it('redraws only when the state object changed', () => {
     const { held, tab, body } = setup();
     expect(tab.update(0)).toBe(false); // not mounted

@@ -118,9 +118,9 @@ export class StampsTab implements QpTabBody {
     const active = this.doc.activeElement as HTMLElement | null;
     const focused = active && body.contains(active) ? active.dataset.key : undefined;
     body.textContent = '';
-    if (!s || !s.enabled) return;
+    if (!s || !s.enabled || s.rows.length === 0) return;
     body.appendChild(this.view(buildStampsView(s, { earlier: this.earlier, later: this.later })));
-    if (focused) body.querySelector<HTMLElement>(`[data-key="${focused}"]`)?.focus();
+    if (focused) body.querySelector<HTMLElement>(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
   }
 
   private el(tag: string, cls: string, text?: string): HTMLElement {

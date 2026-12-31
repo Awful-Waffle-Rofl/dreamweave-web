@@ -103,7 +103,7 @@ export interface StampsView {
   totalLabel: string;
   /** Muted line shown when the account's best count is above the current total. */
   bestNote: string | null;
-  /** From the last payout to the next one, 0..100. */
+  /** From the last payout to the next one, 0..99 while one is ahead; 100 once every payout is reached. */
   barPct: number;
   payGap: string;
   payWhat: string;
@@ -170,7 +170,7 @@ export function buildStampsView(s: StampsState, open: { earlier: boolean; later:
     total: groupDigits(s.accountTotal),
     totalLabel: `${s.accountTotal === 1 ? 'stamp' : 'stamps'} on this account`,
     bestNote: best > s.accountTotal ? `Milestones count your best: ${groupDigits(best)}` : null,
-    barPct: nextPay ? Math.max(0, Math.min(100, Math.round((100 * (best - lastPay)) / (nextPay.threshold - lastPay)))) : 100,
+    barPct: nextPay ? Math.max(0, Math.min(99, Math.round((100 * (best - lastPay)) / (nextPay.threshold - lastPay)))) : 100,
     payGap: nextPay ? `${groupDigits(nextPay.threshold - best)} to the next payout:` : 'Every payout reached',
     payWhat: nextPay ? rewardList(payouts(nextPay)) : '',
     ready: waiting.length > 0 ? rewardList(waiting) : null,
