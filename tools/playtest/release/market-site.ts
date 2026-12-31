@@ -201,15 +201,16 @@ export class SitePlayer {
 
   async myListings(): Promise<MyListingRow[]> {
     await this.open('/MyListings');
-    return this.page.$$eval('table.my-listings tbody tr', (rows) => rows.map((tr) => {
+    // No named function inside a page callback: tsx adds a `__name` helper to one, which the page does not have.
+    const rows = await this.page.$$eval('table.my-listings tbody tr', (trs) => trs.map((tr) => {
       const td = Array.from(tr.querySelectorAll('td'));
-      const text = (e: Element | undefined | null): string => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
       const closes = tr.querySelector('td.history-when .row-sub');
-      return {
-        id: Number(tr.id.replace('listing-', '')), name: text(tr.querySelector('a.row-name')), qty: text(td[2]), price: text(td[3]),
-        listed: text(td[4]?.childNodes[0] as Element), closes: closes ? text(closes) : null,
-      };
+      return [
+        tr.id.replace('listing-', ''), tr.querySelector('a.row-name')?.textContent ?? '', td[2]?.textContent ?? '', td[3]?.textContent ?? '',
+        td[4]?.childNodes[0]?.textContent ?? '', closes?.textContent ?? '',
+      ].map((t) => t.replace(/\s+/g, ' ').trim());
     }));
+    return rows.map((r) => ({ id: Number(r[0]), name: r[1]!, qty: r[2]!, price: r[3]!, listed: r[4]!, closes: r[5] || null }));
   }
 
   private browseRows(): Promise<BrowseRow[]> {

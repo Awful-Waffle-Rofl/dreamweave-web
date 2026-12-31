@@ -1,5 +1,5 @@
 /** K-3: the bank of both sides is right after an order fill, a cancel and a listing sale (ACE #2959). Private server only. */
-import type { ReleaseCase } from '../lib.ts';
+import type { CaseContext, ReleaseCase } from '../lib.ts';
 import { lossLines, MMD, splitLines } from '../market.ts';
 import { bank, create, deposit, fund, list, market, mmd, needRealm, openSite, sitePlayer, toMarketplace } from '../market-steps.ts';
 
@@ -11,7 +11,7 @@ export const k3: ReleaseCase = {
   title: 'The bank is right on both sides',
   needs: { clients: ['staff', 'plain'], market: true },
   timeLimitS: 480,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
     const realm = needRealm(ctx);
     await fund(ctx, staff, plain, 20);

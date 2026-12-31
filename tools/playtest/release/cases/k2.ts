@@ -1,5 +1,5 @@
 /** K-2: add more units to an open Wanted order (ACE #2951, market #203). Private server only; drives the market pages. */
-import type { ReleaseCase } from '../lib.ts';
+import type { CaseContext, ReleaseCase } from '../lib.ts';
 import { MMD } from '../market.ts';
 import { BAG_NAME, bank, deposit, create, fund, mmd, needRealm, openSite, sitePlayer, toMarketplace } from '../market-steps.ts';
 
@@ -11,7 +11,7 @@ export const k2: ReleaseCase = {
   title: 'Add more to a Wanted order',
   needs: { clients: ['staff', 'plain'], market: true },
   timeLimitS: 600,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
     const realm = needRealm(ctx);
     await fund(ctx, staff, plain, 20);
@@ -25,7 +25,7 @@ export const k2: ReleaseCase = {
     const buyer = await sitePlayer(site, plain);
     const seller = await sitePlayer(site, staff);
     const order = async () => (await buyer.orders()).find((o) => o.material === MATERIAL);
-    const expiresAt = (): string => realm.sql("SELECT expires_At FROM market_buy_order WHERE status = 0 ORDER BY id DESC LIMIT 1")[0]?.[0] ?? '';
+    const expiresAt = (): string => realm.sql("SELECT expires_At FROM market_buy_order WHERE status = 1 ORDER BY id DESC LIMIT 1")[0]?.[0] ?? '';
 
     const b0 = await bank(ctx, plain);
     const posted = await buyer.postOrder(MATERIAL, 10, 1);
@@ -39,7 +39,7 @@ export const k2: ReleaseCase = {
     const two = await order();
     ctx.check('after the seller sells 8, remaining is 2', two?.remaining === '2 of 10', `"${sold.success}"; row: remaining ${two?.remaining ?? 'no row'}, escrow ${two?.escrow}, expires ${two?.expires}`);
 
-    // Bring the expiry nearer in the realm's database is not possible without a restart, so the stored date is compared instead.
+    // The page shows the expiry in whole days, so the stored date is what shows a move of seconds.
     const end1 = expiresAt();
     await ctx.sleep(2000);
     const b2 = await bank(ctx, plain);
