@@ -386,7 +386,7 @@ import type { TrackerPin } from './dreamweave/quests/questTracker.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from './dreamweave/quests/QuestLogPanel.js';
 import { buildTrackerView, openWikiUrl, serverNowFor } from './dreamweave/quests/questTrackerPanelModel.js';
 import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
-import { parseListPrefs } from './dreamweave/quests/questListModel.js';
+import { parseListPrefs, serializeListPrefs } from './dreamweave/quests/questListModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
@@ -10240,6 +10240,8 @@ async function main() {
     supportsRandomFiltered: () => randomOffer.listDeps.supportsRandomFiltered(),
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     requestList: () => questTrackerFeed.requestList(),
+    supportsAmounts: () => questTrackerFeed.supportsAmounts,
+    wantAmounts: (wanted, level) => questTrackerFeed.setAmounts(wanted, level),
     playerLevel: () => playerState.level ?? 0,
     // The window's floaty state holds position and size together: each save keeps the other's half.
     loadPosition: () => savedWindowPos(QUEST_LOG_WINDOW_ID),
@@ -10253,7 +10255,7 @@ async function main() {
     snapHooks: () => gameUI.windowSnap,
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(QUEST_LOG_WINDOW_ID, w, h) ?? null,
     loadPrefs: () => { try { return parseListPrefs(pageStorage('local').getItem(`dw-quest-list-prefs:${pinsPanelScope}`)); } catch { return parseListPrefs(null); } },
-    savePrefs: (p) => { try { pageStorage('local').setItem(`dw-quest-list-prefs:${pinsPanelScope}`, JSON.stringify(p)); } catch { /* storage disabled: the choice lasts the session */ } },
+    savePrefs: (p) => { try { pageStorage('local').setItem(`dw-quest-list-prefs:${pinsPanelScope}`, serializeListPrefs(p)); } catch { /* storage disabled: the choice lasts the session */ } },
     isDisabled: () => questTrackerStore.disabled,
     resized: () => gameUI.windowSnap?.placeFollowers(QUEST_LOG_WINDOW_ID),
     windowOpacity: questWindowOptions.windowOpacity,

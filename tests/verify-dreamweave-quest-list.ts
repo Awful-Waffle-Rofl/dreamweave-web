@@ -1,13 +1,13 @@
 /**
- * DreamWeave quest list (W3): the Quest List window's view model (tabs, groups, sort, search, level filter, track rules)
- * and the panel on a happy-dom document (group order, Show completed, Track, tabs and prefs, loading and paged fallback, resize).
+ * DreamWeave quest list (W3): the Quest List window's view model (groups, sort, search, level filter, track rules)
+ * and the panel on a happy-dom document (group order, folding sections, Track, prefs, loading and paged fallback, resize).
  */
 import { describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import type { LogEntry } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import {
-  GROUP_LABELS, GROUP_ORDER, LIST_STALLED_TEXT, RewardBit, bitMask, buildListView, groupOf, isRepeatableEntry, parseListPrefs, pickFilteredRandom, remainingText, type ListOptions,
+  GROUP_LABELS, GROUP_ORDER, LIST_STALLED_TEXT, RewardBit, bitMask, DEFAULT_FOLDS, DEFAULT_LIST_PREFS, buildListView, groupOf, isRepeatableEntry, pickFilteredRandom, type ListOptions, type ListPrefs,
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QUEST_LIST_WAIT_MS, QuestLogPanel, type ListSource, type QuestLogPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { SNAPPABLE_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
@@ -22,7 +22,7 @@ function e(over: Partial<LogEntry> = {}): LogEntry {
   };
 }
 const opts = (over: Partial<ListOptions> = {}): ListOptions => ({
-  playerLevel: 50, serverNowUnix: SERVER_NOW, tab: 'permanent', hideAbove: false, showCompleted: true, search: '', ...over,
+  playerLevel: 50, serverNowUnix: SERVER_NOW, search: '', ...over,
 });
 const ids = (v: ReturnType<typeof buildListView>): string[][] => v.groups.map((g) => g.rows.map((r) => r.questId));
 
@@ -42,9 +42,8 @@ describe('quest list model: grouping', () => {
     expect(groupOf(e({ kind: 'unknown', complete: true, availableAtUnix: SERVER_NOW + 5 }))).toBe('repeatable');
     expect(groupOf(e({ kind: 'unknown', started: true }))).toBe('progress');
     expect(groupOf(e({ kind: 'unknown' }))).toBe('notStarted');
-    const v = buildListView([e({ kind: 'unknown', complete: true, questId: 'done' })], opts({ showCompleted: false }));
-    expect(v.groups).toEqual([]); // hidden by default
-    expect(v.completedCount).toBe(1);
+    const v = buildListView([e({ kind: 'unknown', complete: true, questId: 'done' })], opts());
+    expect(v.groups.map((g) => [g.id, g.count])).toEqual([['complete', 1]]);
   });
   it('groups come in order with their labels and counts', () => {
     const list = [
@@ -53,46 +52,35 @@ describe('quest list model: grouping', () => {
       e({ questId: 'again', complete: true, kind: 'repeatable' }), e({ questId: 'rn', kind: 'repeatable' }),
       e({ questId: 'rp', kind: 'daily', started: true }), e({ questId: 'maxed', complete: true, kind: 'repeatable', maxSolvesReached: true }),
     ];
-    const one = buildListView(list, opts());
-    expect(one.groups.map((g) => [g.label, g.count])).toEqual([['In progress', 1], ['Not started', 1], ['Complete', 1]]);
-    expect(ids(one)).toEqual([['p'], ['n'], ['c']]);
-    const rep = buildListView(list, opts({ tab: 'daily' }));
-    expect(rep.groups.map((g) => [g.label, g.count])).toEqual([['In progress', 1], ['Ready again', 1], ['Not started', 1], ['On cooldown', 1], ['Complete', 1]]);
-    expect(ids(rep)).toEqual([['rp'], ['again'], ['rn'], ['wait'], ['maxed']]);
-    expect(GROUP_ORDER.map((g) => GROUP_LABELS[g])).toEqual(['In progress', 'Ready again', 'Not started', 'On cooldown', 'Complete']);
-    expect(rep.completedCount).toBe(1);
+    const v = buildListView(list, opts());
+    expect(v.groups.map((g) => [g.label, g.count])).toEqual([['In progress', 2], ['Ready again', 1], ['On cooldown', 1], ['Complete', 2], ['Not started', 2]]);
+    expect(ids(v)).toEqual([['p', 'rp'], ['again'], ['wait'], ['c', 'maxed'], ['n', 'rn']]);
+    expect(GROUP_ORDER.map((g) => GROUP_LABELS[g])).toEqual(['In progress', 'Ready again', 'On cooldown', 'Complete', 'Not available yet', 'Not started']);
   });
   it('a row moves from On cooldown to Ready again at the exact second its cooldown ends', () => {
     const list = [e({ questId: 'r', complete: true, kind: 'repeatable', cooldown: true, availableAtUnix: SERVER_NOW + 100 })];
-    const at = (now: number) => buildListView(list, opts({ tab: 'daily', serverNowUnix: now })).groups.map((g) => [g.id, g.rows[0].onCooldown, g.rows[0].canTrack]);
+    const at = (now: number) => buildListView(list, opts({ serverNowUnix: now })).groups.map((g) => [g.id, g.rows[0].onCooldown, g.rows[0].canTrack]);
     expect(at(SERVER_NOW + 99)).toEqual([['onCooldown', true, false]]);
     expect(at(SERVER_NOW + 100)).toEqual([['readyAgain', false, true]]);
   });
   it('On cooldown lists the soonest back first and an unknown time last', () => {
     const cd = (questId: string, availableAtUnix: number, over: Partial<LogEntry> = {}) => e({ questId, title: questId, complete: true, kind: 'repeatable', cooldown: true, availableAtUnix, ...over });
-    const v = buildListView([cd('a-unknown', 0), cd('b-late', SERVER_NOW + 500000), cd('c-soon', SERVER_NOW + 10), cd('d-mid', SERVER_NOW + 100, { levelMin: 9 }), cd('e-mid', SERVER_NOW + 100)], opts({ tab: 'daily' }));
+    const v = buildListView([cd('a-unknown', 0), cd('b-late', SERVER_NOW + 500000), cd('c-soon', SERVER_NOW + 10), cd('d-mid', SERVER_NOW + 100, { levelMin: 9 }), cd('e-mid', SERVER_NOW + 100)], opts());
     expect(ids(v)).toEqual([['c-soon', 'e-mid', 'd-mid', 'b-late', 'a-unknown']]);
   });
-  it('the Complete group is hidden until Show completed, but still counted for the button', () => {
-    const list = [e({ questId: 'c', complete: true }), e({ questId: 'n' })];
-    const hidden = buildListView(list, opts({ showCompleted: false }));
-    expect(ids(hidden)).toEqual([['n']]);
-    expect(hidden.completedCount).toBe(1);
-    expect(ids(buildListView(list, opts({ showCompleted: true })))).toEqual([['n'], ['c']]);
-  });
+
 });
 
-describe('quest list model: tabs, search, level filter', () => {
+describe('quest list model: one list, search, level filter', () => {
   const list = [
     e({ questId: 'o', title: 'Old Once' }), e({ questId: 'd1', title: 'Daily One', kind: 'daily' }),
     e({ questId: 'd2', title: 'Daily Two', kind: 'daily', levelMin: 90 }), e({ questId: 'u', title: 'Unknown Kind', kind: 'unknown' }),
     e({ questId: 'r', title: 'Repeat Me', kind: 'repeatable' }),
   ];
-  it('Repeatable holds daily and repeatable; once and a plain unknown are One-time; counts follow the split', () => {
-    const p = buildListView(list, opts());
-    expect([p.oneTimeCount, p.repeatableCount]).toEqual([2, 3]);
-    expect(ids(p)).toEqual([['o', 'u']]); // by title: Old Once, Unknown Kind
-    expect(ids(buildListView(list, opts({ tab: 'daily' })))).toEqual([['d1', 'r', 'd2']]); // d2 is levelMin 90
+  it('one-time and repeatable quests share one list', () => {
+    const v = buildListView(list, opts());
+    expect(v.groups.map((g) => g.id)).toEqual(['unavailable', 'notStarted']); // d2 is level 90
+    expect(ids(v)).toEqual([['d2'], ['d1', 'o', 'r', 'u']]); // by title
   });
   it('isRepeatableEntry for every kind; unknown only when the entry shows it repeats', () => {
     expect(isRepeatableEntry(e({ kind: 'daily' }))).toBe(true);
@@ -104,15 +92,14 @@ describe('quest list model: tabs, search, level filter', () => {
     expect(isRepeatableEntry(e({ kind: 'unknown', group: 'repeatable' }))).toBe(true);
     expect(isRepeatableEntry(e({ kind: 'unknown', cooldown: true }))).toBe(true);
     expect(isRepeatableEntry(e({ kind: 'unknown', availableAtUnix: 1 }))).toBe(true);
-    const v = buildListView([e({ questId: 'plain', kind: 'unknown', complete: true }), e({ questId: 'cd', kind: 'unknown', complete: true, cooldown: true })], opts({ tab: 'daily' }));
-    expect(ids(v)).toEqual([['cd']]);
-    expect([v.oneTimeCount, v.repeatableCount]).toEqual([1, 1]);
+    const v = buildListView([e({ questId: 'plain', kind: 'unknown', complete: true }), e({ questId: 'cd', kind: 'unknown', complete: true, cooldown: true })], opts());
+    expect(v.groups.map((g) => [g.id, g.rows.map((r) => r.questId)])).toEqual([['onCooldown', ['cd']], ['complete', ['plain']]]);
   });
   it('a one-time quest never lands in the repeat groups, even if its group says repeatable', () => {
     const v = buildListView([e({ questId: 'x', complete: true, kind: 'once', group: 'repeatable' })], opts());
     expect(v.groups.map((g) => g.id)).toEqual(['complete']);
   });
-  it('the Random pool is every row whose own canTrack is true, on both tabs', () => {
+  it('the Random pool is every row whose own canTrack is true', () => {
     const pool = [
       e({ questId: 'once' }), e({ questId: 'started', started: true }), e({ questId: 'daily-new', kind: 'daily' }),
       e({ questId: 'ready', kind: 'repeatable', complete: true }),
@@ -123,23 +110,18 @@ describe('quest list model: tabs, search, level filter', () => {
       e({ questId: 'high', levelMin: 99 }), e({ questId: 'mine', primary: true }), e({ questId: 'v1', kind: 'unknown', complete: true, cooldown: true, availableAtUnix: SERVER_NOW - 1 }),
     ];
     const n = 100;
-    const picked = new Set(Array.from({ length: n }, (_, i) => pickFilteredRandom(pool, opts({ showCompleted: false }), () => i / n)));
+    const picked = new Set(Array.from({ length: n }, (_, i) => pickFilteredRandom(pool, opts(), () => i / n)));
     expect([...picked].sort()).toEqual(['daily-new', 'elapsed', 'once', 'ready', 'started', 'v1']);
   });
-  it('search is a case-insensitive title substring and narrows both tabs counts', () => {
-    const v = buildListView(list, opts({ search: ' DAILY ' }));
-    expect([v.oneTimeCount, v.repeatableCount]).toEqual([0, 2]);
-    const v2 = buildListView(list, opts({ search: 'e' })); // Old Once, Daily One, Repeat Me
-    expect([v2.oneTimeCount, v2.repeatableCount]).toEqual([1, 2]);
+  it('search is a case-insensitive title substring', () => {
+    expect(ids(buildListView(list, opts({ search: ' DAILY ' })))).toEqual([['d2'], ['d1']]); // Daily Two is above level
+    expect(ids(buildListView(list, opts({ search: 'e' })))).toEqual([['d1', 'o', 'r']]); // Daily One, Old Once, Repeat Me
   });
-  it('Hide above my level removes above-level quests and their counts; off keeps them dimmed with a red pill', () => {
-    const on = buildListView(list, opts({ hideAbove: true, tab: 'daily' }));
-    expect(ids(on)).toEqual([['d1', 'r']]);
-    expect(on.repeatableCount).toBe(2);
-    const off = buildListView(list, opts({ tab: 'daily' }));
-    const row = off.groups[0].rows.find((r) => r.questId === 'd2')!;
-    expect(row).toMatchObject({ dim: true, pillRed: true, pillText: 'Lv 90+', subText: 'Requires level 90', canTrack: false });
-    expect(off.groups[0].rows.find((r) => r.questId === 'd1')).toMatchObject({ dim: false, pillText: null, pillRed: false });
+  it('an above-level row is dimmed with a red pill, in Not available yet', () => {
+    const v = buildListView(list, opts());
+    const row = v.groups.find((g) => g.id === 'unavailable')!.rows[0];
+    expect(row).toMatchObject({ questId: 'd2', dim: true, pillRed: true, pillText: 'Lv 90+', subText: 'Requires level 90', canTrack: false });
+    expect(v.groups.find((g) => g.id === 'notStarted')!.rows.find((r) => r.questId === 'd1')).toMatchObject({ dim: false, pillText: null, pillRed: false });
   });
   it('an unknown player level (0) treats nothing as above level', () => {
     const v = buildListView([e({ levelMin: 90 })], opts({ playerLevel: 0 }));
@@ -165,16 +147,14 @@ describe('quest list model: sort', () => {
 
 describe('quest list model: sub-line and Track rules', () => {
   const row = (over: Partial<LogEntry>, o: Partial<ListOptions> = {}) =>
-    buildListView([e(over)], opts({ tab: isRepeatableEntry(e(over)) ? 'daily' : 'permanent', ...o })).groups[0].rows[0];
+    buildListView([e(over)], opts(o)).groups[0].rows[0];
   it('sub-line: Ready to start, Requires level, Completed', () => {
-    expect(row({}).subText).toBe('Ready to start');
+    expect(row({}).subText).toBe('Ready to start, one-time');
     expect(row({ levelMin: 60 }).subText).toBe('Requires level 60');
     expect(row({ complete: true, kind: 'once' }).subText).toBe('Completed');
   });
   it('cooldown text: days and hours from a day up, else hours and minutes, from the server clock', () => {
-    expect(remainingText(2 * 86400 + 3 * 3600 + 120)).toBe('2d 3h');
-    expect(remainingText(5 * 3600 + 7 * 60)).toBe('5h 7m');
-    expect(remainingText(30)).toBe('0h 1m');
+    expect(row({ cooldown: true, availableAtUnix: SERVER_NOW + 42 * 60 }).subText).toBe('Available again in 42m');
     expect(row({ cooldown: true, availableAtUnix: SERVER_NOW + 3 * 3600 + 5 * 60 }).subText).toBe('Available again in 3h 5m');
     expect(row({ cooldown: true, availableAtUnix: SERVER_NOW + 86400 + 7200 }).subText).toBe('Available again in 1d 2h');
     expect(row({ cooldown: true, availableAtUnix: 0 }).subText).toBe('On cooldown');
@@ -195,15 +175,6 @@ describe('quest list model: sub-line and Track rules', () => {
   it('Exclusive chip flag and Lv pill', () => {
     expect(row({ exclusive: true })).toMatchObject({ exclusive: true, pillText: null });
     expect(row({ levelMin: 12 })).toMatchObject({ pillText: 'Lv 12+', pillRed: false });
-  });
-});
-
-describe('quest list prefs', () => {
-  it('parse defensively', () => {
-    expect(parseListPrefs('{"tab":"daily","hideAbove":true}')).toEqual({ tab: 'daily', hideAbove: true, hideLocked: false, rewardMask: 0 });
-    expect(parseListPrefs('{"tab":"x","hideAbove":"y"}')).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 });
-    expect(parseListPrefs('nope')).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 });
-    expect(parseListPrefs(null)).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 });
   });
 });
 
@@ -248,31 +219,32 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     panel.update(0, 1, none, false, () => null);
     expect(root().textContent).toContain('Loading quests...');
   });
-  it('renders the header level, tab counts, groups in order and the Show completed button', async () => {
+  it('renders the header level, one list with its sections in order, Complete and Not available yet folded', async () => {
     const { panel, root, src, none } = await make();
     panel.open();
     panel.update(0, 1, none, false, src(list));
     const r = root();
     expect(r.querySelector('.dwql-level-head')!.textContent).toBe('Level 50');
-    expect([...r.querySelectorAll('.dwql-tab')].map((t) => t.textContent)).toEqual(['One-time  4', 'Repeatable  1']);
-    expect([...r.querySelectorAll('.dwql-group')].map((g) => g.textContent)).toEqual(['In progress  1', 'Not started  2']);
-    expect([...r.querySelectorAll('.dwql-row')].map((x) => (x as HTMLElement).dataset.questId)).toEqual(['p', 'n', 'hi']);
-    expect(btn(r, 'Show completed (1)')).toBeTruthy();
+    expect(r.querySelector('button[data-tab]')).toBeNull();
+    expect([...r.querySelectorAll('.dwql-group')].map((g) => g.textContent)).toEqual(['In progress  1', 'Complete  1', 'Not available yet  1', 'Not started  2']);
+    expect([...r.querySelectorAll('.dwql-row')].map((x) => (x as HTMLElement).dataset.questId)).toEqual(['p', 'd', 'n']);
+    expect(r.querySelector('[data-fold="complete"]')!.getAttribute('aria-expanded')).toBe('false');
   });
-  it('Show completed toggles the Complete group and the button label', async () => {
-    const { panel, root, src, none } = await make();
+  it('the Complete header opens and folds the section, and the choice is saved', async () => {
+    const { panel, log, root, src, none } = await make();
     panel.open();
     panel.update(0, 1, none, false, src(list));
-    click(btn(root(), 'Show completed (1)'));
-    expect([...root().querySelectorAll('.dwql-group')].map((g) => g.textContent)).toEqual(['In progress  1', 'Not started  2', 'Complete  1']);
+    click(root().querySelector('[data-fold="complete"]'));
+    expect(root().querySelector('[data-fold="complete"]')!.getAttribute('aria-expanded')).toBe('true');
     expect(root().querySelector('[data-quest-id="c"]')).toBeTruthy();
     expect(root().querySelector('[data-quest-id="c"] button')).toBeNull(); // no Track on a Complete row
-    click(btn(root(), 'Hide completed'));
+    click(root().querySelector('[data-fold="complete"]'));
     expect(root().querySelector('[data-quest-id="c"]')).toBeNull();
-    expect(btn(root(), 'Show completed (1)')).toBeTruthy();
+    expect((log.prefs as ListPrefs[]).map((p) => p.folded.complete)).toEqual([false, true]);
   });
+  const UNAVAILABLE_OPEN = { loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, folded: { ...DEFAULT_FOLDS, unavailable: false } }) };
   it('Track sends the id; the tracked row shows Tracking text and a gold name; above-level rows are dimmed with no button', async () => {
-    const { panel, log, root, src, none } = await make();
+    const { panel, log, root, src, none } = await make(UNAVAILABLE_OPEN);
     panel.open();
     panel.update(0, 1, none, false, src(list, 'p'));
     const r = root();
@@ -288,68 +260,41 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     expect(log.tracked).toEqual(['n']);
     expect(log.pages).toEqual([]);
   });
-  it('tabs: Repeatable shows repeatable quests and the choice is saved; a saved tab is restored on open', async () => {
-    const { panel, log, root, src, none } = await make();
+  it('search filters by title and keeps the input node', async () => {
+    const { panel, root, src, none } = await make();
     panel.open();
     panel.update(0, 1, none, false, src(list));
-    click(root().querySelector('.dwql-tab[data-tab="daily"]'));
-    expect([...root().querySelectorAll('.dwql-row')].map((x) => (x as HTMLElement).dataset.questId)).toEqual(['d']);
-    expect(log.prefs.at(-1)).toEqual({ tab: 'daily', hideAbove: false, hideLocked: false, rewardMask: 0 });
-    const again = await make({ loadPrefs: () => ({ tab: 'daily', hideAbove: true, hideLocked: false, rewardMask: 0 }) });
-    again.panel.open();
-    again.panel.update(0, 1, again.none, false, again.src(list));
-    expect(again.root().querySelector('.dwql-tab.dwql-on')!.textContent).toBe('Repeatable  1');
-    expect((again.root().querySelector('input[type=checkbox]') as HTMLInputElement).checked).toBe(true);
-  });
-  it('Hide above my level removes the row and is saved; search filters by title and keeps the input node', async () => {
-    const { panel, log, root, src, none } = await make();
-    panel.open();
-    panel.update(0, 1, none, false, src(list));
-    const box = root().querySelector('input[type=checkbox]') as HTMLInputElement;
-    box.checked = true;
-    box.dispatchEvent(new (root().ownerDocument.defaultView as Window & typeof globalThis).Event('change'));
-    expect(root().querySelector('[data-quest-id="hi"]')).toBeNull();
-    expect(log.prefs.at(-1)).toEqual({ tab: 'permanent', hideAbove: true, hideLocked: false, rewardMask: 0 });
     const search = root().querySelector('.dwql-search') as HTMLInputElement;
     search.value = 'FRE';
     search.dispatchEvent(new (root().ownerDocument.defaultView as Window & typeof globalThis).Event('input'));
     search.dispatchEvent(new (root().ownerDocument.defaultView as Window & typeof globalThis).KeyboardEvent('keydown', { key: 'Enter' })); // typing is debounced; Enter applies at once
     expect([...root().querySelectorAll('.dwql-row')].map((x) => (x as HTMLElement).dataset.questId)).toEqual(['n']);
     expect(root().querySelector('.dwql-search')).toBe(search); // typing never rebuilds the box
-    expect(root().querySelector('.dwql-tab')!.textContent).toBe('One-time  1');
   });
-  it('saved prefs from before the rename open the same side', async () => {
-    for (const [tab, label] of [['daily', 'Repeatable  1'], ['permanent', 'One-time  4']] as const) {
-      const t = await make({ loadPrefs: () => parseListPrefs(JSON.stringify({ tab, hideAbove: false })) });
-      t.panel.open();
-      t.panel.update(0, 1, t.none, false, t.src(list));
-      expect(t.root().querySelector('.dwql-tab.dwql-on')!.textContent).toBe(label);
-    }
-  });
-  it('a row on the Repeatable tab moves to Ready again when the per-second redraw passes the end of its cooldown', async () => {
-    const { panel, root, none } = await make({ loadPrefs: () => ({ tab: 'daily', hideAbove: false, hideLocked: false, rewardMask: 0 }) });
+  it('a row moves to Ready again when the per-second redraw passes the end of its cooldown', async () => {
+    const { panel, root, none } = await make();
     panel.open();
     const entries = [e({ questId: 'r', complete: true, kind: 'repeatable', cooldown: true, availableAtUnix: SERVER_NOW + 1 })];
     let now = SERVER_NOW;
     const source = () => ({ entries, serverNowUnix: now });
     const heads = () => [...root().querySelectorAll('.dwql-group')].map((g) => g.textContent);
     panel.update(0, 1, none, false, source);
-    expect(heads()).toEqual(['On cooldown  1']);
+    expect(heads()).toEqual(['On cooldown  1next in <1m']);
     now = SERVER_NOW + 1;
     panel.update(1000, 1, none, false, source); // same store revision
     expect(heads()).toEqual(['Ready again  1']);
   });
-  it('filtered Random uses the current server clock even when the open tab had nothing to redraw', async () => {
+  it('filtered Random uses the current server clock even when no redraw was due', async () => {
     const mask = bitMask(RewardBit.Ring);
     const said: string[] = [];
-    const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: mask }), say: (s) => said.push(s), rng: () => 0 });
+    const t = await make({ loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, rewardMask: mask }), say: (s) => said.push(s), rng: () => 0 });
     t.panel.open();
     const entries = [e({ questId: 'r', complete: true, kind: 'repeatable', cooldown: true, availableAtUnix: SERVER_NOW + 10, categories: mask })];
     let now = SERVER_NOW;
     const source = () => ({ entries, serverNowUnix: now });
     t.panel.update(0, 1, t.none, false, source);
     now = SERVER_NOW + 10;
-    t.panel.update(5000, 1, t.none, false, source); // same store revision, no cooling row on this tab
+    t.panel.update(500, 1, t.none, false, source); // same store revision, inside the second: nothing is redrawn
     click(btn(t.root(), RANDOM_QUEST_TEXT));
     expect(said).toEqual([]);
     expect(t.log.tracked).toEqual(['r']);
@@ -371,7 +316,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
   it('Random is a die with a tooltip and an accessible name, and it picks, in all three views', async () => {
     const { panel, log, root, src, none } = await make();
     const die = (): void => {
-      const dice = [...root().querySelectorAll('button')].filter((b) => b.querySelector('svg'));
+      const dice = [...root().querySelectorAll('button')].filter((b) => b.querySelector('svg') && !b.dataset.fold && !b.classList.contains('dwql-funnel')); // section headers and the filter button have icons too
       expect(dice.map((b) => [b.title, b.getAttribute('aria-label'), b.textContent])).toEqual([['Pick a random quest', 'Pick a random quest', '']]);
       expect(dice[0]!.querySelectorAll('circle')).toHaveLength(6); // three faces: 1, 2 and 3
       expect(dice[0]!.nextElementSibling).toBeNull(); // the last control on the right
@@ -392,7 +337,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     expect(log.randoms).toBe(3);
   });
   it('a level change redraws the header without a store change', async () => {
-    const { panel, root, src, none, setLevel } = await make();
+    const { panel, root, src, none, setLevel } = await make(UNAVAILABLE_OPEN);
     panel.open();
     panel.update(0, 1, none, false, src(list));
     setLevel(98);
@@ -529,6 +474,7 @@ describe('quest list panel: the level pills (DOM)', () => {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 50,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
+      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, folded: { ...DEFAULT_FOLDS, unavailable: false } }), // the red pill is on a row above the player's level
     });
     panel.open();
     panel.update(0, 1, () => buildLogView(null, 0), false, () => ({ entries, serverNowUnix: SERVER_NOW }));

@@ -10,11 +10,12 @@
  *  - a request is not repeated sooner than 6 s after the last send: a CatalogState for a hash already asked for means "retry later",
  *    and chunks that never complete, or fail the hash, are asked for again once the 6 s are up (at most 3 asks in a row, a hash that
  *    failed verification twice is given up on);
- *  - op 10 (status) at most once per second; a status for another hash than the held catalog is ignored and re-requests the catalog.
+ *  - op 10 (status) at most once per second; a status for another hash than the held catalog is ignored and re-requests the catalog;
+ *  - op 13 (amounts, v11) only while the list is open and sorted by an amount (setAmounts), at most once per second.
  */
 import {
   NO_HASH, readCatalogEntry,
-  type CatalogEntry, type LogEntry, type QuestTrackerCatalogChunk, type QuestTrackerCatalogState, type QuestTrackerStatus, type StatusRecord,
+  type CatalogEntry, type LogEntry, type QuestAmounts, type QuestTrackerAmounts, type QuestTrackerCatalogChunk, type QuestTrackerCatalogState, type QuestTrackerStatus, type StatusRecord,
 } from './questTracker.js';
 import type { CatalogCache } from './questCatalogCache.js';
 import { Sha256 } from '../files/sha256.js';
@@ -68,6 +69,8 @@ export interface QuestCatalogDeps {
   sendCatalogRequest(knownHash: string): boolean;
   /** Sends op 10 with the held catalog hash; false when it was not sent. */
   sendStatusRequest(hash: string): boolean;
+  /** Sends op 13 with the held catalog hash; false when it was not sent. Absent: amounts are never asked for. */
+  sendAmountsRequest?(hash: string): boolean;
   /** A merged list changed: the catalog and a status of the same hash are both held. */
   onEntries(entries: LogEntry[]): void;
   /** The client gave up on the catalog (the cap of asks, or two failed verifications): the UI shows a Retry. `open()` starts over. */
@@ -78,9 +81,10 @@ export interface QuestCatalogDeps {
 }
 
 interface Pending { hash: string | null; at: number; asks: number }
-/** v6 to v8 send the v5 catalog entries byte for byte; v9 and v10 append recommendedMax, which the entry reader detects by length: all are held and cached as v5. */
-const catalogWire = (v: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10): 3 | 4 | 5 => (v === 6 || v === 7 || v === 8 || v === 9 || v === 10 ? 5 : v);
+/** v6 to v8 send the v5 catalog entries byte for byte; v9 to v11 append recommendedMax, which the entry reader detects by length: all are held and cached as v5. */
+const catalogWire = (v: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11): 3 | 4 | 5 => (v === 6 || v === 7 || v === 8 || v === 9 || v === 10 || v === 11 ? 5 : v);
 interface ChunkSet { chunkCount: number; totalGuides: number; wire: 3 | 4 | 5 | 6; parts: Map<number, QuestTrackerCatalogChunk> }
+interface AmountsBuffer { hash: string; total: number; records: (QuestAmounts | undefined)[]; filled: number }
 interface StatusBuffer { hash: string; total: number; records: (StatusRecord | undefined)[]; filled: number; serverNowUnix: number }
 
 export class QuestCatalogClient {
@@ -99,6 +103,12 @@ export class QuestCatalogClient {
   private statusBuffer: StatusBuffer | null = null;
   private statusDirty = false;
   private lastStatusMs = -Infinity;
+  private heldAmounts: { hash: string; records: QuestAmounts[] } | null = null;
+  private amountsBuffer: AmountsBuffer | null = null;
+  private amountsWanted = false;
+  private amountsLevel = 0;
+  private amountsDirty = false;
+  private lastAmountsMs = -Infinity;
   private cancelTimer: (() => void) | null = null;
   private epoch = 0;
   /** Hashes ('*' = no hash known yet) given up on. Only open() (an explicit user action or the Retry button) clears them, so a CatalogState or a status round trip cannot restart the asks. */
@@ -140,6 +150,9 @@ export class QuestCatalogClient {
     this.statusDirty = false;
     this.lastStatusMs = -Infinity;
     this.heldStatus = null;
+    this.stopAmounts();
+    this.heldAmounts = null;
+    this.lastAmountsMs = -Infinity;
     this.cancelTimer?.();
     this.cancelTimer = null;
   }
@@ -151,6 +164,7 @@ export class QuestCatalogClient {
     this.statusDirty = false;
     this.sets.clear();
     this.statusBuffer = null;
+    this.stopAmounts();
     this.cancelTimer?.();
     this.cancelTimer = null;
   }
@@ -163,6 +177,64 @@ export class QuestCatalogClient {
     this.statusBuffer = null;
     this.statusDirty = false;
     this.heldStatus = null;
+    this.stopAmounts();
+  }
+
+  /**
+   * The list's say on amounts, called freely: they are asked for when it starts wanting them and when the player's level moves (and, in here,
+   * when the catalog or a complete or cooldown flag changes). Not wanting them sends nothing.
+   */
+  setAmounts(wanted: boolean, playerLevel: number): void {
+    if (!wanted) { if (this.amountsWanted) this.stopAmounts(); return; }
+    const changed = !this.amountsWanted || playerLevel !== this.amountsLevel;
+    this.amountsWanted = true;
+    this.amountsLevel = playerLevel;
+    if (changed) this.requestAmounts();
+  }
+
+  private stopAmounts(): void {
+    this.amountsWanted = false;
+    this.amountsDirty = false;
+    this.amountsBuffer = null;
+  }
+
+  private requestAmounts(): void {
+    if (!this.amountsWanted) return;
+    this.amountsDirty = true;
+    this.flushAmounts();
+    this.arm();
+  }
+
+  private flushAmounts(): void {
+    if (!this.amountsDirty || !this.wanted || !this.held || this.gaveUp.size > 0) return;
+    const now = this.deps.nowMs();
+    if (now - this.lastAmountsMs < STATUS_MIN_INTERVAL_MS) return;
+    if (this.deps.sendAmountsRequest?.(this.held.hash)) {
+      this.lastAmountsMs = now;
+      this.amountsDirty = false;
+    } else this.lastAmountsMs = now - STATUS_MIN_INTERVAL_MS + 250; // refused: retry shortly
+  }
+
+  onAmounts(msg: QuestTrackerAmounts): void {
+    if (!this.wanted || !this.amountsWanted) return;
+    if (!this.held || msg.hash !== this.held.hash) { this.noteServerHash(msg.hash, false); return; }
+    const total = this.held.entries.length;
+    if (msg.total !== total) return;
+    let buf = this.amountsBuffer;
+    if (msg.firstIndex === 0 || !buf || buf.hash !== msg.hash || buf.total !== msg.total) {
+      buf = { hash: msg.hash, total, records: new Array<QuestAmounts | undefined>(total).fill(undefined), filled: 0 };
+      this.amountsBuffer = buf;
+    }
+    msg.records.forEach((r, i) => {
+      const at = msg.firstIndex + i;
+      if (at >= total) return;
+      if (buf!.records[at] === undefined) buf!.filled++;
+      buf!.records[at] = r;
+    });
+    if (buf.filled < total) return;
+    this.amountsBuffer = null;
+    this.heldAmounts = { hash: buf.hash, records: buf.records as QuestAmounts[] };
+    this.publish();
   }
 
   /** Asks for the status (op 10) at most once per second; a request inside the second is sent when it is due. Needs a held catalog. */
@@ -199,8 +271,12 @@ export class QuestCatalogClient {
     });
     if (buf.filled < total) return;
     this.statusBuffer = null;
-    this.heldStatus = { hash: buf.hash, records: buf.records as StatusRecord[], serverNowUnix: msg.serverNowUnix };
+    const before = this.heldStatus?.hash === buf.hash ? this.heldStatus.records : null;
+    const records = buf.records as StatusRecord[];
+    this.heldStatus = { hash: buf.hash, records, serverNowUnix: msg.serverNowUnix };
     this.publish();
+    // A quest finished, or a cooldown started or ended: what the quests pay may have moved.
+    if (before?.some((r, i) => r.complete !== records[i].complete || r.cooldown !== records[i].cooldown)) this.requestAmounts();
   }
 
   onChunk(msg: QuestTrackerCatalogChunk): void {
@@ -234,6 +310,7 @@ export class QuestCatalogClient {
       else this.ask(this.serverHash ?? p.hash, now, p.asks);
     }
     this.flushStatus();
+    this.flushAmounts();
     this.arm();
   }
 
@@ -339,6 +416,7 @@ export class QuestCatalogClient {
     catch (e) { this.deps.log(`quest catalog cache: save failed (${e instanceof Error ? e.message : String(e)})`); }
     if (epoch !== this.epoch) return;
     this.requestStatus();
+    this.requestAmounts();
   }
 
   /** Ends the asks for `hash` (null: no hash known yet) until the next open(); the UI is told so it can offer Retry. */
@@ -350,7 +428,7 @@ export class QuestCatalogClient {
   }
 
   private publish(): void {
-    if (this.held && this.heldStatus && this.heldStatus.hash === this.held.hash) this.deps.onEntries(mergeCatalogStatus(this.held, this.heldStatus));
+    if (this.held && this.heldStatus && this.heldStatus.hash === this.held.hash) this.deps.onEntries(mergeCatalogStatus(this.held, this.heldStatus, this.heldAmounts?.hash === this.held.hash ? this.heldAmounts.records : undefined));
   }
 
   /** Arms one timer for the earliest due action (a catalog retry or a deferred status request). */
@@ -362,6 +440,7 @@ export class QuestCatalogClient {
     let due = Infinity;
     if (this.pending && !(this.held && this.held.hash === (this.serverHash ?? this.pending.hash))) due = Math.min(due, this.pending.at + CATALOG_RETRY_MS);
     if (this.statusDirty && this.held) due = Math.min(due, this.lastStatusMs + STATUS_MIN_INTERVAL_MS);
+    if (this.amountsDirty && this.held && this.gaveUp.size === 0) due = Math.min(due, this.lastAmountsMs + STATUS_MIN_INTERVAL_MS);
     if (due === Infinity) return;
     this.cancelTimer = this.deps.schedule(() => this.tick(), Math.max(50, due - now));
   }
@@ -389,8 +468,8 @@ function parseRaw(raw: Uint8Array, wire?: 3 | 4 | 5 | 6): { entries: CatalogEntr
   }
 }
 
-/** Catalog entry i plus status record i, as the Log entry shape the Quest List model reads. Records beyond the catalog are ignored. */
-export function mergeCatalogStatus(catalog: HeldCatalog, status: HeldStatus): LogEntry[] {
+/** Catalog entry i plus status record i (and amounts record i, when held), as the Log entry shape the Quest List model reads. Records beyond the catalog are ignored. */
+export function mergeCatalogStatus(catalog: HeldCatalog, status: HeldStatus, amounts?: readonly QuestAmounts[]): LogEntry[] {
   return catalog.entries.map((c, i): LogEntry => {
     const s = status.records[i];
     return {
@@ -398,7 +477,7 @@ export function mergeCatalogStatus(catalog: HeldCatalog, status: HeldStatus): Lo
       exclusive: c.exclusive, eligible: s?.eligible ?? false, tier: c.tier, levelMin: c.levelMin, levelMax: c.levelMax,
       availableAtUnix: s?.availableAtUnix ?? 0, questId: c.questId, title: c.title, kind: s?.kind ?? 'unknown', maxSolvesReached: s?.maxSolvesReached ?? false,
       reward: c.reward, categories: c.categories, giverName: c.giverName, levelRec: c.levelRec, levelRecMax: c.levelRecMax, group: s?.group,
-      ...(s?.locked !== undefined ? { locked: s.locked } : {}), ...(c.requiresGuides ? { requiresGuides: c.requiresGuides } : {}),
+      ...(s?.completedAtUnix !== undefined ? { completedAtUnix: s.completedAtUnix } : {}), ...(amounts?.[i] ? { amounts: amounts[i] } : {}), ...(s?.locked !== undefined ? { locked: s.locked } : {}), ...(c.requiresGuides ? { requiresGuides: c.requiresGuides } : {}),
       ...(c.season ? { season: c.season } : {}), ...(s?.outOfSeason !== undefined ? { outOfSeason: s.outOfSeason } : {}),
     };
   });

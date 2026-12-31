@@ -27,6 +27,7 @@ import type { NavState } from '../nav/navStore.js';
 import type { QpTabBody, QpTabId } from './qpTab.js';
 import { ToastQueue, type QpToast } from './toastQueue.js';
 import { groupDigits, rewardList, waitingText, type StampNotice, type StampReward } from './stampRewards.js';
+import { CLOCK_SHAPES } from './clockIcon.js';
 import { DIRECTIONS_ICON_ATTRS, DIRECTIONS_ICON_SHAPES, directionsLabel } from './directionsIcon.js';
 import { buildLegBox, type LegBoxView, type QuestDirections } from './questDirections.js';
 import {
@@ -955,7 +956,7 @@ export class QuestsPinsPanel {
     row.title = full;
     row.setAttribute('role', 'img');
     row.setAttribute('aria-label', full);
-    row.append(this.strokeSvg(14, [['circle', [['cx', '12'], ['cy', '12'], ['r', '9.5']]], ['path', [['d', 'M12 6.5V12l3.5 2']]]]), this.el('span', 'dwqp-cooldown-text', brief));
+    row.append(this.strokeSvg(14, CLOCK_SHAPES), this.el('span', 'dwqp-cooldown-text', brief));
     return row;
   }
 
