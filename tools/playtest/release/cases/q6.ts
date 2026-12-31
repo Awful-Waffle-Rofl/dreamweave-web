@@ -23,13 +23,12 @@ export interface Quest {
 
 const row = (guide: string, step: string): string => `QuestTracker:${guide}:${step}`;
 
-export const QUESTS: Array<Quest | { label: string; unreachable: string }> = [
+export const QUESTS: readonly Quest[] = [
   { label: 'Abandoned Shops 3', guide: 'AbandonedShops', steps: ['key', 'shops', 'ambrosia'], stamp: [row('AbandonedShops', 'shops')], current: 'Distillery Ambrosia', expect: { at: '32.4S, 12.7E' } },
   { label: 'Adept Test 5', guide: 'AdeptTest', steps: ['talk', 'enter', 'keys', 'doors', 'kill'], stamp: ['CelestialHandMember', row('AdeptTest', 'keys'), `${row('AdeptTest', 'doors')}:mark`], current: 'Benedino', expect: { at: '74.8N, 18.4E' } },
   { label: "Aerbax's Prodigal Lugian 3", guide: 'AerbaxsProdigalLugian', steps: ['start', 'summons', 'lockbox'], stamp: ['BurRecall_Repeat', 'AerbaxsProdigalLugian_Start'], erase: ['AerbaxsProdigalLugian_Wait', 'AerbaxsProdigalLugian_Flag'], current: 'Lockbox', expect: { at: '77.6S, 28.0E' } },
   { label: "Alfrin's Stolen Supplies 3", guide: 'AlfrinsStolenSupplies', steps: ['talk', 'hideout', 'gather'], stamp: [row('AlfrinsStolenSupplies', 'hideout')], erase: ['DrudgeHideoutCompleted_1111'], current: 'Bags of Corn', expect: { at: '41.4N, 33.3E' } },
   { label: "Amelia's Lost Toys 2", guide: 'AmeliasLostToys', steps: ['talk', 'toys'], stamp: ['AmeliaToysInProgress'], erase: ['AmeliaToysWait'], current: 'Dirt Pile', expect: { at: '64.5S, 44.1W' } },
-  { label: "Aerbax's Prodigal Harbinger 8", unreachable: 'step 8 is optional and not guided, so it is never the current step and Directions cannot ask for it (QuestTrackerEvaluator.cs:172-185 at aa9d936ae)' },
   { label: 'Bandit Hilt 3', guide: 'BanditHilt', steps: ['idol', 'gem', 'route'], stamp: [row('BanditHilt', 'gem')], erase: ['BanditBlades'], current: 'Bandit Castle Portal', expect: { at: '42.5N, 60.5E' } },
   { label: 'Guardian Statue Kill Task 2', guide: 'GuardianStatueKillTask', steps: ['start', 'kill'], stamp: ['MhoireCastleGotAccess', 'KillTaskGuardianStatue'], erase: ['KillTaskGuardianStatueWait'], current: 'Smash 10 Guardian Statues', expect: { endsIn: 0x8c03 } },
   { label: 'Decrepit Tower 3', guide: 'DecrepitTower', steps: ['crest', 'tower', 'levers'], stamp: [row('DecrepitTower', 'tower')], erase: ['DecrepitTowerComplete_0511'], current: 'lever and button doors', expect: { at: '23.8N, 12.2W' } },
@@ -85,13 +84,12 @@ export const q6: ReleaseCase = {
   title: 'New pins lead to the right place',
   needs: { clients: ['staff'] },
   timeLimitS: 420,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     const c = ctx.staff;
     ctx.restore('untrack', (raw) => raw.staff.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
     // Every route starts from the Marketplace.
     await recall(ctx, c, '/mp', 0x01f5);
     for (const q of QUESTS) {
-      if ('unreachable' in q) { ctx.skip(q.label, q.unreachable); continue; }
       await one(ctx, c, q);
     }
   },

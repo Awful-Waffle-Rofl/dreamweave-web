@@ -1,5 +1,5 @@
 /** I-1: a custom augmentation applies when it is bought, so the price rises (ACE #2896). */
-import { Blocked, type ReleaseCase, type ReleaseClient } from '../lib.ts';
+import { type CaseContext, Blocked, type ReleaseCase, type ReleaseClient } from '../lib.ts';
 import { giveOne, handOver, lineEvidence, recall, summon, teleloc, walkTo } from './common.ts';
 
 const BLANK = 29295; // Blank Augmentation Gem, one per pack slot
@@ -21,7 +21,7 @@ export const i1: ReleaseCase = {
   title: 'Custom augmentations apply at purchase',
   needs: { clients: ['staff', 'plain'] },
   timeLimitS: 240,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
     await recall(ctx, staff, '/dn', 0x0007);
     await teleloc(ctx, staff, BY_FI);

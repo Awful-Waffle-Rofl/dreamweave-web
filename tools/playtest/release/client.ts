@@ -14,7 +14,7 @@ import { drawOneFrame } from '../../lib/draw-one-frame.ts';
 import { createCharacterIfNeeded, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, ownFilesBootParams, redactSecrets, REPO } from '../../lib/game-session.ts';
 import { bootPage, shardTargetProblem, waitForHttp } from '../phase0-gate-lib.ts';
 import { openBrowserHost, openPlaytestSession, playtestUrlParams, SessionResources, type BrowserHost } from '../session.ts';
-import type { ClientPort, ClientProvider, Dialog, Item, Role, Self } from './lib.ts';
+import { ReleaseClient, type ClientPort, type ClientProvider, type Dialog, type Item, type Role, type Self } from './lib.ts';
 
 /**
  * The port Vite serves this job's page on. Two jobs can run on one PC at once (one per browser slot), and the slot's browser profile keeps the
@@ -146,8 +146,12 @@ export class LiveProvider implements ClientProvider {
     await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 60_000 });
     const self = await page.evaluate<string>('window.__acAgent.self().name');
     await startDaemon({ profile, attach: (await this.browser()).cdp, attachCharacter: self, timeoutMs: 120_000 });
+    const port = portOver('plain', self, page, agent);
+    // A new character starts in the Training Academy with a welcome popup, which would be taken for the next dialog.
+    await page.waitForTimeout(3000);
+    await new ReleaseClient(port).dismissPopups();
     this.log(`plain client in world as ${self} (new account ${account})`);
-    return { port: portOver('plain', self, page, agent), page, resources, profile };
+    return { port, page, resources, profile };
   }
 
   async done(port: ClientPort): Promise<void> {
