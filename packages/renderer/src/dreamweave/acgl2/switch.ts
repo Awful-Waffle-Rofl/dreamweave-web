@@ -215,8 +215,8 @@ export interface Acgl2Knobs {
    */
   grassBand?: number | null;
   /**
-   * How far from the character the passive grass reaches, metres (acgl2 `GrassInput.radiusM`): `?acgl2grassradius=N` (2..70), or live `__ac.acgl2.knobs.grassRadius = 64`. Absent or `null`: the look's own radius
-   * (32 for the shipped one). Read every frame. Only matters while grass is on.
+   * How far from the character the passive grass reaches, metres (acgl2 `GrassInput.radiusM`): `?acgl2grassradius=N` (2..70), or live `__ac.acgl2.knobs.grassRadius = 64`. Absent or `null`: the shipped look's
+   * 64 at High (grassHost.ts GRASS_HIGH_RADIUS_M), else the look's own radius (32 for the shipped one). Read every frame. Only matters while grass is on.
    */
   grassRadius?: number | null;
   /**
