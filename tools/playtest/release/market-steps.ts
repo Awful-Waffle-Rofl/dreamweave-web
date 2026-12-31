@@ -2,7 +2,7 @@
  * Release check, market cases: the game-side steps (money, the mule's vault, listing) and the start of the site for one case.
  * A staff character makes the items and hands out money; the other player is the plain character. All of it wants a PRIVATE server.
  */
-import { ensureHeld, recall } from './cases/common.ts';
+import { recall } from './cases/common.ts';
 import type { CaseContext, ReleaseClient } from './lib.ts';
 import { MMD, parseBank, parseListed, parseVault, splitLines, type VaultEntry } from './market.ts';
 import { realmControl, type RealmControl } from './market-realm.ts';
@@ -55,10 +55,9 @@ export const mmd = (pyreals: number): string => `${(pyreals / MMD).toLocaleStrin
 /** Staff creates `n` Trade Notes, banks them and sends `n` MMD to the other player. */
 export async function fund(ctx: CaseContext, staff: ReleaseClient, to: ReleaseClient, n: number): Promise<void> {
   const before = await bank(ctx, to);
-  await ensureHeld(ctx, staff, TRADE_NOTE, 1);
   await staff.send(`@ci ${TRADE_NOTE} ${n}`, { timeoutMs: 3000, quietMs: 500 });
   await staff.sleep(1200);
-  await staff.send('/bank d', { timeoutMs: 6000, quietMs: 1200 });
+  await staff.send('/bank d n', { timeoutMs: 6000, quietMs: 1200 });
   await staff.sleep(1200);
   const sent = await staff.send(`/bank t p ${n * MMD} ${to.name}`, { timeoutMs: 8000, quietMs: 1500 });
   const got = await to.waitFor(async () => (await bank(ctx, to)) >= before + n * MMD, 10_000);
