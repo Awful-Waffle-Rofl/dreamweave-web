@@ -82,9 +82,11 @@ export class FarScenery {
   /** The model in each picture slot. */
   private readonly slots: Model[] = [];
   /** Blocks that wait for a file, asked again every RETRY_FRAMES. */
-  private late: number[] = [];
+  private readonly late = new Set<number>();
   private retryIn = 0;
   private bakeIdle = 0;
+  /** A slot changed hands: a sector that waits for its rebuild may still hold trees of the old model, so none may wait this frame. */
+  private slotReused = false;
   private viewX = -1;
   private viewY = -1;
   private scheme: FarLodScheme = 'retail';
@@ -229,6 +231,7 @@ export class FarScenery {
       if (index < 0) { if (this.stats.refused++ === 0) console.warn(`[acgl2] far scenery: more than ${FAR_MAX_MODELS} tree models in view, some are not drawn`); return false; }
       const old = this.slots[index];
       old.index = -1; this.unqueue(old); this.slots[index] = m;
+      this.slotReused = true;
     }
     this.d.lib()!.retainObject(rec); // held until its picture is baked
     m.rec = rec; m.index = index;
@@ -380,14 +383,14 @@ export class FarScenery {
     this.cam[0] = cam[0]; this.cam[1] = cam[1]; this.cam[2] = cam[2];
     this.pxPerM = height * 0.5 * proj[5];
     const t0 = this.d.now();
-    if (this.late.length > 0 && --this.retryIn <= 0) { this.queue.push(...this.late); this.late.length = 0; this.queueSorted = -1; }
+    if (this.late.size > 0 && --this.retryIn <= 0) { this.queue.push(...this.late); this.late.clear(); this.queueSorted = -1; }
     if (this.queue.length > 0) {
       const bx = Math.floor(cam[0] / BLOCK), by = Math.floor(cam[2] / BLOCK), at = bx * 256 + by;
       const far = (id: number): number => { const dx = ((id >>> 24) & 0xff) - bx, dy = ((id >>> 16) & 0xff) - by; return dx * dx + dy * dy; };
       if (at !== this.queueSorted) { this.queue.sort((a, b) => far(b) - far(a)); this.queueSorted = at; } // nearest last: popped first
       while (this.queue.length > 0 && this.d.now() - t0 < input.budgetMs) {
         const id = this.queue.pop()!, b = this.blocks.get(id);
-        if (b && b.data === null && !this.build(b)) { if (this.late.length === 0) this.retryIn = RETRY_FRAMES; this.late.push(id); }
+        if (b && b.data === null && !this.build(b)) { if (this.late.size === 0) this.retryIn = RETRY_FRAMES; this.late.add(id); }
       }
     }
     if (this.bakeOne()) this.bakeIdle = 0;
@@ -396,16 +399,17 @@ export class FarScenery {
     this.visible.length = 0;
     let inst = 0, rebuilt = 0;
     for (const s of this.sectors.values()) {
-      if (s.dirty && (rebuilt < 2 || this.d.now() - t0 < input.budgetMs * 2)) { this.rebuildSector(s); rebuilt++; }
+      if (s.dirty && (this.slotReused || rebuilt < 2 || this.d.now() - t0 < input.budgetMs * 2)) { this.rebuildSector(s); rebuilt++; }
       inst += s.n;
       if (s.n === 0 || !this.frustum.sphereVisible(s.cx, s.cy, s.cz, s.r)) continue;
       s.dist = Math.max(1, Math.hypot(s.cx - cam[0], s.cy - cam[1], s.cz - cam[2]) - s.r);
       if (s.dist > input.maxDist) continue;
       this.visible.push(s);
     }
+    this.slotReused = false;
     this.visible.sort(nearFirst);
     const st = this.stats;
-    st.blocks = this.blocks.size; st.waiting = this.queue.length + this.late.length; st.models = this.slots.length; st.instances = inst; st.sectors = this.sectors.size; st.buildMs = this.d.now() - t0;
+    st.blocks = this.blocks.size; st.waiting = this.queue.length + this.late.size; st.models = this.slots.length; st.instances = inst; st.sectors = this.sectors.size; st.buildMs = this.d.now() - t0;
   }
 
   /** Which of a block's four ground heights its instances stand on: the detail the landscape draws the block with, by its distance from the viewer's block (farLod.ts). */
@@ -417,7 +421,7 @@ export class FarScenery {
   private reseat(): void {
     for (const b of this.blocks.values()) {
       if (b.data === null) continue;
-      if (!this.d.isLoaded(b.id)) { this.drop(b); this.late.push(b.id); this.retryIn = RETRY_FRAMES; continue; }
+      if (!this.d.isLoaded(b.id)) { this.drop(b); this.late.add(b.id); this.retryIn = RETRY_FRAMES; continue; }
       const side = this.sideOf(b.id);
       if (side === b.side) continue;
       b.side = side;
@@ -544,7 +548,7 @@ export class FarScenery {
     const gl = this.d.gl;
     this.contextLost();
     for (const s of this.sectors.values()) this.freeSector(s);
-    this.sectors.clear(); this.blocks.clear(); this.models.clear(); this.slots.length = 0; this.queue.length = 0; this.late.length = 0; this.visible.length = 0;
+    this.sectors.clear(); this.blocks.clear(); this.models.clear(); this.slots.length = 0; this.queue.length = 0; this.late.clear(); this.visible.length = 0;
     this.freeTargets();
     this.d.cache.bindTextureArray(TEX_UNIT_ARRAY, null); this.d.cache.bindTextureArray(TEX_UNIT_TERRAIN, null);
     if (this.colorTex) { gl.deleteTexture(this.colorTex); gl.deleteTexture(this.normalTex); gl.deleteFramebuffer(this.layerFb); gl.deleteFramebuffer(this.mipFb); }

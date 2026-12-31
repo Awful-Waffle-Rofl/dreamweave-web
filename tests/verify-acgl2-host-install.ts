@@ -13,7 +13,8 @@ import { linkQueueFor } from '../packages/acgl2/src/gl/LinkQueue.ts';
 import { peekProgramBank, programBankFor } from '../packages/acgl2/src/gl/ProgramBank.ts';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
-import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle, farSceneryInput } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { FAR_DEFAULTS } from '../packages/acgl2/src/far/contract.ts';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { Acgl2FeedHub, fileIdOfBlockKey, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
@@ -328,7 +329,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, grass: null, grassStyle: null, grassShadow: null, grassBand: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, farScenery: null, grass: null, grassStyle: null, grassShadow: null, grassBand: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -340,6 +341,11 @@ describe('__ac.acgl2 handle', () => {
 });
 
 describe('the local player\'s kill switch (A4.7b)', () => {
+  it('?acgl2far=1 turns the far scenery on with the shipped settings; anything else, and a player build, leaves it off; an object overrides parts of them', () => {
+    expect(farSceneryInput(createAcgl2Handle('?acgl2far=1').knobs.farScenery)).toEqual(FAR_DEFAULTS);
+    for (const search of ['', '?acgl2far=0', '?acgl2far=', acgl2SearchFor('?acgl2far=1', false)]) expect(farSceneryInput(createAcgl2Handle(search).knobs.farScenery)).toBeNull();
+    expect(farSceneryInput({ minPx: 6 })).toEqual({ ...FAR_DEFAULTS, minPx: 6 });
+  });
   it('?acgl2skip=self is `knobs.objects.skipSelf` and nothing else: the other-player kind knob and the rest stay as they were', () => {
     const on = createAcgl2Handle('?acgl2=1&acgl2skip=self').knobs.objects;
     expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true, dynFeed: 0, listFix: true, feedFx: true });

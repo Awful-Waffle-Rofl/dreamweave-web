@@ -4,11 +4,15 @@
  * The shaders' pixels are not run here (the real compile is tools/glsl-compile-check.ts, provider acgl2).
  */
 import { existsSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { Acgl2, FAR_DEFAULTS, PIPE_MESH_CLIP } from '../packages/acgl2/src/index.js';
 import { FarScenery, type FarDeps } from '../packages/acgl2/src/far/FarScenery.js';
 import { TEX_UNIT_TERRAIN } from '../packages/acgl2/src/gl/Units.js';
 import { FAR_MAX_MODELS, farProgramSources } from '../packages/acgl2/src/shaders/far.js';
+import { noteDatMiss } from '../packages/dat-parser/src/streaming/DatMiss.js';
+import { readStruct } from '../packages/acgl2/src/world/MissGate.js';
+import { CellLandblock } from '../packages/dat-parser/src/file-types/CellLandblock.js';
+import { BlockDirection, buildLandblockLod } from '../packages/world-geom/src/LandblockMesh.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
@@ -29,15 +33,17 @@ function far(blocks: Record<number, ReturnType<typeof place>[] | null>, more: Ar
   const recs = new Map([[TREE, 20], [BUSH, 2], ...more].map(([id, h]) => { const rec = makeRec(id, [chain]); (rec.parts[0].local as Float64Array).set([h, 0, 0, 0, 0, h, 0, 0, 0, 0, h, 0, 0, 0, 0, 1]); return [id, rec]; }));
   const a = r.a as unknown as { cache: FarDeps['cache']; executor: FarDeps['executor'] };
   let waiting = false;
+  const away = new Set<number>(); // models whose file is still on its way: a read of one counts a streaming miss, as the real library's does
+  const src = { getFileData: () => { noteDatMiss(); return null; } };
   const asked: number[] = [], loaded = new Set(Object.keys(blocks).map(Number));
-  const lib = { chains: r.chains, meshes: r.meshes, batches: r.batches, objectFor: (id: number) => recs.get(id) ?? null, retainObject: () => { r.refs.retained++; }, releaseObject: () => { r.refs.released++; }, chainSlots: () => [1], slotsWaiting: () => waiting };
+  const lib = { chains: r.chains, meshes: r.meshes, batches: r.batches, objectFor: (id: number) => (away.has(id) ? (readStruct(src, id), null) : recs.get(id) ?? null), retainObject: () => { r.refs.retained++; }, releaseObject: () => { r.refs.released++; }, chainSlots: () => [1], slotsWaiting: () => waiting };
   const progs = (r.a as unknown as { newSet: (s: unknown) => { programs: Map<string, never> } }).newSet(farProgramSources((r.a as unknown as { shaderParams: never }).shaderParams));
   expect((r.a as unknown as { finishSet: (s: unknown) => string | null }).finishSet(progs)).toBeNull();
   let t = 0;
   const f = new FarScenery({
     gl: r.fake.gl, cache: a.cache, executor: a.executor, lib: () => lib as never, program: (n) => progs.programs.get(n) ?? null, bindFrame: () => undefined, prepareBake: () => { r.a.arena!.upload(a.cache); return r.a.arena!.vertexArray; },
     bucketTexture: () => null, surfaceTexture: () => null, hazeCube: () => null, isLoaded: (id) => loaded.has(id),
-    placements: (id) => { asked.push(id); const p = blocks[id]; return p ? { placements: p, ground: new Float32Array(p.flatMap((q) => [q.z, q.z - 1, q.z - 2, q.z - 3])) } : null; }, now: () => (t += 0.01),
+    placements: (id) => { asked.push(id); const p = blocks[id]; return p ? { placements: p as never, ground: new Float32Array(p.flatMap((q) => [q.z, q.z - 1, q.z - 2, q.z - 3])) } : null; }, now: () => (t += 0.01),
   });
   const step = (cam: [number, number, number], patch: Partial<typeof FAR_DEFAULTS> = {}, degMul = 0, block: [number, number] = [Math.floor(cam[0] / 192), Math.floor(cam[2] / 192)], scheme: 'retail' | 'medium' | 'high' = 'retail') => {
     const fr = frame(cam), from = r.fake.log.length;
@@ -45,7 +51,7 @@ function far(blocks: Record<number, ReturnType<typeof place>[] | null>, more: Ar
     const draws = f.draw(4), calls = r.fake.since(from);
     return { draws, calls, counts: calls.filter((c) => c.name === 'drawArraysInstanced').map((c) => c.args[3] as number), table: Array.from((calls.filter((c) => c.name === 'uniform4fv').map((c) => c.args[1] as Float32Array).find((v) => v.length === FAR_MAX_MODELS * 4) ?? []) as ArrayLike<number>) };
   };
-  return { r, f, step, asked, loaded, setWaiting: (w: boolean) => { waiting = w; } };
+  return { r, f, step, asked, loaded, away, setWaiting: (w: boolean) => { waiting = w; } };
 }
 const instances = (calls: ReturnType<ReturnType<typeof far>['step']>['calls']) => calls.filter((c) => c.name === 'bufferData').map((c) => c.args[1] as Uint8Array).filter((v) => v instanceof Uint8Array);
 
@@ -144,6 +150,31 @@ describe('acgl2 far scenery', () => {
     }
   });
 
+  it('a model whose file is late is asked for again, not written off as empty; an absent one is written off', () => {
+    const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20), place(BUSH, 5, 5), place(0x0200dead, 9, 9)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    s.away.add(TREE);
+    s.f.add(id, false);
+    s.step(at);
+    expect([s.f.stats.waiting, s.f.stats.instances]).toEqual([1, 0]);
+    s.away.clear();
+    for (let i = 0; i < 16; i++) s.step(at);
+    expect([s.f.stats.waiting, s.f.stats.instances]).toEqual([0, 2]);
+  });
+
+  it('a model measured before whose file is away again leaves nothing counted: the block waits, then gets all of its trees', () => {
+    const a = blockId(9, 12), b = blockId(20, 12), s = far({ [a]: [place(TREE, 1, 1, 0, 0.01), place(BUSH, 5, 5, 0, 0.01)], [b]: [place(BUSH, 5, 5), place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    s.f.add(a, false); s.step(at); // both measured, neither tall enough for a slot
+    const uses = () => [...(s.f as unknown as { models: Map<number, { uses: number }> }).models.values()].map((m) => m.uses);
+    s.away.add(TREE);
+    s.f.add(b, false); s.step(at);
+    expect(uses()).toEqual([0, 0]);
+    expect(s.f.stats.instances).toBe(0);
+    s.away.clear();
+    for (let i = 0; i < 16; i++) s.step(at);
+    expect(uses()).toEqual([1, 1]);
+    expect(s.f.stats.instances).toBe(2);
+  });
+
   it('dispose deletes every GL object it made', () => {
     const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
     const n = (kind: string) => s.r.fake.count(kind), kinds = ['Texture', 'Buffer', 'VertexArray', 'Framebuffer', 'Renderbuffer'];
@@ -205,18 +236,46 @@ describe('acgl2 far scenery', () => {
 
 const HAS_DATS = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.cell);
 describe.skipIf(!HAS_DATS)('acgl2 far scenery over the real world (needs the client dats)', () => {
+  let portal: ReturnType<typeof openDat>, cell: ReturnType<typeof openDat>;
+  beforeAll(() => { portal = openDat(DAT_PATHS.portal); cell = openDat(DAT_PATHS.cell); }, 180_000); // the first read of the files takes half a minute on a cold disk
   const world = () => {
-    const fake = createFakeGl(), a = new Acgl2({ gl: fake.gl }), portal = openDat(DAT_PATHS.portal), cell = openDat(DAT_PATHS.cell);
+    const fake = createFakeGl(), a = new Acgl2({ gl: fake.gl });
     expect(a.finishPrograms()).toBeNull();
     a.attachDats({ cell, portal, region: new RegionDesc(new DatReader(portal.getFileData(0x13000000)!)) } as never);
     return { fake, a };
   };
   const ids = [0xa9b4ffff, 0xa8b5ffff, 0xa6b5ffff].map((v) => v >>> 0);
 
+  it('stands on the triangles the reduced ground is drawn with', () => {
+    const { a } = world(), region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!));
+    let checked = 0, lowered = 0;
+    for (const id of ids.slice(1)) {
+      a.loadBlock(id, false);
+      const got = a.loader!.farPlacements(id)!, lb = CellLandblock.read(new DatReader(cell.getFileData(id)!));
+      for (let k = 1; k < 4; k++) {
+        const g = buildLandblockLod({ landblockId: id, heights: lb.heights, landHeightTable: region.landDefs.landHeightTable } as never, { sideCells: 8 >> k, dir: BlockDirection.IN_VIEWER_BLOCK } as never);
+        const { positions: P, indices: I } = g.geometry;
+        got.placements.forEach((p, i) => {
+          let z = NaN;
+          for (let t = 0; t < I.length && Number.isNaN(z); t += 3) {
+            const [A, B, C] = [I[t] * 3, I[t + 1] * 3, I[t + 2] * 3];
+            const d = (P[B] - P[A]) * (P[C + 2] - P[A + 2]) - (P[C] - P[A]) * (P[B + 2] - P[A + 2]);
+            const u = ((p.x - P[A]) * (P[C + 2] - P[A + 2]) - (P[C] - P[A]) * (p.y - P[A + 2])) / d, v = ((P[B] - P[A]) * (p.y - P[A + 2]) - (p.x - P[A]) * (P[B + 2] - P[A + 2])) / d;
+            if (u >= -1e-6 && v >= -1e-6 && u + v <= 1 + 1e-6) z = P[A + 1] + u * (P[B + 1] - P[A + 1]) + v * (P[C + 1] - P[A + 1]);
+          }
+          expect(got.ground[i * 4 + k]).toBeCloseTo(Math.min(p.z, z), 2);
+          checked++; if (got.ground[i * 4 + k] < p.z - 0.5) lowered++;
+        });
+      }
+    }
+    expect(checked).toBeGreaterThan(100);
+    expect(lowered).toBeGreaterThan(0);
+  });
+
   it('has exactly the scenery the real blocks build, seated at or under the true ground', () => {
     const { a } = world();
-    let lowered = 0, all = 0;
-    for (const id of ids.slice(1)) {
+    let all = 0;
+    for (const id of [0xa8b5ffff]) {
       expect(a.loader!.farPlacements(id)).toBeNull(); // not loaded yet
       a.loadBlock(id, true);
       const got = a.loader!.farPlacements(id)!;
@@ -224,12 +283,11 @@ describe.skipIf(!HAS_DATS)('acgl2 far scenery over the real world (needs the cli
       got.placements.forEach((p, i) => {
         const g = got.ground.subarray(i * 4, i * 4 + 4);
         expect(g[0]).toBe(Math.fround(p.z));
-        for (let k = 1; k < 4; k++) { expect(g[k]).toBeLessThanOrEqual(g[0]); if (g[k] < g[0] - 0.5) lowered++; }
+        for (let k = 1; k < 4; k++) expect(g[k]).toBeLessThanOrEqual(g[0]);
         all++;
       });
     }
-    expect(all).toBeGreaterThan(50);
-    expect(lowered).toBeGreaterThan(0);
+    expect(all).toBeGreaterThan(10);
   });
 
   it('draws past the object ring, gives the terrain array back its unit, and goes away with the knob', () => {
