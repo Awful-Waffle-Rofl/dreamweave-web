@@ -17011,6 +17011,10 @@ async function main() {
 
     const acDebugEnabled = pageDebugToolsEnabled(window.location.search);
     if (acDebugEnabled) (window as any).acDebug = {
+      /** DreamWeave debug - the Nav-to route as the page holds it, and the quest Directions button's own request and stop (tools/playtest/release-check.ts). */
+      navState: () => navSession?.store.state ?? null,
+      navDirections: () => navSession?.feed.startNav(0, 'questDirections') ?? false,
+      navStop: () => navSession?.feed.stopNav('questDirections') ?? false,
       /** DreamWeave debug - the black-frame watcher (dreamweave/perf/blackFrameInstall.ts): `acDebug.blackFrame(true|false)` turns it on / off (no argument: read), returns its counters; `?blackframe=1` starts it with the page. */
       blackFrame: (on?: boolean) => {
         const c = blackFrameControl;
