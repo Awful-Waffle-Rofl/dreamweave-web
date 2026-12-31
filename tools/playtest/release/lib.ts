@@ -116,12 +116,29 @@ export class ReleaseClient {
     }
   }
 
+  /** Press every open one-button popup (a welcome text, an NPC's message); gives their texts. */
+  async dismissPopups(): Promise<string[]> {
+    const seen: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const d = (await this.dialogs()).find((x) => x.buttons.length === 1);
+      if (!d || !(await this.port.press(d.buttons[0]!))) break;
+      seen.push(d.text);
+      await this.clock.sleep(300);
+    }
+    return seen;
+  }
+
   /**
-   * Wait for the server's dialog, record its text and press `button`. A dialog that never opens, or one without that button, is Blocked.
+   * Wait for the server's dialog, record its text and press `button`. A dialog that never opens, or one without that button, is Blocked
+   * (a one-button popup in the way is closed first).
    * `after` is the text of the dialog answered just before, so a chain of two dialogs is not answered twice.
    */
   async answerDialog(button: string, o: { timeoutMs?: number; after?: string } = {}): Promise<string> {
-    const d = await this.waitFor(async () => pickDialog(await this.port.dialogs(), o.after), o.timeoutMs ?? 8000);
+    const d = await this.waitFor(async () => {
+      const next = pickDialog(await this.port.dialogs(), o.after);
+      if (next && next.buttons.length === 1 && pickButton(next, button) === null) { await this.port.press(next.buttons[0]!); return null; }
+      return next;
+    }, o.timeoutMs ?? 8000);
     if (!d) throw new Blocked(`no dialog opened to answer "${button}"`);
     const label = pickButton(d, button);
     if (label === null) throw new Blocked(`the dialog has no "${button}" button (${d.buttons.join(', ')}): ${d.text}`);

@@ -48,7 +48,7 @@ export const b15: ReleaseCase = {
   title: 'Search engines',
   needs: {},
   timeLimitS: 90,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     await site(ctx, 'play', PLAY, true);
     await site(ctx, 'stage', STAGE, false);
   },
