@@ -40,7 +40,7 @@
  */
 import {
   DEFAULT_VIEWPORT, IN_WORLD_JS, LOGIN_NOISE_RE, LOGIN_SNAPSHOT_JS, characterToCreate, claimAccountOrExit, createCharacterIfNeeded, gameUrl,
-  loginRefusal, loginStallDiagnostic, redactSecrets, wslWindowsPath, type DwImportResult, type ProfileMode,
+  loginRefusal, loginStallDiagnostic, ownFilesPageUrl, redactSecrets, wslWindowsPath, type DwImportResult, type ProfileMode,
 } from './game-session.ts';
 import { ACCOUNT_SETUP_EXIT, STAFF_CHECK_JS, accountOf, staffSetupProblem, staffUnknownLine, type AccountClaim, type AccountRole } from './account-lock.ts';
 import { LOGIN_REFUSED_RE, queueContext, queueStaffRefusal } from './queue-context.ts';
@@ -255,6 +255,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
   const queue = deps.queue ?? (() => queueContext(env));
   const attach = opts.attach ?? (env.AC_ATTACH_BIDI || DEFAULT_ATTACH_BIDI);
   const url = opts.url ?? gameUrl({ cb: opts.cb, role: opts.role, env });
+  const pageUrl = ownFilesPageUrl(url, env); // what the page loads and reloads; the raw `url` stays the claim's and the account's
   // Claim before any socket: a refused tool never takes the lab Firefox's one session (claimAccountOrExit exits 75 with nothing open).
   const claim = await (deps.claim ?? ((l) => claimAccountOrExit(l)))({ url });
   const releaseClaim = (): void => { claim?.release(); };
@@ -284,7 +285,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
       if (opts.consoleFilter?.test(t)) console.log(`  [page] ${t.slice(0, 200)}`);
     });
     const createCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url), env); // the explicit name wins inside
-    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.goto(pageUrl, { waitUntil: 'domcontentloaded' });
     await importGameFilesFirefox(page, { timeoutMs: opts.importTimeoutMs, appearMs: opts.importAppearMs, stallMs: opts.importStallMs }, deps);
     const t0 = now(); // after the import: `ms` is the login, not the minutes-long file copy
     // createCharacterIfNeeded only calls page.evaluate (and swallows its errors), so the BiDi page stands in for the Playwright one.
@@ -310,7 +311,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
       if (await evalOr(page, IN_WORLD_JS, false)) { ok = true; break; }
       if (reloadEvery > 0 && now() - lastReload > reloadEvery) {
         log('still waiting - reloading (phantom-session retry)');
-        await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+        await page.goto(pageUrl, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
         lastReload = now();
       }
       await page.waitForTimeout(pollMs);
@@ -323,7 +324,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
     const ms = now() - t0;
     if (opts.needsStaff) await assertStaffFirefox(page, accountOf(url) ?? '', { queue, error, bail });
     if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
-    return { page, url, ms, profileMode: 'attached', browser: { name: 'firefox', version: page.browserVersion }, close };
+    return { page, url: pageUrl, ms, profileMode: 'attached', browser: { name: 'firefox', version: page.browserVersion }, close };
   } catch (e) {
     await close().catch(() => undefined); // session.end first, on every failure path
     throw e;

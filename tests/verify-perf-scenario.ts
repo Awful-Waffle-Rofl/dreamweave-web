@@ -20,6 +20,7 @@ import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
 import { COMBAT_NAME, COMBAT_SETTLE_MS, CREATURES, FAR_BAND_M, FRONT_M, LAYOUT_X2, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, X2_COMBAT_NAME, X2_CROWD_ID, X2_NAME, mlFightReplayCombatFile, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
 import { COMBAT_ENGAGE_M, COMBAT_MIN_ENGAGED, COMBAT_PREP, COMBAT_RESTORE, COMBAT_START } from '../tools/lib/combat-gate.ts';
 import { dropUnrestorable, nothingToRestore, parseRestoreArgs, restorable, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
+import { gameUrl, ownFilesPageUrl } from '../tools/lib/game-session.ts';
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, godOwedPath, planSpawns, restoreOwedPath, scenarioOrigin, worldToCell } from '../tools/lib/crowd-spawn.ts';
@@ -1326,6 +1327,20 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
     expect(new URL(await perfLoginUrl('perf-scenario', env)).searchParams.has('fastboot')).toBe(false);
     expect(new URL(await perfLoginUrl('perf-scenario', { ...env, AC_DW_FILES_DIR: '' })).searchParams.has('fastboot')).toBe(false);
     expect(new URL(await perfLoginUrl('perf-scenario', own, [['fastboot', '1']])).searchParams.getAll('fastboot')).toEqual(['1']);
+  });
+  it('ownFilesPageUrl (the login helpers): fastboot=0 with own game files unless the URL names it; gameUrl alone never adds it', () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3233/', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacjs' } as NodeJS.ProcessEnv;
+    const own = { ...env, AC_DW_FILES_DIR: '/dw-files' } as NodeJS.ProcessEnv;
+    const boot = (url: string): string[] => new URL(url).searchParams.getAll('fastboot');
+    const url = gameUrl({ env: own, params: [['debug', '1']] });
+    expect(boot(url)).toEqual([]); // a tool that opens this itself and never imports keeps the fast boot
+    expect(boot(ownFilesPageUrl(url, own))).toEqual(['0']);
+    expect(boot(ownFilesPageUrl(`${url}&fastboot=1`, own))).toEqual(['1']);
+    expect(boot(ownFilesPageUrl(url, env))).toEqual([]);
+    expect(boot(ownFilesPageUrl(url, { ...env, AC_DW_FILES_DIR: '' }))).toEqual([]);
+    const hashed = new URL(ownFilesPageUrl(`${url}#a#b`, own));
+    expect([hashed.searchParams.get('fastboot'), hashed.hash]).toEqual(['0', '#a#b']);
+    expect(ownFilesPageUrl('http://127.0.0.1:3233/launcher', own)).toBe('http://127.0.0.1:3233/launcher');
   });
   it('N4: a CrowdTargetError thrown mid-loop propagates and the restore commands are NOT sent to that page', async () => {
     const noRestore = { crowds: ['x'], sweep: false, restore: true, home: 'town-noon' };

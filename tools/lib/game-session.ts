@@ -310,6 +310,17 @@ export function finalPageUrl(url: string, env: NodeJS.ProcessEnv = process.env):
   return withParams(head, withToolNoRender(head, withToolTipsOff(head, [], env), env)) + tail;
 }
 
+/**
+ * `url` with ownFilesBootParams, for the login helpers that import the files right after opening it (enterWorld, enterCharSelect,
+ * enterWorldFirefox). Only there: a tool that opens a gameUrl itself and never imports would be left at the first-run screen.
+ * A URL that already names `fastboot`, or is no game page, is returned as given.
+ */
+export function ownFilesPageUrl(url: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (!isGamePageUrl(url) || new URL(url).searchParams.has('fastboot')) return url;
+  const [head, ...hash] = url.split('#');
+  return [withParams(head, ownFilesBootParams(env)), ...hash].join('#');
+}
+
 /** A URL that loads the game: it carries `ace` or `bridge` in its query (gameUrl and doorUrl always do). Any other URL is not ours to add to. */
 export function isGamePageUrl(url: string): boolean {
   try {
@@ -1083,7 +1094,7 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   });
   const makeCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url));
   if (makeCharacter !== undefined && opts.createCharacter === undefined) opts = { ...opts, createCharacter: makeCharacter };
-  const pageUrl = finalPageUrl(url); // what the page loads (and reloads): the raw `url` above stays the claim's and the account's
+  const pageUrl = ownFilesPageUrl(finalPageUrl(url)); // what the page loads (and reloads): the raw `url` above stays the claim's and the account's
   await page.goto(pageUrl, { waitUntil: 'domcontentloaded' });
   await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy
@@ -1131,7 +1142,7 @@ export async function enterCharSelect(opts: EnterOptions = {}): Promise<{ browse
   const claim = await claimAccountOrExit({ url });
   const { browser, page } = await openSession(opts);
   if (claim) browser.once('disconnected', () => claim.release());
-  const pageUrl = finalPageUrl(url);
+  const pageUrl = ownFilesPageUrl(finalPageUrl(url));
   await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 90_000 });
   await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   if (!(await waitForCharSelect(page, { ...opts, url: pageUrl }))) {

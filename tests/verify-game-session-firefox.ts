@@ -179,6 +179,7 @@ describe('the first-run game-file import', () => {
     expect(files.every((f) => /^C:\\/.test(f))).toBe(true);
     expect(r.logs.some((l) => /first-run screen closed/.test(l))).toBe(true);
     expect(w.ms).toBeLessThan(5000); // `ms` starts after the import
+    expect([r.page.gotos.map((g) => g.url), w.url]).toEqual([[`${URL_}&fastboot=0`], `${URL_}&fastboot=0`]); // or the page never gets to this screen
   });
 
   it('maps the host directory with wslpath when no browser dir is given (WSL), and uses the host path on Windows', async () => {
@@ -222,6 +223,14 @@ describe('the first-run game-file import', () => {
     expect(r.page.clock).toBeLessThan(90_000);
   });
 
+  it('a reload keeps fastboot=0, and the account claim still gets the URL as given', async () => {
+    const r = rig(env);
+    r.page.firstRun = () => snap({ inputPresent: false });
+    r.page.inWorld = () => r.page.gotos.length >= 2;
+    await enterWorldFirefox({ url: URL_, pollMs: 2000, reloadEveryMs: 10_000 }, r.deps);
+    expect(r.page.gotos.map((g) => g.url)).toEqual([`${URL_}&fastboot=0`, `${URL_}&fastboot=0`]);
+    expect(r.claimed).toEqual([URL_]);
+  });
   it('answers navigator.storage.persist() BEFORE the files are set: the headless lab Firefox never settles that prompt, and the client awaits it before its worker starts (the 0% stall of the second live smoke)', async () => {
     const r = rig(env);
     r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
@@ -644,7 +653,7 @@ describe('enterWorldFirefox with the real BidiGamePage and a fake BiDi server', 
     expect(methods).toContain('browsingContext.setViewport');
     expect(received.find((m) => m.method === 'browsingContext.setViewport')!.params.viewport).toEqual({ width: 1568, height: 775 });
     const nav = received.find((m) => m.method === 'browsingContext.navigate')!;
-    expect(nav.params).toMatchObject({ url: URL_, wait: 'interactive' });
+    expect(nav.params).toMatchObject({ url: `${URL_}&fastboot=0`, wait: 'interactive' }); // own game files: ownFilesPageUrl
     const sf = received.find((m) => m.method === 'input.setFiles')!;
     expect(sf.params.files[0]).toBe(`C:\\Users\\jdoe\\dw-files\\${DAT_FILE_NAMES[ALL_ROLES[0]]}`);
     expect(sf.params.element).toEqual({ sharedId: 'node-1' });
