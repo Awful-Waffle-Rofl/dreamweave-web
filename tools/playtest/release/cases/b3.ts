@@ -41,17 +41,17 @@ async function packAndAssess(ctx: CaseContext, c: ReleaseClient, s: Sample): Pro
   const want = materialName(s.raw, s.material);
   const h = await hoverItem(c, s.core);
   judge(ctx, `pack cell tooltip (${s.material})`, h.cell === null ? [] : [h.cell], s.raw, s.material);
-  judge(ctx, `hover in the pack (${s.material})`, h.shown === null ? [] : [h.shown], s.raw, s.material);
+  judge(ctx, `hover in the pack (${s.material})`, h.shown, s.raw, s.material);
   await select(c, s.guid);
   judge(ctx, `selected in the pack (${s.material})`, await drawn(c, s.core), s.raw, s.material);
   const before = (await visibleTexts(c, s.core)).length;
-  await press(c, 'ExamineSelected');
+  await press(c, 'Examine Selected Object');
   await c.waitFor(async () => (await visibleTexts(c, s.core)).length > before, 8000);
   const texts = await drawn(c, s.core);
   await snap(ctx, c, `b3-assess-${s.material.replace(/\W/g, '')}`);
   ctx.check(`assess window names it (${s.material})`, (await visibleTexts(c, want)).length > before, `drawn texts: ${texts.join(' | ')}`);
   judge(ctx, `assess window (${s.material})`, texts, s.raw, s.material);
-  await press(c, 'ExamineSelected');
+  await press(c, 'Examine Selected Object');
 }
 
 async function ground(ctx: CaseContext, c: ReleaseClient, s: Sample): Promise<void> {
@@ -76,21 +76,21 @@ async function corpse(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
   await staff.sleep(8000);
   await hookText(staff);
   await staff.send(`@create ${MONSTER_WCID}`, { timeoutMs: 3000, quietMs: 600 });
-  const mob = await until<number>(staff, `(() => { const o = window.__acAgent.observe({ radius: 30 }).objects.find((x) => x.name === '${MONSTER}'); return o ? o.guid : null; })()`, 10_000);
+  const mob = await until<number>(staff, `(() => { const o = window.__acAgent.observe({ radius: 30 }).nearby.find((x) => x.name === '${MONSTER}'); return o ? o.guid : null; })()`, 10_000);
   if (!mob) return ctx.skip('on a corpse', `@create ${MONSTER_WCID} made no ${MONSTER}`);
   await select(staff, mob);
   await staff.send('@smite', { timeoutMs: 4000, quietMs: 1000 });
-  const body = await until<number>(staff, `(() => { const o = window.__acAgent.observe({ radius: 30 }).objects.find((x) => x.name === 'Corpse of ${MONSTER}'); return o ? o.guid : null; })()`, 20_000);
+  const body = await until<number>(staff, `(() => { const o = window.__acAgent.observe({ radius: 30 }).nearby.find((x) => x.name === 'Corpse of ${MONSTER}'); return o ? o.guid : null; })()`, 20_000);
   if (!body) return ctx.skip('on a corpse', 'no corpse after @smite');
   const used = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.use(${body})`);
   await staff.sleep(5000);
-  const items = await staff.evaluate<string[]>('(() => { const o = window.__acAgent.observe({ radius: 30 }); return ((o.container && o.container.items) || []).map((i) => i.name); })()');
-  if (items.length === 0) return ctx.skip('on a corpse', `the corpse listed nothing (${used.message})`);
-  const shown = await staff.evaluate<string[]>("[...document.querySelectorAll('[data-ac-tooltip-text]')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => e.dataset.acTooltipText)");
-  const prefixed = shown.filter((t) => MATERIALS.some((m) => t.replace(/^\d+ /, '').startsWith(`${m} `)) && !items.some((n) => t.includes(n) && t.replace(/^\d+ /, '').startsWith(n)));
+  const mine = (await held(staff)).map((i) => i.guid);
+  const shown = await staff.evaluate<string[]>(`[...document.querySelectorAll('[data-ac-tooltip-text][data-ac-item-guid]')].filter((e) => e.getBoundingClientRect().width > 0 && !${JSON.stringify(mine)}.includes(Number(e.dataset.acItemGuid))).map((e) => e.dataset.acTooltipText)`);
   await snap(ctx, staff, 'b3-corpse');
+  if (shown.length === 0) return ctx.skip('on a corpse', `the corpse listed nothing (${used.message})`);
+  const prefixed = shown.filter((t) => MATERIALS.some((m) => t.replace(/^\d+ /, '').startsWith(`${m} `)));
   ctx.check('on a corpse: the material in front, never twice', prefixed.length > 0 && doubled(shown).length === 0,
-    `stored names: ${items.join('; ')} || shown with a material in front: ${prefixed.join('; ') || 'none'} || doubled: ${doubled(shown).join('; ') || 'none'}`);
+    `${shown.length} items on the corpse: ${shown.join('; ')} || with a material in front: ${prefixed.length} || doubled: ${doubled(shown).join('; ') || 'none'}`);
 }
 
 async function vendor(ctx: CaseContext, staff: ReleaseClient, c: ReleaseClient): Promise<void> {

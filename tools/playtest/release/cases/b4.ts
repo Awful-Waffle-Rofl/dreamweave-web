@@ -35,7 +35,7 @@ export const b4: ReleaseCase = {
     await c.sleep(8000);
     ctx.restore('back to the Marketplace', (raw) => raw.staff.send('/mp', { timeoutMs: 3000, quietMs: 800 }));
     await hookText(c);
-    const find = `(() => { const o = window.__acAgent.observe({ radius: 40 }).objects.find((x) => /Monouga/.test(x.name) && !/Corpse/.test(x.name)); return o ? o.guid : null; })()`;
+    const find = `(() => { const o = window.__acAgent.observe({ radius: 40 }).nearby.find((x) => /Monouga/.test(x.name) && !/Corpse/.test(x.name)); return o ? o.guid : null; })()`;
     await c.send(`@create ${WCID}`, { timeoutMs: 3000, quietMs: 600 });
     const mob = await until<number>(c, find, 10_000);
     ctx.require(mob, `@create ${WCID} made no Monouga`);
@@ -45,7 +45,7 @@ export const b4: ReleaseCase = {
       await raw.staff.send('@delete', { timeoutMs: 3000, quietMs: 800 });
     });
     await select(c, mob);
-    await press(c, 'ExamineSelected');
+    await press(c, 'Examine Selected Object');
     await until(c, `${HEALTH}.length > 0`, 10_000);
     await c.sleep(2000);
     const lines = await c.evaluate<Line[]>(HEALTH);

@@ -121,20 +121,40 @@ export const visibleTexts = (c: ReleaseClient, needle: string): Promise<Seen[]> 
   return out;
 })()`);
 
-/** Point the mouse at the first cell whose tooltip text holds `needle`: what the tooltip then shows, and the cell's own tooltip text. */
-export async function hoverItem(c: ReleaseClient, needle: string): Promise<{ cell: string | null; shown: string | null }> {
-  const move = (x: string, y: string, t: string): string => `(${t}).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: ${x}, clientY: ${y} }))`;
-  await c.evaluate(move('0', '0', 'document.body'));
-  await c.sleep(300);
+/**
+ * Point the mouse at the first item cell whose tooltip text holds `needle` and read what then comes up: DreamWeave shows its item card
+ * (`.dw-item-popover`) on a cell that has one, else the plain tooltip. `shown` holds the drawn or written texts of that card holding
+ * `needle`; `cell` is the cell's own tooltip text.
+ */
+export async function hoverItem(c: ReleaseClient, needle: string): Promise<{ cell: string | null; shown: string[] }> {
+  const away = "document.body.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 0, clientY: 0 }))";
+  await c.evaluate(away);
+  await c.sleep(600);
   const cell = await c.evaluate<string | null>(`(() => {
     const e = [...document.querySelectorAll('[data-ac-tooltip-text]')].find((x) => x.dataset.acTooltipText.includes(${q(needle)}) && x.getBoundingClientRect().width > 0);
     if (!e) return null;
     const r = e.getBoundingClientRect();
-    ${move('r.x + r.width / 2', 'r.y + r.height / 2', 'e')};
+    const o = { bubbles: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 };
+    e.dispatchEvent(new PointerEvent('pointermove', o));
+    e.dispatchEvent(new MouseEvent('mousemove', o));
     return e.dataset.acTooltipText;
   })()`);
-  if (cell === null) return { cell: null, shown: null };
-  const shown = await until<string>(c, `(() => { const t = [...document.body.children].find((e) => e.dataset && e.dataset.acText && e.dataset.acText.includes(${q(needle)})); return t ? t.dataset.acText : null; })()`, 5000);
+  if (cell === null) return { cell: null, shown: [] };
+  const read = `(() => {
+    const roots = [...document.querySelectorAll('.dw-item-popover'), ...[...document.body.children].filter((e) => e.dataset && e.dataset.acText)];
+    const out = [];
+    for (const r of roots) {
+      if (r.dataset.acText) out.push(r.dataset.acText);
+      for (const e of r.querySelectorAll('*')) {
+        const t = e.dataset.rcText || (e.childElementCount === 0 ? e.textContent : '');
+        if (t) out.push(t);
+      }
+    }
+    return [...new Set(out.filter((t) => t.includes(${q(needle)})))];
+  })()`;
+  await until(c, `${read}.length > 0`, 5000);
+  const shown = await c.evaluate<string[]>(read);
+  await c.evaluate(away);
   return { cell, shown };
 }
 

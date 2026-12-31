@@ -26,7 +26,7 @@ export const b7: ReleaseCase = {
     const c = ctx.staff;
     await teleloc(ctx, c, INSIDE);
     await c.sleep(4000);
-    const npc = await until<number>(c, `(() => { const o = window.__acAgent.observe({ radius: 30 }).objects.find((x) => x.name === '${SHOPKEEPER}'); return o ? o.guid : null; })()`, 10_000);
+    const npc = await until<number>(c, `(() => { const o = window.__acAgent.observe({ radius: 30 }).nearby.find((x) => x.name === '${SHOPKEEPER}'); return o ? o.guid : null; })()`, 10_000);
     ctx.require(npc, `${SHOPKEEPER} is not in the shop`);
     if (!(await c.evaluate<boolean>("!!document.querySelector('#dw-pins-window')"))) await click(c, '.dwap-pins');
     ctx.require(await until(c, "!!document.querySelector('#dw-pins-window .dwqp-pin-target')"), 'the Pins window has no Pin target button (pins off on this server?)');
