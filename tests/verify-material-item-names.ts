@@ -6,7 +6,7 @@
  * automation match on) stays as the server sent it.
  */
 import { describe, it, expect } from 'vitest';
-import { getAppropriateName, getPluralName, withMaterialName, MaterialType } from '../packages/shared/src/index.js';
+import { getAppropriateName, getPluralName, withMaterialName, MaterialType, EquipMask, CombatUse } from '../packages/shared/src/index.js';
 import { itemTooltipText } from '../packages/renderer/src/ui/HudTooltips.js';
 import { worldHoverTooltipText } from '../packages/renderer/src/ui/WorldHoverTooltip.js';
 import { examineHeaderTitle, resolveExamineHeader } from '../packages/renderer/src/ui/examineHeader.js';
@@ -14,6 +14,10 @@ import { composeItemPopoverInfo } from '../packages/renderer/src/dreamweave/ui/i
 import { resolveUseTarget } from '../packages/renderer/src/input/UseTargetObject.js';
 import { tradeItemEntryFor } from '../packages/renderer/src/ui/tradeItemEntry.js';
 import { OpenContainerTracker } from '../packages/renderer/src/world/OpenContainerTracker.js';
+import { autoWieldPrecheck, type PaperdollWearContext } from '../packages/renderer/src/inventory/PaperdollDragObject.js';
+import { placementObjectFromRecords } from '../packages/renderer/src/inventory/PlacementObjectOf.js';
+import { ItemShortcutRestorer } from '../packages/renderer/src/network/itemShortcutRestore.js';
+import { makeSom } from './_harness/somFixture.js';
 import { buildInventoryEntry } from '../packages/renderer/src/network/objectSubjectRouting.js';
 
 const PORCELAIN = MaterialType.Porcelain;
@@ -87,5 +91,44 @@ describe('the views that name an object', () => {
     const entry = buildInventoryEntry({ name: 'Dinner Plate', materialType: PORCELAIN } as never);
     expect(entry.name).toBe('Dinner Plate');
     expect(entry.materialType).toBe(PORCELAIN);
+  });
+});
+
+describe('the notices that name an object', () => {
+  it('a shield beside a weapon that keeps it off', () => {
+    const twoHander = { id: 0x80000010, name: 'Dinner Plate', materialType: PORCELAIN, slot: EquipMask.TwoHanded, validLocations: EquipMask.TwoHanded, combatUse: CombatUse.TwoHanded };
+    const ctx = { playerId: 1, equipped: [twoHander], inCombat: false, readyRefusal: null } as unknown as PaperdollWearContext;
+    const out = autoWieldPrecheck({ id: 0x80000021, name: 'Round Shield', validLocations: EquipMask.Shield }, ctx);
+    expect(out).toMatchObject({ kind: 'refused', notice: expect.stringContaining('Porcelain Dinner Plate') });
+    expect(twoHander.name).toBe('Dinner Plate');
+  });
+
+  it('a placement notice for a ground, chest or corpse item, stacked or single', () => {
+    const at = { inTrade: false, inOpenContainer: false };
+    const world = { name: 'Dinner Plate', materialType: PORCELAIN };
+    expect(placementObjectFromRecords(1, { world }, at)!.name).toBe('Porcelain Dinner Plate');
+    const stack = { name: 'Dinner Plate', pluralName: 'Dinner Plates', stackSize: 3, materialType: PORCELAIN };
+    expect(placementObjectFromRecords(2, { created: stack }, at)!.name).toBe('Porcelain Dinner Plates');
+  });
+
+  it('a toolbar shortcut refusal and duplicate line', () => {
+    const bar = new ItemShortcutRestorer(() => {});
+    const item = { name: 'Dinner Plate', materialType: PORCELAIN };
+    expect(bar.createShortcutToItem(5, 0, { owned: false, eligible: false, name: item.name, item }, true, false))
+      .toContain('Porcelain Dinner Plate');
+    const owned = { owned: true, name: item.name, item };
+    expect(bar.createShortcutToItem(5, 0, owned, true, false)).toBeNull();
+    expect(bar.createShortcutToItem(5, -1, owned, true, false)).toContain('Porcelain Dinner Plate');
+  });
+});
+
+describe('the object manager keeps the wire material', () => {
+  it('on a create and on a re-sent create of the same instance', () => {
+    const { som } = makeSom();
+    const data = { guid: 0x80000100, name: 'Dinner Plate', materialType: PORCELAIN, weenieClassId: 1, timestamps: [0, 0, 0, 0, 0, 0, 0, 0, 7] };
+    som.createObject(data as never);
+    expect(som.getObject(data.guid)!.materialType).toBe(PORCELAIN);
+    som.createObject({ ...data, materialType: 1 } as never);
+    expect(som.getObject(data.guid)!.materialType).toBe(1);
   });
 });

@@ -107,6 +107,19 @@ describe('BUG.radar-monsters-missing — a monster (no RadarBlipColor) gets an o
     expect(dots[0].color).toBe('#ffaa00');
   });
 
+  it('the blip tooltip names the object with its material', () => {
+    const obj = {
+      guid: 0x80000009, name: 'Dinner Plate', materialType: 2, worldX: 10, worldY: 0, worldZ: 10,
+      radarColor: 2, radarBehavior: RadarBehavior.ShowAlways, objectDescFlags: 0, itemType: ItemType.Misc,
+    };
+    const ctx: RadarFeedContext<typeof obj> = {
+      playerWorldX: 0, playerWorldZ: 0, playerFeetY: 0, range: 75,
+      fellows: null, fellowshipLeaderGuid: 0, playerMonarchGuid: undefined, playerPKStatus: undefined,
+      eligible: () => true,
+    };
+    expect(new RadarDotFeed<typeof obj>().build([obj], ctx)[0].name).toBe('Porcelain Dinner Plate');
+  });
+
   it('BUG.contained-item-target-arrows sweep: a record in no cell draws no blip; a held one draws at its holder (DrawObjects @ 004d9380, set_parent @ 00515a90)', () => {
     type O = RadarFeedObject & { radarBehavior: number; uiHidden: boolean };
     const base = { radarColor: 2, radarBehavior: RadarBehavior.ShowAlways, uiHidden: false, itemType: ItemType.Misc, objectDescFlags: 0 };

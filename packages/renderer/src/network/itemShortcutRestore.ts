@@ -26,10 +26,10 @@
  * shortcut to an item that already has one (CreateShortcutToItem @ 004bdac0
  * duplicate check), so one objectId maps to at most one slot.
  */
+import { withMaterialName } from '@ac/shared';
 
 /** One PlayerDescription shortcut record (ACE Shortcut.cs: Index u32 +
  *  ObjectId u32 + SpellId u16 + Layer u16). */
-import { withMaterialName } from '@ac/shared';
 export interface ShortcutRecord {
   index: number;
   objectId: number;
@@ -307,7 +307,7 @@ export class ItemShortcutRestorer {
     placeInBackpack: boolean, quiet: boolean, pickUp: () => boolean = () => false,
   ): string | null {
     if (!objectId || !target) return null;
-    const name = target.name ?? target.item?.name ?? '';
+    const name = withMaterialName(target.name ?? target.item?.name ?? '', target.item?.materialType);
     if (target.eligible === false) return quiet ? null : shortcutIneligibleText(name);
     if (!target.owned) {
       if (!placeInBackpack) return quiet ? null : shortcutIneligibleText(name);

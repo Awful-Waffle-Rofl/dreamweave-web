@@ -1,4 +1,3 @@
-import { getAppropriateName } from '@ac/shared';
 /**
  * CORE.17.k.b.b.a.g.a — the 3D view's hover tooltip.
  *
@@ -15,6 +14,7 @@ import { getAppropriateName } from '@ac/shared';
  * "3D tooltip" the Show 3D Tooltips option (ACE CharacterOptions1.ShowTooltips)
  * names.
  */
+import { getAppropriateName } from '@ac/shared';
 export function worldHoverTooltipText(hit: { name?: string; pluralName?: string; stackSize?: number; materialType?: number } | null | undefined, showTooltips: boolean, hint: string | null = null): string | null {
   if (!hit || !showTooltips) return null;
   // GetObjectName(NAME_APPROPRIATE): the material, and the plural for a stack.

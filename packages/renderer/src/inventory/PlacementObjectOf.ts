@@ -14,13 +14,16 @@
  * by it (a Stuck or creature-typed object in a chest; anything a world record was dropped for)
  * read as unknown.
  */
-import { ObjectDescriptionFlag } from '@ac/shared';
+import { getAppropriateName, ObjectDescriptionFlag } from '@ac/shared';
 import type { PlacementObject } from './ItemHolderPlacement.js';
 import { isRetailContainer } from './RetailIsContainer.js';
 
 /** The PublicWeenieDesc / PhysicsDesc slice a placement reads off one server record. */
 export interface PlacementRecord {
   name?: string;
+  /** GetObjectName's inputs beside the name, for the notices that name the object. */
+  pluralName?: string;
+  materialType?: number;
   weenieClassId?: number;
   stackSize?: number;
   maxStackSize?: number;
@@ -60,7 +63,7 @@ export function placementObjectFromRecords(
   const body = o ?? made;
   const containersCapacity = body?.containersCapacity ?? 0;
   return {
-    id, name: pick('name') ?? '', weenieClassId: pick('weenieClassId') ?? 0,
+    id, name: getAppropriateName(pick('name') ?? '', pick('pluralName'), pick('stackSize'), pick('materialType')), weenieClassId: pick('weenieClassId') ?? 0,
     stackSize: pick('stackSize') ?? 0, maxStackSize: pick('maxStackSize') ?? 0,
     itemsCapacity, containersCapacity,
     isContainer: isRetailContainer({ objectDescFlags: flags, itemsCapacity, containersCapacity }),

@@ -41,6 +41,7 @@ const WHF_COMBAT_USE = 0x00000200;
 const WHF_STACK_SIZE = 0x00001000;
 const WHF_MAX_STACK_SIZE = 0x00002000;
 const WHF_BURDEN = 0x00200000;
+const WHF_MATERIAL_TYPE = 0x80000000;
 
 function writeVendorHeader(w: BinaryWriter, opts: {
   vendorGuid: number; itemTypes: number; minValue: number; maxValue: number;
@@ -71,7 +72,7 @@ function writeVendorItem(w: BinaryWriter, opts: {
   packedStackSize: number; // value written into the low 24 bits pre-pwdType-tag
   guid: number; name: string; weenieClassId: number; iconId: number; itemType: number;
   weenieFlags: number; pluralName?: string; value?: number; stackSize?: number; maxStackSize?: number; burden?: number;
-  uiEffects?: number; usable?: number; combatUse?: number;
+  uiEffects?: number; usable?: number; combatUse?: number; materialType?: number;
 }) {
   const packed = ((opts.packedStackSize & 0x00FFFFFF) | 0xFF000000) >>> 0;
   w.writeUInt32(packed);
@@ -97,6 +98,7 @@ function writeVendorItem(w: BinaryWriter, opts: {
   if (opts.weenieFlags & WHF_STACK_SIZE) w.writeUInt16(opts.stackSize ?? 0);
   if (opts.weenieFlags & WHF_MAX_STACK_SIZE) w.writeUInt16(opts.maxStackSize ?? 0);
   if (opts.weenieFlags & WHF_BURDEN) w.writeUInt16(opts.burden ?? 0);
+  if (opts.weenieFlags & WHF_MATERIAL_TYPE) w.writeUInt32(opts.materialType ?? 0);
 
   alignWriter(w);
 }
@@ -231,6 +233,24 @@ describe('ApproachVendor (0x0062) wire format — ACE-anchored, behavioral', () 
     expect(item.stackSize).toBe(50);
     expect(item.maxStackSize).toBe(100);
     expect(item.burden).toBe(25);
+  });
+
+  it('captures MaterialType, which names the ware', () => {
+    const h = new ServerMessageHandler();
+    let cap: { parsed: ApproachVendorData | null } | null = null;
+    h.setHandlers({ onApproachVendor: (d: any) => { cap = d; } });
+    const w = new BinaryWriter(128);
+    writeVendorHeader(w, {
+      vendorGuid: 0x50001111, itemTypes: 0x3fffffff, minValue: 0, maxValue: 1000000,
+      dealMagical: false, buyPrice: 1, sellPrice: 1,
+      altCurrency: 0, altCurrencyAmount: 0, altCurrencyName: '', numItems: 1,
+    });
+    writeVendorItem(w, {
+      packedStackSize: 1, guid: 0x50100009, name: 'Dinner Plate', weenieClassId: 1234, iconId: 0x06001a2b,
+      itemType: 2, weenieFlags: WHF_MATERIAL_TYPE, materialType: 2,
+    });
+    h.handleMessage(event(GameEventType.ApproachVendor, w.toBuffer()));
+    expect(cap!.parsed!.items[0]).toMatchObject({ name: 'Dinner Plate', materialType: 2 });
   });
 
   it('CORE.18.c.a — captures UiEffects (the merchandise cell\'s RenderIcons tint) without disturbing later fields', () => {

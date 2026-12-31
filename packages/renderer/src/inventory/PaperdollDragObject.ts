@@ -50,7 +50,7 @@
  * swaps: the occupant to the pack, then the wield (INV-4).
  */
 
-import { resolveAutoWield, blocksUseOfShield, getAppropriateName, UISlotSide, AUTOWIELD_RINGS_FULL, type ShieldBlockRule } from '@ac/shared';
+import { resolveAutoWield, blocksUseOfShield, getAppropriateName, withMaterialName, UISlotSide, AUTOWIELD_RINGS_FULL, type ShieldBlockRule } from '@ac/shared';
 import { autoWearBlockers } from '../dreamweave/inventory/equipReplace.js';
 
 /** The wearable EquipMask bits AcceptPaperDollDragObject / AutoWearIsLegal test (clothing + armor + cloak; jewelry and weapons are not worn). */
@@ -203,7 +203,7 @@ function autoWieldIllegal(obj: PaperdollDropObject, ctx: PaperdollWearContext): 
     return fmt(PAPERDOLL_STRINGS.cannotBeUsedWith, appropriate(weapon));
   }
   if ((valid & SHIELD) !== 0 && weapon && blocksUseOfShield({ ...weapon, validLocations: weapon.validLocations ?? 0 }, ctx.shieldBlockRule)) {
-    return fmt(PAPERDOLL_STRINGS.shieldNotWithWeapon, weapon.name);
+    return fmt(PAPERDOLL_STRINGS.shieldNotWithWeapon, withMaterialName(weapon.name, weapon.materialType));
   }
   if ((valid & HELD) !== 0 && ctx.inCombat && ((obj.itemType ?? 0) & ITEM_TYPE_CASTER) === 0) {
     return fmt(PAPERDOLL_STRINGS.cannotHoldInCombat, appropriate(obj));
