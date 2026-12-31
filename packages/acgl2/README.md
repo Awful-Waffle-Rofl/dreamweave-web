@@ -520,6 +520,16 @@ DreamWeave Enhanced draws a low-poly, vertex-coloured terrain ring from the edge
 - **Allocation.** `tests/verify-acgl2-horizon-ring-alloc.ts`: `HorizonRing.draw` with 20 sectors and the adopter's frame over an unchanged record stay under the probe ceiling of 8 B per frame warm, with a positive control. A sector rebuild allocates its interleaved copy (rare, budgeted by the installer).
 - **Checks.** `tests/verify-acgl2-horizon-ring.ts` (the ring and the adopter on the fake GL, including the lifecycle: the effect off and on, a restored host), `tests/verify-dreamweave-gfx-horizon.ts` (the feature writing the record), `tests/verify-acgl2-host-install.ts` (the install calls the adopter every frame it draws), and the real-GL smoke `npx tsx tools/acgl2-horizon-gl-smoke.ts`: the ring lit and fogged on screen, repeat frames identical, a hidden record leaves the ring out, the record cleared and refilled draws the same frame, and the haze colour against `hazeFogColour`. The pixel comparison with the old three ring went with the three ring; the visual reference is the milestone comparison against fdf0e334 (`tools/acgl2-verify-ab.ts`).
 
+### Far scenery (experiment, off)
+Retail builds trees, bushes and rocks only in the 3x3 blocks around the player. `far/FarScenery.ts` shows the scenery of every other loaded terrain block (the generator's own placements, 1.8 m and taller) as upright cards.
+- **Switch.** `?acgl2far=1` on a debug page, or `__ac.acgl2.knobs.farScenery = true` live (an object overrides parts of `FAR_DEFAULTS`: `minPx`, `blendViews`, `maxDist`, `budgetMs`, `fadeMs`). Off, nothing is compiled, allocated or drawn.
+- **Pictures.** Each model is drawn once, from the player's own files, into a layer of two texture arrays: 8 views of 64x128 texels, colour and normal, 96 layers, 64 MiB. A card is lit, hazed and graded like the ground around it.
+- **Loading.** Blocks are read nearest first and uploaded a sector at a time, together inside `budgetMs` a frame; one model is baked a frame. A block's cards dissolve in over `fadeMs` once every picture it needs is baked, or three seconds after its upload without the late ones. The GPU memory (two picture arrays and the bake canvas) stalls the driver when it is first written to, so it is made one piece a call: under the portal tunnel when `prepare` was told (`ProgramPlan.farScenery`; the pieces count as upload debt), else one a frame.
+- **Draws.** One instanced draw per 4x4 blocks, tallest first; only what is taller than `minPx` on screen is sent.
+- **Hand-over.** In a block that shows its real objects, a card draws only past the distance where retail stops drawing the model. The two overlap for the width of the model's own hysteresis band.
+- **Ground.** A card stands on the ground as drawn at that distance (8, 4, 2 or 1 cells a side), on the triangle of the reduced cell. The edge vertices the `retail` terrain scheme moves between detail rings are not followed.
+- **Limits.** Scenery only: no buildings, no placed objects. Cards do not sway or cast shadows, and grass does not reach them.
+
 ### World markers (M6)
 
 DreamWeave's world-space markers (quest glyphs, pin and Nav beams with their ground pools and labels, Patrol's rings and route ribbon) are drawn by `Acgl2.markers` (`world/Markers.ts`,

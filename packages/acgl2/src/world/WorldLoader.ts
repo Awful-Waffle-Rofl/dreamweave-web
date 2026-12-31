@@ -9,6 +9,7 @@
  * shared `generateScenery` with the building-cell mask and the same `obj_within_block` rule (`withinBlock`, reimplemented below from
  * ObjectCollision.ts: sorting sphere, cylsphere or bare origin must lie in the block).
  */
+import { computeCellSplitDir } from '@ac/shared';
 import { CellLandblock } from '@ac/dat-parser/file-types/CellLandblock.js';
 import { LandblockInfo } from '@ac/dat-parser/file-types/LandblockInfo.js';
 import { Scene } from '@ac/dat-parser/file-types/Scene.js';
@@ -16,7 +17,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { acFrameMatrix, buildingCellMask, eraLightColor, generateScenery, makeTerrainSampler, getPartPlacements, gateKeyOfLandblockId, retailLightRange, sceneryPlacementMatrix, type AcQuat } from '@ac/world-geom';
+import { acFrameMatrix, buildingCellMask, eraLightColor, generateScenery, makeTerrainSampler, getPartPlacements, gateKeyOfLandblockId, retailLightRange, sceneryPlacementMatrix, type AcQuat, type SceneryPlacement } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import { ModelLib, type ObjectRec } from './ModelLib.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
@@ -552,6 +553,60 @@ export class WorldLoader {
       info.scenery++;
     }
     this.glow?.setBlock(id, glowOut.length > 0 ? Float64Array.from(glowOut) : null);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------- far scenery
+  /**
+   * The scenery of a loaded block for the far cards (far/FarScenery.ts): the same placements `buildObjects` files (same generator, building cells and edge rule). `ground` holds
+   * four heights for each: on the ground drawn with 8, 4, 2 and 1 cells a side, never above its true one, so nothing floats over a coarser hill. Not followed:
+   * the few edge vertices the `retail` terrain scheme moves where two detail rings meet (`transAdjust`), so a tree in such an edge cell can stand off the ground there (`high`, the High preset's, has none). Null while the block, or a file it needs, is not here yet.
+   */
+  farPlacements(landblockId: number): { placements: SceneryPlacement[]; ground: Float32Array } | null {
+    const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
+    if (!this.loaded.has(id)) return null;
+    const missed = structuralMisses();
+    const data = readStruct(this.src.cell, id);
+    if (!data) return null;
+    const lb = CellLandblock.read(new DatReader(data));
+    let exclude = new Set<number>();
+    if (lb.hasObjects) { const d = readStruct(this.src.cell, ((id & 0xffff0000) | 0xfffe) >>> 0); if (d) try { exclude = buildingCellMask(new LandblockInfo(new DatReader(d)).buildings); } catch { /* unreadable: no buildings */ } }
+    const loadScene = (sceneId: number): Scene | null => {
+      const c = this.sceneCache.get(sceneId);
+      if (c !== undefined) return c;
+      let sc: Scene | null = null;
+      const m = structuralMisses();
+      try { const d = readStruct(this.src.portal, sceneId); sc = d ? Scene.read(new DatReader(d)) : null; } catch { sc = null; }
+      if (structuralMisses() === m) this.sceneCache.set(sceneId, sc);
+      return sc;
+    };
+    const all = generateScenery(id, lb, this.src.region, loadScene, makeTerrainSampler(id, lb, this.src.region), { excludeCells: exclude });
+    if (structuralMisses() !== missed) return null;
+    const table = this.src.region.landDefs.landHeightTable;
+    const h = (c: number, r: number): number => table[lb.heights[c * 9 + r] ?? 0];
+    const out: SceneryPlacement[] = [];
+    for (const p of all) {
+      const phys = this.physicsOf(p.objId);
+      if (phys && !objWithinBlock(phys, { x: p.x, y: p.y, z: p.z }, p.quat!)) continue;
+      out.push(p);
+    }
+    const bx = (id >>> 24) & 0xff, by = (id >>> 16) & 0xff;
+    const ground = new Float32Array(out.length * 4);
+    for (let i = 0; i < out.length; i++) {
+      const p = out[i];
+      ground[i * 4] = p.z;
+      for (let k = 1, step = 2; k < 4; k++, step *= 2) {
+        const side = 8 / step, cell = 24 * step;
+        const cx = Math.min(side - 1, Math.floor(p.x / cell)), cy = Math.min(side - 1, Math.floor(p.y / cell));
+        const fx = p.x / cell - cx, fy = p.y / cell - cy, c0 = cx * step, r0 = cy * step;
+        const sw = h(c0, r0), se = h(c0 + step, r0), nw = h(c0, r0 + step), ne = h(c0 + step, r0 + step);
+        // the triangle the reduced cell is drawn with there (LandblockMesh.ts), not a smooth patch: on a twisted cell 192 m wide the two are tens of metres apart
+        const z = computeCellSplitDir(bx, by, cx, cy)
+          ? (fx + fy <= 1 ? sw + (se - sw) * fx + (nw - sw) * fy : ne + (nw - ne) * (1 - fx) + (se - ne) * (1 - fy))
+          : (fy >= fx ? sw + (ne - nw) * fx + (nw - sw) * fy : sw + (se - sw) * fx + (ne - se) * fy);
+        ground[i * 4 + k] = Math.min(p.z, z);
+      }
+    }
+    return structuralMisses() === missed ? { placements: out, ground } : null;
   }
 
   // ---------------------------------------------------------------------------------------------------------- punch
