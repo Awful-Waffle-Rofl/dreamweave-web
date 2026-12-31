@@ -525,6 +525,34 @@ describe('Order by', () => {
     expect(m.head('onCooldown')).toBe(head);
     expect(removed).not.toContain(head);
   });
+  it('a reused row that moves down across a header moves around it: the header never leaves the list', async () => {
+    const pays = (xp: number) => amounts({ xp });
+    const stays = e({ questId: 'stays', started: true, kind: 'repeatable', amounts: pays(900) });
+    const after = ready('after', 100, { amounts: pays(1) });
+    const m = await mount([stays, e({ questId: 'moves', started: true, kind: 'repeatable', amounts: pays(500) }), after], prefsWith({ order: 'xp' }));
+    const head = m.head('readyAgain');
+    const row = m.row('moves')!;
+    const removed: Node[] = [];
+    const watch = new (m.win as Window & typeof globalThis).MutationObserver((list) => { for (const r of list) removed.push(...r.removedNodes); });
+    watch.observe(m.body(), { childList: true });
+    m.state.entries = [stays, ready('moves', 200, { amounts: pays(500) }), after];
+    m.update();
+    await Promise.resolve();
+    expect(m.ids()).toEqual(['stays', 'moves', 'after']);
+    expect(m.row('moves')).toBe(row); // the premise: the same element, now below the header
+    expect(head.nextElementSibling).toBe(row);
+    expect(removed).not.toContain(head);
+  });
+  it('opening a folded bar that follows exactly a full page keeps the bar, with its focus', async () => {
+    const above = Array.from({ length: LIST_PAGE_ROWS }, (_, i) => e({ questId: `p${i}`, started: true }));
+    const m = await mount([...above, done('d')]);
+    const head = m.head('complete');
+    head.focus();
+    head.click();
+    expect(m.head('complete')).toBe(head);
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+    expect(m.doc.activeElement).toBe(head);
+  });
   it('folding from a stuck bar brings that bar to the top; a bar already below the top leaves the scroll alone', async () => {
     const m = await mount([ready('a', 900), ready('b', 800), e({ questId: 'n' })]);
     const body = m.body();

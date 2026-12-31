@@ -806,7 +806,9 @@ export class QuestLogPanel {
         if (!cut) nodes.push(this.groupHeader(g));
         continue;
       }
-      let headed = false;
+      // Like a folded one, a section reached before anything was cut has its header, rows or not: the bar just opened stays.
+      let headed = !cut;
+      if (headed) nodes.push(this.groupHeader(g));
       for (const r of g.rows) {
         // Past the page, only the tracked quest's row is still drawn (with its group header), so the player always sees it.
         if (budget <= 0 && !r.tracked) { cut = true; continue; }
@@ -828,15 +830,14 @@ export class QuestLogPanel {
     const active = this.doc.activeElement as HTMLElement | null;
     const inBody = !!active && active !== this.doc.body && sh.body.contains(active);
     const activeRowId = inBody ? (active!.closest('.dwql-row') as HTMLElement | null)?.dataset.questId : undefined;
-    const activeFold = inBody ? active!.dataset.fold : undefined;
     this.placeNodes(sh.body, nodes);
     if (inBody && this.doc.activeElement !== active) {
-      // A reused element is focused again as it is; a rebuilt row or section header gets focus on its matching control.
+      // A reused element is focused again as it is; a rebuilt row gets focus on its button. A kept section header is the same node.
       if (sh.body.contains(active!)) active!.focus();
       else if (activeRowId !== undefined) {
         const row = [...sh.body.querySelectorAll<HTMLElement>('.dwql-row')].find((r) => r.dataset.questId === activeRowId);
         row?.querySelector<HTMLElement>('button')?.focus();
-      } else if (activeFold !== undefined) sh.body.querySelector<HTMLElement>(`[data-fold="${activeFold}"]`)?.focus();
+      }
     }
     sh.body.scrollTop = scroll;
     // A page that does not overflow the box by the margin can never fire a scroll event: draw the next page until it does or all rows are drawn.
@@ -846,11 +847,18 @@ export class QuestLogPanel {
     }
   }
 
-  /** Placed in place, not replaceChildren: a header taken out and put back in the middle of a click loses the click. */
+  /**
+   * Placed in place, not replaceChildren: a header taken out and put back in the middle of a click loses the click. A header already in the
+   * list is never moved (headers keep their relative order): the rows in its way are taken out and placed again below.
+   */
   private placeNodes(body: HTMLElement, nodes: readonly HTMLElement[]): void {
     const keep = new Set<Node>(nodes);
     for (const old of [...body.childNodes]) if (!keep.has(old)) old.remove();
-    nodes.forEach((node, i) => { if (body.childNodes[i] !== node) body.insertBefore(node, body.childNodes[i] ?? null); });
+    nodes.forEach((node, i) => {
+      if (node.dataset.fold && node.parentNode === body) {
+        while (body.childNodes[i] !== node) body.childNodes[i]!.remove();
+      } else if (body.childNodes[i] !== node) body.insertBefore(node, body.childNodes[i] ?? null);
+    });
   }
 
   /** A stroked icon on the 24 px box, in the text's colour. */
