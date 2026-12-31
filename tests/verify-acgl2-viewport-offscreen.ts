@@ -145,12 +145,13 @@ describe('Viewport.render into an offscreen target', () => {
   it('alpha is coverage: a source-alpha blend gets ONE / ONE_MINUS_SRC_ALPHA on the alpha channel in an image target, and on the canvas path too', () => {
     const { vp, fake, gl } = rig(ALPHA_GFX);
     const off = vp.offscreen(8, 8);
-    let from = fake.log.length;
+    const from = fake.log.length;
     vp.render(off.target);
     expect(callsOf(fake.since(from), 'blendFuncSeparate').map((c) => c.args)).toContainEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]);
-    from = fake.log.length;
-    vp.render({ framebuffer: null });
-    const canvas = callsOf(fake.since(from), 'blendFuncSeparate').map((c) => c.args);
+    const own = rig(ALPHA_GFX); // a rig of its own: the state cache does not send the same factors twice
+    const start = own.fake.log.length;
+    own.vp.render({ framebuffer: null });
+    const canvas = callsOf(own.fake.since(start), 'blendFuncSeparate').map((c) => c.args);
     expect(canvas).toContainEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]);
   });
 
