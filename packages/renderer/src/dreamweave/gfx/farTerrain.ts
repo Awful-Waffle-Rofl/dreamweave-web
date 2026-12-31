@@ -27,8 +27,15 @@ export const FAR_SCENERY_LABEL = 'Distant Trees';
 export const FAR_SCENERY_KEY = 'farScenery';
 
 /** Whether far scenery is drawn: the box is ticked, and never under the Classic preset, whatever the box holds (the rule above). */
-export function farSceneryRowOn(active: GfxPreset | undefined, setting: unknown): boolean {
-  return active !== undefined && active !== 'classic' && setting === true;
+export function farSceneryRowOn(active: GfxPreset, setting: unknown): boolean {
+  return active !== 'classic' && setting === true;
+}
+
+/** The box's answer for each frame. The active preset is kept from the controller's notices, because `get()` builds a new state on every call. */
+export function createFarSceneryRow(gfx: Pick<GfxController, 'get' | 'subscribe'>, setting: () => unknown): () => boolean {
+  let active: GfxPreset = gfx.get().active;
+  gfx.subscribe((s) => { active = s.active; });
+  return () => farSceneryRowOn(active, setting());
 }
 
 /** The terrain host's side of the contract: the landblock events record (world-geom records/landblockEvents.ts), which the frame input reads. */

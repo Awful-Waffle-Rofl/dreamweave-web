@@ -546,7 +546,7 @@ export interface PinState {
   position: { cellId: number; x: number; y: number } | null;
   /** `__ac.farTerrainDetail` (the row's stored value); absent when the page does not expose it. Judged only for a scenario that sets tier.farTerrainDetail. */
   farTerrainDetail?: number | null;
-  /** `__ac.farScenery` (the Distant Trees box); absent or null on a page from before the box, which draws no far trees: judged there only for a scenario that sets tier.farScenery. */
+  /** `__ac.farScenery` (the Distant Trees box); absent or null on a page from before the box, which draws no far trees: judged there, as false, only for a scenario that sets tier.farScenery. */
   farScenery?: boolean | null;
   /** Errors the apply step caught (a setter that threw, a missing sky emitter list). Always empty on a pure read. */
   errors: string[];
@@ -586,7 +586,7 @@ export function judgePins(s: PerfScenario, st: PinState): PinReport {
   add('adaptiveDegrade', rows.adaptiveDegrade, d?.adaptiveDegrade ?? null, d?.adaptiveDegrade === rows.adaptiveDegrade);
   add('landscapeDrawDistance', rows.landscapeDrawDistance, st.ldd, st.ldd === rows.landscapeDrawDistance);
   if (s.tier.farTerrainDetail !== undefined) add('farTerrainDetail', s.tier.farTerrainDetail, st.farTerrainDetail ?? null, st.farTerrainDetail === s.tier.farTerrainDetail);
-  if (s.tier.farScenery !== undefined || typeof st.farScenery === 'boolean') add('farScenery', rows.farScenery, st.farScenery ?? null, st.farScenery === rows.farScenery);
+  if (s.tier.farScenery !== undefined || typeof st.farScenery === 'boolean') add('farScenery', rows.farScenery, st.farScenery ?? false, (st.farScenery ?? false) === rows.farScenery);
   for (const k of ['textureFiltering', 'landscapeTextureDetail', 'environmentTextureDetail'] as const) add(k, rows[k], st.tex?.[k] ?? null, st.tex?.[k] === rows[k]);
   add('buildingDetailTextures', rows.buildingDetailTextures, st.detail?.building ?? null, st.detail?.building === rows.buildingDetailTextures);
   add('landscapeDetailTextures', rows.landscapeDetailTextures, st.detail?.landscape ?? null, st.detail?.landscape === rows.landscapeDetailTextures);

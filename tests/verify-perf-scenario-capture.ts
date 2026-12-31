@@ -521,11 +521,12 @@ describe('the Distant Trees box in a captured scenario', () => {
     expect(validateScenario(bad).join('\n')).toMatch(/tier\.farScenery/);
   });
   it('replay: the captured value is pinned over the preset\'s; a page from before the box is judged only for a scenario that sets it', () => {
-    const off = parseScenario(file(false)), none = parseScenario(file());
+    const off = parseScenario(file(false)), on = parseScenario(file(true)), none = parseScenario(file());
     expect(applyPinsJs(off)).toContain('"farScenery":false');
     expect(applyPinsJs(none)).toContain('"farScenery":true'); // High's own row
     const pin = (sc: typeof off, v?: boolean | null) => judgePins(sc, pinState(v)).checks.find((c) => c.pin === 'farScenery');
-    expect([pin(off, false)!.ok, pin(off, true)!.ok, pin(off, null)!.ok, pin(off)!.ok]).toEqual([true, false, false, false]);
+    expect([pin(off, false)!.ok, pin(off, true)!.ok, pin(off, null)!.ok, pin(off)!.ok]).toEqual([true, false, true, true]); // an older page draws none, which is what this scenario asks for
+    expect([pin(on, true)!.ok, pin(on, null)!.ok, pin(on)!.ok]).toEqual([true, false, false]);
     expect([pin(none, true)!.ok, pin(none, false)!.ok]).toEqual([true, false]);
     expect([pin(none, null), pin(none)]).toEqual([undefined, undefined]);
   });

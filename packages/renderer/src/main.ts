@@ -183,7 +183,7 @@ import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
-import { createFarTerrainDriver, farSceneryRowOn } from './dreamweave/gfx/farTerrain.js';
+import { createFarSceneryRow, createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, slowPromptHint, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
@@ -3492,7 +3492,8 @@ async function main() {
   // DreamWeave Enhanced Graphics far-terrain detail (dreamweave/gfx/farTerrain.ts): the row's stored value, and the
   // driver that applies it (created with the gfx controller; absent in the retail edition, which stays on retail bands).
   let farTerrainSetting: unknown = GameUI.readPersistedOptionsSettings().farTerrainDetail;
-  // The Distant Trees row beside it: acgl2 reads it every frame through its frame sources, so it needs no driver.
+  // The Distant Trees row beside it: acgl2 asks `farSceneryRow` every frame through its frame sources (set with the gfx controller; no far trees in the retail edition).
+  let farSceneryRow: () => boolean = () => false;
   let farScenerySetting: unknown = GameUI.readPersistedOptionsSettings().farScenery;
   function setFarScenery(setting: unknown): boolean {
     farScenerySetting = setting;
@@ -24394,6 +24395,7 @@ async function main() {
     // Far-terrain detail: the stored row value through the Classic rule (retail bands whenever the Classic preset is active).
     farTerrainDriver = createFarTerrainDriver(gfx, () => farTerrainSetting, () => landblockEvents);
     farTerrainDriver.apply();
+    farSceneryRow = createFarSceneryRow(gfx, () => farScenerySetting);
     // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
     const horizonLand = createLandHeights({
       readBlock: (id) => terrainManager.readBlock(id),
@@ -24518,7 +24520,7 @@ async function main() {
         ...acgl2FrameSources({
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing, ac1999LightPool,
           highResDb: () => (sharedPortal ? highResDb : null), // Very High's highres level, as the world's TextureManager gets it
-          farLodScheme: () => landblockEvents.farLodScheme, farSceneryRow: () => farSceneryRowOn(gfxForReport?.get().active, farScenerySetting), multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
+          farLodScheme: () => landblockEvents.farLodScheme, farSceneryRow: () => farSceneryRow(), multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
         sky: skyFrameSource(skybox, skyFollowEdition),
       },
