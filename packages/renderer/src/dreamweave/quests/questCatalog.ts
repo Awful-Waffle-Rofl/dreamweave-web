@@ -78,8 +78,8 @@ export interface QuestCatalogDeps {
 }
 
 interface Pending { hash: string | null; at: number; asks: number }
-/** v6 to v8 send the v5 catalog entries byte for byte; v9 and v10 append recommendedMax, which the entry reader detects by length: all are held and cached as v5. */
-const catalogWire = (v: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10): 3 | 4 | 5 => (v === 6 || v === 7 || v === 8 || v === 9 || v === 10 ? 5 : v);
+/** v6 to v8 send the v5 catalog entries byte for byte; v9 to v11 append recommendedMax, which the entry reader detects by length: all are held and cached as v5. */
+const catalogWire = (v: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11): 3 | 4 | 5 => (v === 6 || v === 7 || v === 8 || v === 9 || v === 10 || v === 11 ? 5 : v);
 interface ChunkSet { chunkCount: number; totalGuides: number; wire: 3 | 4 | 5 | 6; parts: Map<number, QuestTrackerCatalogChunk> }
 interface StatusBuffer { hash: string; total: number; records: (StatusRecord | undefined)[]; filled: number; serverNowUnix: number }
 
@@ -398,7 +398,7 @@ export function mergeCatalogStatus(catalog: HeldCatalog, status: HeldStatus): Lo
       exclusive: c.exclusive, eligible: s?.eligible ?? false, tier: c.tier, levelMin: c.levelMin, levelMax: c.levelMax,
       availableAtUnix: s?.availableAtUnix ?? 0, questId: c.questId, title: c.title, kind: s?.kind ?? 'unknown', maxSolvesReached: s?.maxSolvesReached ?? false,
       reward: c.reward, categories: c.categories, giverName: c.giverName, levelRec: c.levelRec, levelRecMax: c.levelRecMax, group: s?.group,
-      ...(s?.locked !== undefined ? { locked: s.locked } : {}), ...(c.requiresGuides ? { requiresGuides: c.requiresGuides } : {}),
+      ...(s?.completedAtUnix !== undefined ? { completedAtUnix: s.completedAtUnix } : {}), ...(s?.locked !== undefined ? { locked: s.locked } : {}), ...(c.requiresGuides ? { requiresGuides: c.requiresGuides } : {}),
       ...(c.season ? { season: c.season } : {}), ...(s?.outOfSeason !== undefined ? { outOfSeason: s.outOfSeason } : {}),
     };
   });

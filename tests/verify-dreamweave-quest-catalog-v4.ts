@@ -12,7 +12,7 @@ import {
   type QuestTrackerStatus, type QuestTrackerUpdate,
 } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { catalogHashOf, mergeCatalogStatus, webCryptoDigest } from '../packages/renderer/src/dreamweave/quests/questCatalog.js';
-import { buildListView, lockedReason, parseListPrefs, type ListOptions } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
+import { DEFAULT_LIST_PREFS, buildListView, lockedReason, parseListPrefs, type ListOptions } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import { createMemoryCatalogCache, type CatalogCache, type CachedCatalog } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
@@ -39,8 +39,8 @@ const ok = (b: Uint8Array): QuestTrackerUpdate => {
 
 describe('v4 goldens (byte-exact from the contract)', () => {
   it('the Subscribe carries the current wire version (v4 stays parsed)', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(10);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([10, 0, 0, 0, 0, 0, 0, 0]);
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(11);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([11, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('CatalogState parses with header version 4', () => {
     const m = ok(G.catalogState) as QuestTrackerCatalogState;
@@ -101,7 +101,7 @@ function e(over: Partial<LogEntry> = {}): LogEntry {
   };
 }
 const opts = (over: Partial<ListOptions> = {}): ListOptions => ({
-  playerLevel: 50, serverNowUnix: SERVER_NOW, tab: 'permanent', hideAbove: false, showCompleted: true, search: '', ...over,
+  playerLevel: 50, serverNowUnix: SERVER_NOW, hideAbove: false, search: '', ...over,
 });
 const chain = (over: Record<string, Partial<LogEntry>> = {}): LogEntry[] => [
   e({ questId: 'a', title: 'Alpha', ...over.a }),
@@ -120,7 +120,7 @@ describe('locked rows in the list model', () => {
     expect(rowOf(chain(), 'c')).toMatchObject({ locked: true, subText: 'Requires: Bravo - start with Alpha' });
   });
   it('an open row keeps its Track button and no reason', () => {
-    expect(rowOf(chain(), 'a')).toMatchObject({ locked: false, dim: false, canTrack: true, subText: 'Ready to start' });
+    expect(rowOf(chain(), 'a')).toMatchObject({ locked: false, dim: false, canTrack: true, subText: 'Ready to start, one-time' });
   });
   it('the walk skips Complete links, recurses into Locked ones, and uses file order', () => {
     // Alpha done: Bravo is no longer locked on the wire, so it is the first open link for Charlie and also its direct one.
@@ -150,16 +150,16 @@ describe('locked rows in the list model', () => {
     const r = view.groups.flatMap((g) => g.rows).find((x) => x.questId === 'b')!;
     expect(r).toMatchObject({ locked: false, dim: false, subText: 'Completed' });
     expect(view.groups.find((g) => g.rows.includes(r))!.id).toBe('complete');
-    const rep = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r', { tab: 'daily' })!;
+    const rep = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r')!;
     expect(rep).toMatchObject({ locked: false, dim: false, subText: 'Completed' });
   });
-  it('Hide locked removes locked rows and their counts; off (the default) keeps them; Complete+bit6 stays', () => {
+  it('Hide locked removes locked rows from the counts; off keeps them; Complete+bit6 stays', () => {
     const list = chain({ d: { complete: true, locked: true } });
     const off = buildListView(list, opts());
     const on = buildListView(list, opts({ hideLocked: true }));
     expect(off.groups.flatMap((g) => g.rows.map((r) => r.questId)).sort()).toEqual(['a', 'b', 'c', 'd']);
     expect(on.groups.flatMap((g) => g.rows.map((r) => r.questId)).sort()).toEqual(['a', 'd']);
-    expect(on.oneTimeCount).toBe(2);
+    expect(on.groups.reduce((n, g) => n + g.count, 0)).toBe(2);
     // The reason still names a hidden or searched-out prerequisite: the walk reads the whole catalog.
     expect(rowOf(chain(), 'c', { search: 'charlie' })!.subText).toBe('Requires: Bravo - start with Alpha');
   });
@@ -168,13 +168,13 @@ describe('locked rows in the list model', () => {
     expect(buildListView(list, opts()).groups[0].rows.map((r) => r.questId)).toEqual(['o2', 'o', 'l']);
   });
   it('an in-progress quest that is not flagged locked is an ordinary row (the client never infers a lock)', () => {
-    expect(rowOf([e({ questId: 's', title: 'S', started: true, requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 's')).toMatchObject({ locked: false, subText: 'In progress' });
-    expect(rowOf([e({ questId: 's', title: 'S' })], 's')!.subText).toBe('Ready to start');
+    expect(rowOf([e({ questId: 's', title: 'S', started: true, requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 's')).toMatchObject({ locked: false, subText: 'In progress, one-time' });
+    expect(rowOf([e({ questId: 's', title: 'S' })], 's')!.subText).toBe('Ready to start, one-time');
   });
   it('the Hide locked pref is read defensively and defaults off', () => {
-    expect(parseListPrefs(null).hideLocked).toBe(false);
-    expect(parseListPrefs('{"hideLocked":true}').hideLocked).toBe(true);
-    expect(parseListPrefs('{"hideLocked":"yes"}').hideLocked).toBe(false);
+    expect(parseListPrefs(null).hideLocked).toBe(true);
+    expect(parseListPrefs('{"v":2,"hideLocked":false}').hideLocked).toBe(false);
+    expect(parseListPrefs('{"v":2,"hideLocked":"no"}').hideLocked).toBe(true);
   });
 });
 
@@ -187,7 +187,8 @@ describe('locked rows in the panel (DOM)', () => {
     const panel = new QuestLogPanel(doc, doc.body, {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: (id) => tracked.push(id), random: () => {}, requestList: () => true, playerLevel: () => 50,
-      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, savePrefs: (p) => prefs.push(p), ...over,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, savePrefs: (p) => prefs.push(p),
+      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, hideAbove: false, hideLocked: false, hideOutOfSeason: false }), ...over,
     });
     const root = () => doc.getElementById(QUEST_LOG_ROOT_ID)!;
     const src = (entries: LogEntry[]): (() => ListSource | null) => () => ({ entries, serverNowUnix: SERVER_NOW });
@@ -218,10 +219,10 @@ describe('locked rows in the panel (DOM)', () => {
     expect(row(root(), 'b')).toBeNull();
     expect(row(root(), 'c')).toBeNull();
     expect(row(root(), 'a')).toBeTruthy();
-    expect(prefs.at(-1)).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: true, rewardMask: 0 });
+    expect(prefs.at(-1)).toEqual({ hideAbove: false, hideLocked: true, hideOutOfSeason: false, cooldownFolded: false, rewardMask: 0 });
   });
   it('a saved Hide locked is restored on open', async () => {
-    const { panel, root, src, none } = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: true, rewardMask: 0 }) });
+    const { panel, root, src, none } = await make({ loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, hideAbove: false, hideLocked: true }) });
     panel.open();
     panel.update(0, 1, none, false, src(chain()));
     expect(row(root(), 'b')).toBeNull();
@@ -353,10 +354,10 @@ describe('list rules from the review round', () => {
     const rows = v.groups.flatMap((g) => g.rows);
     expect(rows.map((r) => r.questId).sort()).toEqual(['a', 'c', 'd']);
     expect(rows.find((r) => r.questId === 'c')).toMatchObject({ tracked: true, locked: true, canTrack: false });
-    expect(v.oneTimeCount).toBe(3);
+    expect(v.groups.reduce((n, g) => n + g.count, 0)).toBe(3);
   });
   it('a Complete repeatable that re-locked keeps its Track button (the server refuses it with a chat line)', () => {
-    const r = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r', { tab: 'daily' })!;
+    const r = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r')!;
     expect(r).toMatchObject({ locked: false, dim: false, subText: 'Completed', canTrack: true });
   });
 });

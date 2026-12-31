@@ -8,7 +8,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import type { LogEntry } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import {
-  NO_REWARD_MATCH_TEXT, REWARD_GROUPS, RewardBit, bitMask, buildListView, groupMask, parseListPrefs, passesRewardMask, pickFilteredRandom, rewardMaskCount, type ListOptions,
+  NO_REWARD_MATCH_TEXT, REWARD_GROUPS, RewardBit, bitMask, buildListView, groupMask, parseListPrefs, passesRewardMask, pickFilteredRandom, serializeListPrefs, rewardMaskCount, type ListOptions,
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource, type QuestLogPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { RANDOM_QUEST_TEXT } from '../packages/renderer/src/dreamweave/quests/randomQuestButton.js';
@@ -21,7 +21,7 @@ function e(over: Partial<LogEntry> = {}): LogEntry {
     levelMin: 0, levelMax: 0, availableAtUnix: 0, questId: 'q', title: 'Quest', kind: 'once', maxSolvesReached: false, ...over,
   };
 }
-const opts = (over: Partial<ListOptions> = {}): ListOptions => ({ playerLevel: 50, serverNowUnix: NOW, tab: 'permanent', hideAbove: false, showCompleted: true, search: '', ...over });
+const opts = (over: Partial<ListOptions> = {}): ListOptions => ({ playerLevel: 50, serverNowUnix: NOW, hideAbove: false, search: '', ...over });
 const flat = (v: ReturnType<typeof buildListView>): string[] => v.groups.flatMap((g) => g.rows.map((r) => r.questId)).sort();
 
 const sword = e({ questId: 'sword', title: 'Sword', categories: B(RewardBit.HeavyWeapon) });
@@ -81,12 +81,12 @@ describe('reward filter: buildListView', () => {
 describe('reward filter: prefs', () => {
   it('round-trips through JSON and is read defensively', () => {
     const mask = B(RewardBit.Ring, RewardBit.OtherItem);
-    const back = parseListPrefs(JSON.stringify({ tab: 'daily', hideAbove: true, hideLocked: false, rewardMask: mask }));
-    expect(back).toEqual({ tab: 'daily', hideAbove: true, hideLocked: false, rewardMask: mask });
+    const saved = { hideAbove: true, hideLocked: false, hideOutOfSeason: true, cooldownFolded: true, rewardMask: mask };
+    expect(parseListPrefs(serializeListPrefs(saved))).toEqual(saved);
     expect(parseListPrefs('{"rewardMask":"x"}').rewardMask).toBe(0);
     expect(parseListPrefs('{"rewardMask":-5}').rewardMask).toBe(0);
     expect(parseListPrefs('{"rewardMask":1.5}').rewardMask).toBe(0);
-    expect(parseListPrefs('{"tab":"daily"}').rewardMask).toBe(0);
+    expect(parseListPrefs('{"v":2}').rewardMask).toBe(0);
     expect(parseListPrefs('{"rewardMask":4294967295}').rewardMask).toBe(0x1fffffff); // bits past 28 are clipped
   });
 });
@@ -122,7 +122,7 @@ describe('reward filter: pickFilteredRandom', () => {
     expect(pickFilteredRandom([waiting, ready], opts({ rewardMask: mask }), () => 0)).toBe('ready');
     expect(pickFilteredRandom([waiting], opts({ rewardMask: mask }), () => 0)).toBeNull();
     const daily = e({ questId: 'daily', categories: mask, kind: 'daily', complete: true, cooldown: true, availableAtUnix: NOW - 1 });
-    expect(pickFilteredRandom([daily], opts({ rewardMask: mask }), () => 0)).toBe('daily'); // the Daily tab counts too
+    expect(pickFilteredRandom([daily], opts({ rewardMask: mask }), () => 0)).toBe('daily'); // a repeatable counts too
   });
   it('respects the search box, and level 0 (unknown) never excludes by level', () => {
     expect(pickFilteredRandom(pool, opts({ rewardMask: mask, search: 'b' }), () => 0)).toBe('b');
@@ -204,14 +204,14 @@ describe('reward filter: panel (DOM)', () => {
     expect(t.rows()).toEqual(['bare', 'ring', 'sword', 'unk', 'xp']);
   });
   it('a saved mask is restored on open: label, pressed chips and rows', async () => {
-    const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: B(RewardBit.Ring) }) });
+    const t = await make({ loadPrefs: () => ({ hideAbove: false, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask: B(RewardBit.Ring) }) });
     t.open(all);
     expect(t.rewardsBtn().textContent).toBe('Rewards (1)');
     expect(t.rows()).toEqual(['ring']);
     expect(t.chip(RewardBit.Ring).getAttribute('aria-pressed')).toBe('true');
   });
   it('the tracked row stays visible under the filter', async () => {
-    const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: B(RewardBit.Ring) }) });
+    const t = await make({ loadPrefs: () => ({ hideAbove: false, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask: B(RewardBit.Ring) }) });
     t.open(all, 'unk');
     expect(t.rows()).toEqual(['ring', 'unk']);
   });
@@ -260,7 +260,7 @@ describe('reward filter: panel (DOM)', () => {
     expect(t.log.tracked).toEqual([]);
   });
   it('old-shape saved prefs (no rewardMask) open cleanly and Random is the server random', async () => {
-    const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false } as never) });
+    const t = await make({ loadPrefs: () => ({ hideAbove: false, hideLocked: false } as never) });
     t.open(all);
     expect(t.rewardsBtn().textContent).toBe('Rewards');
     click([...t.root().querySelectorAll('button')].find((b) => b.title === RANDOM_QUEST_TEXT));
@@ -272,7 +272,7 @@ describe('reward filter: panel (DOM)', () => {
       e({ questId: 'locked', title: 'A', categories: B(RewardBit.Ring), locked: true }), e({ questId: 'done', title: 'B', categories: B(RewardBit.Ring), complete: true }),
       e({ questId: 'good', title: 'C', categories: B(RewardBit.Ring) }), e({ questId: 'other', title: 'D', categories: B(RewardBit.Xp) }),
     ];
-    const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: B(RewardBit.Ring) }) });
+    const t = await make({ loadPrefs: () => ({ hideAbove: false, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask: B(RewardBit.Ring) }) });
     t.open(rows);
     click([...t.root().querySelectorAll('button')].find((b) => b.title === RANDOM_QUEST_TEXT));
     expect(t.log.tracked).toEqual(['good']);
@@ -280,7 +280,7 @@ describe('reward filter: panel (DOM)', () => {
     expect(t.log.said).toEqual([]);
   });
   it('Random with a filter and no qualifying row says so and tracks nothing', async () => {
-    const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: B(RewardBit.Ring) }) });
+    const t = await make({ loadPrefs: () => ({ hideAbove: false, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask: B(RewardBit.Ring) }) });
     t.open([e({ questId: 'l', categories: B(RewardBit.Ring), locked: true }), e({ questId: 'x', categories: B(RewardBit.Xp) })]);
     click([...t.root().querySelectorAll('button')].find((b) => b.title === RANDOM_QUEST_TEXT));
     expect(t.log.said).toEqual([NO_REWARD_MATCH_TEXT]);

@@ -64,7 +64,7 @@ function rig(o: { wire?: number; rewardMask?: number } = {}) {
     randomFiltered: (s, m) => offer.listDeps.randomFiltered(s, m),
     supportsRandomFiltered: () => offer.listDeps.supportsRandomFiltered(),
     requestList: () => true, loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
-    loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: o.rewardMask ?? 0 }),
+    loadPrefs: () => ({ hideAbove: false, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask: o.rewardMask ?? 0 }),
   });
   const pins = new QuestsPinsPanel(doc, doc.body, {
     untrack: () => {}, done: () => false, markStep: () => false, unmarkStep: () => false, track: (id) => feed.track(id),

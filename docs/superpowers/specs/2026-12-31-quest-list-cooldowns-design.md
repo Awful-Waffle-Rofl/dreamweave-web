@@ -15,10 +15,15 @@ guides are repeatable, so hundreds of rows come first and players never see the 
 4. Ready again lists the most recently completed quest first.
 5. Not started is the last section.
 6. While searching, a folded section opens by itself when one of its quests matches.
+7. One combined list: no One-time and Repeatable tabs.
 
 ## Design
 
-**Section order, both tabs:** In progress, Ready again, On cooldown, Complete, Not started.
+**One list.** Every quest is in one list, by section. A finished one-time quest goes to Complete, as does a repeatable whose solve limit is reached, and a
+one-time quest never enters Ready again or On cooldown. The tabs told the player which quests can be done only once, so a one-time quest's row reads
+`Ready to start, one-time` or `In progress, one-time`.
+
+**Section order:** In progress, Ready again, On cooldown, Complete, Not started.
 
 **On cooldown rows** are one line: name, clock icon, time left. No level pills, no reward lines, no "Available again in" line. Hovering the row shows the
 local clock time it is ready. Soonest first, unknown times last (unchanged). Time text: `11d 6h`, `14h 5m`, `42m`, `<1m`, and `On cooldown` when the server sent no time.
@@ -32,11 +37,11 @@ replaces the "Show completed (n)" button, because that button sat below all of N
 click during a search folds that section for that search text only; changing the text opens it again. Clearing the box brings the saved state back. The saved
 choice is never changed by a search.
 
-**Hidden matches.** With the three filters on by default, a search can miss a quest that exists. When a search has matches on this tab that the filters or the reward
+**Hidden matches.** With the three filters on by default, a search can miss a quest that exists. When a search has matches in the list that the filters or the reward
 filter leave out, a line at the end says `3 more matches are hidden by the filters above.` (`1 more match is hidden ...`).
 
-**Defaults for players who already have saved choices.** The saved object is written whole on every tab click, so a saved `false` is not a choice anyone made.
-The object gains `v: 2`. An object without it keeps its tab and reward filter and takes the new defaults once; from then on the player's own choice stands.
+**Defaults for players who already have saved choices.** The saved object was written whole on every change, so a saved `false` is not a choice anyone made.
+The object gains `v: 2`. An object without it keeps its reward filter and takes the new defaults once; from then on the player's own choice stands.
 
 **Ready again order** needs the completion time, which the status record does not carry. Wire v11 (WaffleACE `Docs/WebClient/quest-tracker-v11.md`) appends
 `completedAtUnix` u32 to it. Newest first; a quest with no time goes last; ties keep the usual order. With an older server the group keeps today's order.

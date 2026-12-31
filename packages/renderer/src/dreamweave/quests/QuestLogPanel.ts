@@ -1,6 +1,6 @@
 /**
  * DreamWeave quest tracker: the Quest List window (this file keeps its old name). Once the whole log has arrived
- * (`store.fullLog`) it shows two tabs of grouped rows with a level filter and a search box (questListModel.ts); until then
+ * (`store.fullLog`) it shows one list of grouped rows with a level filter and a search box (questListModel.ts); until then
  * it shows "Loading quests...", and falls back to the old paged view (op 4, a LogView from questLogPanelModel.ts) if the
  * whole log never comes. Server text only ever reaches the DOM through textContent.
  */
@@ -13,8 +13,9 @@ import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
 import {
   DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, LIST_STALLED_TEXT, NO_REWARD_MATCH_TEXT, REWARD_GROUPS, REWARD_MASK_ALL, bitMask, buildListView, groupMask,
-  pickFilteredRandom, rewardMaskCount, type ListPrefs, type ListRowView, type ListTab, type ListView,
+  hiddenMatchesText, pickFilteredRandom, rewardMaskCount, type FoldableGroupId, type ListGroupView, type ListPrefs, type ListRowView, type ListView,
 } from './questListModel.js';
+import { CLOCK_SHAPES } from './clockIcon.js';
 import type { LogEntry } from './questTracker.js';
 import { asRandomQuestButton } from './randomQuestButton.js';
 
@@ -32,6 +33,10 @@ export const LIST_PAGE_ROWS = 60;
 export const LIST_APPEND_MARGIN_PX = 300;
 /** A search keystroke is applied after this quiet time; Enter or an emptied box applies at once. */
 export const SEARCH_DEBOUNCE_MS = 120;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+/** The chevron of a foldable section header: right when folded, down when open. */
+const CHEVRON_FOLDED = 'M9 6l6 6-6 6';
+const CHEVRON_OPEN = 'M6 9l6 6 6-6';
 
 /** What the list needs from the store: the whole log, the server clock, and the tracker's quest ('' none, undefined trust flags). */
 export interface ListSource { entries: readonly LogEntry[]; serverNowUnix: number; trackedId?: string }
@@ -101,9 +106,6 @@ ${r} .dwql-rewards{margin-top:2px;color:#b9ae8a;font-size:11px}
 ${r} .dwql-reward{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:8px}
 ${r} .dwql-reward-note,${r} .dwql-reward-hint{font-style:italic;padding-left:8px}
 ${r} .dwql-note{color:#b9ae8a;padding:6px 0}
-${r} .dwql-tabs{display:flex;gap:4px;border-bottom:1px solid #2a2614}
-${r} .dwql-tab{background:none;border:0;border-bottom:2px solid transparent;color:#b9ae8a;font:inherit;padding:3px 8px;cursor:pointer}
-${r} .dwql-tab.dwql-on{color:#e4cc83;border-bottom-color:#c9a04a}
 ${r} .dwql-controls{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
 ${r} .dwql-search{flex:1 1 100%;min-width:0;background:#0f0e07;color:#e9e1c8;border:1px solid #2a2614;border-radius:4px;padding:2px 6px;font:inherit;font-size:12px;user-select:text}
 ${r} .dwql-check{display:flex;gap:4px;align-items:center;color:#b9ae8a;font-size:12px;white-space:nowrap;cursor:pointer}
@@ -119,13 +121,19 @@ ${r} .dwql-rchip{background:#16140a;color:#b9ae8a;border:1px solid #2a2614;borde
 ${r} .dwql-rchip[aria-pressed="true"]{border-color:#c9a04a;color:#e4cc83;background:#2a2614}
 ${r} .dwql-pop button:focus-visible,${r} .dwql-rewards-btn:focus-visible{outline:1px solid #e4cc83;outline-offset:1px}
 ${r} .dwql-group{margin-top:4px;color:#b9ae8a;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+${r} .dwql-fold{display:flex;gap:4px;align-items:center;width:100%;background:none;border:0;padding:0;font-family:inherit;line-height:inherit;text-align:left;cursor:pointer}
+${r} .dwql-fold:focus-visible{outline:1px solid #e4cc83;outline-offset:1px}
+${r} .dwql-fold svg{flex:none}
+${r} .dwql-next{margin-left:auto;display:flex;gap:4px;align-items:center;letter-spacing:0;text-transform:none;font-variant-numeric:tabular-nums;white-space:nowrap}
+${r} .dwql-time{display:flex;gap:4px;align-items:center;color:#b9ae8a;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+${r} .dwql-time.dwql-soon{color:#e4cc83}
 ${r} .dwql-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cursor:nwse-resize;
   background:linear-gradient(135deg,transparent 50%,#c9a04a 50%,#c9a04a 58%,transparent 58%,transparent 72%,#c9a04a 72%,#c9a04a 80%,transparent 80%)}
 `;
 }
 
 type Mode = 'list' | 'loading' | 'paged';
-interface Shell { level: HTMLElement; tabs: Record<ListTab, HTMLButtonElement>; search: HTMLInputElement; hide: HTMLInputElement; hideLocked: HTMLInputElement; hideOutOfSeason: HTMLInputElement; body: HTMLElement; rewardsBtn: HTMLButtonElement; pop: HTMLElement; chips: Map<number, HTMLButtonElement>; titles: HTMLButtonElement[] }
+interface Shell { level: HTMLElement; search: HTMLInputElement; hide: HTMLInputElement; hideLocked: HTMLInputElement; hideOutOfSeason: HTMLInputElement; body: HTMLElement; rewardsBtn: HTMLButtonElement; pop: HTMLElement; chips: Map<number, HTMLButtonElement>; titles: HTMLButtonElement[] }
 
 export class QuestLogPanel {
   private root: HTMLElement | null = null;
@@ -143,10 +151,13 @@ export class QuestLogPanel {
   private lastSrc: ListSource | null = null;
   private lastLevel = 0;
   private prefs: ListPrefs = { ...DEFAULT_LIST_PREFS };
-  private showCompleted = false;
+  /** Complete starts folded every time the window opens (On cooldown's fold is saved in the prefs). */
+  private completeFolded = true;
+  /** Sections folded by a header click during the current search text; a search otherwise shows them open. */
+  private readonly searchFolded = new Set<FoldableGroupId>();
   private search = '';
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Rows drawn so far (the first page, grown by scrolling); reset by a new search, tab or filter. */
+  /** Rows drawn so far (the first page, grown by scrolling); reset by a new search or filter. */
   private renderLimit = LIST_PAGE_ROWS;
   /** Row elements by quest id with the signature they were built from: a redraw reuses an element whose row did not change. */
   private rowCache = new Map<string, { sig: string; el: HTMLElement }>();
@@ -194,7 +205,8 @@ export class QuestLogPanel {
       root.style.left = `${c.x}px`; root.style.top = `${c.y}px`; root.style.marginLeft = '0';
     }
     this.prefs = { ...DEFAULT_LIST_PREFS, ...this.deps.loadPrefs?.() };
-    this.showCompleted = false;
+    this.completeFolded = true;
+    this.searchFolded.clear();
     this.search = '';
     this.renderLimit = LIST_PAGE_ROWS;
     this.rowCache.clear();
@@ -313,7 +325,7 @@ export class QuestLogPanel {
     const waitedNow = nowMs - this.openedMs >= QUEST_LIST_WAIT_MS;
     const waitFlip = this.mode === 'loading' && waitedNow && !this.waitedOut;
     const stallFlip = stalled !== this.stalled;
-    // Kept on every frame, drawn or not: Random judges cooldowns by this clock, and the cooling rows may all be on the other tab.
+    // Kept on every frame, drawn or not: Random judges cooldowns by this clock, and the a click can fall between two redraws.
     this.lastSrc = src;
     if (revision === this.lastRevision && !tick && !levelMoved && !waitFlip && !stallFlip) return;
     this.lastRevision = revision;
@@ -440,23 +452,6 @@ export class QuestLogPanel {
     const level = this.el('span', 'dwql-level-head');
     const head = this.el('div', 'dwql-head');
     head.append(level, asRandomQuestButton(this.btn('', () => this.randomClick())));
-    const mkTab = (t: ListTab): HTMLButtonElement => {
-      const b = this.doc.createElement('button');
-      b.type = 'button';
-      b.className = 'dwql-tab';
-      b.dataset.tab = t;
-      b.addEventListener('click', () => {
-        if (this.prefs.tab === t) return;
-        this.prefs = { ...this.prefs, tab: t };
-        this.deps.savePrefs?.({ ...this.prefs });
-        this.renderLimit = LIST_PAGE_ROWS;
-        this.redrawList();
-      });
-      return b;
-    };
-    const tabs = { permanent: mkTab('permanent'), daily: mkTab('daily') };
-    const tabRow = this.el('div', 'dwql-tabs');
-    tabRow.append(tabs.permanent, tabs.daily);
     const search = this.doc.createElement('input');
     search.type = 'text';
     search.className = 'dwql-search';
@@ -465,6 +460,7 @@ export class QuestLogPanel {
       if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
       if (this.search === search.value) return;
       this.search = search.value;
+      this.searchFolded.clear();
       this.renderLimit = LIST_PAGE_ROWS;
       this.redrawList();
     };
@@ -528,8 +524,8 @@ export class QuestLogPanel {
       this.redrawList();
       body.scrollTop = body.scrollHeight;
     });
-    root.replaceChildren(this.titleBar(), head, tabRow, controls, pop, body, this.gripEl());
-    return { level, tabs, search, hide, hideLocked, hideOutOfSeason, body, rewardsBtn, pop, chips, titles };
+    root.replaceChildren(this.titleBar(), head, controls, pop, body, this.gripEl());
+    return { level, search, hide, hideLocked, hideOutOfSeason, body, rewardsBtn, pop, chips, titles };
   }
 
   // ---- the reward-type filter
@@ -644,13 +640,14 @@ export class QuestLogPanel {
     if (this.deps.randomFiltered(this.search.trim(), this.prefs.rewardMask >>> 0)) return;
     if (this.deps.supportsRandomFiltered()) return;
     const id = pickFilteredRandom(src.entries, {
-      playerLevel: this.deps.playerLevel?.() ?? 0, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
-      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
+      playerLevel: this.deps.playerLevel?.() ?? 0, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix,
+      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, search: this.search,
     }, this.deps.rng);
     if (id === null) this.deps.say?.(NO_REWARD_MATCH_TEXT); else this.trackRow(id);
   }
 
-  private totalRows(): number { return this.listView ? this.listView.groups.reduce((n, g) => n + g.rows.length, 0) : 0; }
+  /** The rows the list can draw: a folded section has none. */
+  private totalRows(): number { return this.listView ? this.listView.groups.reduce((n, g) => n + (g.folded ? 0 : g.rows.length), 0) : 0; }
 
   private redrawList(): void {
     if (this.root && this.lastSrc) { this.lastSig = ''; this.renderList(this.root, this.lastSrc); this.syncHeight(); }
@@ -659,64 +656,62 @@ export class QuestLogPanel {
   private renderList(root: HTMLElement, src: ListSource): void {
     const lv = this.deps.playerLevel?.() ?? 0;
     const view = buildListView(src.entries, {
-      playerLevel: lv, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
-      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
+      playerLevel: lv, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix,
+      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, search: this.search,
+      folded: { onCooldown: this.prefs.cooldownFolded, complete: this.completeFolded }, searchFolded: this.searchFolded,
     });
     this.listView = view;
-    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.prefs.hideLocked, this.prefs.hideOutOfSeason, this.prefs.rewardMask, this.renderLimit]);
+    const sig = JSON.stringify([view, this.prefs.hideAbove, this.prefs.hideLocked, this.prefs.hideOutOfSeason, this.prefs.rewardMask, this.renderLimit]);
     if (sig === this.lastSig && this.shell) return;
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
     sh.level.textContent = lv > 0 ? `Level ${lv}` : '';
-    sh.tabs.permanent.textContent = `One-time  ${view.oneTimeCount}`;
-    sh.tabs.daily.textContent = `Repeatable  ${view.repeatableCount}`;
-    for (const t of ['permanent', 'daily'] as const) sh.tabs[t].classList.toggle('dwql-on', this.prefs.tab === t);
     sh.hide.checked = this.prefs.hideAbove;
     sh.hideLocked.checked = this.prefs.hideLocked;
-    sh.hideOutOfSeason.checked = this.prefs.hideOutOfSeason === true;
+    sh.hideOutOfSeason.checked = this.prefs.hideOutOfSeason;
     this.syncRewards();
     const scroll = sh.body.scrollTop;
     const nodes: HTMLElement[] = [];
     const used = new Map<string, { sig: string; el: HTMLElement }>();
     let budget = this.renderLimit;
+    // Set once the page leaves out a row: what belongs after it (a folded header, the hidden-matches line) waits for the next page.
+    let cut = false;
     for (const g of view.groups) {
+      if (g.folded) {
+        if (!cut) nodes.push(this.buildGroupHeader(g));
+        continue;
+      }
       let headed = false;
       for (const r of g.rows) {
         // Past the page, only the tracked quest's row is still drawn (with its group header), so the player always sees it.
-        if (budget <= 0 && !r.tracked) continue;
-        if (!headed) { nodes.push(this.el('div', 'dwql-group', `${g.label}  ${g.count}`)); headed = true; }
+        if (budget <= 0 && !r.tracked) { cut = true; continue; }
+        if (!headed) { nodes.push(this.buildGroupHeader(g)); headed = true; }
         if (budget > 0) budget--;
         const rsig = JSON.stringify(r);
         const hit = this.rowCache.get(r.questId);
-        const entry = hit && hit.sig === rsig ? hit : { sig: rsig, el: this.buildListRow(r) };
+        const entry = hit && hit.sig === rsig ? hit : { sig: rsig, el: r.compact ? this.buildCooldownRow(r) : this.buildListRow(r) };
         used.set(r.questId, entry);
         nodes.push(entry.el);
       }
     }
     this.rowCache = used;
     this.renderedRows = this.renderLimit - budget; // rows drawn by budget; a tracked row drawn past the page is extra
-    if (view.groups.length === 0 && view.completedCount === 0) nodes.push(this.el('div', 'dwql-note', LIST_EMPTY_TEXT));
-    if (view.completedCount > 0) {
-      const b = this.btn(this.showCompleted ? 'Hide completed' : `Show completed (${view.completedCount})`, () => {
-        this.showCompleted = !this.showCompleted;
-        this.redrawList();
-      });
-      b.className = 'dwql-btn dwql-completed-toggle';
-      nodes.push(b);
-    }
+    if (view.hiddenMatches > 0) {
+      if (!cut) nodes.push(this.el('div', 'dwql-note dwql-hidden', hiddenMatchesText(view.hiddenMatches)));
+    } else if (view.groups.length === 0) nodes.push(this.el('div', 'dwql-note', LIST_EMPTY_TEXT));
     // Moving nodes drops focus; a reused row keeps its button, so put focus back on it (keyboard navigation survives a refresh).
     const active = this.doc.activeElement as HTMLElement | null;
     const inBody = !!active && active !== this.doc.body && sh.body.contains(active);
     const activeRowId = inBody ? (active!.closest('.dwql-row') as HTMLElement | null)?.dataset.questId : undefined;
-    const activeToggle = inBody && active!.classList.contains('dwql-completed-toggle');
+    const activeFold = inBody ? active!.dataset.fold : undefined;
     sh.body.replaceChildren(...nodes);
     if (inBody && this.doc.activeElement !== active) {
-      // A reused element is focused again as it is; a rebuilt row or toggle gets focus on its matching control.
+      // A reused element is focused again as it is; a rebuilt row or section header gets focus on its matching control.
       if (sh.body.contains(active!)) active!.focus();
       else if (activeRowId !== undefined) {
         const row = [...sh.body.querySelectorAll<HTMLElement>('.dwql-row')].find((r) => r.dataset.questId === activeRowId);
         row?.querySelector<HTMLElement>('button')?.focus();
-      } else if (activeToggle) sh.body.querySelector<HTMLElement>('.dwql-completed-toggle')?.focus();
+      } else if (activeFold !== undefined) sh.body.querySelector<HTMLElement>(`[data-fold="${activeFold}"]`)?.focus();
     }
     sh.body.scrollTop = scroll;
     // A page that does not overflow the box by the margin can never fire a scroll event: draw the next page until it does or all rows are drawn.
@@ -724,6 +719,64 @@ export class QuestLogPanel {
       this.renderLimit += LIST_PAGE_ROWS;
       this.redrawList();
     }
+  }
+
+  /** A stroked icon on the 24 px box, in the text's colour. */
+  private strokeSvg(size: number, shapes: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string]>]>): SVGElement {
+    const svg = this.doc.createElementNS(SVG_NS, 'svg');
+    const attrs = { viewBox: '0 0 24 24', width: String(size), height: String(size), fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
+    for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v);
+    for (const [tag, list] of shapes) {
+      const shape = this.doc.createElementNS(SVG_NS, tag);
+      for (const [k, v] of list) shape.setAttribute(k, v);
+      svg.appendChild(shape);
+    }
+    return svg;
+  }
+
+  private buildGroupHeader(g: ListGroupView): HTMLElement {
+    const text = `${g.label}  ${g.count}`;
+    if (!g.foldable) return this.el('div', 'dwql-group', text);
+    const id = g.id as FoldableGroupId;
+    const head = this.doc.createElement('button');
+    head.type = 'button';
+    head.className = 'dwql-group dwql-fold';
+    head.dataset.fold = id;
+    head.setAttribute('aria-expanded', g.folded ? 'false' : 'true');
+    head.append(this.strokeSvg(10, [['path', [['d', g.folded ? CHEVRON_FOLDED : CHEVRON_OPEN]]]]), this.el('span', 'dwql-fold-label', text));
+    if (g.soonestText) {
+      const next = this.el('span', 'dwql-next');
+      next.append(this.strokeSvg(11, CLOCK_SHAPES), this.doc.createTextNode(`next in ${g.soonestText}`));
+      head.appendChild(next);
+    }
+    head.addEventListener('click', () => this.toggleFold(id));
+    return head;
+  }
+
+  /** A header click. During a search it holds for that search text only and saves nothing. */
+  private toggleFold(id: FoldableGroupId): void {
+    if (this.search.trim() !== '') {
+      if (!this.searchFolded.delete(id)) this.searchFolded.add(id);
+    } else if (id === 'onCooldown') {
+      this.prefs = { ...this.prefs, cooldownFolded: !this.prefs.cooldownFolded };
+      this.deps.savePrefs?.({ ...this.prefs });
+    } else this.completeFolded = !this.completeFolded;
+    this.redrawList();
+  }
+
+  /** An On cooldown row: the name, and the time left at the right edge. */
+  private buildCooldownRow(r: ListRowView): HTMLElement {
+    const row = this.el('div', r.dim ? 'dwql-row dwql-cool dwql-dim' : 'dwql-row dwql-cool');
+    row.dataset.questId = r.questId;
+    if (r.readyAtText) row.title = r.readyAtText;
+    const info = this.el('div', 'dwql-info');
+    info.appendChild(this.el('div', r.tracked ? 'dwql-name dwql-tracked' : 'dwql-name', r.title));
+    row.appendChild(info);
+    if (r.tracked) row.appendChild(this.el('span', 'dwql-tracking', 'Tracking'));
+    const time = this.el('span', r.cooldownSoon ? 'dwql-time dwql-soon' : 'dwql-time');
+    time.append(this.strokeSvg(12, CLOCK_SHAPES), this.doc.createTextNode(r.cooldownBrief ?? ''));
+    row.appendChild(time);
+    return row;
   }
 
   private buildListRow(r: ListRowView): HTMLElement {

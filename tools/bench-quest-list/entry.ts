@@ -35,7 +35,7 @@ const settle = async (): Promise<void> => { await frame(); await frame(); };
     const panel = new QuestLogPanel(document, document.body, {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 60,
-      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 }),
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => ({ hideAbove: false, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask: 0 }),
     });
     panel.open();
     let rev = 1;

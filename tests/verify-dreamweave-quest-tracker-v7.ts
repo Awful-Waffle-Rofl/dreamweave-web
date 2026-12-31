@@ -43,8 +43,8 @@ const opcode = (): number[] => { const b = new Uint8Array(4); new DataView(b.buf
 
 describe('quest tracker wire v7: the request', () => {
   it('subscribes with the current version, 9', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(10);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([10, 0, 0, 0, 0, 0, 0, 0]);
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(11);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([11, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('carries the search text and the mask', () => {
     expect(Array.from(buildRandomFilteredRequest('ring', 0x00008001))).toEqual(op11(ascii('ring'), [0x01, 0x80, 0, 0]));
@@ -117,7 +117,7 @@ async function rig(wire: number, rewardMask = RING) {
     ...filteredRandomDeps(feed, () => { log.reveals++; }),
     say: (t) => log.said.push(t), rng: () => 0, requestList: () => true, playerLevel: () => 50,
     loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
-    loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask }),
+    loadPrefs: () => ({ hideAbove: false, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask }),
   });
   const src = (): ListSource => ({ entries: [entry('a'), entry('b')], serverNowUnix: NOW });
   panel.open();

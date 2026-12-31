@@ -1,18 +1,28 @@
 /**
- * DreamWeave quest list: the Quest List window's pure view model (tabs, groups, sort, search, level filter). No DOM.
+ * DreamWeave quest list: the Quest List window's pure view model (groups, sort, search, level filter). No DOM.
  * The input is the whole quest log (`store.fullLog`); the paged view in questLogPanelModel.ts stays as the v1 fallback.
  */
 import type { LogEntry, QuestReward, QuestSeason } from './questTracker.js';
+import { cooldownBriefFor, cooldownTextFor } from './questTrackerPanelModel.js';
 
-export type ListTab = 'permanent' | 'daily';
 /** A group as the window shows it: the server's `repeatable` group is split into Ready again and On cooldown here. */
 export type GroupId = 'progress' | 'readyAgain' | 'notStarted' | 'onCooldown' | 'complete';
 
-/** Group order, top to bottom, on both tabs. */
-export const GROUP_ORDER: readonly GroupId[] = ['progress', 'readyAgain', 'notStarted', 'onCooldown', 'complete'];
+/** Group order, top to bottom. */
+export const GROUP_ORDER: readonly GroupId[] = ['progress', 'readyAgain', 'onCooldown', 'complete', 'notStarted'];
 export const GROUP_LABELS: Readonly<Record<GroupId, string>> = {
   progress: 'In progress', readyAgain: 'Ready again', notStarted: 'Not started', onCooldown: 'On cooldown', complete: 'Complete',
 };
+/** The sections whose header folds them away. */
+export type FoldableGroupId = Extract<GroupId, 'onCooldown' | 'complete'>;
+export const isFoldableGroup = (g: GroupId): g is FoldableGroupId => g === 'onCooldown' || g === 'complete';
+/**
+ * Whether a foldable section is folded. While the search box holds text it is open whatever was saved, unless the player folded it during this
+ * search text; with an empty box the saved (or session) state stands.
+ */
+export function sectionFolded(savedFolded: boolean, search: string, foldedThisSearch: boolean): boolean {
+  return search.trim() !== '' ? foldedThisSearch : savedFolded;
+}
 export const LIST_LOADING_TEXT = 'Loading quests...';
 export const LIST_STALLED_TEXT = 'Still loading - the server is busy';
 export const LIST_EMPTY_TEXT = 'No quests to show.';
@@ -54,21 +64,33 @@ export function rewardMaskCount(mask: number): number {
 export const passesRewardMask = (categories: number | undefined, selected: number): boolean => selected === 0 || (((categories ?? 0) & selected) >>> 0) !== 0;
 export const NO_REWARD_MATCH_TEXT = 'No open quests match the reward filter.';
 
-/** `hideOutOfSeason` is optional (v5): absent reads as false, and a saved choice without it parses to an object without it. */
-export interface ListPrefs { tab: ListTab; hideAbove: boolean; hideLocked: boolean; hideOutOfSeason?: boolean; rewardMask: number }
-export const DEFAULT_LIST_PREFS: ListPrefs = { tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 };
+export interface ListPrefs { hideAbove: boolean; hideLocked: boolean; hideOutOfSeason: boolean; cooldownFolded: boolean; rewardMask: number }
+export const DEFAULT_LIST_PREFS: ListPrefs = { hideAbove: true, hideLocked: true, hideOutOfSeason: true, cooldownFolded: false, rewardMask: 0 };
+/** The version of the saved object. One without it was written whole on any click, so its switches are not choices anyone made. */
+export const LIST_PREFS_VERSION = 2;
 
 function parseRewardMask(v: unknown): number {
   return typeof v === 'number' && Number.isInteger(v) && v > 0 ? (v & REWARD_MASK_ALL) >>> 0 : 0;
 }
 
-/** A saved choice, read defensively. */
+/** A saved choice, read defensively. Without `v: 2` only the reward filter is kept; the switches take the defaults. */
 export function parseListPrefs(raw: string | null): ListPrefs {
   try {
     const o = raw ? JSON.parse(raw) as Record<string, unknown> : null;
     if (!o || typeof o !== 'object') return { ...DEFAULT_LIST_PREFS };
-    return { tab: o.tab === 'daily' ? 'daily' : 'permanent', hideAbove: o.hideAbove === true, hideLocked: o.hideLocked === true, ...(o.hideOutOfSeason === true ? { hideOutOfSeason: true } : {}), rewardMask: parseRewardMask(o.rewardMask) };
+    const kept: ListPrefs = { ...DEFAULT_LIST_PREFS, rewardMask: parseRewardMask(o.rewardMask) };
+    if (o.v !== LIST_PREFS_VERSION) return kept;
+    const flag = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
+    return {
+      ...kept, hideAbove: flag(o.hideAbove, kept.hideAbove), hideLocked: flag(o.hideLocked, kept.hideLocked),
+      hideOutOfSeason: flag(o.hideOutOfSeason, kept.hideOutOfSeason), cooldownFolded: flag(o.cooldownFolded, kept.cooldownFolded),
+    };
   } catch { return { ...DEFAULT_LIST_PREFS }; }
+}
+
+/** The saved form of the choices. */
+export function serializeListPrefs(p: ListPrefs): string {
+  return JSON.stringify({ v: LIST_PREFS_VERSION, ...p });
 }
 
 export interface ListOptions {
@@ -78,7 +100,6 @@ export interface ListOptions {
   trackedId?: string;
   /** The estimated server clock, unix seconds. */
   serverNowUnix: number;
-  tab: ListTab;
   hideAbove: boolean;
   /** Leave out rows the server marked Locked (a Complete row is never locked). Absent: false. */
   hideLocked?: boolean;
@@ -86,7 +107,10 @@ export interface ListOptions {
   hideOutOfSeason?: boolean;
   /** Reward-type filter (bits of RewardBit): a row passes when its categories share a bit; 0 or absent: no filter. The tracked row always stays. */
   rewardMask?: number;
-  showCompleted: boolean;
+  /** The saved or session fold state of the foldable sections. Absent: open. */
+  folded?: Partial<Record<FoldableGroupId, boolean>>;
+  /** The sections a header click folded during the current search text. */
+  searchFolded?: ReadonlySet<FoldableGroupId>;
   search: string;
 }
 
@@ -103,6 +127,16 @@ export interface ListRowView {
   recText: string | null;
   dim: boolean;
   onCooldown: boolean;
+  /** A row of the On cooldown section: one line, the name and the time left. */
+  compact: boolean;
+  /** "11d 6h", "14h 5m", "42m", "<1m", or "On cooldown" with no time; null when not on cooldown. */
+  cooldownBrief: string | null;
+  /** Ready in under an hour. */
+  cooldownSoon: boolean;
+  /** When the cooldown ends, unix seconds; 0 when unknown or not on cooldown. */
+  readyAtUnix: number;
+  /** "Ready today, 4:42 PM" in the player's local time; null without a time. */
+  readyAtText: string | null;
   canTrack: boolean;
   /** v4: Locked for this character (and not Complete); the row is dimmed, shows its reason and has no Track button. */
   locked: boolean;
@@ -120,6 +154,8 @@ export interface ListRowView {
 export const MAX_PREREQ_DEPTH = 8;
 /** Sub text of a locked row that has no requiresGuides link in the catalog. */
 export const LOCKED_NO_LINK_TEXT = 'Locked';
+/** After "Ready to start" or "In progress" on a quest that can be done only once. */
+export const ONE_TIME_NOTE = ', one-time';
 
 /** A locked row: the server said so (status bit6) and the quest is not Complete; a finished quest is never shown as locked. */
 export const isLockedRow = (e: LogEntry): boolean => e.locked === true && !e.complete;
@@ -210,18 +246,39 @@ export function recommendedText(e: LogEntry): string | null {
   return top > low ? `Rec ${low}-${top}` : `Rec ${low}`;
 }
 
-export interface ListGroupView { id: GroupId; label: string; count: number; rows: ListRowView[] }
+/** `rows` are all there while `folded` (the header counts them and the clock keeps running); the window just does not draw them. */
+export interface ListGroupView {
+  id: GroupId;
+  label: string;
+  count: number;
+  rows: ListRowView[];
+  foldable: boolean;
+  folded: boolean;
+  /** On cooldown only: the short time of the soonest quest back; null when it has no known time. */
+  soonestText: string | null;
+}
 
 export interface ListView {
   playerLevel: number;
-  /** Visible rows per tab: the `permanent` tab holds one-time quests, the `daily` tab every repeatable one (the ids are the saved prefs'). */
-  oneTimeCount: number;
-  repeatableCount: number;
-  /** The groups of the selected tab with rows to show, in order; the Complete group is left out while collapsed. */
+  /** The groups with rows, in order. */
   groups: ListGroupView[];
-  /** Complete-group size on the selected tab (after search and level filters): the button's {n}. */
-  completedCount: number;
-  showCompleted: boolean;
+  /** Quests that match the search but are left out by a filter; 0 while the search box is empty. */
+  hiddenMatches: number;
+}
+
+export const hiddenMatchesText = (n: number): string => (n === 1 ? '1 more match is hidden by the filters above.' : `${n} more matches are hidden by the filters above.`);
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+/** When a cooldown ends, in the player's local time: today, tomorrow, a weekday within 7 days, else the date. */
+export function readyAtText(readyUnix: number, nowUnix: number): string {
+  const at = new Date(readyUnix * 1000);
+  const now = new Date(nowUnix * 1000);
+  // Calendar days apart, counted on the local dates (a daylight-saving change does not move them).
+  const dayNumber = (d: Date): number => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+  const days = dayNumber(at) - dayNumber(now);
+  const day = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : days < 7 ? WEEKDAYS[at.getDay()] : `${MONTHS[at.getMonth()]} ${at.getDate()}`;
+  const h = at.getHours();
+  return `Ready ${day}, ${h % 12 || 12}:${String(at.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
 }
 
 export function matchesSearch(title: string, search: string): boolean {
@@ -229,7 +286,7 @@ export function matchesSearch(title: string, search: string): boolean {
   return q === '' || title.toLowerCase().includes(q);
 }
 
-/** Whether a quest can be done more than once (the Repeatable tab). A v1 `unknown` kind counts only when the entry shows that it repeats. */
+/** Whether a quest can be done more than once. A v1 `unknown` kind counts only when the entry shows that it repeats. */
 export function isRepeatableEntry(e: LogEntry): boolean {
   if (e.kind === 'unknown') return e.group === 'repeatable' || e.cooldown || e.availableAtUnix > 0;
   return e.kind === 'daily' || e.kind === 'repeatable';
@@ -246,15 +303,6 @@ export function groupOf(e: LogEntry): NonNullable<LogEntry['group']> {
   return e.started ? 'progress' : 'notStarted';
 }
 
-/** "{d}d {h}h" from a day up, else "{h}h {m}m" (a started minute counts). */
-export function remainingText(sec: number): string {
-  const total = Math.max(1, Math.ceil(sec / 60));
-  const d = Math.floor(total / 1440);
-  const h = Math.floor((total % 1440) / 60);
-  const m = total % 60;
-  return d > 0 ? `${d}d ${h}h` : `${h}h ${m}m`;
-}
-
 export function buildListView(entries: readonly LogEntry[], o: ListOptions): ListView {
   const lvl = o.playerLevel;
   const above = (e: LogEntry): boolean => lvl > 0 && e.levelMin > lvl;
@@ -268,7 +316,6 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
   // The walk reads the whole catalog, not the filtered rows (a hidden or searched-out prerequisite still names the reason).
   const byId = new Map<string, LogEntry>();
   for (const e of entries) byId.set(e.questId.toLowerCase(), e);
-  const mine = visible.filter((e) => (o.tab === 'daily') === isRepeatableEntry(e));
 
   const rowOf = (e: LogEntry, g: GroupId): ListRowView => {
     const tracked = trackedOf(e);
@@ -278,17 +325,22 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
     const locked = isLockedRow(e);
     const outOfSeason = isOutOfSeasonRow(e);
     let subText: string;
-    if (onCooldown) subText = e.availableAtUnix <= 0 ? 'On cooldown' : `Available again in ${remainingText(left)}`;
+    if (onCooldown) subText = cooldownTextFor(true, e.availableAtUnix, o.serverNowUnix)!;
     else if (e.complete) subText = 'Completed';
     else if (locked) subText = lockedReason(e, byId);
     else if (outOfSeason) subText = seasonRowText(e.season ?? {}, true, o.serverNowUnix);
     else if (isAbove) subText = `Requires level ${e.levelMin}`;
     else if (e.season && !e.started) subText = seasonRowText(e.season, false, o.serverNowUnix);
-    else subText = e.started ? 'In progress' : 'Ready to start';
+    else subText = `${e.started ? 'In progress' : 'Ready to start'}${e.kind === 'once' ? ONE_TIME_NOTE : ''}`;
     return {
       questId: e.questId, title: e.title, tracked, exclusive: e.exclusive, subText,
       pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, recText: recommendedText(e), dim: isAbove || locked || outOfSeason, onCooldown, locked, outOfSeason,
       canTrack: !tracked && g !== 'complete' && !onCooldown && !isAbove && !locked && !outOfSeason,
+      compact: g === 'onCooldown',
+      cooldownBrief: cooldownBriefFor(onCooldown, e.availableAtUnix, o.serverNowUnix),
+      cooldownSoon: onCooldown && e.availableAtUnix > 0 && left < 3600,
+      readyAtUnix: onCooldown && e.availableAtUnix > 0 ? e.availableAtUnix : 0,
+      readyAtText: onCooldown && e.availableAtUnix > 0 ? readyAtText(e.availableAtUnix, o.serverNowUnix) : null,
       rewardLines: e.reward && e.reward.status === 'derived' ? e.reward.lines.slice(0, 4) : [],
       rewardHint: e.reward ? rewardHintOf(e.reward) : null,
       rewardNote: e.reward?.status === 'pending' ? REWARD_PENDING_TEXT : e.reward?.status === 'unknown' ? REWARD_UNKNOWN_TEXT : null,
@@ -302,40 +354,40 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
     if (!isRepeatableEntry(e)) return 'complete'; // a one-time quest never joins the repeat groups
     return isOnCooldown(e, o.serverNowUnix) ? 'onCooldown' : 'readyAgain';
   };
-  for (const e of mine) buckets.get(viewGroupOf(e))!.push(e);
+  for (const e of visible) buckets.get(viewGroupOf(e))!.push(e);
   const cmp = (a: LogEntry, b: LogEntry): number =>
     Number(trackedOf(b)) - Number(trackedOf(a)) || Number(isLockedRow(a) || isOutOfSeasonRow(a)) - Number(isLockedRow(b) || isOutOfSeasonRow(b)) || Number(b.eligible) - Number(a.eligible) || a.levelMin - b.levelMin
     || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
   // On cooldown: the soonest back first, an unknown time last; equal times keep the usual order.
   const backAt = (e: LogEntry): number => (e.availableAtUnix > 0 ? e.availableAtUnix : Number.MAX_SAFE_INTEGER);
   const soonest = (a: LogEntry, b: LogEntry): number => backAt(a) - backAt(b) || cmp(a, b);
+  // Ready again: the tracked quest, then the most recently completed; no completion time goes last. With none at all this is the usual order.
+  const doneAt = (e: LogEntry): number => e.completedAtUnix ?? 0;
+  const latest = (a: LogEntry, b: LogEntry): number => Number(trackedOf(b)) - Number(trackedOf(a)) || doneAt(b) - doneAt(a) || cmp(a, b);
   const groups: ListGroupView[] = [];
   for (const g of GROUP_ORDER) {
-    const list = buckets.get(g)!.slice().sort(g === 'onCooldown' ? soonest : cmp);
-    if (list.length === 0 || (g === 'complete' && !o.showCompleted)) continue;
-    groups.push({ id: g, label: GROUP_LABELS[g], count: list.length, rows: list.map((e) => rowOf(e, g)) });
+    const list = buckets.get(g)!.slice().sort(g === 'onCooldown' ? soonest : g === 'readyAgain' ? latest : cmp);
+    if (list.length === 0) continue;
+    const rows = list.map((e) => rowOf(e, g));
+    const foldable = isFoldableGroup(g);
+    const folded = foldable && sectionFolded(o.folded?.[g] === true, o.search, o.searchFolded?.has(g) === true);
+    const soonestText = g === 'onCooldown' && rows[0].readyAtUnix > 0 ? rows[0].cooldownBrief : null;
+    groups.push({ id: g, label: GROUP_LABELS[g], count: list.length, rows, foldable, folded, soonestText });
   }
-  return {
-    playerLevel: lvl,
-    oneTimeCount: visible.filter((e) => !isRepeatableEntry(e)).length,
-    repeatableCount: visible.filter(isRepeatableEntry).length,
-    groups, completedCount: buckets.get('complete')!.length, showCompleted: o.showCompleted,
-  };
+  const matching = o.search.trim() === '' ? 0 : entries.filter((e) => matchesSearch(e.title, o.search)).length;
+  return { playerLevel: lvl, groups, hiddenMatches: matching === 0 ? 0 : matching - visible.length };
 }
 
 /**
  * Random under a reward filter on a session below wire v7 (a v7 server picks itself, op 11): one quest id picked uniformly among the rows the Track button would accept (the row's own `canTrack`, so a repeatable
  * whose cooldown has elapsed counts and an out-of-season, locked, above-level, on-cooldown or Complete-group row does not), not already tracked, and passing the
- * search and the reward mask. The rows come from buildListView on both tabs, so the eligibility is never re-implemented here.
+ * search and the reward mask. The rows come from buildListView, so the eligibility is never re-implemented here.
  * `rng` returns [0, 1). Null when none qualify. Known and accepted: the server refuses Track for a guide with `untrackOnLeave` while the player is
  * outside its area (TrainingAcademy only); such a pick is refused server-side like a click on that row's Track button.
  */
 export function pickFilteredRandom(entries: readonly LogEntry[], o: ListOptions, rng: () => number = Math.random): string | null {
-  const pool: string[] = [];
-  for (const tab of ['permanent', 'daily'] as const) {
-    const v = buildListView(entries, { ...o, tab, hideAbove: false, hideLocked: false, hideOutOfSeason: false, showCompleted: true });
-    for (const g of v.groups) for (const r of g.rows) if (r.canTrack && !r.tracked) pool.push(r.questId);
-  }
+  const v = buildListView(entries, { ...o, hideAbove: false, hideLocked: false, hideOutOfSeason: false });
+  const pool = v.groups.flatMap((g) => g.rows).filter((r) => r.canTrack && !r.tracked).map((r) => r.questId);
   if (pool.length === 0) return null;
   return pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
 }

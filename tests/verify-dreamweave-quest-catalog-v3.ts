@@ -17,7 +17,7 @@ import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/qu
 import { loadDomWindow } from './_harness/dom.js';
 import { LIST_PAGE_ROWS, QUEST_LOG_ROOT_ID, QuestLogPanel, SEARCH_DEBOUNCE_MS } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
-import { buildListView, rewardHintOf } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
+import { DEFAULT_LIST_PREFS, buildListView, rewardHintOf } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 const toHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -86,8 +86,8 @@ const settle = async (cond: () => boolean): Promise<void> => { await vi.waitFor(
 
 describe('v3 goldens (byte-exact from the contract)', () => {
   it('the Subscribe carries the current wire version (v3 stays parsed)', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(10);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([10, 0, 0, 0, 0, 0, 0, 0]);
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(11);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([11, 0, 0, 0, 0, 0, 0, 0]);
     expect(Array.from(buildSubscribe(3))).toEqual([3, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('the two sample entries hash to the contract hash', async () => {
@@ -417,20 +417,19 @@ describe('catalog cache', () => {
 });
 
 describe('Quest List rows show the reward lines', () => {
-  const opts = { playerLevel: 100, serverNowUnix: NOW, tab: 'permanent' as const, hideAbove: false, showCompleted: true, search: '' };
+  const opts = { playerLevel: 100, serverNowUnix: NOW, hideAbove: false, search: '' };
   it('all four lines and the hint come from the catalog, search runs over the catalog titles', () => {
     const chunk = ok(G.catalogChunk) as QuestTrackerCatalogChunk;
     const status = ok(G.status) as QuestTrackerStatus;
     const entries = mergeCatalogStatus({ hash: GOLDEN_HASH, entries: chunk.entries }, { hash: GOLDEN_HASH, records: status.records, serverNowUnix: NOW });
-    const v = buildListView(entries, { ...opts, tab: 'permanent' });
+    const v = buildListView(entries, opts);
     const row = v.groups.flatMap((g) => g.rows).find((r) => r.questId === 'TrainingAcademy')!;
     expect(row.rewardLines).toEqual(['30,000,000 XP', 'Ring of Might', 'One of 2: Black Robe, Red Robe', 'Plus 5 pyreals']);
     expect(row.rewardHint).toBe('Chance · Pick one'); // Random and a pick-list line: both hints show
-    const pending = buildListView(entries, { ...opts, tab: 'daily' }).groups.flatMap((g) => g.rows).find((r) => r.questId === 'Mite_Maze')!;
+    const pending = buildListView(entries, opts).groups.flatMap((g) => g.rows).find((r) => r.questId === 'Mite_Maze')!;
     expect(pending.rewardLines).toEqual([]);
     expect(pending.rewardNote).toBe('Reward being worked out');
-    expect(buildListView(entries, { ...opts, search: 'mite' }).repeatableCount).toBe(1);
-    expect(buildListView(entries, { ...opts, search: 'mite' }).oneTimeCount).toBe(0);
+    expect(buildListView(entries, { ...opts, search: 'mite' }).groups.flatMap((g) => g.rows.map((r) => r.questId))).toEqual(['Mite_Maze']);
   });
   it('hints: chance, pick one, varies, partial', () => {
     const base = { status: 'derived' as const, random: false, varies: false, partial: false, lines: ['A'] };
@@ -452,7 +451,7 @@ describe('list build cost at catalog scale', () => {
       })) },
       { hash: GOLDEN_HASH, serverNowUnix: NOW, records: Array.from({ length: 1200 }, (_, i) => ({ primary: i === 5, started: i % 11 === 0, complete: i % 5 === 0, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: (i % 5 === 0 ? 'complete' : i % 11 === 0 ? 'progress' : 'notStarted') as 'complete' | 'progress' | 'notStarted', availableAtUnix: 0 })) },
     );
-    const o = { playerLevel: 60, serverNowUnix: NOW, tab: 'permanent' as const, hideAbove: false, showCompleted: false, search: '' };
+    const o = { playerLevel: 60, serverNowUnix: NOW, hideAbove: false, search: '' };
     buildListView(entries, o); // warm up
     const times: number[] = [];
     for (let i = 0; i < 20; i++) {
@@ -1029,7 +1028,7 @@ describe('Quest List: debounced search and incremental rows (happy-dom)', () => 
     expect(inProgress).toContain('quest_1'); // quest_1 moved into it
     expect(inProgress).not.toContain('quest_30'); // quest_30 left it
     expect(after.get('quest_1')).not.toBe(before.get('quest_1')); // its row text changed with the start, so it is rebuilt
-    expect(after.get('quest_1')!.querySelector('.dwql-subtext')!.textContent).toBe('In progress');
+    expect(after.get('quest_1')!.querySelector('.dwql-subtext')!.textContent).toBe('In progress, one-time');
   });
 });
 
@@ -1047,6 +1046,7 @@ describe('Quest List: row cache and focus', () => {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 100,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
+      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, hideAbove: false }), // a row is raised above the player's level below
     });
     panel.open();
     let rev = 1;

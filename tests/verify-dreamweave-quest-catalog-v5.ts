@@ -12,7 +12,7 @@ import {
 } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { catalogHashOf, mergeCatalogStatus, webCryptoDigest } from '../packages/renderer/src/dreamweave/quests/questCatalog.js';
 import {
-  buildListView, parseListPrefs, pickFilteredRandom, seasonDateLabel, seasonPhase, seasonRowText, type ListOptions,
+  DEFAULT_LIST_PREFS, buildListView, parseListPrefs, pickFilteredRandom, seasonDateLabel, seasonPhase, seasonRowText, type ListOptions,
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { createIndexedDbCatalogCache, createMemoryCatalogCache, type CatalogCache } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
 import { QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
@@ -42,8 +42,8 @@ const ok = (b: Uint8Array): QuestTrackerUpdate => {
 
 describe('v5 goldens (byte-exact from the contract)', () => {
   it('the Subscribe carries the current wire version (v5 stays parsed)', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(10);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([10, 0, 0, 0, 0, 0, 0, 0]);
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(11);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([11, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('CatalogState parses with header version 5', () => {
     expect(ok(G.catalogState) as QuestTrackerCatalogState).toMatchObject({ version: 5, kind: 'catalogState', hash: GOLDEN_HASH, guideCount: 2, rewardsPending: true });
@@ -176,7 +176,7 @@ function e(over: Partial<LogEntry> = {}): LogEntry {
   };
 }
 const opts = (over: Partial<ListOptions> = {}): ListOptions => ({
-  playerLevel: 50, serverNowUnix: SERVER_NOW, tab: 'permanent', hideAbove: false, showCompleted: true, search: '', ...over,
+  playerLevel: 50, serverNowUnix: SERVER_NOW, hideAbove: false, search: '', ...over,
 });
 const rowOf = (entries: LogEntry[], id: string, o: Partial<ListOptions> = {}) =>
   buildListView(entries, opts(o)).groups.flatMap((g) => g.rows).find((r) => r.questId === id);
@@ -196,8 +196,8 @@ describe('season rows in the list model', () => {
     expect(rowOf([e({ season: WIN, outOfSeason: false })], 'q', { serverNowUnix: HOLIDAY_END + 86400 })!.subText).toBe('Seasonal');
   });
   it('a started row keeps its usual text and a Complete row shows no season text', () => {
-    expect(rowOf([e({ season: WIN, started: true })], 'q', { serverNowUnix: HOLIDAY_START + 86400 })!.subText).toBe('In progress');
-    expect(rowOf([e()], 'q')!.subText).toBe('Ready to start');
+    expect(rowOf([e({ season: WIN, started: true })], 'q', { serverNowUnix: HOLIDAY_START + 86400 })!.subText).toBe('In progress, one-time');
+    expect(rowOf([e()], 'q')!.subText).toBe('Ready to start, one-time');
     expect(rowOf([e({ season: WIN, complete: true, outOfSeason: true })], 'q')).toMatchObject({ subText: 'Completed', dim: false, outOfSeason: false });
   });
   it('Locked wins over OutOfSeason for the text; both dim and neither can be tracked', () => {
@@ -218,14 +218,14 @@ describe('season rows in the list model', () => {
   });
   it('hideOutOfSeason leaves the row out but keeps the tracked one and Complete ones', () => {
     const list = [e({ questId: 'oos', outOfSeason: true, season: {} }), e({ questId: 'ok', title: 'Fine' }), e({ questId: 'done', complete: true, outOfSeason: true, season: {} })];
-    expect(buildListView(list, opts({ hideOutOfSeason: true })).groups.flatMap((g) => g.rows.map((r) => r.questId))).toEqual(['ok', 'done']);
+    expect(buildListView(list, opts({ hideOutOfSeason: true })).groups.flatMap((g) => g.rows.map((r) => r.questId))).toEqual(['done', 'ok']); // Complete is above Not started
     expect(buildListView(list, opts({ hideOutOfSeason: true, trackedId: 'oos' })).groups.flatMap((g) => g.rows.map((r) => r.questId))).toContain('oos');
     expect(buildListView(list, opts()).groups.flatMap((g) => g.rows.map((r) => r.questId))).toContain('oos');
   });
   it('the pref reads defensively and is absent unless on', () => {
-    expect(parseListPrefs(JSON.stringify({ hideOutOfSeason: true })).hideOutOfSeason).toBe(true);
-    expect(parseListPrefs(JSON.stringify({ hideOutOfSeason: 'yes' })).hideOutOfSeason).toBeUndefined();
-    expect(parseListPrefs(null).hideOutOfSeason).toBeUndefined();
+    expect(parseListPrefs(JSON.stringify({ v: 2, hideOutOfSeason: false })).hideOutOfSeason).toBe(false);
+    expect(parseListPrefs(JSON.stringify({ v: 2, hideOutOfSeason: 'no' })).hideOutOfSeason).toBe(true);
+    expect(parseListPrefs(null).hideOutOfSeason).toBe(true);
   });
 });
 
@@ -327,7 +327,8 @@ describe('out-of-season rows in the panel (DOM)', () => {
     const panel = new QuestLogPanel(doc, doc.body, {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 50,
-      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, savePrefs: (p) => prefs.push(p), ...over,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, savePrefs: (p) => prefs.push(p),
+      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, hideAbove: false, hideLocked: false, hideOutOfSeason: false }), ...over,
     });
     const root = () => doc.getElementById(QUEST_LOG_ROOT_ID)!;
     const src = (entries: LogEntry[]): (() => ListSource | null) => () => ({ entries, serverNowUnix: HOLIDAY_START - 86400 });
@@ -349,7 +350,7 @@ describe('out-of-season rows in the panel (DOM)', () => {
     expect(oos.querySelector('button')).toBeNull();
     expect(row(root(), 'open')!.querySelector('button')).toBeTruthy();
   });
-  it('Hide out of season is off by default, removes the row when ticked and is saved', async () => {
+  it('Hide out of season removes the row when ticked and is saved', async () => {
     const { win, panel, prefs, root, src, none } = await make();
     panel.open();
     panel.update(0, 1, none, false, src(list()));
@@ -359,10 +360,10 @@ describe('out-of-season rows in the panel (DOM)', () => {
     box(root()).dispatchEvent(new (win as Window & typeof globalThis).Event('change'));
     expect(row(root(), 'oos')).toBeNull();
     expect(row(root(), 'open')).toBeTruthy();
-    expect(prefs.at(-1)).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: false, hideOutOfSeason: true, rewardMask: 0 });
+    expect(prefs.at(-1)).toEqual({ hideAbove: false, hideLocked: false, hideOutOfSeason: true, cooldownFolded: false, rewardMask: 0 });
   });
   it('a saved Hide out of season is restored on open', async () => {
-    const { panel, root, src, none } = await make({ loadPrefs: () => parseListPrefs('{"hideOutOfSeason":true}') });
+    const { panel, root, src, none } = await make({ loadPrefs: () => parseListPrefs('{"v":2,"hideOutOfSeason":true}') });
     panel.open();
     panel.update(0, 1, none, false, src(list()));
     expect(row(root(), 'oos')).toBeNull();
