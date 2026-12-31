@@ -15,6 +15,7 @@ import { createCharacterIfNeeded, gameUrl, importDreamWeaveFilesIfRequested, IN_
 import { bootPage, shardTargetProblem, waitForHttp } from '../phase0-gate-lib.ts';
 import { openBrowserHost, openPlaytestSession, playtestUrlParams, SessionResources, type BrowserHost } from '../session.ts';
 import type { ClientPort, ClientProvider, Dialog, Item, Role, Self } from './lib.ts';
+import { createRealmAccount } from './market-realm.ts';
 
 /**
  * The port Vite serves this job's page on. Two jobs can run on one PC at once (one per browser slot), and the slot's browser profile keeps the
@@ -129,6 +130,7 @@ export class LiveProvider implements ClientProvider {
     const url = gameUrl({ params: urlParams(), env: { ...process.env, AC_ACCOUNT: account, AC_PASSWORD: password, AC_URL: undefined } });
     const refused = shardTargetProblem([{ label: 'login URL', value: url }]);
     if (refused) throw new Error(refused);
+    await createRealmAccount(account, password);
     // An account with no character opens character creation by itself (URL login); the wait fills it in.
     const make = createCharacterIfNeeded(name);
     const boot = await bootPage({
