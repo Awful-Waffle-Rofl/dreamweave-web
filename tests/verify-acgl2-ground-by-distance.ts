@@ -50,9 +50,12 @@ function level2(q: At, far: number): Sample[] & { color?: V } {
   return got;
 }
 /** Level 1's sampler: the shipped text with the state its own dwWaPrepare leaves, or the text of before the change. */
-function level1(q: At, src = GLSL_WATER_FRAGMENT): Sample[] {
-  const got: Sample[] = [], { ab, gx, gy, crop } = frag(q);
-  glslFunction(cut(src, 'waLayer'), { names: { u_waMisc: [q.t, 1, 0, 0], ...prepare(src, q, [0, 0, 0]) }, fns: { ...maths, terrainTexel: sampler(got), groundTexel: sampler(got), dwWaIsWater: () => 1, dwWaFlowScale: flowScale } })(1, q.type, ab, gx, gy, crop);
+function level1(q: At, src = GLSL_WATER_FRAGMENT, broad = 0): Sample[] & { color?: V } {
+  const got: Sample[] & { color?: V } = [], { ab, gx, gy, crop } = frag(q);
+  const names: Record<string, GVal> = { u_waMisc: [q.t, 1, 0, 0], u_sunDir: [0, 1, 0, -q.scale], v_local: [q.x, q.z], v_side: q.side, g_broad: broad, ...prepare(src, q, [0, 0, 0]) };
+  const fns: Record<string, (...a: GVal[]) => GVal> = { ...maths, terrainTexel: sampler(got), groundTexel: sampler(got), dwWaIsWater: () => 1, dwWaFlowScale: flowScale };
+  if (src.includes('vec3 waTexel(')) fns.waTexel = glslFunction(cut(src, 'waTexel'), { names, fns });
+  got.color = glslFunction(cut(src, 'waLayer'), { names, fns })(1, q.type, ab, gx, gy, crop) as V;
   return got;
 }
 /** Distance between two texture coordinates on the repeating texture. */
@@ -116,6 +119,26 @@ describe('level 1 water: one speed', () => {
     // still water: the same on 8 and 4 cells a side; its rate cannot go lower on the water clock, so 2 and 1 cells drift 2 and 4 times as fast
     for (const [side, k] of [[4, 1], [2, 2], [1, 4]]) expect(run(side, STILL) / run(8, STILL), `still, side ${side}`).toBeCloseTo(k, 6);
     level1({ side: 8, scale: 2, x: 60, z: 90, t: 12, type: RUNNING }).forEach((s, i) => same(s, level1({ side: 8, scale: 2, x: 60, z: 90, t: 12, type: RUNNING }, OLD_WATER_LAYER)[i]));
+  });
+});
+
+describe('level 1 water under a ground that goes by distance (Low water with the High ground row)', () => {
+  const q = { side: 8, x: 60.4, z: 100.9, axis: [0.6, -0.8] } as const;
+  it('far off it repeats over the ground\'s own broad size and moves as many metres a second as up close; between, the two mix by the ground\'s weight', () => {
+    for (const type of [RUNNING, STILL]) for (const scale of [1, 2]) {
+      const near = level1({ ...q, scale, t: 40, type }), far = level1({ ...q, scale, t: 40, type }, undefined, 1);
+      expect(far.length).toBe(near.length);
+      expect(near[0].gx[0] / far[0].gx[0]).toBeCloseTo(8, 9);
+      expect(1 / far[0].gx[0]).toBeCloseTo(192 / scale, 6); // what groundTexel draws the ground with (the test below)
+      const v = (broad: number): number => speed((t) => level1({ ...q, scale, t, type }, undefined, broad));
+      expect(v(1)).toBeCloseTo(v(0), 6);
+    }
+    for (const type of [RUNNING, STILL]) for (const [w, want] of [[0, 12], [0.25, 12 * 0.75 + 96 * 0.25], [1, 96]]) for (const c of level1({ ...q, scale: 2, t: 9, type }, undefined, w).color!) expect(c).toBeCloseTo(want, 6);
+  });
+  it('the broad pattern does not jump when the small one\'s drift starts over, and runs on across blocks', () => {
+    const at = 1 / WATER_LOOK.drift[0], s = (t: number, x = 60.4): Sample => level1({ ...q, scale: 2, t, x, type: STILL }, undefined, 1)[0];
+    const a = s(at - 0.01), b = s(at + 0.01); expect(Math.hypot(wrap(b.u - a.u), wrap(b.v - a.v)) * 96).toBeLessThan(0.01);
+    same(s(9, 0), s(9, 192));
   });
 });
 

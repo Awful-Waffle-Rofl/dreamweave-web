@@ -172,15 +172,16 @@ export const GRASS_VARY_REACH = Object.freeze({ tiles: V.clumpTiles * (0.5 + 0.5
 /**
  * Cards nobody can see stop here (the card vertex stage only): every one of a card's 18 vertices works out the whole placement, so a point that is thinned out at its distance or lies outside the view leaves BEFORE the
  * patches, the ground read and the shadow taps. `lo` and `hi` are the clip coordinates of one ground point at the lowest and the highest height it can have, `r` the metres around it the card can reach, `k` the
- * length of a view side's plane (VIEW_K, never too small, so the test never drops a card that could show). True = wholly outside one side of the view. The point behind the camera is outside left or right.
+ * length of a view side's plane (GRASS_VIEW_K, never too small, so the test never drops a card that could show). True = wholly outside one side of the view. The point behind the camera is outside left or right.
  */
 export const GLSL_GRASS_OFFSCREEN = `bool grassOffScreen(vec4 lo, vec4 hi, vec2 k, float r) {
   return max(lo.w + lo.x, hi.w + hi.x) < -r * k.x || max(lo.w - lo.x, hi.w - hi.x) < -r * k.x || max(lo.w + lo.y, hi.w + hi.y) < -r * k.y || max(lo.w - lo.y, hi.w - hi.y) < -r * k.y;
 }
 `;
-const VIEW_K = `vec2(length(vec3(u_viewProj[0].x, u_viewProj[1].x, u_viewProj[2].x)), length(vec3(u_viewProj[0].y, u_viewProj[1].y, u_viewProj[2].y))) + length(vec3(u_viewProj[0].w, u_viewProj[1].w, u_viewProj[2].w))`;
+/** The length of the view's side planes, never too small: |row 0| + |row 3| and |row 1| + |row 3| of the clip transform (a side plane is row 3 plus or minus row 0 or row 1). */
+export const GRASS_VIEW_K = `vec2(length(vec3(u_viewProj[0].x, u_viewProj[1].x, u_viewProj[2].x)), length(vec3(u_viewProj[0].y, u_viewProj[1].y, u_viewProj[2].y))) + length(vec3(u_viewProj[0].w, u_viewProj[1].w, u_viewProj[2].w))`;
 /** How far from its ground point a card can draw, metres: its width plus three heights (the tallest card is 1.6 heights, and lean and sway stay under one). */
-const CARD_REACH = `${gs(GRASS_S.k1)} + 3.0 * ${gu(GRASS_U.height)}`;
+export const GRASS_CARD_REACH = `${gs(GRASS_S.k1)} + 3.0 * ${gu(GRASS_U.height)}`;
 
 // ---- the JS twins of GLSL_GRASS_VARY (for the tests; doubles where the shader has float32) ---------------------------------------------------------------------------------
 
@@ -298,8 +299,8 @@ ${vary ? `  float patch01 = 0.5; uint clump = 0u; float hv = ${gs(GRASS_S.varyHe
   float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
   float farD = ${gu(GRASS_U.farDensity)}, band = ${gu(GRASS_U.band)};
   if (dist >= grassEndDist(rnd, 1.0, farD, radius, band)) { emitNothing(); return; }
-  vec2 viewK = ${VIEW_K};
-  float reach = ${CARD_REACH}, camY = ${gu(GRASS_U.camY)};
+  vec2 viewK = ${GRASS_VIEW_K};
+  float reach = ${GRASS_CARD_REACH}, camY = ${gu(GRASS_U.camY)};
   float moveM = hv > 0.0 ? ${f(+GRASS_VARY_REACH.tiles.toFixed(3))} * ${gs(GRASS_S.varyPull)} * spacing + ${f(+GRASS_VARY_REACH.grad.toFixed(3))} * ${gs(GRASS_S.varyShift)} / ${gs(GRASS_S.varyPeriod)} : 0.0;
   vec2 own = rel + ${grassSlot2(GRASS_U.anchorX)};
   if (grassOffScreen(u_viewProj * vec4(own.x, float(u_gW.${COMP[GRASS_W.minY]}) - camY, own.y, 1.0), u_viewProj * vec4(own.x, float(u_gW.${COMP[GRASS_W.maxY]}) - camY, own.y, 1.0), viewK, reach + moveM)) { emitNothing(); return; }

@@ -59,7 +59,7 @@ describe('the receiver-less grass programs are the ones that shipped', () => {
     expect(() => preGroundGrass(preAnchorGrass(preGrowGrass(unpatched('grassShell', got.find((x) => x.name === 'grassShell')!.vertex))))).toThrow();
     // and preAnchorGrass is exact too: an edit to the anchor lines themselves is refused, not silently undone
     for (const p of got) {
-      const edited = p.vertex.replace(p.name === 'grassShell' ? 'p.x + aRel.x' : 'rel + u_g[3].yz', p.name === 'grassShell' ? 'p.x + aRel.y' : 'rel + u_g[3].zy');
+      const edited = p.vertex.replace(p.name === 'grassShell' ? 'p.x + aRel.x' : 'relCam = rel + u_g[3].yz', p.name === 'grassShell' ? 'p.x + aRel.y' : 'relCam = rel + u_g[3].zy');
       expect(edited, p.name).not.toBe(p.vertex);
       expect(() => preAnchorGrass(edited), p.name).toThrow();
     }

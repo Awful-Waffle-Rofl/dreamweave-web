@@ -96,7 +96,7 @@ void main() {
 `;
 }
 
-/** Metres from the character over which the ground fades from its small texture to the broad one (landTexScale negative): where the texture size steps today, 3 blocks out. */
+/** Metres from the character over which the ground fades from its small texture to the broad one (landTexScale negative): over by where the texture size steps with reduced blocks, 3 blocks out. */
 export const LAND_BROAD_FADE_M = [250, 500] as const;
 
 export function landFragment(p: ShaderParams): string {

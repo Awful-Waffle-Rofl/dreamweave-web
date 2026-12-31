@@ -98,9 +98,15 @@ export const GLSL_WA_FAR_WEIGHT = `float dwWaFarWeight( float d ) {
   return smoothstep( ${f(WATER_LOOK2.farBlend[0])}, ${f(WATER_LOOK2.farBlend[1])}, d );
 }`;
 
-/** Level 1: the water state and the layer sampler, in the block's own cell fractions (the texture's size is the block's). */
+/** The drift of the broad pattern of level 1, in repeats a second against the small one's: the same metres a second over a repeat 8 times as long (land.ts `groundTexel`; an eighth is what the water clock allows, WATER_DRIFT_PACE_MIN). */
+const L1_BROAD = WATER_DRIFT_PACE_MIN;
+/**
+ * Level 1: the water state and the layer sampler, in the block's own cell fractions (the texture's size is the block's). Where the ground's texture goes by distance (land.ts `g_broad`: High's far-terrain detail keeps
+ * full cells far out) the water takes the same broad size by the same weight, at the same speed in metres; only Low's water under a High ground row meets that.
+ */
 const GLSL_WATER_LAYER_L1 = `// Per-fragment water state, filled once by dwWaPrepare (only when a layer of the fragment is water).
 vec2 g_waDrift;   // drift + warp, in cell-fraction units (texture repeats times 1 / crop; u east, v = minus north), the old 'base - uv'
+vec2 g_waBroad;   // the broad pattern's: the same speed, starting over on ITS repeats
 float g_waW;      // the warp noise value of the fragment's flow phase offset
 float g_waPace;   // dwWaPace of the block
 vec2 g_waAxis;    // the flow axis
@@ -111,23 +117,31 @@ void dwWaPrepare( vec3 rel, float crop, float side ) {
   g_waPace = dwWaPace( side );
   float dp = max( g_waPace, ${f(WATER_DRIFT_PACE_MIN)} );
   g_waDrift = vec2( dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[0])} * dp, period ), dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[1])} * dp, period ) ) + dwWaWarp( wn.x, period ) * g_waPace;
+  g_waBroad = vec2( dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[0])} * ${f(L1_BROAD)}, period * ${f(1 / L1_BROAD)} ), dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[1])} * ${f(L1_BROAD)}, period * ${f(1 / L1_BROAD)} ) ) + dwWaWarp( wn.x, period );
   g_waW = wn.x;
   g_waAxis = dwWaFlowAxis( rel );
+}
+// The layer moved by the state plus move (cell fractions, u east, v minus north), so the offset enters as (u, -v); past the ground's fade, the broad pattern moved as many metres.
+vec3 waTexel( uint layerPlus1, vec2 ab, vec2 move, vec2 gx, vec2 gy, float crop ) {
+  vec2 o = g_waDrift + move;
+  if ( g_broad <= 0.0 ) return terrainTexel( layerPlus1, ab + vec2( o.x, - o.y ), gx, gy, crop );
+  float len = min( 192.0 / abs( u_sunDir.w ), 192.0 );
+  float k = 192.0 / ( float( v_side ) * len );
+  vec2 b = g_waBroad + move;
+  vec3 far = terrainTexel( layerPlus1, v_local / len + vec2( b.x, - b.y ) * k, gx * k, gy * k, 1.0 );
+  return g_broad >= 1.0 ? far : mix( terrainTexel( layerPlus1, ab + vec2( o.x, - o.y ), gx, gy, crop ), far, g_broad );
 }
 // A terrain layer's colour, water or not. Water drifts (and, running, flows) by moving the sample point; the alpha maps and the layer composite are untouched.
 // The offset is in cell-fraction units (the old texture-repeat offsets times period = 1 / crop): u is east, v is minus north (the land program's texture coordinate is (ab.x, 1 - ab.y)), so it enters as (u, -v) on the cell fractions.
 vec3 waLayer( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop ) {
   if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return groundTexel( layerPlus1, ab, gx, gy, crop );
-  vec2 uvOff = g_waDrift;
   if ( type == ${RUNNING_WATER_TYPE}u ) {
     vec2 dir = vec2( g_waAxis.x, - g_waAxis.y ) * dwWaFlowScale( 1.0 / max( crop, 0.0001 ) ) * g_waPace;
     float ph0 = fract( u_waMisc.x * ${f(WATER_LOOK.flowRate)} + g_waW * 0.5 );
     float ph1 = fract( ph0 + 0.5 );
-    vec3 s0 = terrainTexel( layerPlus1, ab + vec2( uvOff.x - dir.x * ph0, - ( uvOff.y - dir.y * ph0 ) ), gx, gy, crop );
-    vec3 s1 = terrainTexel( layerPlus1, ab + vec2( uvOff.x - dir.x * ph1, - ( uvOff.y - dir.y * ph1 ) ), gx, gy, crop );
-    return mix( s0, s1, abs( 1.0 - 2.0 * ph0 ) );
+    return mix( waTexel( layerPlus1, ab, - dir * ph0, gx, gy, crop ), waTexel( layerPlus1, ab, - dir * ph1, gx, gy, crop ), abs( 1.0 - 2.0 * ph0 ) );
   }
-  return terrainTexel( layerPlus1, ab + vec2( uvOff.x, - uvOff.y ), gx, gy, crop );
+  return waTexel( layerPlus1, ab, vec2( 0.0 ), gx, gy, crop );
 }
 `;
 

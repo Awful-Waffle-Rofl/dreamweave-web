@@ -7,8 +7,9 @@ import { describe, expect, it } from 'vitest';
 import { GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_DENSITY_BY_TYPE, GRASS_STYLES, GRASS_WIN_BACK, grassInputForStyle, type GrassFieldApi, type GrassTerrainSource } from '../packages/acgl2/src/grass/contract.js';
 import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../packages/acgl2/src/grass/GrassPass.js';
-import { GLSL_GRASS_GROW } from '../packages/acgl2/src/shaders/grass.js';
-import { GLSL_GRASS_OFFSCREEN, GRASS_VARY_REACH, GRASS_W, grassBladeVertex, grassCardVertex, grassVaryPoint } from '../packages/acgl2/src/shaders/grassStyles.js';
+import { GLSL_SWAY_CORE } from '../packages/acgl2/src/shaders/common.js';
+import { GLSL_GRASS_GROW, GRASS_ROOT_SINK, GRASS_SWAY_SCALE } from '../packages/acgl2/src/shaders/grass.js';
+import { GLSL_GRASS_OFFSCREEN, GRASS_CARD_REACH, GRASS_VARY, GRASS_VARY_REACH, GRASS_VIEW_K, GRASS_W, grassBladeVertex, grassCardVertex, grassVaryPoint } from '../packages/acgl2/src/shaders/grassStyles.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { FakeSrc, block } from './_harness/grassFixtures.ts';
@@ -57,6 +58,30 @@ describe('the view test', () => {
     expect(at(20.5, 1)).toBeFalsy(); expect(at(19.9, 0)).toBeFalsy(); expect(at(23, 1)).toBeTruthy(); expect(at(-23, 1)).toBeTruthy();
     expect(off(cam.clip([0, 0, -9]), cam.clip([0, 0, -9]), cam.k, 1)).toBeTruthy(); // behind
   });
+});
+
+it('the plane length the program takes is never under the true one, off-centre views and any scale included', () => {
+  const r = stream(3);
+  for (let i = 0; i < 300; i++) {
+    const cam = camera(r() * 6.2832, (r() - 0.5) * 3, 0.3 + r() * 1.8, 0.5 + r() * 2), s = 0.2 + r() * 3, ox = (r() - 0.5) * 1.5, oy = (r() - 0.5) * 1.5;
+    const col = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((e) => { const c = cam.clip(e as V3); return [s * (c[0]! + ox * c[3]!), s * (c[1]! + oy * c[3]!), 0, s * c[3]!]; }); // columns 0 to 2: an off-centre projection adds a share of w
+    const k = glslFunction(`vec2 k(float z) {\n  return ${GRASS_VIEW_K.replace(/u_viewProj\[(\d)\]\.([xyw])/g, (_m, c: string, a: string) => `(${col[+c]!['xyzw'.indexOf(a)]!.toFixed(9)})`)};\n}`, { fns: { length: (a: GVal): GVal => Math.hypot(...(a as readonly number[])) } })(0) as readonly number[];
+    for (const [a, sign] of [[0, 1], [0, -1], [1, 1], [1, -1]] as const) expect(k[a]! + 1e-7).toBeGreaterThanOrEqual(Math.hypot(...col.map((c) => c[3]! + sign * c[a]!)));
+  }
+});
+
+it('a card never draws further from its ground point than the reach: its width, height, lean, sway and sunk root, for every card look', () => {
+  const sway = glslFunction(GLSL_SWAY_CORE) as (...a: number[]) => unknown, cards = GRASS_STYLES.filter((d) => d.program === 'grassCard');
+  expect(cards.length).toBe(2);
+  for (const d of cards) {
+    const reach = new Function(`return ${GRASS_CARD_REACH.replace('u_gS[3].y', String(d.cardWidthM)).replace('u_g[2].x', String(d.heightM))}`)() as number;
+    const hv = d.varyHeight, H = d.heightM * Math.max(1.2, (GRASS_VARY.cardBase + GRASS_VARY.cardSpan) * (1 + hv) * (1 + 0.5 * hv));
+    let blow = 0;
+    for (let p = 0; p < 1; p += 0.05) for (let t = 0; t < 20; t += 0.37) { const v = sway(H, H, p, t) as readonly number[]; blow = Math.max(blow, Math.hypot(v[0]!, v[2]!)); }
+    expect(blow).toBeGreaterThan(0);
+    const side = d.cardWidthM / 2 + H * hv * GRASS_VARY.lean + blow * GRASS_SWAY_SCALE * d.wind;
+    expect(Math.hypot(side, H + GRASS_ROOT_SINK), d.name).toBeLessThan(reach);
+  }
 });
 
 it('the reach covers the furthest the patches move a card (and is not idly wide)', () => {
