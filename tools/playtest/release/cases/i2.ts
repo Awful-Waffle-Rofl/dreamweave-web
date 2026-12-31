@@ -1,5 +1,5 @@
 /** I-2: the upgraded jewelry rares belong to the Defender's Set (ACE #2943). The "owned before the deploy" part is not automated. */
-import type { ReleaseCase, ReleaseClient } from '../lib.ts';
+import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { handOver, recall, summon } from './common.ts';
 
 const PIECES = [1008421, 1008422]; // Band of Elemental Harmony, Love's Favor
@@ -12,7 +12,7 @@ export const i2: ReleaseCase = {
   title: "Jewelry rares belong to the Defender's Set",
   needs: { clients: ['staff', 'plain'] },
   timeLimitS: 150,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     // A new character takes the pieces, so nothing has to be deleted afterwards (they have no wield requirement).
     const { staff, plain } = ctx;
     await recall(ctx, staff, '/mp', 0x01f5);
