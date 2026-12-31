@@ -1,0 +1,188 @@
+/**
+ * Release check, web client cases (B-*): the helpers that read and drive the page's DOM. Everything goes through ClientPort.evaluate, so a
+ * click is the element's own click and a hover is a mouse event at the element's centre. Game text is drawn on canvases, so `hookText`
+ * stamps each drawn canvas with its text (`data-rc-text`) and `visibleTexts` reads them back. The pure rules (names, amounts, order) are at
+ * the top and have their own test (tests/verify-release-check-web.ts).
+ */
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { REPO } from '../../lib/game-session.ts';
+import { Blocked, type CaseContext, type ReleaseClient } from './lib.ts';
+
+// ── pure rules ──
+
+/** How often `word` stands in `text`. */
+export const countOf = (text: string, word: string): number => (word ? text.split(word).length - 1 : 0);
+
+/** The name a material item must show: the material in front, and no second copy of it. */
+export function materialName(raw: string, material: string): string {
+  const rest = raw.includes(material) ? raw.split(material).join('').trim() : raw;
+  return `${material} ${rest}`;
+}
+
+/** Why `shown` (a label or tooltip holding the name) breaks the rule, or null. */
+export function materialNameProblem(shown: string, raw: string, material: string): string | null {
+  const want = materialName(raw, material);
+  if (!shown.includes(want)) return `does not read "${want}"`;
+  return countOf(shown, material) === 1 ? null : `names "${material}" ${countOf(shown, material)} times`;
+}
+
+/** The number a Quest List amount line shows ("up to 1.2M XP", "3 stamps", "under 0.1 MMD"), or null. */
+export function amountValue(text: string | null): number | null {
+  if (!text) return null;
+  const m = /([\d][\d,]*(?:\.\d+)?)\s*([KM])?\s*(XP|luminance|stamps?|MMDs?)/.exec(text);
+  if (!m) return null;
+  const n = Number(m[1]!.replace(/,/g, '')) * (m[2] === 'M' ? 1e6 : m[2] === 'K' ? 1e3 : 1);
+  return /^under /.test(text) ? n / 2 : n;
+}
+
+/** Why a section is not "numbered rows first, highest first", or null. */
+export function orderProblem(values: ReadonlyArray<number | null>): string | null {
+  for (let i = 1; i < values.length; i++) {
+    const a = values[i - 1]!, b = values[i]!;
+    if (b === null) continue;
+    if (a === null) return `row ${i + 1} has ${b} below a row with no number`;
+    if (b > a) return `row ${i + 1} has ${b} below ${a}`;
+  }
+  return null;
+}
+
+/** Section ids of the Quest List, top to bottom. */
+export const SECTION_ORDER = ['progress', 'readyAgain', 'onCooldown', 'complete', 'unavailable', 'notStarted'] as const;
+
+/** True when `seen` keeps the order of SECTION_ORDER (a section with no rows is not listed). */
+export function inSectionOrder(seen: readonly string[]): boolean {
+  const at = seen.map((s) => (SECTION_ORDER as readonly string[]).indexOf(s));
+  return at.every((v, i) => v >= 0 && (i === 0 || v > at[i - 1]!));
+}
+
+// ── the page ──
+
+const q = JSON.stringify;
+
+/** Wait until `js` gives a truthy value. */
+export const until = <T>(c: ReleaseClient, js: string, ms = 8000): Promise<T | null> => c.waitFor<T>(async () => c.evaluate<T>(js), ms);
+
+/** The element's own click, on the first match (whose text holds `text`, when given). Blocked when there is none. */
+export async function click(c: ReleaseClient, selector: string, text?: string): Promise<void> {
+  const js = `(() => { const all = [...document.querySelectorAll(${q(selector)})]; const e = all.find((x) => ${text === undefined ? 'true' : `(x.textContent || '').includes(${q(text)})`}); if (!e) return false; e.click(); return true; })()`;
+  if (!(await until(c, js))) throw new Blocked(`${c.name}: nothing to click for ${selector}${text === undefined ? '' : ` "${text}"`}`);
+  await c.sleep(250);
+}
+
+/** The keyboard action's own key, as a player presses it. */
+export async function press(c: ReleaseClient, action: string): Promise<void> {
+  const r = await c.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.press(${q(action)})`);
+  if (!r.ok) throw new Blocked(`${c.name}: could not press ${action}: ${r.message}`);
+  await c.sleep(600);
+}
+
+export const select = async (c: ReleaseClient, guid: number): Promise<void> => {
+  await c.evaluate(`window.__acAgent.select(${q(`#${(guid >>> 0).toString(16)}`)})`);
+  await c.sleep(900);
+};
+
+/** Stamp each canvas the client draws text on with that text. Once per page load. */
+export async function hookText(c: ReleaseClient): Promise<void> {
+  const ok = await until(c, `(() => {
+    if (window.__rcTextHook) return true;
+    const r = window.__ac && window.__ac.gameUI && window.__ac.gameUI.fontRenderer;
+    if (!r) return false;
+    for (let p = Object.getPrototypeOf(r); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+      for (const m of ['renderTextToCanvas', 'renderWrappedTextToCanvas', 'renderWrappedRunsToCanvasWithLayout']) {
+        if (!Object.prototype.hasOwnProperty.call(p, m)) continue;
+        const orig = p[m];
+        p[m] = function (text, ...rest) {
+          const out = orig.call(this, text, ...rest);
+          const cv = out instanceof HTMLCanvasElement ? out : out && out.canvas;
+          if (cv) cv.dataset.rcText = Array.isArray(text) ? text.map((t) => t.text).join('') : String(text);
+          return out;
+        };
+      }
+    }
+    window.__rcTextHook = true;
+    return true;
+  })()`);
+  if (!ok) throw new Blocked(`${c.name}: the page's text renderer is not reachable`);
+}
+
+export interface Seen { text: string; x: number; y: number; w: number; h: number }
+
+/** Every visible drawn or DOM text holding `needle`, the hover tooltip included. */
+export const visibleTexts = (c: ReleaseClient, needle: string): Promise<Seen[]> => c.evaluate<Seen[]>(`(() => {
+  const out = [];
+  for (const e of document.querySelectorAll('canvas[data-rc-text], [data-ac-text], span')) {
+    const text = e.dataset.rcText || e.dataset.acText || (e.tagName === 'SPAN' && e.childElementCount === 0 ? e.textContent : '') || '';
+    if (!text.includes(${q(needle)})) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0 || (e.checkVisibility && !e.checkVisibility({ visibilityProperty: true, opacityProperty: true }))) continue;
+    out.push({ text, x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) });
+  }
+  return out;
+})()`);
+
+/** Point the mouse at the first cell whose tooltip text holds `needle`: what the tooltip then shows, and the cell's own tooltip text. */
+export async function hoverItem(c: ReleaseClient, needle: string): Promise<{ cell: string | null; shown: string | null }> {
+  const move = (x: string, y: string, t: string): string => `(${t}).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: ${x}, clientY: ${y} }))`;
+  await c.evaluate(move('0', '0', 'document.body'));
+  await c.sleep(300);
+  const cell = await c.evaluate<string | null>(`(() => {
+    const e = [...document.querySelectorAll('[data-ac-tooltip-text]')].find((x) => x.dataset.acTooltipText.includes(${q(needle)}) && x.getBoundingClientRect().width > 0);
+    if (!e) return null;
+    const r = e.getBoundingClientRect();
+    ${move('r.x + r.width / 2', 'r.y + r.height / 2', 'e')};
+    return e.dataset.acTooltipText;
+  })()`);
+  if (cell === null) return { cell: null, shown: null };
+  const shown = await until<string>(c, `(() => { const t = [...document.body.children].find((e) => e.dataset && e.dataset.acText && e.dataset.acText.includes(${q(needle)})); return t ? t.dataset.acText : null; })()`, 5000);
+  return { cell, shown };
+}
+
+/** Log out to character select and enter again as the same character, without a page load. Blocked if the page reloaded. */
+export async function relog(ctx: CaseContext, c: ReleaseClient): Promise<void> {
+  const name = (await c.self()).name;
+  await c.evaluate('(() => { window.__rcNoReload = true; window.__acAgent.logout(); })()');
+  ctx.require(await until(c, "window.__acAgent.status().screen === 'character-select'", 45_000), `${name} did not reach character select after logging out (screen ${await c.evaluate<string>('window.__acAgent.status().screen')})`);
+  await c.sleep(3000);
+  const r = await c.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.enterWorld(${q(name)})`);
+  ctx.require(r.ok, `${name} did not get back into the world: ${r.message}`);
+  ctx.require(await c.evaluate<boolean>('window.__rcNoReload === true'), 'the page reloaded during the relog');
+  await c.sleep(6000);
+}
+
+/** A picture of the client, kept with the report (the job pulls verification/release-check). */
+export async function snap(ctx: CaseContext, c: ReleaseClient, name: string): Promise<string> {
+  const dir = join(REPO, 'verification', 'release-check', 'pictures');
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${name}.png`);
+  try { await c.raw.screenshot(path); ctx.log(`  picture ${path}`); } catch (e) { ctx.log(`  no picture ${name}: ${(e as Error).message}`); }
+  return path;
+}
+
+/** `@qst` on the plain character, by the staff character who has it selected. */
+export async function stampOn(staff: ReleaseClient, verb: 'stamp' | 'erase', quest: string): Promise<void> {
+  await staff.send(`@qst ${verb} ${quest}`, { until: /stamped|erased|not found|Couldn't/i, timeoutMs: 4000 });
+}
+
+/** The staff stands in the Marketplace beside the plain character and has it selected. */
+export async function staffTargets(ctx: CaseContext, staff: ReleaseClient, plain: ReleaseClient): Promise<number> {
+  const guid = (await plain.self()).guid;
+  const cell = (await staff.self()).cell >>> 16;
+  if (cell !== 0x01f5) {
+    await staff.send('/mp', { timeoutMs: 3000, quietMs: 800 });
+    ctx.require(await staff.waitFor(async () => ((await staff.self()).cell >>> 16) === 0x01f5, 35_000), '/mp did not bring the staff to the Marketplace');
+    await staff.sleep(2500);
+  }
+  await staff.send(`@teletome ${plain.name}`, { timeoutMs: 3000, quietMs: 500 });
+  ctx.require(await plain.waitFor(async () => ((await plain.self()).cell >>> 16) === 0x01f5, 25_000), `@teletome did not bring ${plain.name}`);
+  await plain.sleep(3000);
+  await select(staff, guid);
+  return guid;
+}
+
+/** The Quests window on screen: open it from its HUD icon when it is closed. */
+export async function openQuests(c: ReleaseClient): Promise<void> {
+  if (await c.evaluate<boolean>("!!document.querySelector('#dw-quests-pins')")) return;
+  await click(c, '.dwap-quests');
+  if (!(await until(c, "!!document.querySelector('#dw-quests-pins')"))) throw new Blocked(`${c.name}: the Quests window did not open`);
+}
