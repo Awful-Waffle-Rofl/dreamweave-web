@@ -6,7 +6,8 @@
  *   mat4  viewProj        [0..15]   column-major; proj * (view ROTATION only). View translation is left out on purpose:
  *                                   every position the shaders see is camera-relative (block offset - camera, see Blocks).
  *   vec4  sunDir          [16..19]  xyz = unit vector from the surface TOWARD the sun, world space (Y up); w = landTexScale (the land program's terrain texture coordinates per
- *                                   24 m cell: 1 = the whole image once, 2 = twice, 0.5 = its top-left half; FrameInput.landscapeTexScale, 1 when omitted)
+ *                                   24 m cell: 1 = the whole image once, 2 = twice, 0.5 = its top-left half; FrameInput.landscapeTexScale, 1 when omitted;
+ *                                   negative = the same, and the ground fades to its broad texture by distance: world-geom farLodByDistance)
  *   vec4  sunColor        [20..23]  rgb = sunlight colour * brightness (CLandBlockStruct::calc_lighting's sunlight term), RETAIL's gamma-space value; w = mipBias (the
  *                                   texture LOD bias every colour sample adds: retail's Sharp filtering is -1.4, RenderDeviceD3D::BeginScene @ 0059fc80; 0 = none)
  *   vec4  ambient         [24..27]  rgb = scene ambient colour (the LANDSCAPE value, ambient_color * ambient_level); w = objectAmbientScale

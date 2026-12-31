@@ -175,6 +175,14 @@ export const WATER_LOOK2 = Object.freeze({
    * 0.2: the foam is toned down from full opacity (a night shore drew a bright, saturated band against dark ground); the default was picked in a live preview, 2026-12-22.
    */
   foamStrength: 0.2,
+  /**
+   * The water pattern by distance from the character, metres: the small one (the full blocks' texture size) up to the first, the broad one (`farPattern` times as large, the size retail draws a block of 4 cells a side with) from
+   * the second, a cross fade between. The broad one drifts and flows `farPace` times as fast in metres, so it still reads as moving at that range. Both are the same on every block, whatever its cell count, so the ring
+   * where the ground detail drops does not show in the water.
+   */
+  farBlend: [120, 400] as const,
+  farPattern: 8,
+  farPace: 3,
 });
 /** The variance of one component of `dwWaNoised`'s derivative, per lattice cell: E[(6t(1-t))^2] * 2 Var(hash) * E[(1-u)^2 + u^2] = 1.2 * (1/6) * (26/35). It turns a faded octave into the slope variance the shading averages over. */
 export const WATER_NOISE_SLOPE_VAR = 26 / 175;

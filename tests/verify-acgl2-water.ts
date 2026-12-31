@@ -485,8 +485,8 @@ describe('the consumers: the landWater program reads the Water block and the fie
     const stripped = wet.fragment
       .replace(GLSL_WATER_FRAGMENT, '')
       .replace(/ {2}uint baseType = h & 31u;\n[\s\S]*?float wW = [^\n]*\n/, '')
-      .replace('waLayer(baseL, baseType, ab, gx, gy, crop)', 'terrainTexel(baseL, ab, gx, gy, crop)')
-      .replace('waLayer(bTex[i], (bTypes >> uint(5 * i)) & 31u, ab, gx, gy, crop)', 'terrainTexel(bTex[i], ab, gx, gy, crop)')
+      .replace('waLayer(baseL, baseType, ab, gx, gy, crop)', 'groundTexel(baseL, ab, gx, gy, crop)')
+      .replace('waLayer(bTex[i], (bTypes >> uint(5 * i)) & 31u, ab, gx, gy, crop)', 'groundTexel(bTex[i], ab, gx, gy, crop)')
       .replace(/ {4}wW = mix\(wW, [^\n]*\n/, '')
       .replace(/ {6}wW = 0\.0;\n/, '')
       .replace(/ {8}wW = mix\(wW, 0\.0, a\);\n/, '')
@@ -501,7 +501,7 @@ describe('the consumers: the landWater program reads the Water block and the fie
     // the layers: base, blend overlays; road layers stay plain
     expect(f).toContain('c = baseL > 0u ? waLayer(baseL, baseType, ab, gx, gy, crop) : vec3(0.5);');
     expect(f).toContain('c = mix(c, waLayer(bTex[i], (bTypes >> uint(5 * i)) & 31u, ab, gx, gy, crop), a);');
-    expect(f).toContain('c = terrainTexel(roadL, ab, gx, gy, crop);');
+    expect(f).toContain('c = groundTexel(roadL, ab, gx, gy, crop);');
     // the colour: tint then fog then output encode, in that order
     const rc = f.slice(f.indexOf('vec3 retailColorWater('));
     expect(rc.indexOf('dwWaTint(')).toBeGreaterThan(0);
@@ -516,7 +516,7 @@ describe('the consumers: the landWater program reads the Water block and the fie
   });
   it('level 0 inside the block leaves a water layer untouched (the E12 seam: the level uniform gates the variant)', () => {
     const f = norm(wet.fragment);
-    expect(f).toContain('if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return terrainTexel( layerPlus1, ab, gx, gy, crop );');
+    expect(f).toContain('if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return groundTexel( layerPlus1, ab, gx, gy, crop );');
     expect(f).toContain('if ( weight <= 0.0 ) return c;');
     expect(f).toContain('if ( level < 0.5 ) return c;');
     expect(f).toContain('u_waSkyH.w, u_waMisc.y, rel, weight );'); // the block's level and tint switch reach the tint

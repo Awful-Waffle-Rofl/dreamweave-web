@@ -38,8 +38,10 @@ describe('(a) band tables', () => {
     retail: [8, 8, 4, 2, 2, 1, 1, 1, 1],
     medium: [8, 8, 4, 2, 2, 2, 2, 2, 2],
     high: [8, 8, 8, 4, 4, 4, 4, 4, 4],
+    ultra: [8, 8, 8, 8, 8, 8, 4, 4, 4],
+    full: [8, 8, 8, 8, 8, 8, 8, 8, 8],
   };
-  it.each(SCHEMES)('%s: cells per side by distance', (scheme) => {
+  it.each([...SCHEMES, 'ultra', 'full'] as const)('%s: cells per side by distance', (scheme) => {
     expect([0, 1, 2, 3, 4, 5, 6, 7, 8].map((d) => farLodSideCells(scheme, d))).toEqual(expected[scheme]);
     expect(farLodSideCells(scheme, 40)).toBe(expected[scheme][8]);
   });
@@ -255,6 +257,19 @@ describe('(d) seam continuity through the builders the world plans with', () => 
     expect([...kinds].sort()).toEqual(scheme === 'medium' ? ['4/2', '8/4'] : ['8/4']);
     const equalFar = gaps.filter((g) => g.sides[0] === g.sides[1] && g.sides[0] === (scheme === 'medium' ? 2 : 4));
     expect(equalFar.length).toBeGreaterThan(50);
+  });
+
+  it('the trial schemes: ultra has one closed 8/4 ring at 5 blocks, full has no ring and moves no edge', () => {
+    const { tr } = rig(RADIUS);
+    tr.setFarLodScheme('ultra');
+    let gaps = seamGaps(tr, RADIUS);
+    const mixed = gaps.filter((g) => g.sides[0] !== g.sides[1]);
+    expect(mixed.length).toBe(4 * 11);
+    expect(gaps.filter((g) => g.worst > 1e-3)).toEqual([]);
+    tr.setFarLodScheme('full');
+    gaps = seamGaps(tr, RADIUS);
+    expect(gaps.every((g) => g.sides[0] === 8 && g.sides[1] === 8 && g.worst === 0)).toBe(true);
+    expect('stitch' in farLodBlock('full', 7, 3)).toBe(false);
   });
 
   it.each(['medium', 'high'] as const)('%s: the seams stay closed after the viewer moves east, then north (both sides of a changed seam rebuild)', (scheme) => {

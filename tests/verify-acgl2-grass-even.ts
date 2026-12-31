@@ -10,10 +10,11 @@ import {
   GRASS_DEFAULTS, GRASS_DEFAULT_FADE_BAND_M, GRASS_DEFAULT_STYLE, GRASS_DENSITY_BY_TYPE, GRASS_STYLES, grassDensityOfType, grassInputForStyle, type GrassInput,
 } from '../packages/acgl2/src/grass/contract.js';
 import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
+import { GRASS_MAX_RADIUS_M } from '../packages/acgl2/src/grass/contract.js';
 import { GrassPass } from '../packages/acgl2/src/grass/GrassPass.js';
 import { GLSL_GRASS_GROW, GRASS_FADE_SOLID, GRASS_U } from '../packages/acgl2/src/shaders/grass.js';
 import { GLSL_GRASS_BLEND, GLSL_GRASS_COVER_GATE, GLSL_GRASS_GROUND } from '../packages/acgl2/src/shaders/grassGround.js';
-import { acgl2GrassBandFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { acgl2GrassBandFromSearch, acgl2GrassRadiusFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { GrassHost } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
 import { FakeSrc, block } from './_harness/grassFixtures.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -157,6 +158,15 @@ describe('the band reaches the program', () => {
     expect(staged(grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, fadeBandM: 1, timeSec: 0 }))).toEqual([GRASS_DEFAULT_FADE_BAND_M]);
     expect(staged(grassInputForStyle(7, { ...GRASS_DEFAULTS, timeSec: 0 }))).toEqual([8, 8]);
     expect(staged({ ...GRASS_DEFAULTS, fadeBandM: -1, timeSec: 0 })).toEqual([0]);
+  });
+  it('the radius knob: ?acgl2grassradius and knobs.grassRadius override the look\'s radius, absent leaves it, and double the shipped radius fits the terrain window', () => {
+    expect(['?acgl2grassradius=64', '?acgl2grassradius=2', '?acgl2grassradius=1', '?acgl2grassradius=71', '?acgl2grassradius=x', ''].map(acgl2GrassRadiusFromSearch)).toEqual([64, 2, null, null, null, null]);
+    expect(createAcgl2Handle('?acgl2grassradius=64').knobs.grassRadius).toBe(64);
+    const host = new GrassHost({ record: { eligible: true, effect: true, shadows: false } });
+    const own = host.input(null, 1)!.radiusM;
+    expect(host.input(null, 1, null, null, null, null, 2 * own)!.radiusM).toBe(2 * own);
+    expect(host.input(null, 1)!.radiusM).toBe(own); // the next frame does not keep the knob's value
+    expect(2 * own).toBeLessThanOrEqual(GRASS_MAX_RADIUS_M);
   });
   it('the live knob: ?acgl2grassband and knobs.grassBand override the look\'s band, and absent leaves it', () => {
     expect(['?acgl2grassband=6', '?acgl2grassband=0', '?acgl2grassband=2.5', '?acgl2grassband=99', '?acgl2grassband=x', ''].map(acgl2GrassBandFromSearch)).toEqual([6, 0, 2.5, null, null, null]);

@@ -6,6 +6,7 @@
  *   with retail's own seam rule (the ring-edge direction and its near-edge clamp). Classic always uses it.
  * - `medium`: the retail bands, except d >= 5 is 2x2.
  * - `high`: d <= 2 8x8, d = 3..4 4x4, d >= 5 4x4.
+ * - `ultra` and `full` are trials with no menu value yet (the acgl2 `farDetail` knob): d <= 5 8x8 and 4x4 past it, and 8x8 everywhere.
  *
  * Why: a reduced cell takes its terrain type from its corners, so one water corner paints a whole 192 m cell
  * of a distant hillside as water (and the Medium and High water shader reflects it). More cells per far block
@@ -19,7 +20,7 @@
  */
 import { BlockDirection, retailBlockLod, type BlockLod, type EdgeStitch } from './LandblockMesh.js';
 
-export type FarLodScheme = 'retail' | 'medium' | 'high';
+export type FarLodScheme = 'retail' | 'medium' | 'high' | 'ultra' | 'full';
 
 /** The setting's values, in menu order: the stored number is the index. */
 export const FAR_LOD_SCHEMES: readonly FarLodScheme[] = ['retail', 'medium', 'high'];
@@ -29,6 +30,8 @@ export const FAR_LOD_BANDS: Readonly<Record<FarLodScheme, ReadonlyArray<readonly
   retail: [[1, 8], [2, 4], [4, 2], [Infinity, 1]],
   medium: [[1, 8], [2, 4], [4, 2], [Infinity, 2]],
   high: [[2, 8], [4, 4], [Infinity, 4]],
+  ultra: [[5, 8], [Infinity, 4]],
+  full: [[Infinity, 8]],
 };
 
 /** Cells per side a block at Chebyshev distance `d` is drawn with under `scheme`. */
@@ -36,6 +39,9 @@ export function farLodSideCells(scheme: FarLodScheme, d: number): 8 | 4 | 2 | 1 
   for (const [maxD, side] of FAR_LOD_BANDS[scheme]) if (d <= maxD) return side;
   return FAR_LOD_BANDS[scheme][FAR_LOD_BANDS[scheme].length - 1][1];
 }
+
+/** Whether the ground's texture size goes by distance instead of by a block's cell count: the schemes that keep full cells past the few near blocks, where the small texture is a flat tone. */
+export function farLodByDistance(scheme: FarLodScheme): boolean { return scheme === 'ultra' || scheme === 'full'; }
 
 /** A stored setting value (0 retail, 1 medium, 2 high) as a scheme; anything else is retail. */
 export function farLodSchemeFromSetting(v: unknown): FarLodScheme {

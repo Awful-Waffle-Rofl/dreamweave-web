@@ -1,4 +1,5 @@
-import { GRASS_STYLE_COUNT } from '@ac/acgl2/grass/contract.js';
+import { GRASS_MAX_RADIUS_M, GRASS_STYLE_COUNT } from '@ac/acgl2/grass/contract.js';
+import type { FarLodScheme } from '@ac/world-geom/farLod.js';
 import { FAR_DEFAULTS, type FarInput } from '@ac/acgl2/far/contract.js';
 import type { GpuPassHandle } from './gpuPassHandle.js';
 import type { CoverLoad } from './coverLoad.js';
@@ -215,6 +216,16 @@ export interface Acgl2Knobs {
    */
   grassBand?: number | null;
   /**
+   * How far from the character the passive grass reaches, metres (acgl2 `GrassInput.radiusM`): `?acgl2grassradius=N` (2..70), or live `__ac.acgl2.knobs.grassRadius = 64`. Absent or `null`: the look's own radius
+   * (32 for the shipped one). Read every frame. Only matters while grass is on.
+   */
+  grassRadius?: number | null;
+  /**
+   * The far-terrain detail in force, over the Distant Terrain Detail row (world-geom farLod.ts): `?acgl2fardetail=ultra` (full detail to 5 blocks) or `full` (everywhere), or live `__ac.acgl2.knobs.farDetail = 'full'`; also
+   * `retail`, `medium`, `high`. Absent or `null`: the row. Read every frame. Ignored while the row in force is Retail (Classic always is).
+   */
+  farDetail?: FarLodScheme | null;
+  /**
    * Far scenery (acgl2 far/FarScenery.ts): trees, large bushes and rocks past the object ring, as cards baked from their real models. `?acgl2far=1` or live `__ac.acgl2.knobs.farScenery = true` turns it on, an
    * object overrides parts of the shipped settings (`{ minPx: 4 }`); absent, `null` or `false` is off. Read every frame.
    */
@@ -260,6 +271,20 @@ export function acgl2GrassStyleFromSearch(search: string): number | null {
   return n < GRASS_STYLE_COUNT ? n : null;
 }
 
+/** `?acgl2grassradius`: a number of metres the grass window can cover, else null (the look's own radius). */
+export function acgl2GrassRadiusFromSearch(search: string): number | null {
+  const t = (new URLSearchParams(search).get('acgl2grassradius') ?? '').trim();
+  if (!/^[0-9]{1,2}(\.[0-9]+)?$/.test(t)) return null;
+  const n = Number(t);
+  return n >= 2 && n <= GRASS_MAX_RADIUS_M ? n : null;
+}
+
+const FAR_DETAILS: readonly FarLodScheme[] = ['retail', 'medium', 'high', 'ultra', 'full'];
+/** A far-terrain detail knob value: one of the schemes' names, else null (the Distant Terrain Detail row). */
+export function acgl2FarDetail(v: unknown): FarLodScheme | null {
+  return FAR_DETAILS.includes(v as FarLodScheme) ? v as FarLodScheme : null;
+}
+
 /** `?acgl2grassband`: a number of metres from 0 to 32, else null (the look's own band). */
 export function acgl2GrassBandFromSearch(search: string): number | null {
   const raw = new URLSearchParams(search).get('acgl2grassband');
@@ -295,7 +320,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), farScenery: /^(1|true|on|yes)$/i.test((new URLSearchParams(search).get('acgl2far') ?? '').trim()) || null, grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), grassBand: acgl2GrassBandFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), farScenery: /^(1|true|on|yes)$/i.test((new URLSearchParams(search).get('acgl2far') ?? '').trim()) || null, grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), grassBand: acgl2GrassBandFromSearch(search), grassRadius: acgl2GrassRadiusFromSearch(search), farDetail: acgl2FarDetail(new URLSearchParams(search).get('acgl2fardetail')), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

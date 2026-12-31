@@ -11,11 +11,12 @@
  */
 import { expect } from 'vitest';
 import { GLSL_FRAGMENT_FOG } from '../../packages/acgl2/src/shaders/common.js';
+import { preGroundPattern } from './preGroundPattern.ts';
 
 export const preDistanceFog = (text: string): string => {
   const all = (src: string, piece: string, by: string): string => src.split(piece).join(by);
   const once = (src: string, piece: string, by: string): string => { expect(src.split(piece).length - 1, `exactly one ${JSON.stringify(piece.slice(0, 60))}`).toBe(1); return src.replace(piece, by); };
-  let t = text;
+  let t = preGroundPattern(text); // a later edit, which measures from the same origin
   t = all(t, '  vec4 u_fogOrigin;\n', '');
   t = all(t, 'out vec4 v_fogRel;\n', '');
   // the particle branch first (it has three writes of different scales), then the plain `v_fog = vertexFog(length(X), gl_Position.w); v_fogRel = vec4(X, 1.0);`
