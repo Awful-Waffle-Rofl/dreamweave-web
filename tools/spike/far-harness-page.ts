@@ -60,7 +60,7 @@ const errors: string[] = [];
   const f: FrameInput = {
     view: viewMatrix(eye, target), proj: perspective((s.fov ?? 60) * Math.PI / 180, W / H, 0.3, 9000), cameraPos: new Float64Array(eye), anchorChar: new Float64Array(eye), anchorBlock: new Int32Array([bx, by]), anchorPos: new Float64Array(eye),
     env: { sunDir: new Float32Array(s.sun ?? [0.45, 0.68, -0.58]), sunColor: new Float32Array(s.sunColor ?? [0.85, 0.82, 0.74]), ambient: new Float32Array(s.ambient ?? [0.42, 0.43, 0.48]), objectAmbientScale: 1, fog: { color: fogC, near: fog[0], far: fog[1] } },
-    degMul: (s as { degMul?: number }).degMul ?? 1, degradeDistance: 100, outputSrgb: true, frameNo: 0, farLodScheme: 'high', farShading: true, anisotropy: 8, fullMipChain: true, landscapeTexScale: 2, foliageA2c: true,
+    degMul: (s as { degMul?: number }).degMul ?? 1, degradeDistance: (s as { degDist?: number }).degDist ?? 100, outputSrgb: true, frameNo: 0, farLodScheme: 'high', farShading: true, anisotropy: 8, fullMipChain: true, landscapeTexScale: 2, foliageA2c: true,
     farScenery: s.far === false ? null : { ...FAR_DEFAULTS, budgetMs: 200, ...(s.farOpts ?? {}) },
   } as FrameInput;
   const n = s.frames ?? 60; let ms = 0;

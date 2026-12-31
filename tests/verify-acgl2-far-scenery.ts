@@ -51,6 +51,18 @@ describe('acgl2 far scenery', () => {
     expect(r.fake.shaderSources().some((t) => t.includes('u_farC') || t.includes('u_bakeC'))).toBe(false);
   });
 
+  it('its programs follow the frame\'s colour grade like every other set, whenever the grade is asked for (else far trees are drawn ungraded beside graded ground)', () => {
+    const r = rig(), priv = r.a as unknown as { farProgs: { holds: number } | null; programs: { holds: number } };
+    const run = (extra: object) => { for (let i = 0; i < 6; i++) { r.a.gradeInlineState(); r.a.beginFrame({ ...frame([30, 5, 20]), farScenery: { ...FAR_DEFAULTS }, ...extra }); r.a.drawOpaque(TARGET); } };
+    run({});
+    expect(priv.farProgs).not.toBeNull();
+    const at = priv.programs.holds;
+    r.a.post.gradeParams = new Float32Array(6) as never; // the vivid grade comes on after the set was built
+    run({ gradeInline: true });
+    expect(priv.programs.holds).toBeGreaterThan(at);
+    expect(priv.farProgs!.holds).toBe(priv.programs.holds);
+  });
+
   it('one instanced draw per 4x4 sector, tallest first, and only the trees that are big enough on screen', () => {
     const id = blockId(9, 12);
     const s = far({ [id]: [place(BUSH, 10, 10), place(TREE, 20, 20), place(TREE, 60, 60, 0, 0.5)] });

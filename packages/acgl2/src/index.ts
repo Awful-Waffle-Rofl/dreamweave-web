@@ -1033,15 +1033,15 @@ export class Acgl2 {
   }
 
   /**
-   * The live program sets, in a fixed seven-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
+   * The live program sets, in a fixed nine-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
    * store is never freed and regrown (a `length = 0` then `push` allocates every frame).
    */
   private gradeSets(): ReadonlyArray<ProgramSet | null> {
     const out = this.gradeScratch;
-    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs; out[6] = this.grassNext; out[7] = this.softSet;
+    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs; out[6] = this.grassNext; out[7] = this.softSet; out[8] = this.farProgs;
     return out;
   }
-  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null, null, null];
+  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null, null, null, null];
 
   /**
    * The inline colour grade (the grade compiled into each scene program, shaders/gradeInline.ts): `ready` when every program set that draws holds a graded copy, `pending` while they compile
@@ -1437,6 +1437,7 @@ export class Acgl2 {
     const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects' | 'particles' | 'sky' | 'skyParticles']: Acgl2[K] };
     // A second attachDats: the old VAO, instance buffer and retained models go first, released into the library that retained them (before `lib` is replaced).
     try { this.softSet?.dispose(); this.softSet = null; } catch { /* gone either way */ }
+    try { this.farRelease(); } catch { this.far = null; this.farProgs = null; } // its models are records of the old library
     this.particles?.dispose();
     this.sky?.dispose();
     this.offArrival?.();

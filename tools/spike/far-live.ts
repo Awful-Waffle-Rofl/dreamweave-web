@@ -8,6 +8,7 @@ import { redactAll } from '../lib/acgl2-verify-redact.ts';
 import { ablateGameUrl, defaultDeps } from '../perf-ablate.ts';
 import { AIM_CAMERA_JS } from '../lib/gfx-ab-lib.ts';
 import { HIDE_SKY_PARTICLES_JS, measureChunk, pinWorldLook } from '../lib/acgl2-verify-run.ts';
+import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from '../lib/pixel-twin-lib.ts';
 import { paired, passTable, type GpuRec } from '../lib/gpu-pass-lib.ts';
 const SPOTS: Record<string, { tele: string; az: number; alt: number; hfov?: number }> = {
   pyreal: { tele: '@teleloc 0xA9B4000C [24.0 72.0 80.00] 1 0 0 0', az: 0, alt: 2 },
@@ -68,6 +69,7 @@ async function main(argv: string[]): Promise<number> {
         const looks: Array<[string, { timeOfDay: number; dayGroup: number | string }]> = [['noon', SKIES.noon!]];
         for (const [k, s] of looks) {
           await pinWorldLook(bp, 2000, s);
+          await page.evaluate(INSTALL_TWIN_JS); await page.waitForTimeout(800); log(`[far] hook ${JSON.stringify(await page.evaluate(FINISH_INSTALL_JS))}`);
           const rec: Record<'off' | 'on', { cpu: number[]; total: number[]; gpu: number[]; opaque: number[]; recs: GpuRec[] }> = { off: { cpu: [], total: [], gpu: [], opaque: [], recs: [] }, on: { cpu: [], total: [], gpu: [], opaque: [], recs: [] } };
           const mean = (a: number[]): number => a.reduce((x, y) => x + y, 0) / a.length;
           for (let i = 0; i <= reps; i++) for (const arm of (i % 2 ? ['on', 'off'] : ['off', 'on']) as Array<'off' | 'on'>) {
@@ -78,6 +80,7 @@ async function main(argv: string[]): Promise<number> {
           }
           const row = (key: 'cpu' | 'total' | 'gpu' | 'opaque'): unknown => { const p = paired(rec.off[key], rec.on[key]); return { off: +mean(rec.off[key]).toFixed(3), on: +mean(rec.on[key]).toFixed(3), delta: +p.mean.toFixed(3), ci95: +p.half.toFixed(3), reps: p.reps }; };
           r[`perf-${k}`] = { cpu: row('cpu'), total: row('total'), gpuSum: row('gpu'), gpuOpaque: row('opaque'), far: ((await page.evaluate(STATS)) as { far: unknown }).far };
+          await page.evaluate(UNINSTALL_TWIN_JS);
           log(`[far] ${name} perf ${k} ${JSON.stringify(r[`perf-${k}`])}`);
         }
       }
