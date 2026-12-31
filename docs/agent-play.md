@@ -6,6 +6,22 @@ tell any Claude Code session 'go play' and they'd be able to", with automation (
 `docs/automation-and-plugins.md`) planned on the same layer, and Claude able to **configure** a player's
 routines, not only play.
 
+## Release check (`tools/playtest/release-check.ts`)
+
+Logs web-client sessions into the LOCAL server, runs cases of a release test plan by itself and writes pass or fail with evidence.
+**State: handed over unfinished.** It has never been run against a server, and it has no vitest file yet.
+
+- **Run:** `npx tsx tools/playtest/release-check.ts --list` (no server). A live run goes through the queue:
+  `sim submit --class batch --no-page --source worktree:<abs path> --repo dreamweave-web --label release-check --budget 20m -- npx tsx tools/playtest/release-check.ts --cases all --commit <sha>`.
+- **Output** (`--out`, default `verification/release-check/`): `report.json` and `summary.md`, rewritten after every case; screenshot and
+  chat tail per client for a case that did not pass. Exit 0 all pass, 1 any fail, 2 setup, 3 any blocked but no fail.
+- **Status rules:** a failed check is `fail`. A case that cannot reach its starting point, makes no check, skips a part or runs out of time
+  is `blocked`, never `pass`. `ctx.restore` undos run afterwards in reverse order, also after a failure or a time-out.
+- **Clients:** `staff` is the queue's account, kept for the run. `plain` is a new account and character for each case that asks for one (the
+  local server creates an account on first login). A case with `plain` also names `staff`.
+- **Add a case:** one file under `tools/playtest/release/cases/` exporting a `ReleaseCase` (the types are in `release/lib.ts`), plus one
+  import line and one list line in `release/cases/index.ts`, both sorted by id. Plain staff commands only; `/test` needs server switches.
+
 ## The DreamWeave agent TEST build (owner ruling 2026-12-11)
 
 A DreamWeave player bundle exposes no page agent API: `window.__acAgent` is not in it. Automated live playtests of DreamWeave on a
