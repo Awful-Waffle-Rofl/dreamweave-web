@@ -234,6 +234,7 @@ describe('blank world (HARNESS.scene-capture-blank-world)', () => {
   const blank2 = png(100, 100, (x, y) => (y >= 80 ? hud(x + 1, y) : [255, 255, 255]));
   // Today's background is #111 (a live loseContext() on 2026-10-11).
   const blankDark = png(100, 100, (x, y) => (y >= 80 ? hud(x, y) : [17, 17, 17]));
+  const blankCanvas = png(100, 100, (x, y) => (y >= 80 ? hud(x, y) : [1, 1, 1])); // #game-canvas's own background (packages/renderer/index.html)
   // The trade-over-world shape: the HUD strip AND a centre panel (30% wide) open over the blank world.
   const blankPanel = png(100, 100, (x, y) => (y >= 80 || (x >= 35 && x < 65 && y >= 20 && y < 80) ? hud(x, y) : [17, 17, 17]));
   // A real world: textured (no colour repeats much), even when bright.
@@ -248,9 +249,10 @@ describe('blank world (HARNESS.scene-capture-blank-world)', () => {
     expect(dominantColour(PNG.sync.read(blank), 50)).toEqual({ rgb: 0xffffff, fraction: 0.6 });
     expect(dominantColour(PNG.sync.read(blankDark), 0, 80)).toEqual({ rgb: 0x111111, fraction: 1 });
   });
-  it('isBlankWorld: the page background behind the HUD (white or #111, with or without an open panel) is blank', () => {
+  it('isBlankWorld: the background behind the HUD (white, #111 or the canvas's #010101, with or without an open panel) is blank', () => {
     expect(isBlankWorld(blank)).toBe(true);
     expect(isBlankWorld(blankDark)).toBe(true);
+    expect(isBlankWorld(blankCanvas)).toBe(true);
     expect(isBlankWorld(blankPanel)).toBe(true);
   });
   it('isBlankWorld: a textured world, a flat white sky over real ground, and a black dungeon void are not', () => {
