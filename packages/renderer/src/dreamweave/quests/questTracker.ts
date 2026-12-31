@@ -240,6 +240,13 @@ export interface StampLadderRow {
   reached: boolean;
   gem: boolean;
   gemClaimed: boolean;
+  /** Weapon crate tier, 0 for none. */
+  crate: 0 | 1 | 2 | 3;
+  crateClaimed: boolean;
+  /** A Drift Pack comes with this rung. */
+  pack: boolean;
+  packClaimed: boolean;
+  /** Can be empty on a rung that pays only a crate or a pack. */
   label: string;
 }
 /** Kind 4 body: the quest stamp milestone ladder. v2 only. */
@@ -804,7 +811,11 @@ function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUn
     const r = new Cursor(dv, bytes, sp.start, sp.end, `stamp row ${i}`);
     const threshold = r.u32();
     const flags = r.u8();
-    rows.push({ threshold, reached: (flags & 1) !== 0, gem: (flags & 2) !== 0, gemClaimed: (flags & 4) !== 0, label: r.str() });
+    rows.push({
+      threshold, reached: (flags & 1) !== 0, gem: (flags & 2) !== 0, gemClaimed: (flags & 4) !== 0,
+      crate: ((flags & 0x18) >> 3) as 0 | 1 | 2 | 3, crateClaimed: (flags & 0x20) !== 0,
+      pack: (flags & 0x40) !== 0, packClaimed: (flags & 0x80) !== 0, label: r.str(),
+    });
     pos = sp.end; // a reader skips to the end of a row by rowLength
   }
   return { version, kind: 'stamps', serverNowUnix, stamps: { ownCount, accountTotal, highWater, enabled, rows } };
