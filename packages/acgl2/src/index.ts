@@ -24,7 +24,6 @@ import { shaderParamsFor } from './shaderParams.js';
 import { farProgramSources } from './shaders/far.js';
 import { FarScenery, type FarStats } from './far/FarScenery.js';
 import type { FarInput } from './far/contract.js';
-import { farLodSideCells } from '@ac/world-geom/farLod.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, viewportProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -1438,6 +1437,7 @@ export class Acgl2 {
     // A second attachDats: the old VAO, instance buffer and retained models go first, released into the library that retained them (before `lib` is replaced).
     try { this.softSet?.dispose(); this.softSet = null; } catch { /* gone either way */ }
     try { this.farRelease(); } catch { this.far = null; this.farProgs = null; } // its models are records of the old library
+    this.farBlocks.clear(); // the new loader starts empty
     this.particles?.dispose();
     this.sky?.dispose();
     this.offArrival?.();
@@ -2256,7 +2256,8 @@ export class Acgl2 {
         this.farState = 'ready';
       }
       if (this.far === null) { this.far = this.makeFar(); for (const [id, near] of this.farBlocks) this.far.add(id, near); }
-      if (w.landscapeDraws) this.far.beginFrame(fi, f.view, f.proj, f.cameraPos, this.farHeight, f.anchorChar, f.degMul, f.degradeDistance ?? 50);
+      const ab = f.anchorBlock; // the block the landscape's detail rings centre on (World.beginFrame)
+      if (w.landscapeDraws) this.far.beginFrame(fi, f.view, f.proj, f.cameraPos, this.farHeight, f.anchorChar, f.degMul, f.degradeDistance ?? 50, ab ? ab[0] : Math.floor(f.cameraPos[0] / 192), ab ? ab[1] : Math.floor(f.cameraPos[2] / 192), f.farLodScheme ?? 'retail');
       this.farOn = w.landscapeDraws;
     } catch (e) {
       this.farFailure = e instanceof Error ? e.message : String(e);
@@ -2279,7 +2280,8 @@ export class Acgl2 {
       bucketTexture: (b) => this.textures!.texture(b),
       surfaceTexture: () => this.surfaces!.tex.texture,
       hazeCube: () => this.hazeCube,
-      placements: (id) => this.loader?.farPlacements(id, farLodSideCells(this.world?.farLodScheme ?? 'retail', 255)) ?? null,
+      placements: (id) => this.loader?.farPlacements(id) ?? null,
+      isLoaded: (id) => this.loader?.blocks.has(id) ?? false,
       now: () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
     });
   }
@@ -2763,6 +2765,7 @@ export class Acgl2 {
     else {
       this.maskOutsideOpenings(t); // the landscape side draws inside the openings only (BackdropClip.openingPixels); the depth clear below ends it
       this.drawOpaqueSpan(depthPass, w, list, 0, splitAt, ctx);
+      this.farDraw(t); // the far trees belong to the landscape too
       this.horizon?.draw(this.frameCamera); // the horizon ring belongs to the landscape: before the depth clear, or through a door it would overdraw the nearer hills and trees
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
       // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
@@ -3196,7 +3199,7 @@ export class Acgl2 {
     this.particles?.contextLost();
     if (this.particles === null) this.particleStore?.contextLost(); // with no manager yet, nothing else tells it
     this.horizon?.contextLost();
-    this.far = null; this.farProgs = null; if (this.farState !== 'failed') this.farState = 'none';
+    this.far?.contextLost(); this.far = null; this.farProgs = null; if (this.farState !== 'failed') this.farState = 'none';
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
     this.grassProgs = null; this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecv = false; this.grassRecvBroken = false; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives

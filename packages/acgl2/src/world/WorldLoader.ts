@@ -556,10 +556,10 @@ export class WorldLoader {
 
   // ---------------------------------------------------------------------------------------------------------- far scenery
   /**
-   * The scenery of a loaded block for the far cards (far/FarScenery.ts): the same placements `buildObjects` files (same generator, building cells and edge rule), each seated no higher than the REDUCED terrain
-   * the far block is drawn with (`side` cells a side), so nothing floats over a coarser hill. Null while the block, or a file it needs, is not here yet.
+   * The scenery of a loaded block for the far cards (far/FarScenery.ts): the same placements `buildObjects` files (same generator, building cells and edge rule). `ground` holds
+   * four heights for each: on the ground drawn with 8, 4, 2 and 1 cells a side, never above its true one, so nothing floats over a coarser hill. Null while the block, or a file it needs, is not here yet.
    */
-  farPlacements(landblockId: number, side: 8 | 4 | 2 | 1): SceneryPlacement[] | null {
+  farPlacements(landblockId: number): { placements: SceneryPlacement[]; ground: Float32Array } | null {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
     if (!this.loaded.has(id)) return null;
     const missed = structuralMisses();
@@ -579,21 +579,26 @@ export class WorldLoader {
     };
     const all = generateScenery(id, lb, this.src.region, loadScene, makeTerrainSampler(id, lb, this.src.region), { excludeCells: exclude });
     if (structuralMisses() !== missed) return null;
-    const step = 8 / side, table = this.src.region.landDefs.landHeightTable, cell = 24 * step;
+    const table = this.src.region.landDefs.landHeightTable;
     const h = (c: number, r: number): number => table[lb.heights[c * 9 + r] ?? 0];
     const out: SceneryPlacement[] = [];
     for (const p of all) {
       const phys = this.physicsOf(p.objId);
       if (phys && !objWithinBlock(phys, { x: p.x, y: p.y, z: p.z }, p.quat!)) continue;
-      if (step > 1) {
-        const cx = Math.min(side - 1, Math.floor(p.x / cell)), cy = Math.min(side - 1, Math.floor(p.y / cell));
-        const fx = p.x / cell - cx, fy = p.y / cell - cy, c0 = cx * step, r0 = cy * step;
-        const z = (h(c0, r0) * (1 - fx) + h(c0 + step, r0) * fx) * (1 - fy) + (h(c0, r0 + step) * (1 - fx) + h(c0 + step, r0 + step) * fx) * fy;
-        if (z < p.z) p.z = z;
-      }
       out.push(p);
     }
-    return structuralMisses() === missed ? out : null;
+    const ground = new Float32Array(out.length * 4);
+    for (let i = 0; i < out.length; i++) {
+      const p = out[i];
+      ground[i * 4] = p.z;
+      for (let k = 1, step = 2; k < 4; k++, step *= 2) {
+        const side = 8 / step, cell = 24 * step;
+        const cx = Math.min(side - 1, Math.floor(p.x / cell)), cy = Math.min(side - 1, Math.floor(p.y / cell));
+        const fx = p.x / cell - cx, fy = p.y / cell - cy, c0 = cx * step, r0 = cy * step;
+        ground[i * 4 + k] = Math.min(p.z, (h(c0, r0) * (1 - fx) + h(c0 + step, r0) * fx) * (1 - fy) + (h(c0, r0 + step) * (1 - fx) + h(c0 + step, r0 + step) * fx) * fy);
+      }
+    }
+    return structuralMisses() === missed ? { placements: out, ground } : null;
   }
 
   // ---------------------------------------------------------------------------------------------------------- punch
