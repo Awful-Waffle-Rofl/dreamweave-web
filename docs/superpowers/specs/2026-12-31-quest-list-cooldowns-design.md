@@ -1,59 +1,75 @@
-# Quest List: cooldown timers, folding sections, new filter defaults
+# Quest List: one list, clear sections, cooldown timers, filter pills and Order by
 
-Status: approved by the owner 2026-12-31 (mockup options A and C combined, with the changes below).
+Status: approved by the owner 2026-12-31 (mockup options A and C combined), revised the same day after the first checkpoint.
 
 ## Why
 
-The list already writes "Available again in 14h 5m" on a quest on cooldown, but the On cooldown group sits below Not started. 745 of the 831
-guides are repeatable, so hundreds of rows come first and players never see the time.
+The list already wrote "Available again in 14h 5m" on a quest on cooldown, but the On cooldown group sat below Not started. 745 of the 831 guides are
+repeatable, so hundreds of rows came first and players never saw the time. Section headers were small grey text that did not read as sections, and three
+"Hide ..." checkboxes plus a reward button made filtering hard to follow.
 
-## What the owner asked for
+## One list
 
-1. "Hide above my level", "Hide locked" and "Hide out of season" are on by default.
-2. A quest on cooldown is one line: its name, and the time left on the right.
-3. The On cooldown section can be folded.
-4. Ready again lists the most recently completed quest first.
-5. Not started is the last section.
-6. While searching, a folded section opens by itself when one of its quests matches.
-7. One combined list: no One-time and Repeatable tabs.
+No One-time and Repeatable tabs. Every quest is in one list, by section. A finished one-time quest goes to Complete, as does a repeatable whose solve limit
+is reached, and a one-time quest never enters Ready again or On cooldown. A one-time quest's row reads `Ready to start, one-time` or
+`In progress, one-time`.
 
-## Design
+## Sections
 
-**One list.** Every quest is in one list, by section. A finished one-time quest goes to Complete, as does a repeatable whose solve limit is reached, and a
-one-time quest never enters Ready again or On cooldown. The tabs told the player which quests can be done only once, so a one-time quest's row reads
-`Ready to start, one-time` or `In progress, one-time`.
+Order: **In progress, Ready again, On cooldown, Complete, Not available yet, Not started.**
 
-**Section order:** In progress, Ready again, On cooldown, Complete, Not started.
+**Not available yet** holds the rows that would be Not started but that the character cannot start now: minimum level above the player's level (when the
+level is known), locked, or out of season. They keep their reason text and dimming and have no Track button. A quest in progress stays in In progress
+whatever its level.
 
-**On cooldown rows** are one line: name, clock icon, time left. No level pills, no reward lines, no "Available again in" line. Hovering the row shows the
-local clock time it is ready. Soonest first, unknown times last (unchanged). Time text: `11d 6h`, `14h 5m`, `42m`, `<1m`, and `On cooldown` when the server sent no time.
-Under an hour the time is gold, else muted. A tracked quest keeps its gold name and "Tracking".
+**Every section folds.** One saved choice per section. The first time, Complete and Not available yet are folded and the rest are open. A folded section
+takes no page rows.
 
-**Folding.** On cooldown and Complete have a header that folds the section: a real button with a chevron, the label and the count. On cooldown also shows
-`next in 42m` on the right. It starts open, and the choice is saved with the other list choices. Complete starts folded every time the window opens, and
-replaces the "Show completed (n)" button, because that button sat below all of Not started. The other sections do not fold.
+**Headers** are full-width button bars: background `#332d17`, radius 4px, padding 5px 8px, a 13px bold `#e4cc83` label in normal case, the count beside it
+in `#b9ae8a` 12px, a chevron at the left, and on On cooldown `next in 42m` at the right. Rows sit under the bar with 8px side padding, and there is 4px of
+extra space above each bar. The bar sticks to the top of the scrolling list. The look lives in one CSS class (`.dwql-bar`).
 
-**Search.** While the search box holds text, both sections are open whatever their fold state, and a section with no match is not shown (as today). A header
-click during a search folds that section for that search text only; changing the text opens it again. Clearing the box brings the saved state back. The saved
-choice is never changed by a search.
+**Search** opens every section with a match, whatever its saved state, and a section with no match is not shown. A header click during a search folds that
+section for that search text only. Clearing the box brings the saved state back. A search never changes the saved choices.
 
-**Hidden matches.** With the three filters on by default, a search can miss a quest that exists. When a search has matches in the list that the filters or the reward
-filter leave out, a line at the end says `3 more matches are hidden by the filters above.` (`1 more match is hidden ...`).
+**On cooldown rows** are one line: name, clock icon, time left (`11d 6h`, `14h 5m`, `42m`, `<1m`, `On cooldown` with no time), gold under an hour. Hovering
+shows the local time it is ready. Soonest first, unknown times last. A tracked quest keeps its gold name and "Tracking".
 
-**Defaults for players who already have saved choices.** The saved object was written whole on every change, so a saved `false` is not a choice anyone made.
-The object gains `v: 2`. An object without it keeps its reward filter and takes the new defaults once; from then on the player's own choice stands.
+**Ready again** lists the most recently completed first (wire v11 `completedAtUnix`); a quest with no time goes last. With an older server the order is the
+usual one.
 
-**Ready again order** needs the completion time, which the status record does not carry. Wire v11 (WaffleACE `Docs/WebClient/quest-tracker-v11.md`) appends
-`completedAtUnix` u32 to it. Newest first; a quest with no time goes last; ties keep the usual order. With an older server the group keeps today's order.
+## Filters
 
-## Approaches considered
+Nothing is hidden by default. The three "Hide ..." checkboxes and the Rewards button are gone.
 
-- **A, one line each (picked):** quickest to scan, loses level and reward text while a quest cools down.
-- **B, full rows:** keeps both, but takes the most room and cuts off long names.
-- **C, folded to one line (picked for the fold):** smallest, hides the times until opened, so the section starts open.
+- A funnel button at the right end of the search row (aria-label and title `Filters`). With filters on it has the active style and shows how many.
+- Its popover has two parts. **Show only quests that are:** Repeat (One-time, Repeatable) and Not available because (Level too high, Locked, Out of season).
+  **Show only quests that reward:** the reward chips and groups.
+- Every chosen chip is also a removable pill in a row under the search box (`Ring x`, a button labelled `Remove Ring`), followed by `Clear`. No pills, no row.
+- Every pill says "show only these". Inside one group (Repeat, Not available because, Rewards) a quest needs to match any chosen one; across groups it must
+  match all. A Not available because pill therefore leaves only that section, and opens it (a header click folds it until the choice or the search text
+  changes; nothing is saved). A quest of unknown kind matches neither One-time nor Repeatable. The tracked quest always stays.
+- A search whose matches are left out by pills says `3 more matches are hidden by your filters.` (`1 more match is hidden ...`).
+- **The die** sends only the search text and the reward mask, as before. The Repeat and Not available pills do not affect what it picks.
 
-For the completion time: remembering it in the browser was rejected (it misses other devices and everything done before), and reusing `availableAtUnix` was
-rejected (cooldowns differ in length, and older clients read a value above 0 as "on cooldown").
+## Order by
+
+In the top row, between the level and the die: **Order by** Suggested, XP, Luminance, Stamps, MMDs. Always highest first. Saved.
+
+Suggested is the usual order. With another choice each section sorts by that amount: tracked quest first, ties in the Suggested order, quests with 0 last.
+On cooldown always stays soonest first. A sorted row shows its amount in gold at the start of its sub line (`200M XP`, `12.5M XP`, `950K XP`,
+`37,500 luminance`, `1 stamp`, `10 MMDs`, `0.2 MMDs`, `under 0.1 MMD`, with `up to ` in front when flagged). It replaces `Ready to start`, `In progress` and
+`Completed`; a reason and `one-time` stay after it. A quest with 0 keeps its normal text. Cooldown rows do not change. One MMD is 250,000 note value.
+
+Amounts come from wire v11 (op 13 and kind 10, WaffleACE `Docs/WebClient/quest-tracker-v11.md`). They are asked for only while the list is open and the
+order is not Suggested: when that becomes true, and again when the catalog hash, the player's level or a quest's complete or cooldown flag changes, at most
+once a second. They are forgotten at session end. Until they arrive the list shows the Suggested order. Below v11 the control is not shown and a saved
+choice acts as Suggested.
+
+## Saved choices
+
+The object is `v: 2`: the reward mask, the Repeat and Not available choices, the folds and the order. An object without `v: 2` keeps only its reward mask:
+it was written whole on every change, so nothing else in it was a choice anyone made.
 
 ## Not in scope
 

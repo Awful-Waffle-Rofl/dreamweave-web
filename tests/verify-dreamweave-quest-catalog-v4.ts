@@ -12,7 +12,7 @@ import {
   type QuestTrackerStatus, type QuestTrackerUpdate,
 } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { catalogHashOf, mergeCatalogStatus, webCryptoDigest } from '../packages/renderer/src/dreamweave/quests/questCatalog.js';
-import { DEFAULT_LIST_PREFS, buildListView, lockedReason, parseListPrefs, type ListOptions } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
+import { DEFAULT_FOLDS, DEFAULT_LIST_PREFS, buildListView, lockedReason, type ListOptions, type ListPrefs } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import { createMemoryCatalogCache, type CatalogCache, type CachedCatalog } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
@@ -101,7 +101,7 @@ function e(over: Partial<LogEntry> = {}): LogEntry {
   };
 }
 const opts = (over: Partial<ListOptions> = {}): ListOptions => ({
-  playerLevel: 50, serverNowUnix: SERVER_NOW, hideAbove: false, search: '', ...over,
+  playerLevel: 50, serverNowUnix: SERVER_NOW, search: '', ...over,
 });
 const chain = (over: Record<string, Partial<LogEntry>> = {}): LogEntry[] => [
   e({ questId: 'a', title: 'Alpha', ...over.a }),
@@ -153,33 +153,26 @@ describe('locked rows in the list model', () => {
     const rep = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r')!;
     expect(rep).toMatchObject({ locked: false, dim: false, subText: 'Completed' });
   });
-  it('Hide locked removes locked rows from the counts; off keeps them; Complete+bit6 stays', () => {
+  it('a Locked pill leaves only the locked rows; a Complete row is never one', () => {
     const list = chain({ d: { complete: true, locked: true } });
-    const off = buildListView(list, opts());
-    const on = buildListView(list, opts({ hideLocked: true }));
-    expect(off.groups.flatMap((g) => g.rows.map((r) => r.questId)).sort()).toEqual(['a', 'b', 'c', 'd']);
-    expect(on.groups.flatMap((g) => g.rows.map((r) => r.questId)).sort()).toEqual(['a', 'd']);
-    expect(on.groups.reduce((n, g) => n + g.count, 0)).toBe(2);
-    // The reason still names a hidden or searched-out prerequisite: the walk reads the whole catalog.
+    const on = buildListView(list, opts({ reasons: ['locked'] }));
+    expect(buildListView(list, opts()).groups.flatMap((g) => g.rows.map((r) => r.questId)).sort()).toEqual(['a', 'b', 'c', 'd']);
+    expect(on.groups.map((g) => [g.id, g.rows.map((r) => r.questId).sort()])).toEqual([['unavailable', ['b', 'c']]]);
+    // The reason still names a filtered-out or searched-out prerequisite: the walk reads the whole catalog.
     expect(rowOf(chain(), 'c', { search: 'charlie' })!.subText).toBe('Requires: Bravo - start with Alpha');
   });
   it('locked rows sort after open rows inside their group (title order within each)', () => {
-    const list = [e({ questId: 'l', title: 'AAA locked', locked: true, requiresGuides: ['o'] }), e({ questId: 'o', title: 'ZZZ open' }), e({ questId: 'o2', title: 'MMM open' })];
+    const list = [e({ questId: 'l', title: 'AAA locked', started: true, locked: true, requiresGuides: ['o'] }), e({ questId: 'o', title: 'ZZZ open', started: true }), e({ questId: 'o2', title: 'MMM open', started: true })];
     expect(buildListView(list, opts()).groups[0].rows.map((r) => r.questId)).toEqual(['o2', 'o', 'l']);
   });
   it('an in-progress quest that is not flagged locked is an ordinary row (the client never infers a lock)', () => {
     expect(rowOf([e({ questId: 's', title: 'S', started: true, requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 's')).toMatchObject({ locked: false, subText: 'In progress, one-time' });
     expect(rowOf([e({ questId: 's', title: 'S' })], 's')!.subText).toBe('Ready to start, one-time');
   });
-  it('the Hide locked pref is read defensively and defaults off', () => {
-    expect(parseListPrefs(null).hideLocked).toBe(true);
-    expect(parseListPrefs('{"v":2,"hideLocked":false}').hideLocked).toBe(false);
-    expect(parseListPrefs('{"v":2,"hideLocked":"no"}').hideLocked).toBe(true);
-  });
 });
 
 describe('locked rows in the panel (DOM)', () => {
-  async function make(over: { loadPrefs?: () => ReturnType<typeof parseListPrefs> } = {}) {
+  async function make(over: { loadPrefs?: () => ListPrefs } = {}) {
     const win = await loadDomWindow();
     const doc: Document = win.document;
     const prefs: unknown[] = [];
@@ -188,7 +181,7 @@ describe('locked rows in the panel (DOM)', () => {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: (id) => tracked.push(id), random: () => {}, requestList: () => true, playerLevel: () => 50,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, savePrefs: (p) => prefs.push(p),
-      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, hideAbove: false, hideLocked: false, hideOutOfSeason: false }), ...over,
+      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, folded: { ...DEFAULT_FOLDS, unavailable: false } }), ...over, // locked rows are the subject
     });
     const root = () => doc.getElementById(QUEST_LOG_ROOT_ID)!;
     const src = (entries: LogEntry[]): (() => ListSource | null) => () => ({ entries, serverNowUnix: SERVER_NOW });
@@ -206,28 +199,6 @@ describe('locked rows in the panel (DOM)', () => {
     expect(c.querySelector('.dwql-subtext')!.textContent).toBe('Requires: Bravo - start with Alpha');
     expect(c.querySelector('button')).toBeNull();
     expect(row(root(), 'a')!.querySelector('button')).toBeTruthy();
-  });
-  it('Hide locked is off by default, removes the locked rows when ticked and is saved', async () => {
-    const { win, panel, prefs, root, src, none } = await make();
-    panel.open();
-    panel.update(0, 1, none, false, src(chain()));
-    const box = [...root().querySelectorAll('label.dwql-check')].find((l) => l.textContent === 'Hide locked')!.querySelector('input') as HTMLInputElement;
-    expect(box.checked).toBe(false);
-    expect(row(root(), 'b')).toBeTruthy();
-    box.checked = true;
-    box.dispatchEvent(new (win as Window & typeof globalThis).Event('change'));
-    expect(row(root(), 'b')).toBeNull();
-    expect(row(root(), 'c')).toBeNull();
-    expect(row(root(), 'a')).toBeTruthy();
-    expect(prefs.at(-1)).toEqual({ hideAbove: false, hideLocked: true, hideOutOfSeason: false, cooldownFolded: false, rewardMask: 0 });
-  });
-  it('a saved Hide locked is restored on open', async () => {
-    const { panel, root, src, none } = await make({ loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, hideAbove: false, hideLocked: true }) });
-    panel.open();
-    panel.update(0, 1, none, false, src(chain()));
-    expect(row(root(), 'b')).toBeNull();
-    const box = [...root().querySelectorAll('label.dwql-check')].find((l) => l.textContent === 'Hide locked')!.querySelector('input') as HTMLInputElement;
-    expect(box.checked).toBe(true);
   });
   it('the row cache redraws a row when it locks, when its reason changes, and when it unlocks', async () => {
     const { panel, root, src, none } = await make();
@@ -348,13 +319,11 @@ describe('the v4 feed and the catalog cache', () => {
 });
 
 describe('list rules from the review round', () => {
-  it('a tracked quest stays visible under Hide locked, even when locked', () => {
-    const list = chain();
-    const v = buildListView(list, opts({ hideLocked: true, trackedId: 'c' }));
+  it('the tracked quest stays under a pill that does not match it', () => {
+    const v = buildListView(chain(), opts({ repeat: ['repeatable'], trackedId: 'c' }));
     const rows = v.groups.flatMap((g) => g.rows);
-    expect(rows.map((r) => r.questId).sort()).toEqual(['a', 'c', 'd']);
-    expect(rows.find((r) => r.questId === 'c')).toMatchObject({ tracked: true, locked: true, canTrack: false });
-    expect(v.groups.reduce((n, g) => n + g.count, 0)).toBe(3);
+    expect(rows.map((r) => r.questId)).toEqual(['c']);
+    expect(rows[0]).toMatchObject({ tracked: true, locked: true, canTrack: false });
   });
   it('a Complete repeatable that re-locked keeps its Track button (the server refuses it with a chat line)', () => {
     const r = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r')!;

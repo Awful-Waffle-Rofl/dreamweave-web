@@ -10239,6 +10239,8 @@ async function main() {
     supportsRandomFiltered: () => randomOffer.listDeps.supportsRandomFiltered(),
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     requestList: () => questTrackerFeed.requestList(),
+    supportsAmounts: () => questTrackerFeed.supportsAmounts,
+    wantAmounts: (wanted, level) => questTrackerFeed.setAmounts(wanted, level),
     playerLevel: () => playerState.level ?? 0,
     // The window's floaty state holds position and size together: each save keeps the other's half.
     loadPosition: () => savedWindowPos(QUEST_LOG_WINDOW_ID),

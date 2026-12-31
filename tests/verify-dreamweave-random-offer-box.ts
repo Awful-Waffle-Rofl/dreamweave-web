@@ -10,6 +10,7 @@ import { createMemoryCatalogCache } from '../packages/renderer/src/dreamweave/qu
 import { KillTaskStore } from '../packages/renderer/src/dreamweave/quests/killTaskStore.js';
 import { createKillTasks } from '../packages/renderer/src/dreamweave/quests/killTasksWiring.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
+import { DEFAULT_LIST_PREFS } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
@@ -64,7 +65,7 @@ function rig(o: { wire?: number; rewardMask?: number } = {}) {
     randomFiltered: (s, m) => offer.listDeps.randomFiltered(s, m),
     supportsRandomFiltered: () => offer.listDeps.supportsRandomFiltered(),
     requestList: () => true, loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
-    loadPrefs: () => ({ hideAbove: false, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask: o.rewardMask ?? 0 }),
+    loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, rewardMask: o.rewardMask ?? 0 }),
   });
   const pins = new QuestsPinsPanel(doc, doc.body, {
     untrack: () => {}, done: () => false, markStep: () => false, unmarkStep: () => false, track: (id) => feed.track(id),

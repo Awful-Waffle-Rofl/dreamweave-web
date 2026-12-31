@@ -3,6 +3,7 @@
  * and times one first render, one search keystroke redraw and one status refresh redraw. Bundled by esbuild into a scratch page; never part of the game bundle.
  */
 import { QuestLogPanel } from '../../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
+import { parseListPrefs } from '../../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { buildLogView } from '../../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import type { LogEntry } from '../../packages/renderer/src/dreamweave/quests/questTracker.js';
 
@@ -35,7 +36,7 @@ const settle = async (): Promise<void> => { await frame(); await frame(); };
     const panel = new QuestLogPanel(document, document.body, {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 60,
-      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => ({ hideAbove: false, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask: 0 }),
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => parseListPrefs(null),
     });
     panel.open();
     let rev = 1;
@@ -67,7 +68,7 @@ const settle = async (): Promise<void> => { await frame(); await frame(); };
     status.push(performance.now() - t0);
     await settle();
     // The Rewards filter: open the popover, turn three chips on (each click redraws the list) and time the three clicks together, then the painted frame.
-    (document.querySelector('.dwql-rewards-btn') as HTMLElement).click();
+    (document.querySelector('.dwql-funnel') as HTMLElement).click();
     t0 = performance.now();
     for (const bit of [0, 5, 20]) (document.querySelector(`.dwql-rchip[data-bit="${bit}"]`) as HTMLElement).click();
     rewards.push(performance.now() - t0);

@@ -13,7 +13,7 @@
  *  - wireQuestTrackerSession(): the main.ts call sites (login complete, teardown, events) behind the edition gate.
  */
 import {
-  OP_CATALOG, OP_CHOOSE_PART, OP_DONE, OP_LIST, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_RANDOM_FILTERED, OP_STATUS, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION, QUEST_TRACKER_WIRE_VERSION,
+  OP_AMOUNTS, OP_CATALOG, OP_CHOOSE_PART, OP_DONE, OP_LIST, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_RANDOM_FILTERED, OP_STATUS, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION, QUEST_TRACKER_WIRE_VERSION,
   buildHashRequest, buildRandomFilteredRequest, buildRequest, buildSubscribe, parseQuestTrackerUpdate, subStepPage, type LogEntry, type QuestTrackerOp,
 } from './questTracker.js';
 import { buildOpcodeMessage } from './feedMessage.js';
@@ -81,6 +81,7 @@ export class QuestTrackerFeed {
       nowMs: () => (deps.nowMs ?? Date.now)(),
       sendCatalogRequest: (hash) => this.requestHash(OP_CATALOG, hash),
       sendStatusRequest: (hash) => this.requestHash(OP_STATUS, hash),
+      sendAmountsRequest: (hash) => this.requestHash(OP_AMOUNTS, hash),
       onEntries: (entries) => { deps.store.setListStalled(false); deps.store.setFullLog(entries); },
       onFailed: () => deps.store.setListStalled(true),
       log: deps.log,
@@ -113,11 +114,12 @@ export class QuestTrackerFeed {
     const r = parseQuestTrackerUpdate(m.payload as Uint8Array);
     if (r.ok) {
       const msg = r.msg;
-      if (msg.kind === 'catalogState' || msg.kind === 'catalogChunk' || msg.kind === 'status') {
+      if (msg.kind === 'catalogState' || msg.kind === 'catalogChunk' || msg.kind === 'status' || msg.kind === 'amounts') {
         this.deps.store.noteWireVersion(msg.version);
         if (msg.kind === 'catalogState') this.catalog.onCatalogState(msg);
         else if (msg.kind === 'catalogChunk') this.catalog.onChunk(msg);
-        else this.catalog.onStatus(msg);
+        else if (msg.kind === 'status') this.catalog.onStatus(msg);
+        else this.catalog.onAmounts(msg);
         return true;
       }
       if (msg.kind === 'killTasks') {
@@ -252,6 +254,11 @@ export class QuestTrackerFeed {
     this.deps.store.setListStalled(false);
   }
 
+  /** Whether the server can say what quests pay (op 13): subscribed, and the last header was version 11 or more. */
+  get supportsAmounts(): boolean { return this.subscribed && (this.deps.store.wireVersion ?? 0) >= 11; }
+  /** The list wants amounts (open and sorted by one) or not; the catalog client decides when to ask. */
+  setAmounts(wanted: boolean, playerLevel: number): void { this.catalog.setAmounts(wanted && this.supportsAmounts, playerLevel); }
+
   /** The Quest List window closed: stop status refreshes and retries (the verified catalog stays cached). */
   closeList(): void { this.catalog.pause(); }
 
@@ -266,9 +273,9 @@ export class QuestTrackerFeed {
     this.deps.killTasks?.clear();
   }
 
-  /** Op 9 or 10 with a hash tail. Never sent unless the negotiated version is 3: an older server drops them. */
-  private requestHash(op: typeof OP_CATALOG | typeof OP_STATUS, hash: string): boolean {
-    if (!this.subscribed || (this.deps.store.wireVersion ?? 0) < 3) return false;
+  /** Op 9, 10 or 13 with a hash tail. Never sent below the version that has the op (3, 11 for 13): an older server drops them. */
+  private requestHash(op: typeof OP_CATALOG | typeof OP_STATUS | typeof OP_AMOUNTS, hash: string): boolean {
+    if (!this.subscribed || (this.deps.store.wireVersion ?? 0) < (op === OP_AMOUNTS ? 11 : 3)) return false;
     return this.sendLimited(buildOpcodeMessage(QUEST_TRACKER_REQUEST, buildHashRequest(op, hash)), op);
   }
 

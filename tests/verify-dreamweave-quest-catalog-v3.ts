@@ -17,7 +17,7 @@ import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/qu
 import { loadDomWindow } from './_harness/dom.js';
 import { LIST_PAGE_ROWS, QUEST_LOG_ROOT_ID, QuestLogPanel, SEARCH_DEBOUNCE_MS } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
-import { DEFAULT_LIST_PREFS, buildListView, rewardHintOf } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
+import { DEFAULT_FOLDS, DEFAULT_LIST_PREFS, buildListView, rewardHintOf } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 const toHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -417,7 +417,7 @@ describe('catalog cache', () => {
 });
 
 describe('Quest List rows show the reward lines', () => {
-  const opts = { playerLevel: 100, serverNowUnix: NOW, hideAbove: false, search: '' };
+  const opts = { playerLevel: 100, serverNowUnix: NOW, search: '' };
   it('all four lines and the hint come from the catalog, search runs over the catalog titles', () => {
     const chunk = ok(G.catalogChunk) as QuestTrackerCatalogChunk;
     const status = ok(G.status) as QuestTrackerStatus;
@@ -451,7 +451,7 @@ describe('list build cost at catalog scale', () => {
       })) },
       { hash: GOLDEN_HASH, serverNowUnix: NOW, records: Array.from({ length: 1200 }, (_, i) => ({ primary: i === 5, started: i % 11 === 0, complete: i % 5 === 0, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: (i % 5 === 0 ? 'complete' : i % 11 === 0 ? 'progress' : 'notStarted') as 'complete' | 'progress' | 'notStarted', availableAtUnix: 0 })) },
     );
-    const o = { playerLevel: 60, serverNowUnix: NOW, hideAbove: false, search: '' };
+    const o = { playerLevel: 60, serverNowUnix: NOW, search: '' };
     buildListView(entries, o); // warm up
     const times: number[] = [];
     for (let i = 0; i < 20; i++) {
@@ -1046,7 +1046,7 @@ describe('Quest List: row cache and focus', () => {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 100,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
-      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, hideAbove: false }), // a row is raised above the player's level below
+      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, folded: { ...DEFAULT_FOLDS, unavailable: false } }), // a row is raised above the player's level below
     });
     panel.open();
     let rev = 1;

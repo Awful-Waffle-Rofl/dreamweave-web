@@ -7,7 +7,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { LogEntry } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import {
-  GROUP_LABELS, GROUP_ORDER, LIST_STALLED_TEXT, RewardBit, bitMask, DEFAULT_LIST_PREFS, buildListView, groupOf, isRepeatableEntry, parseListPrefs, pickFilteredRandom, type ListOptions,
+  GROUP_LABELS, GROUP_ORDER, LIST_STALLED_TEXT, RewardBit, bitMask, DEFAULT_FOLDS, DEFAULT_LIST_PREFS, buildListView, groupOf, isRepeatableEntry, pickFilteredRandom, type ListOptions, type ListPrefs,
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QUEST_LIST_WAIT_MS, QuestLogPanel, type ListSource, type QuestLogPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { SNAPPABLE_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
@@ -22,7 +22,7 @@ function e(over: Partial<LogEntry> = {}): LogEntry {
   };
 }
 const opts = (over: Partial<ListOptions> = {}): ListOptions => ({
-  playerLevel: 50, serverNowUnix: SERVER_NOW, hideAbove: false, search: '', ...over,
+  playerLevel: 50, serverNowUnix: SERVER_NOW, search: '', ...over,
 });
 const ids = (v: ReturnType<typeof buildListView>): string[][] => v.groups.map((g) => g.rows.map((r) => r.questId));
 
@@ -55,7 +55,7 @@ describe('quest list model: grouping', () => {
     const v = buildListView(list, opts());
     expect(v.groups.map((g) => [g.label, g.count])).toEqual([['In progress', 2], ['Ready again', 1], ['On cooldown', 1], ['Complete', 2], ['Not started', 2]]);
     expect(ids(v)).toEqual([['p', 'rp'], ['again'], ['wait'], ['c', 'maxed'], ['n', 'rn']]);
-    expect(GROUP_ORDER.map((g) => GROUP_LABELS[g])).toEqual(['In progress', 'Ready again', 'On cooldown', 'Complete', 'Not started']);
+    expect(GROUP_ORDER.map((g) => GROUP_LABELS[g])).toEqual(['In progress', 'Ready again', 'On cooldown', 'Complete', 'Not available yet', 'Not started']);
   });
   it('a row moves from On cooldown to Ready again at the exact second its cooldown ends', () => {
     const list = [e({ questId: 'r', complete: true, kind: 'repeatable', cooldown: true, availableAtUnix: SERVER_NOW + 100 })];
@@ -79,8 +79,8 @@ describe('quest list model: one list, search, level filter', () => {
   ];
   it('one-time and repeatable quests share one list', () => {
     const v = buildListView(list, opts());
-    expect(v.groups.map((g) => g.id)).toEqual(['notStarted']);
-    expect(ids(v)).toEqual([['d1', 'o', 'r', 'u', 'd2']]); // by level (d2 is 90), then title
+    expect(v.groups.map((g) => g.id)).toEqual(['unavailable', 'notStarted']); // d2 is level 90
+    expect(ids(v)).toEqual([['d2'], ['d1', 'o', 'r', 'u']]); // by title
   });
   it('isRepeatableEntry for every kind; unknown only when the entry shows it repeats', () => {
     expect(isRepeatableEntry(e({ kind: 'daily' }))).toBe(true);
@@ -114,16 +114,14 @@ describe('quest list model: one list, search, level filter', () => {
     expect([...picked].sort()).toEqual(['daily-new', 'elapsed', 'once', 'ready', 'started', 'v1']);
   });
   it('search is a case-insensitive title substring', () => {
-    expect(ids(buildListView(list, opts({ search: ' DAILY ' })))).toEqual([['d1', 'd2']]);
+    expect(ids(buildListView(list, opts({ search: ' DAILY ' })))).toEqual([['d2'], ['d1']]); // Daily Two is above level
     expect(ids(buildListView(list, opts({ search: 'e' })))).toEqual([['d1', 'o', 'r']]); // Daily One, Old Once, Repeat Me
   });
-  it('Hide above my level removes above-level quests; off keeps them dimmed with a red pill', () => {
-    const on = buildListView(list, opts({ hideAbove: true }));
-    expect(ids(on)).toEqual([['d1', 'o', 'r', 'u']]);
-    const off = buildListView(list, opts());
-    const row = off.groups[0].rows.find((r) => r.questId === 'd2')!;
-    expect(row).toMatchObject({ dim: true, pillRed: true, pillText: 'Lv 90+', subText: 'Requires level 90', canTrack: false });
-    expect(off.groups[0].rows.find((r) => r.questId === 'd1')).toMatchObject({ dim: false, pillText: null, pillRed: false });
+  it('an above-level row is dimmed with a red pill, in Not available yet', () => {
+    const v = buildListView(list, opts());
+    const row = v.groups.find((g) => g.id === 'unavailable')!.rows[0];
+    expect(row).toMatchObject({ questId: 'd2', dim: true, pillRed: true, pillText: 'Lv 90+', subText: 'Requires level 90', canTrack: false });
+    expect(v.groups.find((g) => g.id === 'notStarted')!.rows.find((r) => r.questId === 'd1')).toMatchObject({ dim: false, pillText: null, pillRed: false });
   });
   it('an unknown player level (0) treats nothing as above level', () => {
     const v = buildListView([e({ levelMin: 90 })], opts({ playerLevel: 0 }));
@@ -180,22 +178,11 @@ describe('quest list model: sub-line and Track rules', () => {
   });
 });
 
-describe('quest list prefs', () => {
-  const defaults = { hideAbove: true, hideLocked: true, hideOutOfSeason: true, cooldownFolded: false, rewardMask: 0 };
-  it('parse defensively', () => {
-    expect(parseListPrefs('{"v":2,"hideAbove":false}')).toEqual({ ...defaults, hideAbove: false });
-    expect(parseListPrefs('{"v":2,"hideAbove":"y","cooldownFolded":1}')).toEqual(defaults);
-    expect(parseListPrefs('nope')).toEqual(defaults);
-    expect(parseListPrefs(null)).toEqual(defaults);
-  });
-});
-
 describe('snap framework', () => {
   it('lists the Quest List window as snappable', () => { expect(SNAPPABLE_WINDOW_IDS).toContain(22); });
 });
 
 describe('QuestLogPanel as the Quest List (DOM)', () => {
-  const ALL_SHOWN = { ...DEFAULT_LIST_PREFS, hideAbove: false, hideLocked: false, hideOutOfSeason: false };
   async function make(over: Partial<QuestLogPanelDeps> = {}) {
     const win = await loadDomWindow();
     const doc: Document = win.document;
@@ -205,7 +192,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: (p) => { log.pages.push(p); return true; }, track: (id) => log.tracked.push(id), random: () => { log.randoms++; },
       requestList: () => { log.lists++; return true; }, playerLevel: () => level,
-      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => ALL_SHOWN,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
       savePrefs: (p) => log.prefs.push(p), saveSize: (s) => log.sizes.push(s),
       adjustResize: (r) => { log.resizes.push(r); return r; }, ...over,
     });
@@ -232,18 +219,18 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     panel.update(0, 1, none, false, () => null);
     expect(root().textContent).toContain('Loading quests...');
   });
-  it('renders the header level, one list with its groups in order, and Complete folded', async () => {
+  it('renders the header level, one list with its sections in order, Complete and Not available yet folded', async () => {
     const { panel, root, src, none } = await make();
     panel.open();
     panel.update(0, 1, none, false, src(list));
     const r = root();
     expect(r.querySelector('.dwql-level-head')!.textContent).toBe('Level 50');
     expect(r.querySelector('button[data-tab]')).toBeNull();
-    expect([...r.querySelectorAll('.dwql-group')].map((g) => g.textContent)).toEqual(['In progress  1', 'Complete  1', 'Not started  3']);
-    expect([...r.querySelectorAll('.dwql-row')].map((x) => (x as HTMLElement).dataset.questId)).toEqual(['p', 'd', 'n', 'hi']);
+    expect([...r.querySelectorAll('.dwql-group')].map((g) => g.textContent)).toEqual(['In progress  1', 'Complete  1', 'Not available yet  1', 'Not started  2']);
+    expect([...r.querySelectorAll('.dwql-row')].map((x) => (x as HTMLElement).dataset.questId)).toEqual(['p', 'd', 'n']);
     expect(r.querySelector('[data-fold="complete"]')!.getAttribute('aria-expanded')).toBe('false');
   });
-  it('the Complete header opens and folds the section, saving nothing', async () => {
+  it('the Complete header opens and folds the section, and the choice is saved', async () => {
     const { panel, log, root, src, none } = await make();
     panel.open();
     panel.update(0, 1, none, false, src(list));
@@ -253,15 +240,11 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     expect(root().querySelector('[data-quest-id="c"] button')).toBeNull(); // no Track on a Complete row
     click(root().querySelector('[data-fold="complete"]'));
     expect(root().querySelector('[data-quest-id="c"]')).toBeNull();
-    expect(log.prefs).toEqual([]);
-    click(root().querySelector('[data-fold="complete"]'));
-    panel.close();
-    panel.open();
-    panel.update(0, 1, none, false, src(list));
-    expect(root().querySelector('[data-fold="complete"]')!.getAttribute('aria-expanded')).toBe('false'); // folded again on every open
+    expect((log.prefs as ListPrefs[]).map((p) => p.folded.complete)).toEqual([false, true]);
   });
+  const UNAVAILABLE_OPEN = { loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, folded: { ...DEFAULT_FOLDS, unavailable: false } }) };
   it('Track sends the id; the tracked row shows Tracking text and a gold name; above-level rows are dimmed with no button', async () => {
-    const { panel, log, root, src, none } = await make();
+    const { panel, log, root, src, none } = await make(UNAVAILABLE_OPEN);
     panel.open();
     panel.update(0, 1, none, false, src(list, 'p'));
     const r = root();
@@ -277,15 +260,10 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     expect(log.tracked).toEqual(['n']);
     expect(log.pages).toEqual([]);
   });
-  it('Hide above my level removes the row and is saved; search filters by title and keeps the input node', async () => {
-    const { panel, log, root, src, none } = await make();
+  it('search filters by title and keeps the input node', async () => {
+    const { panel, root, src, none } = await make();
     panel.open();
     panel.update(0, 1, none, false, src(list));
-    const box = root().querySelector('input[type=checkbox]') as HTMLInputElement;
-    box.checked = true;
-    box.dispatchEvent(new (root().ownerDocument.defaultView as Window & typeof globalThis).Event('change'));
-    expect(root().querySelector('[data-quest-id="hi"]')).toBeNull();
-    expect(log.prefs.at(-1)).toEqual({ hideAbove: true, hideLocked: false, hideOutOfSeason: false, cooldownFolded: false, rewardMask: 0 });
     const search = root().querySelector('.dwql-search') as HTMLInputElement;
     search.value = 'FRE';
     search.dispatchEvent(new (root().ownerDocument.defaultView as Window & typeof globalThis).Event('input'));
@@ -294,7 +272,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     expect(root().querySelector('.dwql-search')).toBe(search); // typing never rebuilds the box
   });
   it('a row moves to Ready again when the per-second redraw passes the end of its cooldown', async () => {
-    const { panel, root, none } = await make({ loadPrefs: () => ALL_SHOWN });
+    const { panel, root, none } = await make();
     panel.open();
     const entries = [e({ questId: 'r', complete: true, kind: 'repeatable', cooldown: true, availableAtUnix: SERVER_NOW + 1 })];
     let now = SERVER_NOW;
@@ -309,7 +287,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
   it('filtered Random uses the current server clock even when no redraw was due', async () => {
     const mask = bitMask(RewardBit.Ring);
     const said: string[] = [];
-    const t = await make({ loadPrefs: () => ({ ...ALL_SHOWN, rewardMask: mask }), say: (s) => said.push(s), rng: () => 0 });
+    const t = await make({ loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, rewardMask: mask }), say: (s) => said.push(s), rng: () => 0 });
     t.panel.open();
     const entries = [e({ questId: 'r', complete: true, kind: 'repeatable', cooldown: true, availableAtUnix: SERVER_NOW + 10, categories: mask })];
     let now = SERVER_NOW;
@@ -338,7 +316,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
   it('Random is a die with a tooltip and an accessible name, and it picks, in all three views', async () => {
     const { panel, log, root, src, none } = await make();
     const die = (): void => {
-      const dice = [...root().querySelectorAll('button')].filter((b) => b.querySelector('svg') && !b.dataset.fold); // section headers carry a chevron
+      const dice = [...root().querySelectorAll('button')].filter((b) => b.querySelector('svg') && !b.dataset.fold && !b.classList.contains('dwql-funnel')); // section headers and the filter button have icons too
       expect(dice.map((b) => [b.title, b.getAttribute('aria-label'), b.textContent])).toEqual([['Pick a random quest', 'Pick a random quest', '']]);
       expect(dice[0]!.querySelectorAll('circle')).toHaveLength(6); // three faces: 1, 2 and 3
       expect(dice[0]!.nextElementSibling).toBeNull(); // the last control on the right
@@ -359,7 +337,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     expect(log.randoms).toBe(3);
   });
   it('a level change redraws the header without a store change', async () => {
-    const { panel, root, src, none, setLevel } = await make();
+    const { panel, root, src, none, setLevel } = await make(UNAVAILABLE_OPEN);
     panel.open();
     panel.update(0, 1, none, false, src(list));
     setLevel(98);
@@ -496,7 +474,7 @@ describe('quest list panel: the level pills (DOM)', () => {
       randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 50,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
-      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, hideAbove: false }), // the red pill is on a row above the player's level
+      loadPrefs: () => ({ ...DEFAULT_LIST_PREFS, folded: { ...DEFAULT_FOLDS, unavailable: false } }), // the red pill is on a row above the player's level
     });
     panel.open();
     panel.update(0, 1, () => buildLogView(null, 0), false, () => ({ entries, serverNowUnix: SERVER_NOW }));

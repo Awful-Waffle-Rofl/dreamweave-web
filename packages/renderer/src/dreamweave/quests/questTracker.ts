@@ -19,7 +19,8 @@
  * (by Track), and the tracked quest does not change. Everything else is v8.
  *
  * v11 (ACE Docs/WebClient/quest-tracker-v11.md) appends completedAtUnix (u32, 0 when not complete or unknown) to each status record; the
- * record says its own length, and later fields may follow. Every other body is that of v10.
+ * record says its own length, and later fields may follow. It also adds request op 13 Amounts and kind 10 Amounts: the reward amounts per
+ * catalog position, asked for only while the list is sorted by one. Every other body is that of v10.
  *
  * The v1 contract is frozen in the ACE repo at Docs/WebClient/quest-tracker-v1.md:
  *  - C2S 0x4457000C QuestTrackerSubscribe: u32 version, u32 flags (0);
@@ -50,6 +51,8 @@ export const MAX_KILL_TASK_ID_BYTES = 48;
 export const MAX_KILL_TASK_NAME_BYTES = 64;
 export const MAX_KILL_TASK_TEXT_BYTES = 160;
 export const MAX_KILL_TASK_LABEL_BYTES = 48;
+/** flags, stamps, xp, luminance, noteValue. */
+const MIN_AMOUNT_RECORD = 18;
 /** v9 kind 9: the offered title's cap. */
 export const MAX_OFFER_TITLE_BYTES = 64;
 export const MAX_STAMP_ROWS = 64;
@@ -161,6 +164,8 @@ export interface TrackerPin {
   label: string;
   place: string;
 }
+/** v11 kind 10: what a quest pays, for the list's Order by. 0 is none; the flags say "up to". */
+export interface QuestAmounts { xp: number; luminance: number; noteValue: number; stamps: number; xpUpTo: boolean; luminanceUpTo: boolean; notesUpTo: boolean }
 export interface LogEntry {
   primary: boolean;
   started: boolean;
@@ -190,6 +195,8 @@ export interface LogEntry {
   group?: 'progress' | 'notStarted' | 'repeatable' | 'complete';
   /** v11 only (status record): when the quest was last completed; 0 when not complete or unknown. */
   completedAtUnix?: number;
+  /** v11 only (kind 10): absent until the list has asked for the amounts and they arrived. */
+  amounts?: QuestAmounts;
   /** v4 only (status bit6): Locked for this character. A complete entry is never shown as locked, whatever this says. */
   locked?: boolean;
   /** v4 only (catalog entry tail): guide ids that name the prerequisite chain. */
@@ -335,17 +342,18 @@ export interface RandomOffer {
   kind: QuestKind;
   reward: QuestReward;
 }
+export interface QuestTrackerAmounts { version: 11; kind: 'amounts'; serverNowUnix: number; hash: string; firstIndex: number; total: number; records: QuestAmounts[] }
 export interface QuestTrackerRandomOffer { version: 9 | 10 | 11; kind: 'randomOffer'; serverNowUnix: number; offer: RandomOffer }
 /** Kind 8. `parts` 0: a change (rows to add or replace by id, Gone rows to drop). Else message `part` of a whole list of `parts`. */
 export interface QuestTrackerKillTasks { version: 8 | 9 | 10 | 11; kind: 'killTasks'; serverNowUnix: number; part: number; parts: number; rows: KillTaskRow[] }
 export type QuestTrackerUpdate = QuestTrackerTracker | QuestTrackerLog | QuestTrackerDisabled | QuestTrackerStarted | QuestTrackerStamps
-  | QuestTrackerCatalogState | QuestTrackerCatalogChunk | QuestTrackerStatus | QuestTrackerKillTasks | QuestTrackerRandomOffer;
+  | QuestTrackerCatalogState | QuestTrackerCatalogChunk | QuestTrackerStatus | QuestTrackerKillTasks | QuestTrackerRandomOffer | QuestTrackerAmounts;
 
 export type QuestTrackerErrorReason = 'too_short' | 'version' | 'kind' | 'count' | 'truncated' | 'entry' | 'utf8';
 export interface QuestTrackerError { reason: QuestTrackerErrorReason; detail: string }
 export type QuestTrackerParse = { ok: true; msg: QuestTrackerUpdate } | { ok: false; error: QuestTrackerError };
 
-export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13;
 export const OP_TRACK = 1;
 export const OP_UNTRACK = 2;
 export const OP_RANDOM = 3;
@@ -366,6 +374,8 @@ export const OP_STATUS = 10;
 export const OP_RANDOM_FILTERED = 11;
 /** v10: chooses the current part of an any-order step: `page` is subStepPage(stepIndex, partIndex), `questId` the tracked quest. Send it only after a version 10 header. */
 export const OP_CHOOSE_PART = 12;
+/** v11: AmountsRequest, the same body as StatusRequest. Send it only after a version 11 header. */
+export const OP_AMOUNTS = 13;
 export const NO_HASH = '0000000000000000';
 /** Most entries a catalog chunk may claim (the guide count is a u16). */
 export const MAX_CHUNK_ENTRIES = 0xffff;
@@ -406,10 +416,10 @@ export function buildRequest(op: QuestTrackerOp, page = 0, questId = ''): Uint8A
 }
 
 /**
- * The C2S body of op 9 or 10: the 10-byte v1 request body (version field 1, page 0, empty id) then the 8 hash bytes.
+ * The C2S body of op 9, 10 or 13: the 10-byte v1 request body (version field 1, page 0, empty id) then the 8 hash bytes.
  * `hash` is 16 hex characters; anything else is sent as 0 (nothing held).
  */
-export function buildHashRequest(op: typeof OP_CATALOG | typeof OP_STATUS, hash: string): Uint8Array {
+export function buildHashRequest(op: typeof OP_CATALOG | typeof OP_STATUS | typeof OP_AMOUNTS, hash: string): Uint8Array {
   const b = new Uint8Array(18);
   b.set(buildRequest(op), 0);
   if (/^[0-9a-f]{16}$/.test(hash)) for (let i = 0; i < 8; i++) b[10 + i] = parseInt(hash.slice(i * 2, i * 2 + 2), 16);
@@ -543,9 +553,36 @@ function parse(bytes: Uint8Array): QuestTrackerParse {
       if (version < 9) return bad('kind', 'kind 9 needs version 9');
       if (count !== 1) return bad('count', `count ${count} is not 1`);
       return { ok: true, msg: parseRandomOffer(dv, bytes, serverNowUnix, version as 9 | 10 | 11) };
+    case 10:
+      if (version < 11) return bad('kind', 'kind 10 needs version 11');
+      return { ok: true, msg: parseAmounts(dv, bytes, count, serverNowUnix) };
     default:
       return bad('kind', `unknown kind ${kindByte}`);
   }
+}
+
+/** Kind 10: the status header shape, then one record per catalog position. */
+function parseAmounts(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number): QuestTrackerAmounts {
+  if (bytes.length < HEADER_BYTES + 13) throw new Fail('truncated', 'amounts: needs 13 body bytes');
+  const hash = hex8(bytes, HEADER_BYTES);
+  const firstIndex = dv.getUint16(HEADER_BYTES + 8, true);
+  const total = dv.getUint16(HEADER_BYTES + 10, true);
+  const recordLength = dv.getUint8(HEADER_BYTES + 12);
+  if (recordLength < MIN_AMOUNT_RECORD) throw new Fail('entry', `amounts record length ${recordLength} below ${MIN_AMOUNT_RECORD}`);
+  const start = HEADER_BYTES + 13;
+  if (start + count * recordLength > bytes.length) throw new Fail('truncated', `amounts: ${count} records of ${recordLength} bytes do not fit`);
+  const records: QuestAmounts[] = [];
+  for (let i = 0; i < count; i++) {
+    const at = start + i * recordLength;
+    const f = dv.getUint8(at);
+    // A u64 as a number: past MAX_SAFE_INTEGER it is held at that, far beyond any reward.
+    const xp = dv.getUint32(at + 6, true) * 0x1_0000_0000 + dv.getUint32(at + 2, true);
+    records.push({
+      xpUpTo: (f & 1) !== 0, luminanceUpTo: (f & 2) !== 0, notesUpTo: (f & 4) !== 0, stamps: dv.getUint8(at + 1),
+      xp: Math.min(xp, Number.MAX_SAFE_INTEGER), luminance: dv.getUint32(at + 10, true), noteValue: dv.getUint32(at + 14, true),
+    });
+  }
+  return { version: 11, kind: 'amounts', serverNowUnix, hash, firstIndex, total, records };
 }
 
 function parseCatalogState(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11): QuestTrackerCatalogState {
