@@ -74,8 +74,11 @@ export const QUEST_TRACKER_WINDOW_ID = 21;
 export const QUEST_LOG_WINDOW_ID = 22;
 /** DreamWeave Pins window (dreamweave/pins/PinsWindow.ts): the player's pins, split from the Quests window. Also unused by retail's layouts. */
 export const PINS_WINDOW_ID = 23;
-/** DreamWeave Kill Tasks window (dreamweave/quests/KillTasksWindow.ts). Also unused by retail's layouts. */
-export const KILL_TASKS_WINDOW_ID = 24;
+/**
+ * The DreamWeave Kill Tasks window, retired: its hunts are a tab of the Quests window. The id stays reserved, since a browser or a
+ * saved layout may still name it, and nothing of it may reach the server.
+ */
+export const RETIRED_KILL_TASKS_WINDOW_ID = 24;
 /**
  * Window ids that exist only in the DreamWeave web client. Their geometry stays in this browser's local storage and never goes into
  * the server-side PlayerModule chat-window options: that blob is a placement array sized to the highest id, shared with the
@@ -83,7 +86,7 @@ export const KILL_TASKS_WINDOW_ID = 24;
  */
 export function isClientLocalWindowId(windowId: number): boolean {
   return windowId === QUEST_TRACKER_WINDOW_ID || windowId === QUEST_LOG_WINDOW_ID || windowId === PINS_WINDOW_ID
-    || windowId === KILL_TASKS_WINDOW_ID;
+    || windowId === RETIRED_KILL_TASKS_WINDOW_ID;
 }
 
 /** gmPowerbarUI's PowerBarMode → the widget state it selects. */

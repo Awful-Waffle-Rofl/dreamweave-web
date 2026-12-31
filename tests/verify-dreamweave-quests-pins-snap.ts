@@ -8,7 +8,7 @@ import { SnapController, type SnapControllerDeps } from '../packages/renderer/sr
 import {
   QUESTS_PINS_WINDOW_ID, SNAPPABLE_WINDOW_IDS, defaultLayout, parseUiLayout, resolveLayout, serializeUiLayout, type Rect,
 } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.ts';
-import { KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+import { PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID, RETIRED_KILL_TASKS_WINDOW_ID, isClientLocalWindowId } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
 const S = { w: 1024, h: 768 };
 const CHAT: Rect = { x: 0, y: 568, w: 410, h: 200 };
@@ -39,14 +39,6 @@ function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number
 describe('window 23 (Pins) default dock', () => {
   const PINS: Rect = { x: 500, y: 400, w: 320, h: 120 };
   const RADAR: Rect = { x: S.w - 310, y: 0, w: 310, h: 310 };
-  it('docks the Kill Tasks window directly under 21, left-aligned, and a taller 21 pushes it down', () => {
-    expect(SNAPPABLE_WINDOW_IDS).toContain(KILL_TASKS_WINDOW_ID);
-    expect(defaultLayout().windows.get(24)).toEqual({ to: 21, edge: 'bottom', align: 'left' });
-    for (const h of [200, 260]) {
-      const pos = resolveLayout(defaultLayout(), new Map([[21, { w: 340, h }], [24, { w: 340, h: 200 }]]), new Map(), S);
-      expect(pos.get(24)).toEqual({ x: 8, y: 84 + h });
-    }
-  });
   it('23 is snappable and the default layout docks it under the radar, right edges aligned', () => {
     expect(SNAPPABLE_WINDOW_IDS).toContain(PINS_WINDOW_ID);
     expect(PINS_WINDOW_ID).toBe(23);
@@ -251,5 +243,63 @@ describe('GameUI takes the two standalone panels into the snap set', () => {
     expect(H.ui.storedWindowPosition(21)).toEqual({ x: 5, y: 6 }); // still remembered, locally
     H.ui.persistFloatyWindowGeometry(12, { x: 1, y: 2 }); // a retail id still goes to the server copy
     expect(dirty).toBe(1);
+  });
+});
+
+describe('window 24, the retired Kill Tasks window, in layouts saved by the old client', () => {
+  const layout = (windows: Record<number, unknown>) => JSON.stringify({ v: 1, windows });
+  const UNDER = (to: number) => ({ to: String(to), edge: 'bottom', align: 'left' });
+  const RADAR: Rect = { x: S.w - 310, y: 0, w: 310, h: 310 };
+  const PINS: Rect = { x: 500, y: 400, w: 310, h: 120 };
+  const entries = (json: string) => [...parseUiLayout(json)!.windows];
+
+  it('is neither snappable nor in the default layout, and its id stays ours alone', () => {
+    expect(SNAPPABLE_WINDOW_IDS).not.toContain(24);
+    expect(defaultLayout().windows.has(24)).toBe(false);
+    expect([...defaultLayout().windows.values()].some((s) => 'to' in s && s.to === 24)).toBe(false);
+    expect(RETIRED_KILL_TASKS_WINDOW_ID).toBe(24);
+    expect(isClientLocalWindowId(24)).toBe(true); // old geometry never reaches the server's options
+  });
+
+  it('parses without its entry, with a dock to it moved to Quests, and with no self dock for Quests', () => {
+    expect(entries(layout({ 24: UNDER(21) }))).toEqual([]);
+    expect(entries(layout({ 24: { h: 'right', v: 'top', dx: 0, dy: 0 } }))).toEqual([]);
+    expect(entries(layout({ 5: { to: '24', edge: 'right', align: 'top' } }))).toEqual([[5, { to: 21, edge: 'right', align: 'top' }]]);
+    expect(entries(layout({ 21: UNDER(24), 24: UNDER(14) }))).toEqual([]);
+    expect(serializeUiLayout(parseUiLayout(layout({ 5: UNDER(24), 21: UNDER(24), 24: UNDER(14) }))!)).not.toContain('24');
+  });
+
+  it('a window that was docked to it docks under Quests', () => {
+    const t = make({ 5: PINS, 21: QP }, {}, { rev: 2 });
+    t.c.onLayoutLoaded(layout({ 5: UNDER(24), 21: { h: 'left', v: 'top', dx: 8, dy: 84 }, 24: UNDER(21) }));
+    expect(t.c.placeFor(5, 310, 120)).toEqual({ x: 8, y: 84 + QP.h });
+  });
+
+  it('Quests docked to it takes its default place; one with a stored spot keeps that spot', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    t.c.onLayoutLoaded(layout({ 21: UNDER(24), 24: { h: 'left', v: 'top', dx: 8, dy: 84 } }));
+    expect(t.c.placeFor(21, QP.w, QP.h)).toEqual({ x: 8, y: 84 });
+    for (const json of t.saves) expect(json).not.toContain('24');
+    const placed = make({ 8: CHAT, 21: QP }, { 21: { x: 40, y: 300 } });
+    placed.c.onLayoutLoaded(layout({ 21: UNDER(24), 24: UNDER(21) }));
+    expect(placed.c.placeFor(21, QP.w, QP.h)).toBeNull(); // no entry: the window opens at the spot the browser stored
+  });
+
+  it('the old default of Pins under it still moves to the radar', () => {
+    const t = make({ 14: RADAR, 21: QP, 23: PINS });
+    t.c.onLayoutLoaded(layout({ 23: UNDER(24), 24: UNDER(21) }));
+    expect(t.c.placeFor(23, 310, 120)).toEqual({ x: S.w - 310, y: 310 });
+  });
+
+  it('a loop the move to Quests would close is broken, and nothing is lost', () => {
+    const t = make({ 14: RADAR, 21: QP, 23: PINS }, {}, { rev: 2 });
+    t.c.onLayoutLoaded(layout({ 21: UNDER(23), 23: UNDER(24), 24: { h: 'left', v: 'top', dx: 0, dy: 0 } }));
+    // Quests loses its dock (it keeps the spot it has); Pins docks under it, as it was docked under the old window.
+    expect(t.c.placeFor(21, QP.w, QP.h)).toBeNull();
+    expect(t.c.placeFor(23, 310, 120)).toEqual({ x: QP.x, y: QP.y + QP.h });
+    t.c.drop(14, RADAR, false); // any drop saves the whole layout
+    const saved = parseUiLayout(t.saves.at(-1)!)!.windows;
+    expect([saved.has(21), saved.get(23)]).toEqual([false, { to: 21, edge: 'bottom', align: 'left' }]);
+    expect(t.saves.at(-1)).not.toContain('"24"');
   });
 });

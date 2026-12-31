@@ -20,7 +20,7 @@ import { PINS_WINDOW_ROOT_ID, PINS_WINDOW_WIDTH, PinsWindow } from '../packages/
 import { createRadarPinsButton, hookRadarPinsButton } from '../packages/renderer/src/dreamweave/pins/radarPinsButton.js';
 import { mountDungeon3dButton } from '../packages/renderer/src/dreamweave/dungeon3d/radarButton.js';
 import { RADAR_SIZE_DEFAULT } from '../packages/renderer/src/ui/radar/RadarView.js';
-import { KILL_TASKS_WINDOW_ID, RADAR_WINDOW_ID, TOOLBAR_WIDTH, loadFloatyWindowStates, saveFloatyWindowState } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+import { RADAR_WINDOW_ID, TOOLBAR_WIDTH } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 import { keepClearOf } from '../packages/renderer/src/dreamweave/ui/snap/snapHeight.js';
 import { QUESTS_KEEP_CLEAR_IDS, PINS_KEEP_CLEAR_IDS } from '../packages/renderer/src/dreamweave/ui/snap/keepClearIds.js';
 import { pinsPanelRows } from '../packages/renderer/src/dreamweave/pins/pinsPanelModel.js';
@@ -243,9 +243,7 @@ describe('default docks of a saved layout', () => {
   const layout = (windows: Record<number, unknown>) => JSON.stringify({ v: 1, windows });
   const PINS_UNDER_QUESTS = { to: '21', edge: 'bottom', align: 'left' };
   const PINS_UNDER_KT = { to: '24', edge: 'bottom', align: 'left' };
-  const KT_UNDER_RADAR = { to: '14', edge: 'bottom', align: 'right' };
   const NEW_PINS = { to: 14, edge: 'bottom', align: 'right' };
-  const NEW_KT = { to: 21, edge: 'bottom', align: 'left' };
   const memory = () => {
     const data = new Map<string, string>();
     return { data, getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } };
@@ -254,7 +252,7 @@ describe('default docks of a saved layout', () => {
   function load(json: string, storage: Pick<Storage, 'getItem' | 'setItem'>, scope = 'a:b') {
     const saves: string[] = [];
     let adopted = 0;
-    const rects = new Map<number, Rect>([[14, { x: 714, y: 0, w: 310, h: 310 }], [21, { x: 8, y: 84, w: 340, h: 180 }], [23, { x: 0, y: 0, w: 310, h: 120 }], [24, { x: 0, y: 0, w: 340, h: 200 }], [8, { x: 0, y: 568, w: 410, h: 200 }]]);
+    const rects = new Map<number, Rect>([[14, { x: 714, y: 0, w: 310, h: 310 }], [21, { x: 8, y: 84, w: 340, h: 180 }], [23, { x: 0, y: 0, w: 310, h: 120 }], [8, { x: 0, y: 568, w: 410, h: 200 }]]);
     const ctl = new SnapController({
       screen: () => S, rects: () => rects, fallback: () => null, applyPositions: () => {}, clearGeometry: () => {}, showGuides: () => {},
       save: (j) => { saves.push(j); }, adoptRadarDefaultSize: () => { adopted++; },
@@ -265,14 +263,13 @@ describe('default docks of a saved layout', () => {
     return { ctl, saves, entry, adopted: () => adopted };
   }
 
-  it('Pins under Quests and Kill Tasks under the radar both take the new places, once across a reload', () => {
+  it('Pins under Quests takes the new place, once across a reload', () => {
     const st = memory();
-    const t = load(layout({ 23: PINS_UNDER_QUESTS, 24: KT_UNDER_RADAR }), st);
-    expect([t.entry(23), t.entry(24), t.adopted()]).toEqual([NEW_PINS, NEW_KT, 1]);
+    const t = load(layout({ 23: PINS_UNDER_QUESTS }), st);
+    expect([t.entry(23), t.adopted()]).toEqual([NEW_PINS, 1]);
     expect(st.data.get('dw-qp-dock-migrated:a:b')).toBe('2');
-    const old = layout({ 23: PINS_UNDER_QUESTS, 24: KT_UNDER_RADAR }); // now the player's own choice
-    const again = load(old, st);
-    expect([again.entry(23), again.entry(24), again.adopted()]).toEqual([{ to: 21, edge: 'bottom', align: 'left' }, { to: 14, edge: 'bottom', align: 'right' }, 0]);
+    const again = load(layout({ 23: PINS_UNDER_QUESTS }), st); // now the player's own choice
+    expect([again.entry(23), again.adopted()]).toEqual([{ to: 21, edge: 'bottom', align: 'left' }, 0]);
   });
 
   it('Pins under Kill Tasks moves too', () => {
@@ -283,18 +280,13 @@ describe('default docks of a saved layout', () => {
     [23, { to: '21', edge: 'bottom', align: 'left', o: 4 }],
     [23, { to: '21', edge: 'bottom', align: 'right' }],
     [23, { to: '8', edge: 'top', align: 'left' }],
-    [24, { to: '14', edge: 'bottom', align: 'right', o: 4 }],
-    [24, { to: '14', edge: 'bottom', align: 'left' }],
-    [24, { h: 'right', v: 'top', dx: 0, dy: 0 }],
   ])('any other entry for %s is kept: %j', (id, entry) => {
     const t = load(layout({ [id]: entry }), memory());
     expect(t.entry(id)).toEqual(parseUiLayout(layout({ [id]: entry }))!.windows.get(id));
   });
 
   it.each([
-    ['Quests docked under Kill Tasks', { 21: { to: '24', edge: 'bottom', align: 'left' }, 24: KT_UNDER_RADAR }],
     ['the radar docked under Pins', { 14: { to: '23', edge: 'bottom', align: 'right' }, 23: PINS_UNDER_QUESTS }],
-    ['Quests docked under a Kill Tasks with no entry', { 21: { to: '24', edge: 'bottom', align: 'left' } }],
   ])('a new default that would close a loop is not taken: %s', (_name, windows) => {
     const t = load(layout(windows), memory());
     for (const [id, s] of parseUiLayout(layout(windows))!.windows) expect(t.entry(id)).toEqual(s);
@@ -303,9 +295,9 @@ describe('default docks of a saved layout', () => {
   it('the earlier flag value 1 runs only the new step', () => {
     const st = memory();
     st.setItem('dw-qp-dock-migrated:a:b', '1');
-    const t = load(layout({ 21: { to: '8', edge: 'top', align: 'left' }, 24: KT_UNDER_RADAR }), st);
+    const t = load(layout({ 21: { to: '8', edge: 'top', align: 'left' }, 23: PINS_UNDER_QUESTS }), st);
     expect(t.entry(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
-    expect(t.entry(24)).toEqual(NEW_KT);
+    expect(t.entry(23)).toEqual(NEW_PINS);
   });
 
   it('an unreadable flag reads as none', () => {
@@ -332,13 +324,13 @@ describe('default docks of a saved layout', () => {
 
   it('storage that throws migrates once per session, and again for the next one', () => {
     const t = load(layout({}), { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
-    const old = layout({ 24: KT_UNDER_RADAR });
+    const old = layout({ 23: PINS_UNDER_QUESTS });
     t.ctl.onLayoutLoaded(old);
-    expect(t.ctl.placeFor(24, 340, 200)).toEqual({ x: 684, y: 310 }); // the in-memory revision held: the entry is used as saved
+    expect(t.ctl.placeFor(23, 310, 120)).toEqual({ x: 8, y: 264 }); // the in-memory revision held: the entry is used as saved
     t.ctl.teardown();
     t.ctl.begin();
     t.ctl.onLayoutLoaded(old); // another character may log in next
-    expect(t.ctl.placeFor(24, 340, 200)).toEqual({ x: 8, y: 264 });
+    expect(t.ctl.placeFor(23, 310, 120)).toEqual({ x: 714, y: 310 });
   });
 });
 

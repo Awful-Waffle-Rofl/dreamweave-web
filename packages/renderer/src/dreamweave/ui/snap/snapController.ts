@@ -4,11 +4,11 @@
  * through SnapControllerDeps. Session intents win over a layout that arrives after them.
  */
 import {
-  DOCKS_REV, KILL_TASKS_OLD_DEFAULT_DOCKS, LATE_DEFAULT_DOCK_IDS, PINS_OLD_DEFAULT_DOCKS, QUESTS_PINS_OLD_DEFAULT_DOCK, QUESTS_PINS_WINDOW_ID, isExactDock, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
+  DOCKS_REV, LATE_DEFAULT_DOCK_IDS, PINS_OLD_DEFAULT_DOCKS, QUESTS_PINS_OLD_DEFAULT_DOCK, QUESTS_PINS_WINDOW_ID, isExactDock, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
   heightAnchor, parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
   type FollowSnap, type HeightAnchor, type Rect, type Screen, type UiLayout, type WindowSnap,
 } from './snapModel.ts';
-import { KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID } from '../../../ui/FloatyWindowModel.ts';
+import { PINS_WINDOW_ID } from '../../../ui/FloatyWindowModel.ts';
 
 type Pos = { x: number; y: number };
 type Size = { w: number; h: number };
@@ -141,15 +141,12 @@ export class SnapController implements WindowSnapHooks {
       const steps: Array<[number, number, readonly FollowSnap[]]> = [
         [1, QUESTS_PINS_WINDOW_ID, [QUESTS_PINS_OLD_DEFAULT_DOCK]],
         [2, PINS_WINDOW_ID, PINS_OLD_DEFAULT_DOCKS],
-        [2, KILL_TASKS_WINDOW_ID, KILL_TASKS_OLD_DEFAULT_DOCKS],
       ];
       for (const [step, id, old] of steps) {
         if (rev >= step || this.touched.has(id) || !old.some((o) => isExactDock(base.windows.get(id), o))) continue;
         const d = defaults.windows.get(id)!;
         if (isFollow(d) && wouldLoop(base, id, d.to)) continue; // the player's own docks hang from this window: theirs stay
         base.windows.set(id, d); mustSave = true;
-        // Its stored spot is the old default's, under the radar: with the Quests window closed it would open there.
-        if (id === KILL_TASKS_WINDOW_ID) this.deps.clearGeometry([id]);
       }
     } else {
       const rects = this.deps.rects();
