@@ -4,7 +4,7 @@
  *   - `dwWaMap` (patch.ts:253-273): the map sample's drift, noise warp and, on running water, a two-phase flow along the field's flow axis;
  *   - the sky tint (patch.ts:300-303, `dl1`): `mix(lit, sky(reflect(-V, up).y), 0.2 * schlick(V.y))`, display space, before the fog.
  * The level 2 terms (Medium and High: ripples, sky reflection, sun and moon glints, foam, depth tint) are the second half of this file (`GLSL_WATER_FRAGMENT_L2`, E12); the level 3 mirror is E13. The level 1 text
- * (`GLSL_WATER_FRAGMENT`) is byte for byte what E11 shipped: `waterFragment(false)` adds nothing to it (tests/verify-acgl2-water-level2.ts pins its hash against the E11 head).
+ * (`GLSL_WATER_FRAGMENT`) is what E11 shipped except that running water keeps one speed in metres on every block (GLSL_WA_PACE); `waterFragment(false)` adds nothing else to it (tests/verify-acgl2-water-level2.ts pins the rest against the E11 head).
  *
  * Every constant is WATER_LOOK / WATER_L1_SKY_MIX of water/contract.ts. The small pure functions (`GLSL_WA_*`) are plain `float` / `vec3` functions so a test can evaluate the shipped
  * text numerically (tests/_harness/glslEval.ts) and compare it with its JS mirror.

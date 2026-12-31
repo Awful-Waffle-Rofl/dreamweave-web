@@ -7,6 +7,7 @@ import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { grassRecord } from '../packages/world-geom/src/records/grass.js';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { createWorldReadyGate } from '../packages/renderer/src/dreamweave/acgl2/worldReady.ts';
 import { linkQueueFor } from '../packages/acgl2/src/gl/LinkQueue.ts';
@@ -372,8 +373,8 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
 function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown; godRaysAtActive?: unknown; strengthAtActive?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number }; grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; recv?: boolean; groundCells?: number; loadedCells?: number; groundArmed?: boolean } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
-  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[]; seenRecords: unknown[] } = {
-    calls, feedCalls, seenSky: [], seenRecords: [],
+  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[]; seenRecords: unknown[]; seenFrames: Array<{ scheme: unknown; radius: unknown }> } = {
+    calls, feedCalls, seenSky: [], seenRecords: [], seenFrames: [],
     health: opts.health ?? { ok: true },
     programsReady: () => true,
     finishPrograms: () => opts.linkFail ?? null,
@@ -381,7 +382,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     profile: false,
     dispose: () => { calls.push('dispose'); },
     invalidateGlState: () => { calls.push('invalidate'); if (opts.throwIn === 'invalidateGlState') throw new Error('gl state broke'); },
-    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); a.seenRecords.push(f.particleRecords); },
+    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); a.seenRecords.push(f.particleRecords); a.seenFrames.push({ scheme: f.farLodScheme, radius: f.grass?.radiusM }); },
     drawSky: (_t, pass) => { calls.push(`sky${pass}`); return 0; },
     drawOpaque: () => { calls.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('not implemented'); },
     drawAlpha: () => { calls.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('alpha broke'); },
@@ -406,7 +407,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
+function rig(opts: { farRow?: 'retail' | 'high'; notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -436,7 +437,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const inst = installAcgl2({
     host, search: opts.search ?? '', notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
     roots: { skyPresent: opts.skyPresentFn ?? (() => !!opts.skyPresent) },
-    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, farLodScheme: () => opts.farRow ?? 'high', landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
     worldParticles: opts.worldParticles,
@@ -694,6 +695,18 @@ describe('acgl2 world feed', () => {
     expect(none.inst.info().cellFrame ?? null).toBeNull();
   });
 
+  it('the farDetail and grassRadius knobs reach the frame: over the Distant Terrain Detail row (never over Retail, so never in Classic), and back to the row and the look when cleared', async () => {
+    const g = { eligible: grassRecord.eligible, effect: grassRecord.effect };
+    Object.assign(grassRecord, { eligible: true, effect: true });
+    try {
+      for (const [farRow, want] of [['high', 'full'], ['retail', 'retail']] as const) {
+        const a = fakeAcgl2(), r = rig({ acgl2: a, farRow }); expect(await r.enable()).toBe(true);
+        r.frame(); const own = a.seenFrames.at(-1)!; expect(own.scheme).toBe(farRow); expect(own.radius).toBeGreaterThan(0);
+        Object.assign(r.inst.handle.knobs, { farDetail: 'full', grassRadius: 64 }); r.frame(); expect(a.seenFrames.at(-1)).toEqual({ scheme: want, radius: 64 });
+        Object.assign(r.inst.handle.knobs, { farDetail: null, grassRadius: null }); r.frame(); expect(a.seenFrames.at(-1)).toEqual(own);
+      }
+    } finally { Object.assign(grassRecord, g); }
+  });
   it('info().grass reports the passive grass: { drawing, instances, draws, rebuilds, failure }, built on request; null before acgl2 is built and for a core without grass', async () => {
     const g = { drawing: true, instances: 61009, draws: 1, rebuilds: 4, failure: null };
     const r = rig({ acgl2: fakeAcgl2({ grass: g }) });

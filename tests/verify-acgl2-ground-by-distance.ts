@@ -25,25 +25,35 @@ const cropOf = (side: number, scale: number): number => (side < 8 ? 0.25 : 1) * 
 /** Every texture coordinate a layer sampler asks for, in repeats (east, south), in order. */
 interface Sample { u: number; v: number; gx: V; gy: V }
 interface At { side: number; scale: number; x: number; z: number; t: number; type: number; axis?: V; w?: number }
-const sampler = (out: Sample[]) => (_l: GVal, ab: GVal, gx: GVal, gy: GVal, crop: GVal): GVal => { const [a, b] = ab as V, c = crop as number; out.push({ u: a * c, v: (1 - b) * c, gx: (gx as V).map((n) => n * c), gy: (gy as V).map((n) => n * c) }); return [1, 1, 1]; };
+const sampler = (out: Sample[]) => (_l: GVal, ab: GVal, gx: GVal, gy: GVal, crop: GVal): GVal => { const [a, b] = ab as V, c = crop as number; out.push({ u: a * c, v: (1 - b) * c, gx: (gx as V).map((n) => n * c), gy: (gy as V).map((n) => n * c) }); const len = 1 / Math.hypot(...out[out.length - 1].gx); return [len, len, len]; };
 /** What a land fragment at block-local metres (x, z) hands a layer sampler: the cell fractions and their gradients for one metre a pixel. */
 const frag = (q: At): { ab: V; gx: V; gy: V; crop: number; cell: number } => { const cell = 192 / q.side; return { ab: [(q.x / cell) % 1, (q.z / cell) % 1], gx: [1 / cell, 0], gy: [0, -1 / cell], crop: cropOf(q.side, q.scale), cell }; };
 
-/** Level 2's sampler at a given weight of the broad pattern. */
-function level2(q: At, far: number): Sample[] {
-  const got: Sample[] = [], { ab, gx, gy, crop, cell } = frag(q);
+/** Runs a shipped `dwWaPrepare` and answers the globals it leaves: its assignments become locals, handed to `keep` at the end. */
+function prepare(src: string, q: At, rel: V, anchor: V = [0, 0, 0]): Record<string, GVal> {
+  const text = cut(src, 'dwWaPrepare'), names = [...text.matchAll(/^ {2}(g_\w+) = /gm)].map((m) => m[1]);
+  const run = text.replace('void ', 'float ').replace(/^ {2}(g_\w+) = /gm, '  vec4 $1 = ').replace(/\n\}$/, `\n  return keep( ${names.join(', ')} );\n}`);
+  let got: GVal[] = [];
+  glslFunction(run, {
+    names: { u_waMisc: [q.t, 2, 0, 0], u_waAnchor: [...anchor, 0], DW_WA_PERIOD: 384 },
+    fns: { ...maths, mod: (a, b) => (a as V).map((x) => x - (b as number) * Math.floor(x / (b as number))), dwWaNoised: () => [q.w ?? 0.5, 0, 0], dwWaFlowAxis: () => q.axis ?? [1, 0], dwWaDrift: drift, dwWaWarp: warp, dwWaPace: pace, dwWaFarWeight: farWeight, keep: (...a) => { got = a; return 0; } },
+  })(rel, cropOf(q.side, q.scale), q.side);
+  return Object.fromEntries(names.map((n, i) => [n, got[i]]));
+}
+
+/** Level 2's sampler at a given weight of the broad pattern; `.color` = what it answers, each sample's colour being the metres its pattern repeats over. */
+function level2(q: At, far: number): Sample[] & { color?: V } {
+  const got: Sample[] & { color?: V } = [], { ab, gx, gy, crop } = frag(q), cell = prepare(GLSL_WATER_FRAGMENT_L2, q, [0, 0, 0]).g_waCell;
   const names: Record<string, GVal> = { u_waMisc: [q.t, 2, 0, 0], u_sunDir: [0, 1, 0, q.scale], v_local: [q.x, q.z], g_waCell: cell, g_waFar: far, g_waW: q.w ?? 0.5, g_waAxis: q.axis ?? [1, 0] };
   const fns = { ...maths, terrainTexel: sampler(got), groundTexel: sampler(got), dwWaIsWater: (t: GVal): GVal => ((t as number) >= 16 && (t as number) <= 20 ? 1 : 0), dwWaDrift: drift, dwWaWarp: warp, dwWaFlowScale: flowScale };
   const pattern = glslFunction(cut(GLSL_WATER_FRAGMENT_L2, 'waPattern'), { names, fns });
-  glslFunction(cut(GLSL_WATER_FRAGMENT_L2, 'waLayerRaw'), { names, fns: { ...fns, waPattern: pattern } })(1, q.type, ab, gx, gy, crop);
+  got.color = glslFunction(cut(GLSL_WATER_FRAGMENT_L2, 'waLayerRaw'), { names, fns: { ...fns, waPattern: pattern } })(1, q.type, ab, gx, gy, crop) as V;
   return got;
 }
-/** Level 1's sampler: the shipped text, or the text of before the change. `drift + warp` is worked out as the text's dwWaPrepare does. */
+/** Level 1's sampler: the shipped text with the state its own dwWaPrepare leaves, or the text of before the change. */
 function level1(q: At, src = GLSL_WATER_FRAGMENT): Sample[] {
-  const got: Sample[] = [], { ab, gx, gy, crop } = frag(q), old = src === OLD_WATER_LAYER, period = 1 / crop;
-  const p = old ? 1 : pace(q.side) as number, dp = old ? 1 : Math.max(p, WATER_DRIFT_PACE_MIN), wp = (warp(q.w ?? 0.5, period) as number) * p;
-  const names: Record<string, GVal> = { u_waMisc: [q.t, 1, 0, 0], g_waDrift: WATER_LOOK.drift.map((r) => (drift(q.t, r * dp, period) as number) + wp), g_waPace: p, g_waW: q.w ?? 0.5, g_waAxis: q.axis ?? [1, 0] };
-  glslFunction(cut(src, 'waLayer'), { names, fns: { ...maths, terrainTexel: sampler(got), groundTexel: sampler(got), dwWaIsWater: () => 1, dwWaFlowScale: flowScale } })(1, q.type, ab, gx, gy, crop);
+  const got: Sample[] = [], { ab, gx, gy, crop } = frag(q);
+  glslFunction(cut(src, 'waLayer'), { names: { u_waMisc: [q.t, 1, 0, 0], ...prepare(src, q, [0, 0, 0]) }, fns: { ...maths, terrainTexel: sampler(got), groundTexel: sampler(got), dwWaIsWater: () => 1, dwWaFlowScale: flowScale } })(1, q.type, ab, gx, gy, crop);
   return got;
 }
 /** Distance between two texture coordinates on the repeating texture. */
@@ -82,7 +92,14 @@ describe('level 2 water: no ring', () => {
   it('the cross fade goes by the distance from the character: none up close, whole far off, smooth between', () => {
     const [a, b] = WATER_LOOK2.farBlend;
     expect(farWeight(a)).toBe(0); expect(farWeight(b)).toBe(1); expect(farWeight((a + b) / 2)).toBeCloseTo(0.5, 9);
-    expect(GLSL_WATER_FRAGMENT_L2).toContain('g_waFar = dwWaFarWeight( length( rel - u_waAnchor.xyz ) );');
+    const q: At = { side: 8, scale: 2, x: 60.4, z: 100.9, t: 9, type: STILL };
+    for (const [d, w] of [[0, 0], [a, 0], [(a + b) / 2, 0.5], [b, 1], [5000, 1]]) expect(prepare(GLSL_WATER_FRAGMENT_L2, q, [30 + d, -2, 7], [30, -2, 7]).g_waFar, `${d} m`).toBeCloseTo(w, 9);
+  });
+  it('the weight is the BROAD pattern\'s: the small one alone up close, the broad one alone far off, their mix between', () => {
+    for (const type of [RUNNING, STILL]) for (const [w, want] of [[0, 12], [0.25, 12 * 0.75 + 96 * 0.25], [1, 96]]) for (const c of level2({ side: 4, scale: 2, x: 60.4, z: 100.9, t: 9, type }, w).color!) expect(c).toBeCloseTo(want, 6);
+  });
+  it('at a landTexScale below 1 the broad pattern is held to the block, and still flows at a speed the eye can follow', () => {
+    for (const scale of [0.5, 0.125]) { const q = { side: 8, scale, x: 60.4, z: 100.9, type: RUNNING } as const; expect(1 / level2({ ...q, t: 40 }, 1)[0].gx[0]).toBeCloseTo(192, 6); expect(speed((t) => level2({ ...q, t }, 1))).toBeCloseTo(8.21, 1); }
   });
 });
 
@@ -92,8 +109,10 @@ describe('level 1 water: one speed', () => {
       const flow = (side: number): number => (flowScale(1 / cropOf(side, scale)) as number) * (pace(side) as number) * (192 / side);
       for (const side of SIDES) expect(flow(side) / flow(8), `side ${side}`).toBeCloseTo(1, 9);
     }
-    const run = (side: number, src?: string) => speed((t) => level1({ side, scale: 2, x: 60.4, z: 100.9, t, type: RUNNING }, src));
-    expect(run(4) / run(8)).toBeCloseTo(1, 6);
+    const run = (side: number, type: number) => speed((t) => level1({ side, scale: 2, x: 60.4, z: 100.9, t, type }));
+    expect(run(8, RUNNING)).toBeGreaterThan(1.3); expect(run(4, RUNNING) / run(8, RUNNING)).toBeCloseTo(1, 6);
+    // still water: the same on 8 and 4 cells a side; its rate cannot go lower on the water clock, so 2 and 1 cells drift 2 and 4 times as fast
+    for (const [side, k] of [[4, 1], [2, 2], [1, 4]]) expect(run(side, STILL) / run(8, STILL), `still, side ${side}`).toBeCloseTo(k, 6);
     level1({ side: 8, scale: 2, x: 60, z: 90, t: 12, type: RUNNING }).forEach((s, i) => same(s, level1({ side: 8, scale: 2, x: 60, z: 90, t: 12, type: RUNNING }, OLD_WATER_LAYER)[i]));
   });
 });
@@ -104,20 +123,26 @@ it('every drift ends the water clock on a whole texture repeat, so none jumps wh
 
 describe('the ground by distance (landTexScale negative)', () => {
   const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((s) => s.name === 'land')!.fragment;
-  const ground = (q: { side: number; scale: number; x: number; z: number }, broad: number): Sample[] => {
-    const got: Sample[] = [], { ab, gx, gy, crop } = frag({ ...q, t: 0, type: 1 });
-    glslFunction(cut(land, 'groundTexel'), { names: { g_broad: broad, u_sunDir: [0, 1, 0, -q.scale], v_local: [q.x, q.z], v_side: q.side }, fns: { terrainTexel: sampler(got) } })(1, ab, gx, gy, crop);
+  const ground = (q: { side: number; scale: number; x: number; z: number }, broad: number): Sample[] & { color?: V } => {
+    const got: Sample[] & { color?: V } = [], { ab, gx, gy, crop } = frag({ ...q, t: 0, type: 1 });
+    got.color = glslFunction(cut(land, 'groundTexel'), { names: { g_broad: broad, u_sunDir: [0, 1, 0, -q.scale], v_local: [q.x, q.z], v_side: q.side }, fns: { terrainTexel: sampler(got) } })(1, ab, gx, gy, crop) as V;
     return got;
   };
   it('off, it samples exactly what the land always did: one sample, the same arguments', () => {
     for (const side of SIDES) { const q = { side, scale: 2, x: 60.4, z: 100.9 }, { ab, crop } = frag({ ...q, t: 0, type: 1 }), s = ground(q, 0); expect(s.length).toBe(1); expect(s[0].u).toBe(ab[0] * crop); expect(s[0].v).toBe((1 - ab[1]) * crop); }
     expect(land).toContain('float g_broad = 0.0;');
-    expect(land).toContain('if (u_sunDir.w < 0.0) g_broad =');
+    expect(land).toContain('if (u_sunDir.w < 0.0) g_broad = groundBroad(side, length(v_rel - u_fogOrigin.xyz * u_fogOrigin.w));');
   });
   it('far off, a full block and a reduced one sample the same broad texture, which runs on across cells; a second sample only inside the cross fade', () => {
     for (const scale of [1, 2]) for (const [x, z] of PLACES) for (const side of [4, 2]) same(ground({ side, scale, x, z }, 1)[0], ground({ side: 8, scale, x, z }, 1)[0]);
     expect(1 / ground({ side: 8, scale: 2, x: 1, z: 1 }, 1)[0].gx[0]).toBeCloseTo(96, 9); // the size retail draws a block of 4 cells a side with
     expect(ground({ side: 8, scale: 2, x: 1, z: 1 }, 1).length).toBe(1); expect(ground({ side: 8, scale: 2, x: 1, z: 1 }, 0.5).length).toBe(2);
+  });
+  it('the weight is the broad texture\'s, none up close and whole past the fade; a reduced block is broad at any distance', () => {
+    const w = glslFunction(cut(land, 'groundBroad')), [a, b] = LAND_BROAD_FADE_M;
+    expect([0, a, (a + b) / 2, b, 9000].map((d) => w(8, d))).toEqual([0, 0, 0.5, 1, 1]);
+    for (const side of [4, 2, 1]) expect(w(side, 0)).toBe(1);
+    for (const [k, want] of [[0, 12], [0.25, 12 * 0.75 + 96 * 0.25], [1, 96]]) for (const c of ground({ side: 8, scale: 2, x: 60.4, z: 100.9 }, k).color!) expect(c).toBeCloseTo(want, 6);
   });
   it('the fade is over by the distance the ring stands at now (3 blocks), and only the trial schemes use it', () => {
     expect(LAND_BROAD_FADE_M[0]).toBeGreaterThan(100); expect(LAND_BROAD_FADE_M[1]).toBeLessThanOrEqual(3 * 192);

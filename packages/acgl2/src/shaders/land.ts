@@ -153,6 +153,10 @@ float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
 // The ground's texture by distance (landTexScale negative: the far-terrain schemes that keep full cells far out). A full block repeats its texture every 24 / scale metres, which is a flat tone with a visible grid some hundred metres
 // off, so past that it fades to the size retail draws a block of 4 cells with. g_broad = that one's weight.
 float g_broad = 0.0;
+// Its weight on a block of side cells at d metres from the character. A reduced block has no small texture of its own to fade from.
+float groundBroad(float side, float d) {
+  return side < 8.0 ? 1.0 : clamp((d - ${LAND_BROAD_FADE_M[0]}.0) / ${LAND_BROAD_FADE_M[1] - LAND_BROAD_FADE_M[0]}.0, 0.0, 1.0);
+}
 vec3 groundTexel(uint layerPlus1, vec2 ab, vec2 gx, vec2 gy, float crop) {
   if (g_broad <= 0.0) return terrainTexel(layerPlus1, ab, gx, gy, crop);
   float len = min(192.0 / abs(u_sunDir.w), 192.0);
@@ -183,7 +187,7 @@ ${reencode(p, 'texel0')}    o_color = vec4(retailColorCeil(texel0.rgb, shadedLig
   vec2 gx = vec2(dpx.x, -dpx.y), gy = vec2(dpy.x, -dpy.y);
   // Terrain texture coordinates per cell: the Frame's landTexScale (retail's merged cell size / 512: 2 at the default Very High, 1 at Medium).
   float crop = (v_side < 8 ? 0.25 : 1.0) * abs(u_sunDir.w);
-  if (u_sunDir.w < 0.0) g_broad = v_side < 8 ? 1.0 : clamp((length(v_rel - u_fogOrigin.xyz * u_fogOrigin.w) - ${LAND_BROAD_FADE_M[0]}.0) / ${LAND_BROAD_FADE_M[1] - LAND_BROAD_FADE_M[0]}.0, 0.0, 1.0);
+  if (u_sunDir.w < 0.0) g_broad = groundBroad(side, length(v_rel - u_fogOrigin.xyz * u_fogOrigin.w));
   int cell = ci.x * v_side + ci.y;
   int cellRowX = (v_block & ${CELL_BLOCKS_PER_ROW - 1}) * ${CELL_TEXELS_PER_BLOCK};
   uvec4 t0 = texelFetch(u_cells, ivec2(cellRowX + cell * 2, v_block >> ${CELL_BLOCKS_PER_ROW_LOG2}), 0);

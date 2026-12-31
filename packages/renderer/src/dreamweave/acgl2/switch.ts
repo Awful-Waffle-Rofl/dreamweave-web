@@ -223,6 +223,7 @@ export interface Acgl2Knobs {
   /**
    * The far-terrain detail in force, over the Distant Terrain Detail row (world-geom farLod.ts): `?acgl2fardetail=ultra` (full detail to 5 blocks) or `full` (everywhere), or live `__ac.acgl2.knobs.farDetail = 'full'`; also
    * `retail`, `medium`, `high`. Absent or `null`: the row. Read every frame. Ignored while the row in force is Retail (Classic always is).
+   * Low's water keeps its pattern by block, so try these on Medium or High.
    */
   farDetail?: FarLodScheme | null;
   /**

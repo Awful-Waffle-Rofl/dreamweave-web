@@ -117,7 +117,7 @@ export const WATER_SKY_BLEND_Y = 0.6;
 
 /**
  * The water clock: the host's cloud time wrapped at WATER_TIME_PERIOD_S. 12000 s is the least period at which every term the old shader advanced with time returns to the same
- * phase: the drift (0.006 and 0.004 repeats per s: 72 and 48 repeats), the flow cycle (0.35 per s: 4200 cycles) and the warp noise scroll (0.15 and 0.11 lattice cells per s against the
+ * phase: the drift (0.006 and 0.004 repeats per s: 72 and 48 repeats; also at 1/8 of it on a reduced block at level 1, and at 3/8 of it in the broad pattern of level 2), the flow cycle (0.35 per s: 4200 cycles) and the warp noise scroll (0.15 and 0.11 lattice cells per s against the
  * 24-cell lattice: 75 and 55 lattice periods). The old code passed the unwrapped cloud time and let float precision decide; this one wraps it, so a long session keeps its precision.
  * That holds for the LEVEL 1 terms only. The level 2 ripple and foam terms (0.9, 0.55, -0.7, 1.1, 0.35 cells per second, the 0.9 rad per second pulse) do not divide this period, so they do not
  * ride this clock: see `WATER_PHASE_RATES`.
@@ -177,7 +177,8 @@ export const WATER_LOOK2 = Object.freeze({
   foamStrength: 0.2,
   /**
    * The water pattern by distance from the character, metres: the small one (the full blocks' texture size) up to the first, the broad one (`farPattern` times as large, the size retail draws a block of 4 cells a side with) from
-   * the second, a cross fade between. The broad one drifts and flows `farPace` times as fast in metres, so it still reads as moving at that range. Both are the same on every block, whatever its cell count, so the ring
+   * the second, a cross fade between. The broad one drifts and flows `farPace` times as fast in metres, so it still reads as moving at that range (at landTexScale 1 and 2;
+   * below that its size is held to a block's 192 m, and it runs at the same 8.6 m a second as at scale 1). Both are the same on every block, whatever its cell count, so the ring
    * where the ground detail drops does not show in the water.
    */
   farBlend: [120, 400] as const,

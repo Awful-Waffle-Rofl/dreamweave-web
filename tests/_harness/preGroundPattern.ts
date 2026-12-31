@@ -2,7 +2,8 @@
  * A `land`-family fragment (land, landWater, landWater2 and its grade twin) with the pattern-by-distance edits undone, for the tests that pin the land and water text to its value from before them (called by
  * preDistanceFog and preSharedLandFragment, so a later intentional edit is named once, here, instead of re-hashing the pins).
  *
- * The edits, each undone by a guarded replacement (it must match exactly once, so any OTHER change to the source still fails the caller's comparison):
+ * The edits. Each marker must match exactly once, but the new blocks are cut whole, so a change INSIDE them does not reach the callers' pins: tests/verify-acgl2-ground-by-distance.ts runs those blocks. Any change outside them still
+ * fails the caller's comparison.
  *   1. land.ts: `groundTexel` and `g_broad` (the ground's texture by distance, landTexScale negative), and the land program's samples going through it;
  *   2. water.ts, level 1: `dwWaPace`, the same speed in metres on every block;
  *   3. water.ts, level 2: the water pattern by distance from the character instead of by the block's cell count.
