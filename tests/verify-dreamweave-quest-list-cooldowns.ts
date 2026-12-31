@@ -13,7 +13,7 @@ import { QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/que
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import {
-  DEFAULT_FOLDS, DEFAULT_LIST_PREFS, GROUP_ORDER, LIST_EMPTY_TEXT, RewardBit, amountText, bitMask, buildListView, hiddenMatchesText, parseListPrefs, pickFilteredRandom, readyAtText,
+  DEFAULT_FOLDS, DEFAULT_LIST_PREFS, GROUP_ORDER, SECTION_LOOKS, LIST_EMPTY_TEXT, RewardBit, amountText, bitMask, buildListView, hiddenMatchesText, parseListPrefs, pickFilteredRandom, readyAtText,
   sectionFolded, serializeListPrefs, type ListOptions, type ListOrder, type ListPrefs,
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { LIST_PAGE_ROWS, QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
@@ -108,6 +108,21 @@ describe('sections', () => {
     m.panel.close();
     m.open();
     expect(GROUP_ORDER.map((g) => m.isOpen(g))).toEqual([false, false, false, true, true, false]);
+  });
+  it('every section has a colour and an icon, and its bar shows them: chevron, icon, label, count', async () => {
+    for (const g of GROUP_ORDER) {
+      expect(SECTION_LOOKS[g].color).toMatch(/^#[0-9a-f]{6}$/);
+      expect(SECTION_LOOKS[g].icon.length).toBeGreaterThan(0);
+    }
+    const m = await mount([e({ questId: 'n' }), e({ questId: 'x', locked: true }), done('d'), cooling('c', 60), ready('r'), e({ questId: 'p', started: true })]);
+    for (const g of GROUP_ORDER) {
+      const [chevron, icon, label, count] = [...m.head(g).children];
+      expect([chevron!.tagName, icon!.tagName, label!.className, count!.className]).toEqual(['svg', 'svg', 'dwql-fold-label', 'dwql-count']);
+      expect([icon!.getAttribute('width'), icon!.getAttribute('stroke-width'), icon!.getAttribute('aria-hidden')]).toEqual(['13', '2.4', 'true']);
+      expect(icon!.children.length).toBe(SECTION_LOOKS[g].icon.length);
+      expect(m.head(g).style.color).not.toBe('');
+    }
+    expect(m.head('readyAgain').style.color).not.toBe(m.head('onCooldown').style.color);
   });
   it('the header shows the label, then the count', async () => {
     const m = await mount([e({ questId: 'n' })]);

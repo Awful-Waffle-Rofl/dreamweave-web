@@ -13,7 +13,7 @@ import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
 import {
   DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, LIST_STALLED_TEXT, NO_REWARD_MATCH_TEXT, ORDER_CHOICES, REASON_CHOICES, REPEAT_CHOICES, REWARD_GROUPS, REWARD_MASK_ALL,
-  bitMask, buildListView, groupMask, hiddenMatchesText, isHeldOpen, pickFilteredRandom, type GroupId, type ListGroupView, type ListOrder, type ListPrefs, type ListRowView, type ListView,
+  SECTION_LOOKS, bitMask, buildListView, groupMask, hiddenMatchesText, isHeldOpen, pickFilteredRandom, type GroupId, type ListGroupView, type ListOrder, type ListPrefs, type ListRowView, type ListView,
   type ReasonChoice, type RepeatChoice,
 } from './questListModel.js';
 import { CLOCK_SHAPES } from './clockIcon.js';
@@ -141,10 +141,12 @@ ${r} .dwql-rchip[aria-pressed="true"]{border-color:#c9a04a;color:#e4cc83;backgro
 ${r} .dwql-pop button:focus-visible,${r} .dwql-funnel:focus-visible,${r} .dwql-fpill:focus-visible,${r} .dwql-clear:focus-visible{outline:1px solid #e4cc83;outline-offset:1px}
 ${r} .dwql-body{scroll-padding-top:${BAR_CLEARANCE_PX}px}
 ${r} .dwql-bar{position:sticky;top:0;z-index:1;flex:none;display:flex;gap:6px;align-items:center;width:100%;box-sizing:border-box;margin:4px 0 0;padding:5px 8px;
-  background:#332d17;border:0;border-radius:4px;color:#e4cc83;font:700 13px/1.35 Inter,system-ui,sans-serif;text-align:left;cursor:pointer}
+  background:#2a2614;border:0;border-radius:4px;font:700 13px/1.35 Inter,system-ui,sans-serif;text-align:left;cursor:pointer}
 ${r} .dwql-bar:focus-visible{outline:1px solid #e4cc83;outline-offset:-2px}
 ${r} .dwql-bar svg{flex:none}
-${r} .dwql-count,${r} .dwql-next{color:#b9ae8a;font-size:12px;font-weight:400}
+${r} .dwql-count,${r} .dwql-next{font-size:12px;font-weight:400}
+${r} .dwql-count{color:#b9ae8a}
+${r} .dwql-next{color:#e4cc83}
 ${r} .dwql-next{margin-left:auto;display:flex;gap:4px;align-items:center;font-variant-numeric:tabular-nums;white-space:nowrap}
 ${r} .dwql-amount{color:#e4cc83;font-size:12px;font-variant-numeric:tabular-nums}
 ${r} .dwql-time{display:flex;gap:4px;align-items:center;color:#b9ae8a;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -845,7 +847,12 @@ export class QuestLogPanel {
     head.className = 'dwql-group dwql-bar';
     head.dataset.fold = g.id;
     head.setAttribute('aria-expanded', g.folded ? 'false' : 'true');
-    head.append(this.strokeSvg(12, [['path', [['d', g.folded ? CHEVRON_FOLDED : CHEVRON_OPEN]]]]), this.el('span', 'dwql-fold-label', g.label), this.el('span', 'dwql-count', `  ${g.count}`));
+    const look = SECTION_LOOKS[g.id];
+    head.style.color = look.color; // the chevron, icon and label; the count and "next in" have their own
+    const icon = this.strokeSvg(13, look.icon);
+    icon.setAttribute('stroke-width', '2.4');
+    icon.classList.add('dwql-section-icon');
+    head.append(this.strokeSvg(12, [['path', [['d', g.folded ? CHEVRON_FOLDED : CHEVRON_OPEN]]]]), icon, this.el('span', 'dwql-fold-label', g.label), this.el('span', 'dwql-count', `  ${g.count}`));
     if (g.soonestText) {
       const next = this.el('span', 'dwql-next');
       next.append(this.strokeSvg(11, CLOCK_SHAPES), this.doc.createTextNode(`next in ${g.soonestText}`));

@@ -25,9 +25,21 @@ whatever its level.
 **Every section folds.** One saved choice per section. The first time, Complete and Not available yet are folded and the rest are open. A folded section
 takes no page rows.
 
-**Headers** are full-width button bars: background `#332d17`, radius 4px, padding 5px 8px, a 13px bold `#e4cc83` label in normal case, the count beside it
-in `#b9ae8a` 12px, a chevron at the left, and on On cooldown `next in 42m` at the right. Rows sit under the bar with 8px side padding, and there is 4px of
+**Headers** are full-width button bars: background `#2a2614`, radius 4px, padding 5px 8px. In the bar: chevron, section icon, label (13px bold, normal
+case), count (`#b9ae8a` 12px), and on On cooldown `next in 42m` in gold at the right. Rows sit under the bar with 8px side padding, and there is 4px of
 extra space above each bar. The bar sticks to the top of the scrolling list. The look lives in one CSS class (`.dwql-bar`).
+
+The chevron, icon and label take the section's colour. Icons are 13px stroke SVGs (stroke 2.4, round caps and joins), kept with the colours in one table
+keyed by section (`SECTION_LOOKS`):
+
+| Section | Colour | Icon |
+|---|---|---|
+| In progress | `#e4cc83` | play triangle |
+| Ready again | `#8fce8a` | circular arrow |
+| On cooldown | `#a9c3dd` | the shared clock |
+| Complete | `#b9ae8a` | check mark |
+| Not available yet | `#b9ae8a` | padlock |
+| Not started | `#e9e1c8` | plus |
 
 **Search** opens every section with a match, whatever its saved state, and a section with no match is not shown. A header click during a search folds that
 section for that search text only. Clearing the box brings the saved state back. A search never changes the saved choices.

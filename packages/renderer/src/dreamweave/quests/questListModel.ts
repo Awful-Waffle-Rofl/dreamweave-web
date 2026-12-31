@@ -4,6 +4,7 @@
  */
 import type { LogEntry, QuestAmounts, QuestReward, QuestSeason } from './questTracker.js';
 import { cooldownBriefFor, cooldownTextFor } from './questTrackerPanelModel.js';
+import { CLOCK_SHAPES } from './clockIcon.js';
 
 /** A section as the window shows it: the server's `repeatable` group is split into Ready again and On cooldown, and `notStarted` into what can be started and what cannot. */
 export type GroupId = 'progress' | 'readyAgain' | 'onCooldown' | 'complete' | 'unavailable' | 'notStarted';
@@ -12,6 +13,17 @@ export type GroupId = 'progress' | 'readyAgain' | 'onCooldown' | 'complete' | 'u
 export const GROUP_ORDER: readonly GroupId[] = ['progress', 'readyAgain', 'onCooldown', 'complete', 'unavailable', 'notStarted'];
 export const GROUP_LABELS: Readonly<Record<GroupId, string>> = {
   progress: 'In progress', readyAgain: 'Ready again', onCooldown: 'On cooldown', complete: 'Complete', unavailable: 'Not available yet', notStarted: 'Not started',
+};
+/** A header bar's colour and icon (shapes on the 24 px box, stroked in that colour). */
+export interface SectionLook { color: string; icon: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string]>]> }
+const path = (d: string): SectionLook['icon'] => [['path', [['d', d]]]];
+export const SECTION_LOOKS: Readonly<Record<GroupId, SectionLook>> = {
+  progress: { color: '#e4cc83', icon: path('M7 4.5v15l12-7.5z') },
+  readyAgain: { color: '#8fce8a', icon: path('M20 11a8 8 0 1 0-2.3 6.3M20 4.5V11h-6.5') },
+  onCooldown: { color: '#a9c3dd', icon: CLOCK_SHAPES },
+  complete: { color: '#b9ae8a', icon: path('M4.5 12.5l5 5 10-11') },
+  unavailable: { color: '#b9ae8a', icon: path('M7 11V8a5 5 0 0 1 10 0v3M5.5 11h13v9h-13z') },
+  notStarted: { color: '#e9e1c8', icon: path('M12 5v14M5 12h14') },
 };
 /** Every section folds; true is folded. */
 export type FoldState = Record<GroupId, boolean>;
