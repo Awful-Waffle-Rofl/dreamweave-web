@@ -22,6 +22,7 @@ import { getAppropriateName, ItemType, ObjectDescriptionFlag } from '@ac/shared'
 export interface UseTargetRecord {
   name: string;
   pluralName?: string;
+  materialType?: number;
   stackSize?: number;
   itemType?: number;
   objectDescFlags?: number;
@@ -75,7 +76,7 @@ function fromRecord(guid: number, r: UseTargetRecord, owned: boolean): UseTarget
   const flags = r.objectDescFlags === undefined ? undefined : r.objectDescFlags >>> 0;
   return {
     guid,
-    name: getAppropriateName(r.name, r.pluralName, r.stackSize),
+    name: getAppropriateName(r.name, r.pluralName, r.stackSize, r.materialType),
     itemType: (r.itemType ?? 0) >>> 0,
     stackSize: r.stackSize ?? 0,
     objectDescFlags: flags,

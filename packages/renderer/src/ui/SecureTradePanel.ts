@@ -140,6 +140,7 @@ export interface TradeDragItem {
   guid: number;
   name: string;
   pluralName?: string;
+  materialType?: number;
   weenieClassId: number;
   stackSize: number;
   itemType?: number;
@@ -165,8 +166,8 @@ export const TRADE_STRINGS = {
  * is named plural — the server's PluralName, else the singular with "s" /
  * "es" appended client-side ("Pyreals": weenie 273 has no PluralName).
  */
-export function tradeAppropriateName(item: Pick<TradeDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return getAppropriateName(item.name, item.pluralName, Math.floor(item.stackSize));
+export function tradeAppropriateName(item: Pick<TradeDragItem, 'name' | 'pluralName' | 'stackSize' | 'materialType'>): string {
+  return getAppropriateName(item.name, item.pluralName, Math.floor(item.stackSize), item.materialType);
 }
 
 /**
@@ -181,12 +182,12 @@ export const TRADE_NOTICE_TEMPLATES = Object.freeze({
 });
 
 /** AddItem's walk notice (.rdata 0x7b7408). */
-export function tradeContentsNotice(item: Pick<TradeDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
+export function tradeContentsNotice(item: Pick<TradeDragItem, 'name' | 'pluralName' | 'stackSize' | 'materialType'>): string {
   return TRADE_NOTICE_TEMPLATES.contents.replace('%s', () => tradeAppropriateName(item));
 }
 
 /** AcceptDragObject's split notice (.rdata 0x7b7480). */
-export function tradeSplitNotice(item: Pick<TradeDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
+export function tradeSplitNotice(item: Pick<TradeDragItem, 'name' | 'pluralName' | 'stackSize' | 'materialType'>): string {
   return TRADE_NOTICE_TEMPLATES.split.replace('%s', () => tradeAppropriateName(item));
 }
 

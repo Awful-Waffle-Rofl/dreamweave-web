@@ -1,3 +1,22 @@
+import { MATERIAL_NAMES } from '../loot/MaterialTypes.js';
+
+/**
+ * The material step GetObjectName @ 0058e6e0 runs on whichever name it picked
+ * (singular or plural) when pwd._material_type > 0: every copy of the
+ * material's name is taken out of the object name, the rest is trimmed if
+ * anything was taken, and the material goes in front ("%s %s", .rdata
+ * 0x7e3fe0). Display only: stored names, and what loot rules and automation
+ * match on, stay as the server sent them. A material id we cannot name, or an
+ * empty name, leaves the name as it is.
+ */
+export function withMaterialName(name: string, materialType: number | undefined): string {
+  if (!name || !materialType || materialType <= 0) return name;
+  const material = MATERIAL_NAMES[materialType];
+  if (!material) return name;
+  const rest = name.includes(material) ? name.split(material).join('').trim() : name;
+  return `${material} ${rest}`;
+}
+
 /**
  * CORE.10.e — retail stack-name selection, mirroring
  * ACCWeenieObject::GetObjectName @ 0058e6e0 (NAME_APPROPRIATE branch):
@@ -19,9 +38,10 @@ export function getAppropriateName(
   name: string,
   pluralName: string | undefined,
   stackSize: number | undefined,
+  materialType?: number,
 ): string {
-  if ((stackSize ?? 0) < 2) return name;
-  return getPluralName(name, pluralName);
+  if ((stackSize ?? 0) < 2) return withMaterialName(name, materialType);
+  return getPluralName(name, pluralName, materialType);
 }
 
 /**
@@ -32,8 +52,7 @@ export function getAppropriateName(
  * @ 0058eae0 names the object this way for the merge / split verb lines
  * (CORE.17.k.c.a).
  */
-export function getPluralName(name: string, pluralName: string | undefined): string {
-  if (pluralName) return pluralName;
-  if (!name) return name;
-  return name.endsWith('s') ? `${name}es` : `${name}s`;
+export function getPluralName(name: string, pluralName: string | undefined, materialType?: number): string {
+  const plural = pluralName ? pluralName : !name ? name : name.endsWith('s') ? `${name}es` : `${name}s`;
+  return withMaterialName(plural, materialType);
 }

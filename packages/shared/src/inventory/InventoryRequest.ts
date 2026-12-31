@@ -116,14 +116,15 @@ export const ATTEMPT_FAILED_SUFFIX: Readonly<Record<number, string>> = Object.fr
 export interface AttemptFailedObject {
   readonly name: string;
   readonly pluralName?: string;
+  readonly materialType?: number;
   readonly stackSize?: number;
 }
 
 /** GetObjectNameWide(this, nameType, 0) as ServerSaysAttemptFailed calls it. */
 export function attemptFailedObjectName(obj: AttemptFailedObject, nameType: AttemptFailedNameType): string {
   return nameType === 'plural'
-    ? getPluralName(obj.name, obj.pluralName)
-    : getAppropriateName(obj.name, obj.pluralName, obj.stackSize);
+    ? getPluralName(obj.name, obj.pluralName, obj.materialType)
+    : getAppropriateName(obj.name, obj.pluralName, obj.stackSize, obj.materialType);
 }
 
 /** The verb line for a pending request, or '' when the request has no arm (None / ShopEvent). */

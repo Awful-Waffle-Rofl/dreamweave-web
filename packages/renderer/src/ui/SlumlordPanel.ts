@@ -282,6 +282,7 @@ export interface SlumlordDragItem {
   guid: number;
   name: string;
   pluralName?: string;
+  materialType?: number;
   weenieClassId: number;
   itemType: number;
   stackSize: number;
@@ -410,15 +411,15 @@ export function slumlordDragAcceptState(
  * is named plural — the server's PluralName, else the singular with "s" /
  * "es" appended client-side ("Pyreals": weenie 273 has no PluralName).
  */
-export function slumlordAppropriateName(item: Pick<SlumlordDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return getAppropriateName(item.name, item.pluralName, Math.floor(item.stackSize));
+export function slumlordAppropriateName(item: Pick<SlumlordDragItem, 'name' | 'pluralName' | 'stackSize' | 'materialType'>): string {
+  return getAppropriateName(item.name, item.pluralName, Math.floor(item.stackSize), item.materialType);
 }
 
 /** AcceptDragObject's success notice for the split gesture (.rdata 0x7b6bf0): a status line, not a refusal. */
 export const SLUMLORD_SPLIT_NOTICE_TEMPLATE = 'Splitting the %s before adding to housing panel';
 
 /** AcceptDragObject's success notice for the split gesture (.rdata 0x7b6bf0). */
-export function slumlordSplitNotice(item: Pick<SlumlordDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
+export function slumlordSplitNotice(item: Pick<SlumlordDragItem, 'name' | 'pluralName' | 'stackSize' | 'materialType'>): string {
   return SLUMLORD_SPLIT_NOTICE_TEMPLATE.replace('%s', () => slumlordAppropriateName(item));
 }
 

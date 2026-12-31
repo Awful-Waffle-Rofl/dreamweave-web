@@ -121,10 +121,10 @@ export const ITEM_STACK_TOOLTIP_FORMAT = '%d %s';
  * UIElement_UIItem::UpdateTooltip @ 004e1cb0: a stack above 1 reads
  * "<count> <plural name>", anything else the item's name.
  */
-export function itemTooltipText(name: string, pluralName: string | undefined, stackSize: number | undefined): string {
+export function itemTooltipText(name: string, pluralName: string | undefined, stackSize: number | undefined, materialType?: number): string {
   const n = stackSize ?? 0;
-  if (n > 1) return `${n} ${getAppropriateName(name, pluralName, n)}`;
-  return name;
+  if (n > 1) return `${n} ${getAppropriateName(name, pluralName, n, materialType)}`;
+  return getAppropriateName(name, pluralName, n, materialType);
 }
 
 /** Where a hovered item sits, for the 1999 hover text. */
@@ -134,6 +134,7 @@ export type ItemHoverPlace = 'pack' | 'worn' | 'external';
 export interface ItemHoverSubject {
   name: string;
   pluralName?: string;
+  materialType?: number;
   stackSize?: number;
   itemType?: number;
   validLocations?: number;
@@ -231,7 +232,7 @@ export function itemHoverText(
   item: ItemHoverSubject, place: ItemHoverPlace, text: ItemHoverText | null,
   vendorWorth?: { line: keyof ItemHoverText['vendorWorth']; price: number },
 ): string {
-  const name = itemTooltipText(item.name, item.pluralName, item.stackSize);
+  const name = itemTooltipText(item.name, item.pluralName, item.stackSize, item.materialType);
   if (!text) return name;
   let line = `${item.selling ? text.selling : ''}${name}`;
   if (((item.itemType ?? 0) & IT.Container) !== 0) line += text.container;

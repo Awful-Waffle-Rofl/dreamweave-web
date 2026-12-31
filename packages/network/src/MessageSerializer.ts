@@ -4131,6 +4131,8 @@ export interface VendorItemData {
   /** CORE.18.c.a — WeenieHeaderFlag.UiEffects (0 = not sent): the merchandise
    *  cell's RenderIcons outline tint (IconData::RenderIcons @ 0058d180). */
   uiEffects: number;
+  /** WeenieHeaderFlag.MaterialType (absent = not sent): the material GetObjectName puts before the name. */
+  materialType?: number;
   /** RECON.vendor-price-formulas — PublicWeenieDesc._bitfield / _itemsCapacity / _containersCapacity (InqListSlotCount). */
   objectDescFlags?: number;
   itemsCapacity?: number;
@@ -4301,7 +4303,8 @@ export function parseApproachVendor(payload: Uint8Array): ApproachVendorData | n
         if (weenieFlags & WeenieHeaderFlag.IconOverlay) iconOverlayId = r.readPackedDwordOfKnownType(0x06000000);
         let iconUnderlayId = 0;
         if (weenieFlags2 & WeenieHeaderFlag2.IconUnderlay) iconUnderlayId = r.readPackedDwordOfKnownType(0x06000000);
-        if (weenieFlags & WeenieHeaderFlag.MaterialType) r.readUInt32();
+        let materialType = 0;
+        if (weenieFlags & WeenieHeaderFlag.MaterialType) materialType = r.readUInt32();
         // BUG.cooldown-id-duration-discarded — captured (see parseCreateObject):
         // a vendor-stocked gem shows the same decile meter when the player is
         // on its shared cooldown.
@@ -4330,6 +4333,7 @@ export function parseApproachVendor(payload: Uint8Array): ApproachVendorData | n
           combatUse,
           maxStackSize,
           pluralName: pluralName || undefined,
+          materialType: materialType || undefined,
           iconOverlayId,
           iconUnderlayId,
           cooldownId,

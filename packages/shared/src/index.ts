@@ -71,7 +71,7 @@ export { EquipmentSystem, OptimisticEquipmentTracker } from './inventory/Equipme
 export { resolveAutoWield, blocksUseOfShield, isMergeAttemptLegal, UISlotSide, AUTOWIELD_CANNOT_WIELD_MORE, AUTOWIELD_RINGS_FULL, AUTOWIELD_MOVING_TO_BACKPACK, AUTOWIELD_CANNOT_UNWIELD_SUFFIX, autoWieldMovingLine, autoWieldRetryDue, type ShieldBlockRule } from './inventory/AutoWield.js';
 export type { AutoWieldItem, AutoWieldResolution, AutoWieldStack, EquippedLookup, PendingAutoWieldRetry } from './inventory/AutoWield.js';
 export type { EquippedItem, WieldRequirement, EquipResult, PendingEquipmentAction } from './inventory/EquipmentSystem.js';
-export { getAppropriateName, getPluralName } from './inventory/objectName.js';
+export { getAppropriateName, getPluralName, withMaterialName } from './inventory/objectName.js';
 export {
   InventoryRequest, InventoryRequestTracker, ATTEMPT_FAILED_VERB, ATTEMPT_FAILED_SUFFIX,
   INVENTORY_REQUEST_PENDING_TEXT, INVENTORY_REQUEST_ATTACKING_TEXT, inventoryRequestRefusalText,

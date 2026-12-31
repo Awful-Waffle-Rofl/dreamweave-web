@@ -417,8 +417,8 @@ import { runRetryingOnArrival } from './dat/streaming/RetryOnArrival.js';
 import { resolveObjectPhysics, createServerObjectMissileSweep, type ObjectPhysicsModel } from './world/ObjectCollision.js';
 import { physicsDescDefaultScriptId, playCreationDefaultScript, playScriptTypeInOrder, playScriptDid, PendingPlayScripts, type PlayScriptSink } from './effects/PlayScriptResolve.js';
 import { LocalPlayerDefaults, fileSelfParts, initLocalPlayerObject, type SetupDefaultsDeps } from './world/LocalPlayerObject.js';
-import { examineHeldItem, resolveExamineHeader } from './ui/examineHeader.js';
-import { chooseExaminePage, examineTitle, examineInscription, type ExaminationView } from './ui/examine/ExaminationWindow.js';
+import { examineHeaderTitle, examineHeldItem, resolveExamineHeader } from './ui/examineHeader.js';
+import { chooseExaminePage, examineInscription, type ExaminationView } from './ui/examine/ExaminationWindow.js';
 import { buildItemAppraisalText, type ItemAppraisalContext } from './ui/examine/ItemAppraisalText.js';
 import { buildItemAppraisalContext } from './dreamweave/ui/itemPopover/appraisalContext.js';
 import { composeItemPopoverInfo, maybeWireItemPopover } from './dreamweave/ui/itemPopover/wireItemPopover.js';
@@ -4782,7 +4782,7 @@ async function main() {
     // `source._targetType & target itemType` (BUG.weenie-targettype-discarded; 0 = no
     // restriction), each refusal a 0x1a line with nothing sent; a pass prints "Using the X
     // with the Y" / "… on <player>" before the request.
-    const srcName = getAppropriateName(src.name, src.pluralName, src.stackSize);
+    const srcName = getAppropriateName(src.name, src.pluralName, src.stackSize, src.materialType);
     const compat = targetCompatibleWithObject(
       { name: srcName, useability: src.usable ?? 0, targetType: src.targetType ?? 0, ownedByPlayer: true },
       tgt && { ...tgt, beingTraded: gameUI.tradeStateGuids().has(tgt.guid) },
@@ -4871,7 +4871,7 @@ async function main() {
       // FAITHFUL.384 — Prefer the server-broadcast level when known
       // (PropertyInt.Level mirror), fall back to 0.
       // healthFraction stays unknown until a health reply (healthReceived).
-      id: obj.guid, name: obj.name, pluralName: obj.pluralName || undefined,
+      id: obj.guid, name: obj.name, pluralName: obj.pluralName || undefined, materialType: obj.materialType,
       level: obj.level ?? 0, healthFraction: 0,
       distance: 0, type: targetType, iconDid: obj.iconId,
       // CORE.10.a — a ground stack of >=2 drives the toolbar split UI.
@@ -5220,6 +5220,7 @@ async function main() {
           id: serverHit.guid,
           name: serverHit.name,
           pluralName: serverHit.pluralName || undefined,
+          materialType: serverHit.materialType,
           level: 0,
           healthFraction: 0, // unknown until a health reply (healthReceived)
           distance: 0,
@@ -5572,7 +5573,7 @@ async function main() {
         id: item.id, validLocations: item.validLocations, combatUse: item.combatUse, itemType: item.itemType, ammoType: item.ammoType, weenieClassId: item.weenieClassId,
         stackSize: item.stackSize, maxStackSize: item.maxStackSize, inTrade: tradeGuids.has(item.id),
         dragAmount: getObjectSplitSize(item.id, item.stackSize, gameUI.hudState.target?.id ?? 0, gameUI.getToolbarSplitState()).amount,
-        name: item.name, pluralName: item.pluralName,
+        name: item.name, pluralName: item.pluralName, materialType: item.materialType,
       },
       occupiedMask, equippedAt, side, allowOtherSide,
       (id) => {
@@ -5634,7 +5635,7 @@ async function main() {
         // PanelUI_AutoWield @ 0x4fee20 writes the same line.
         const blocker = playerState.equipment.getAll().find((e) => e.id === res.blockingId);
         if (blocker) {
-          const name = getAppropriateName(blocker.name, blocker.pluralName, blocker.stackSize);
+          const name = getAppropriateName(blocker.name, blocker.pluralName, blocker.stackSize, blocker.materialType);
           gameUI.displayErrorText(autoWieldMovingLine(name, sent));
         }
       }
@@ -5783,7 +5784,7 @@ async function main() {
         (g) => gameUI.getTradeData().theirItems.find((i) => i.guid >>> 0 === g),
         (g) => {
           const v = activeVendorBuyItems.find((i) => i.guid >>> 0 === g);
-          return v && { name: v.name, pluralName: v.pluralName, stackSize: v.descStackSize, itemType: v.itemType, objectDescFlags: v.objectDescFlags };
+          return v && { name: v.name, pluralName: v.pluralName, materialType: v.materialType, stackSize: v.descStackSize, itemType: v.itemType, objectDescFlags: v.objectDescFlags };
         },
       ],
     });
@@ -5811,7 +5812,7 @@ async function main() {
     return {
       owned: false, name: obj.name,
       eligible: isShortcutEligible({ isPlayer, stuck, itemType: obj.itemType }),
-      item: { iconDid: obj.iconId, name: obj.name, itemType: obj.itemType },
+      item: { iconDid: obj.iconId, name: obj.name, materialType: obj.materialType, itemType: obj.itemType },
     };
   }
   itemShortcutRestorer.itemOf = (id) => shortcutTargetOf(id)?.item;
@@ -5849,7 +5850,7 @@ async function main() {
       if (held) {
         const cap = held.itemsCapacity;
         return {
-          id, name: held.name, weenieClassId: held.weenieClassId ?? 0, stackSize: held.stackSize ?? 0, maxStackSize: held.maxStackSize ?? 0,
+          id, name: getAppropriateName(held.name, held.pluralName, held.stackSize, held.materialType), weenieClassId: held.weenieClassId ?? 0, stackSize: held.stackSize ?? 0, maxStackSize: held.maxStackSize ?? 0,
           itemsCapacity: cap === undefined ? 0 : cap < 0 ? -1 : cap, containersCapacity: 0,
           isContainer: heldIsContainer(held), holder: cap !== undefined || ((held.objectDescFlags ?? 0) & 0x1) !== 0,
           inTrade: tradeGuids.has(id), isPlayer: false,
@@ -6017,9 +6018,9 @@ async function main() {
         ? { iconDid: inOpen.iconDid, iconOverlayDid: inOpen.iconOverlayDid, iconUnderlayDid: inOpen.iconUnderlayDid, itemType: inOpen.itemType, uiEffects: inOpen.uiEffects }
         : { iconDid: obj?.iconId ?? 0, iconOverlayDid: obj?.iconOverlayId, iconUnderlayDid: obj?.iconUnderlayId, itemType: obj?.itemType, uiEffects: obj?.uiEffects };
     // GetObjectNameWide(id, 2) — the NAME_APPROPRIATE name AcceptDragObject's "Already attempting…" line uses.
-    const name = held ? getAppropriateName(held.name, held.pluralName, held.stackSize)
-      : inOpen ? getAppropriateName(inOpen.name, inOpen.pluralName, inOpen.stackSize)
-        : obj?.name ?? '';
+    const name = held ? getAppropriateName(held.name, held.pluralName, held.stackSize, held.materialType)
+      : inOpen ? getAppropriateName(inOpen.name, inOpen.pluralName, inOpen.stackSize, inOpen.materialType)
+        : obj ? getAppropriateName(obj.name, obj.pluralName, obj.stackSize, obj.materialType) : '';
     gameUI.showPendingInPack({ guid, packSlot: gameUI.getSelectedPackSlot(), index, name, ...look });
   }
   /** AttemptToPlaceInContainer(item, player, 0, autoMerge = 1, 0) — the toolbar's non-owned drop and AutoWield's dequip. */
@@ -6163,11 +6164,11 @@ async function main() {
   /** CObjectMaint::GetWeenieObject for the failed-attempt line: name / plural / stack of anything the client knows, the player included. */
   const resolveAttemptFailedObject = (guid: number): AttemptFailedObject | undefined => {
     const own = playerState.inventory.getItem(guid) ?? playerState.equipment.getAll().find((e) => e.id === guid);
-    if (own) return { name: own.name, pluralName: own.pluralName, stackSize: own.stackSize };
+    if (own) return { name: own.name, pluralName: own.pluralName, materialType: own.materialType, stackSize: own.stackSize };
     const held = openContainer.items().find((i) => i.guid === guid);
-    if (held) return { name: held.name, pluralName: held.pluralName, stackSize: held.stackSize };
+    if (held) return { name: held.name, pluralName: held.pluralName, materialType: held.materialType, stackSize: held.stackSize };
     const world = serverObjectManager?.getObject(guid);
-    if (world) return { name: world.name, pluralName: world.pluralName, stackSize: world.stackSize };
+    if (world) return { name: world.name, pluralName: world.pluralName, materialType: world.materialType, stackSize: world.stackSize };
     if (aceCharGuid !== null && guid === aceCharGuid) return { name: playerState.name || '', stackSize: 0 };
     return undefined;
   };
@@ -6205,7 +6206,7 @@ async function main() {
   // CORE.17.k.b.b.c.c.a.a.a — gmSlumlordUI::m_iidOwner: the slumlord whose
   // HouseProfile the dialog shows (OnObjectRangeExit compares against it).
   let activeSlumlordGuid = 0;
-  let activeVendorBuyItems: Array<{ guid: number; weenieClassId: number; name: string; pluralName?: string; itemType?: number; objectDescFlags?: number; descStackSize?: number; price: number; burden: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }> = [];
+  let activeVendorBuyItems: Array<{ guid: number; weenieClassId: number; name: string; pluralName?: string; materialType?: number; itemType?: number; objectDescFlags?: number; descStackSize?: number; price: number; burden: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }> = [];
   // FAITHFUL.470 — cache the vendor's merchandise filter + buyPrice
   // while the panel is open so the sell tab can be re-computed from
   // the latest inventory whenever it changes. ACE doesn't push a
@@ -7692,7 +7693,7 @@ async function main() {
       const held = self ? playerState.equipment.getAll().find(e => e.id === self.id) : undefined;
       if (held) {
         return {
-          id: held.id, name: held.name, weenieClassId: held.weenieClassId, itemType: held.itemType ?? 0,
+          id: held.id, name: getAppropriateName(held.name, held.pluralName, held.stackSize, held.materialType), weenieClassId: held.weenieClassId, itemType: held.itemType ?? 0,
           objectDescFlags: held.objectDescFlags ?? 0, stackSize: held.stackSize, maxStackSize: held.maxStackSize,
           inTrade: false,
         };
@@ -7703,7 +7704,7 @@ async function main() {
     }
     if (!hit) return null;
     return {
-      id: hit.guid, name: hit.name, weenieClassId: hit.weenieClassId, itemType: hit.itemType,
+      id: hit.guid, name: getAppropriateName(hit.name, hit.pluralName, hit.stackSize, hit.materialType), weenieClassId: hit.weenieClassId, itemType: hit.itemType,
       objectDescFlags: hit.objectDescFlags, stackSize: hit.stackSize, maxStackSize: hit.maxStackSize ?? 0,
       inTrade: false,
     };
@@ -7716,7 +7717,7 @@ async function main() {
       if (!obj) return null;
       // A ground container's item (dragged off its item row) is not IN_3D_VIEW.
       const inContainer = openContainer.items().some((i) => i.guid === obj.guid);
-      return { source, item: { id: obj.guid, name: obj.name, ownedByPlayer: false, inTrade: false, in3DView: !inContainer, itemType: obj.itemType, weenieClassId: obj.weenieClassId, stackSize: obj.stackSize, maxStackSize: obj.maxStackSize ?? 0 } };
+      return { source, item: { id: obj.guid, name: getAppropriateName(obj.name, obj.pluralName, obj.stackSize, obj.materialType), ownedByPlayer: false, inTrade: false, in3DView: !inContainer, itemType: obj.itemType, weenieClassId: obj.weenieClassId, stackSize: obj.stackSize, maxStackSize: obj.maxStackSize ?? 0 } };
     }
     const inv = source.kind === 'inventory'
       ? playerState.inventory.getItem(source.guid)
@@ -7725,7 +7726,7 @@ async function main() {
     return {
       source, inventoryItem: inv,
       item: {
-        id: inv.id, name: inv.name, ownedByPlayer: true, inTrade: gameUI.tradeStateGuids().has(inv.id), in3DView: false, itemType: inv.itemType,
+        id: inv.id, name: getAppropriateName(inv.name, inv.pluralName, inv.stackSize, inv.materialType), ownedByPlayer: true, inTrade: gameUI.tradeStateGuids().has(inv.id), in3DView: false, itemType: inv.itemType,
         weenieClassId: inv.weenieClassId ?? 0, stackSize: inv.stackSize, maxStackSize: inv.maxStackSize ?? 0,
       },
     };
@@ -7814,14 +7815,14 @@ async function main() {
     const obj = serverObjectManager?.getObject(guid);
     if (obj) {
       return {
-        id: obj.guid, name: obj.name, weenieClassId: obj.weenieClassId, itemType: obj.itemType,
+        id: obj.guid, name: getAppropriateName(obj.name, obj.pluralName, obj.stackSize, obj.materialType), weenieClassId: obj.weenieClassId, itemType: obj.itemType,
         objectDescFlags: obj.objectDescFlags, stackSize: obj.stackSize, maxStackSize: obj.maxStackSize ?? 0, inTrade: false,
       };
     }
     const inv = playerState.inventory.getItem(guid) ?? playerState.equipment.getAll().find((e) => e.id === guid);
     if (!inv) return null;
     return {
-      id: inv.id, name: inv.name, weenieClassId: inv.weenieClassId ?? 0, itemType: inv.itemType ?? 0, objectDescFlags: 0,
+      id: inv.id, name: getAppropriateName(inv.name, inv.pluralName, inv.stackSize, inv.materialType), weenieClassId: inv.weenieClassId ?? 0, itemType: inv.itemType ?? 0, objectDescFlags: 0,
       stackSize: inv.stackSize, maxStackSize: inv.maxStackSize ?? 0, inTrade: gameUI.tradeStateGuids().has(inv.id),
     };
   }
@@ -7872,7 +7873,7 @@ async function main() {
       .filter((child) => child.containerId === item.id && !seen.has(child.id))
       .map((child) => slumlordDragItemFor(child, seen));
     return {
-      guid: item.id, name: item.name, pluralName: item.pluralName,
+      guid: item.id, name: item.name, pluralName: item.pluralName, materialType: item.materialType,
       weenieClassId: item.weenieClassId, itemType: item.itemType ?? 0, stackSize: item.stackSize, value: item.value,
       ownedByPlayer: true, containerId: item.containerId,
       ...(contents.length > 0 ? { contents } : {}),
@@ -7894,7 +7895,7 @@ async function main() {
       .filter((child) => child.containerId === item.id && !seen.has(child.id))
       .map((child) => tradeDragItemFor(child, seen));
     return {
-      guid: item.id, name: item.name, pluralName: item.pluralName,
+      guid: item.id, name: item.name, pluralName: item.pluralName, materialType: item.materialType,
       weenieClassId: item.weenieClassId, stackSize: item.stackSize, itemType: item.itemType ?? 0,
       objectDescFlags: item.objectDescFlags, itemsCapacity: item.itemsCapacity,
       ownedByPlayer: true, containerId: item.containerId,
@@ -8047,7 +8048,7 @@ async function main() {
     /** "You must remove your <blocker> to wear that": what the non-replace path says for a covered wear. */
     const blockedLine = (blockerId: number): string => {
       const b = playerState.equipment.getAll().find((e) => e.id === blockerId);
-      return PAPERDOLL_STRINGS.mustRemoveToWear.replace('%s', b ? getAppropriateName(b.name, b.pluralName, b.stackSize) : 'armor');
+      return PAPERDOLL_STRINGS.mustRemoveToWear.replace('%s', b ? getAppropriateName(b.name, b.pluralName, b.stackSize, b.materialType) : 'armor');
     };
     return runWearStep({
       decide: (skipGate) => {
@@ -8063,13 +8064,13 @@ async function main() {
         const sent = runPlacement(blockerId, r, `auto-dequip for wear of 0x${item.id.toString(16)}`);
         return {
           sent, containerId: r.kind === 'put' ? r.containerId : null,
-          name: getAppropriateName(blocker.name, blocker.pluralName, blocker.stackSize),
+          name: getAppropriateName(blocker.name, blocker.pluralName, blocker.stackSize, blocker.materialType),
         };
       },
       blockedLine,
       // Before anything comes off: the refusals the server would give after the player was already stripped.
       refusal: (firstBlockerId) => wearReplaceRefusal({
-        itemName: getAppropriateName(item.name, item.pluralName, item.stackSize),
+        itemName: getAppropriateName(item.name, item.pluralName, item.stackSize, item.materialType),
         blockedLine: blockedLine(firstBlockerId),
         inTrade: gameUI.tradeStateGuids().has(item.id),
         ground,
@@ -8115,7 +8116,7 @@ async function main() {
     if (!entry) return null;
     const obj = serverObjectManager?.getObject(guid);
     return {
-      id: guid, weenieClassId: entry.weenieClassId ?? 0, name: entry.name, pluralName: entry.pluralName,
+      id: guid, weenieClassId: entry.weenieClassId ?? 0, name: entry.name, pluralName: entry.pluralName, materialType: entry.materialType,
       value: 0, burden: 0, stackSize: obj?.stackSize ?? entry.stackSize ?? 1, maxStackSize: obj?.maxStackSize ?? entry.maxStackSize ?? 0,
       stackable: (obj?.maxStackSize ?? entry.maxStackSize ?? 0) > 1, containerId: 0,
       validLocations: entry.validLocations, itemType: entry.itemType, combatUse: entry.combatUse,
@@ -8442,7 +8443,7 @@ async function main() {
           guid: itemGuid, listGuid: openContainerGuid, packSlot: 0, index: pendingAt,
           iconDid: held.iconDid ?? 0, iconOverlayDid: held.iconOverlayDid, iconUnderlayDid: held.iconUnderlayDid,
           itemType: held.itemType, uiEffects: held.uiEffects,
-          name: getAppropriateName(held.name, held.pluralName, held.stackSize),
+          name: getAppropriateName(held.name, held.pluralName, held.stackSize, held.materialType),
         });
       }
       const sent = runPlacement(itemGuid, placement, 'item list drop (container)');
@@ -9057,7 +9058,7 @@ async function main() {
         const t = gameUI.hudState.target;
         const selectedGuid = selectedObjectId();
         if (!selectedGuid || !t) {
-          gameUI.displayErrorText(useObjectSelectTargetText(item.name));
+          gameUI.displayErrorText(useObjectSelectTargetText(getAppropriateName(item.name, item.pluralName, item.stackSize, item.materialType)));
           console.log(`[AC] Endowment use: no target selected for ${item.name}`);
           return;
         }
@@ -9065,7 +9066,7 @@ async function main() {
         // the selection read from its weenie (BUG.use-with-blank-target-name: not the HUD strip's copy).
         const tgt = useTargetObjectFor(selectedGuid);
         const compat = targetCompatibleWithObject(
-          { name: getAppropriateName(item.name, item.pluralName, item.stackSize), useability: item.usable ?? 0, targetType: item.targetType ?? 0, ownedByPlayer: true },
+          { name: getAppropriateName(item.name, item.pluralName, item.stackSize, item.materialType), useability: item.usable ?? 0, targetType: item.targetType ?? 0, ownedByPlayer: true },
           tgt && { ...tgt, beingTraded: gameUI.tradeStateGuids().has(tgt.guid) },
           aceCharGuid ?? 0, eraRules.useWithTargetText,
         );
@@ -11602,7 +11603,7 @@ async function main() {
         if (openContainerGuid) worldObjectRecords.remember(data.guid, data);
         const containedRecord = {
           guid: data.guid, containerId: data.containerId, name: data.name,
-          pluralName: data.pluralName, iconDid: data.iconId,
+          pluralName: data.pluralName, materialType: data.materialType, iconDid: data.iconId,
           stackSize: data.stackSize || 1, itemType: data.itemType,
           // CORE.17.o.b — a nested container's own list capacity.
           objectDescFlags: data.objectDescFlags ?? 0, itemsCapacity: data.itemsCapacity ?? 0,
@@ -11829,7 +11830,7 @@ async function main() {
           playerState.inventory.removeItem(data.itemGuid);
           inventoryDirty = true;
           openContainer.trackStoredItem(data.itemGuid, {
-            name: stored.name, pluralName: stored.pluralName,
+            name: stored.name, pluralName: stored.pluralName, materialType: stored.materialType,
             iconDid: stored.iconDid ?? 0, stackSize: stored.stackSize,
             itemType: stored.itemType, objectDescFlags: stored.objectDescFlags,
             // CORE.17.o.b — a stored pack's tab keeps its own capacity.
@@ -14004,7 +14005,7 @@ async function main() {
           hasCreatureProfile: !!data.creatureProfile,
           propertiesString: data.propertiesString, propertiesInt: data.propertiesInt,
         });
-        const title = examineTitle(name, obj?.stackSize ?? held?.stackSize ?? 1, data.propertiesString);
+        const title = examineHeaderTitle(header, obj?.stackSize ?? held?.stackSize ?? 1, data.propertiesString);
         console.log(`[AC] Examine 0x${data.guid.toString(16)} "${title}": page=${page} success=${data.success ?? true} flags=0x${data.flags.toString(16)} creatureProfile=${!!data.creatureProfile}`);
         // BUG.ac1999-appraisal-details — the weenie fields the item page is gated on, from wherever
         // the client holds the object: a shop ware's are its merchandise row's, a ground item's valid
@@ -14097,7 +14098,7 @@ async function main() {
           name: item.name,
           // CORE.10.f — stack/type/plural feed the toolbar strip when a
           // vendor row seeds the global selection (splitSize rules + label).
-          pluralName: item.pluralName,
+          pluralName: item.pluralName, materialType: item.materialType,
           stackSize: item.stackSize,
           itemType: item.itemType,
           // The toolbar Use button's desc inputs (HandleSelectionChanged).

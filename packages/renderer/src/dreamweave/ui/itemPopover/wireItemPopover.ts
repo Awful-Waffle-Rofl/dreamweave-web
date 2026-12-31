@@ -9,8 +9,7 @@ import { isDreamWeave } from '../../edition.js';
 import type { IdentifyResponseData } from '../../../network/ServerMessageHandler.js';
 import type { ItemIconSpec } from '../../../ui/ItemIconComposite.js';
 import type { ItemAppraisalContext } from '../../../ui/examine/ItemAppraisalText.js';
-import { examineTitle } from '../../../ui/examine/ExaminationWindow.js';
-import { examineHeldItem, resolveExamineHeader, type ExamineSource, type HeldItemSource } from '../../../ui/examineHeader.js';
+import { examineHeaderTitle, examineHeldItem, resolveExamineHeader, type ExamineSource, type HeldItemSource } from '../../../ui/examineHeader.js';
 import { createItemPopoverController, type ItemPopoverController } from './ItemPopoverController.js';
 import type { PopoverIcon } from './popoverModel.js';
 import { buildPopoverModel } from './popoverContent.js';
@@ -18,7 +17,7 @@ import type { ViewerSnapshot } from './requirements.js';
 import { getItemPopoverSettings } from './settings.js';
 
 export interface ItemPopoverItemInfo {
-  /** `examineTitle(...)`: the name (with the stack count) the Examine window would title the item with. */
+  /** `examineHeaderTitle(...)`: the name (with the material and stack count) the Examine window would title the item with. */
   title: string;
   icon?: PopoverIcon;
   /** The composited icon's inputs, for the host's item-icon renderer. */
@@ -44,7 +43,7 @@ export function composeItemPopoverInfo(
   const rows = stock ? [...containerItems, { ...stock, guid }] : containerItems;
   const header = resolveExamineHeader(guid, obj, examineHeldItem(guid, held, rows), data?.propertiesString);
   return {
-    title: examineTitle(header.name, obj?.stackSize ?? held?.stackSize ?? 1, data?.propertiesString),
+    title: examineHeaderTitle(header, obj?.stackSize ?? held?.stackSize ?? 1, data?.propertiesString),
     icon: header.iconId ? { iconId: header.iconId, overlayId: header.overlayDid, underlayId: header.underlayDid } : undefined,
     iconSpec: header.iconId ? { iconDid: header.iconId, overlayDid: header.overlayDid, underlayDid: header.underlayDid, itemType: header.itemType, effects: header.effects } : undefined,
   };

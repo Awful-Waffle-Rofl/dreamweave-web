@@ -1,3 +1,5 @@
+import { getAppropriateName } from '@ac/shared';
+import { examineTitle } from './examine/ExaminationWindow.js';
 /**
  * The name + icon an examine (IdentifyObject response) panel is headed with.
  * Retail's gmExaminationUI takes them from the object's own weenie —
@@ -15,6 +17,8 @@
  */
 export interface ExamineSource {
   name?: string;
+  pluralName?: string;
+  materialType?: number;
   iconId?: number;
   itemType?: number;
   uiEffects?: number;
@@ -24,6 +28,8 @@ export interface ExamineSource {
 
 export interface HeldItemSource {
   name: string;
+  pluralName?: string;
+  materialType?: number;
   iconDid?: number;
   itemType?: number;
   uiEffects?: number;
@@ -32,7 +38,10 @@ export interface HeldItemSource {
 }
 
 export interface ExamineHeader {
+  /** The object's stored name, without its material (examineHeaderTitle adds it). */
   name: string;
+  pluralName?: string;
+  materialType?: number;
   iconId: number;
   itemType?: number;
   effects?: number;
@@ -65,16 +74,25 @@ export function resolveExamineHeader(
 ): ExamineHeader {
   if (worldObj?.name) {
     return {
-      name: worldObj.name, iconId: worldObj.iconId ?? 0, itemType: worldObj.itemType, effects: worldObj.uiEffects,
+      name: worldObj.name, pluralName: worldObj.pluralName, materialType: worldObj.materialType, iconId: worldObj.iconId ?? 0, itemType: worldObj.itemType, effects: worldObj.uiEffects,
       overlayDid: worldObj.iconOverlayId || undefined, underlayDid: worldObj.iconUnderlayId || undefined,
     };
   }
   if (held?.name) {
     return {
-      name: held.name, iconId: held.iconDid ?? 0, itemType: held.itemType, effects: held.uiEffects,
+      name: held.name, pluralName: held.pluralName, materialType: held.materialType, iconId: held.iconDid ?? 0, itemType: held.itemType, effects: held.uiEffects,
       overlayDid: held.iconOverlayDid || undefined, underlayDid: held.iconUnderlayDid || undefined,
     };
   }
   const wireName = propertiesString?.get(NAME_PROPERTY);
   return { name: selfName || wireName || `Object 0x${(guid >>> 0).toString(16)}`, iconId: worldObj?.iconId ?? 0 };
+}
+
+/**
+ * The window title for a header: SetAppraiseInfo @ 004adae0 names the object
+ * with GetObjectName(NAME_APPROPRIATE), so a material is part of it and a
+ * stack reads plural, then SetTitleText's rules (examineTitle) apply.
+ */
+export function examineHeaderTitle(header: ExamineHeader, stackSize: number, propertiesString?: Map<number, string>): string {
+  return examineTitle(getAppropriateName(header.name, header.pluralName, stackSize, header.materialType), stackSize, propertiesString);
 }

@@ -100,6 +100,7 @@ export interface PaperdollDropObject {
   weenieClassId?: number;
   name: string;
   pluralName?: string;
+  materialType?: number;
   stackSize?: number;
   maxStackSize?: number;
   /** tradeState == 1 — listed in a secure trade. */
@@ -157,7 +158,7 @@ export interface PaperdollDropOutcome {
 
 const fmt = (template: string, name: string) => template.replace('%s', name);
 /** GetObjectNameWide(NAME_APPROPRIATE = 2). */
-const appropriate = (o: PaperdollDropObject) => getAppropriateName(o.name, o.pluralName, o.stackSize);
+const appropriate = (o: PaperdollDropObject) => getAppropriateName(o.name, o.pluralName, o.stackSize, o.materialType);
 
 /** CPlayerSystem::AutoWear @ 005601c0 / AutoWearIsLegal @ 0055ef40 with param_3 = 0. */
 function autoWear(obj: PaperdollDropObject, ctx: PaperdollWearContext): PaperdollDropOutcome {
@@ -270,7 +271,7 @@ function autoWield(obj: PaperdollDropObject, side: UISlotSide, ctx: PaperdollWea
     {
       id: obj.id, validLocations: valid, combatUse: obj.combatUse, itemType: obj.itemType, ammoType: obj.ammoType, weenieClassId: obj.weenieClassId,
       stackSize: obj.stackSize, maxStackSize: obj.maxStackSize, inTrade: obj.inTrade, dragAmount: obj.dragAmount,
-      name: obj.name, pluralName: obj.pluralName,
+      name: obj.name, pluralName: obj.pluralName, materialType: obj.materialType,
     },
     occupiedMask, equippedAt, side, false,
     (id) => ctx.equipped.find((e) => e.id === id),

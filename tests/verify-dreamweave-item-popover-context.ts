@@ -131,7 +131,8 @@ describe('composeItemPopoverInfo (the card header, as the Examine window compose
   it('aWorldObject_winsOverEveryOtherSource_andCarriesItsStackCount', () => {
     const i = composeItemPopoverInfo(G, undefined,
       { obj: { name: 'Pyreal', iconId: 0x06001000, stackSize: 250 }, held: { name: 'Held', iconDid: 0x06002000 } }, []);
-    expect(i.title).toBe("250 Pyreal");
+    // SetAppraiseInfo @ 004adae0 names with NAME_APPROPRIATE: a stack reads the plural.
+    expect(i.title).toBe("250 Pyreals");
     expect(i.icon).toEqual({ iconId: 0x06001000, overlayId: undefined, underlayId: undefined });
     expect(i.iconSpec).toMatchObject({ iconDid: 0x06001000 });
   });

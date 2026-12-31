@@ -35,7 +35,7 @@
  * refuses any object whose GetBlipShape is Undef.
  */
 
-import { ObjectDescriptionFlag, ItemType, RadarBehavior } from '@ac/shared';
+import { ObjectDescriptionFlag, ItemType, RadarBehavior, withMaterialName } from '@ac/shared';
 import { yawToCompassDegrees } from '../scene/AcHeading.js';
 
 /**
@@ -670,6 +670,8 @@ export interface RadarFeedObject {
   monarchGuid?: number;
   playerKillerStatus?: number;
   name: string;
+  /** The blip's tooltip names the object with it (GetObjectName). */
+  materialType?: number;
   /** ServerObject.outOfWorld: the record is in no cell (picked up, contained, or never placed). */
   outOfWorld?: boolean;
   /** The holder's guid while the object is wielded (0 / undefined: not held). */
@@ -777,7 +779,7 @@ export class RadarDotFeed<T extends RadarFeedObject> {
       let css = this.cssOf.get(rgba);
       if (css === undefined) { css = radarRgbaToCss(rgba); this.cssOf.set(rgba, css); }
       d.color = css; d.guid = obj.guid;
-      d.shape = selectBlipShape(si); d.name = obj.name;
+      d.shape = selectBlipShape(si); d.name = withMaterialName(obj.name, obj.materialType);
       dots.push(d);
     }
     return dots;
