@@ -9,6 +9,7 @@ import {
   DESCRIPTION_MAX, DESCRIPTION_MIN, REPORT_CATEGORIES, REPORT_FAILURE_TEXT, checkDescription, isReportCategory,
   type ReportCategory, type ReportDiagnostics, type ReportResult,
 } from './reportIssue.js';
+import { waitingText } from '../quests/stampRewards.js';
 
 export const REPORT_FORM_ROOT_ID = 'dw-report-issue';
 const STYLE_ID = 'dw-report-issue-style';
@@ -224,12 +225,35 @@ export function createReportIssueIcon(doc: Document, onClick: () => void): HTMLB
   return b;
 }
 
+const QUESTS_LABEL = 'Quests';
+const QUESTS_TITLE = 'Quests (Ctrl+K)';
+const BADGE_CSS = 'position:absolute;right:-8px;top:-8px;z-index:3;min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;'
+  + 'background:#ffd24a;color:#16140a;font:700 11px/18px Inter,system-ui,sans-serif;text-align:center;pointer-events:none';
 /** The Quests icon: a scroll with a map pin, in the coin's size and style. It shows only while the Quests window is closed. */
 const QUESTS_SVG =
   '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h14a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M11.5 12h9M11.5 16h9M11.5 20h5"/></svg>';
 
 export function createQuestsIcon(doc: Document, onClick: () => void): HTMLButtonElement {
-  return createWindowIcon(doc, 'quests', 'Quests', 'Quests (Ctrl+K)', QUESTS_SVG, onClick);
+  return createWindowIcon(doc, 'quests', QUESTS_LABEL, QUESTS_TITLE, QUESTS_SVG, onClick);
+}
+
+/** The gold count of waiting stamp rewards at the Quests icon's top right corner; 0 takes it off and puts the plain name back. */
+export function setQuestsIconBadge(icon: HTMLElement, count: number): void {
+  let pill = icon.querySelector<HTMLElement>('.dwap-badge');
+  if (count > 0) {
+    if (!pill) {
+      pill = icon.ownerDocument.createElement('span');
+      pill.className = 'dwap-badge';
+      // Over the icon's face and art (z-index 1 and 2), and never in the way of the click.
+      pill.style.cssText = BADGE_CSS;
+      icon.appendChild(pill);
+    }
+    pill.textContent = String(count);
+  } else pill?.remove();
+  const title = count > 0 ? `${QUESTS_TITLE}\n${waitingText(count)}` : QUESTS_TITLE;
+  icon.title = title;
+  icon.setAttribute('aria-label', count > 0 ? title : QUESTS_LABEL);
+  icon.style.overflow = count > 0 ? 'visible' : ''; // the icon clips its children otherwise
 }
 
 /** An icon that brings a closed window back. */
