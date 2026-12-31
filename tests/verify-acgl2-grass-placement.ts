@@ -250,7 +250,7 @@ describe('the field hands the program the land\'s slot and cell index', () => {
     pass.stage({ ...GRASS_DEFAULTS, timeSec: 0, ground: true }, cam, src);
     expect(field.data[GRASS_CELL_OFFSET + 2]).toBe(10);
     const { GrassHost } = await import('../packages/renderer/src/dreamweave/acgl2/grassHost.ts');
-    const host = new GrassHost({ record: { eligible: true, effect: true, shadows: false } });
+    const host = new GrassHost({ record: { eligible: true, effect: true, shadows: false, high: false } });
     expect(host.input(null, 1, null, null, false)!.ground).toBe(false);
     expect(host.input(null, 1, null, null, null)!.ground).toBeUndefined();
     expect(host.input(null, 1, null, null, true)!.ground).toBeUndefined();

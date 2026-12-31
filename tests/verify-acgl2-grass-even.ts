@@ -162,7 +162,7 @@ describe('the band reaches the program', () => {
   it('the radius knob: ?acgl2grassradius and knobs.grassRadius override the look\'s radius, absent leaves it, and double the shipped radius fits the terrain window', () => {
     expect(['?acgl2grassradius=64', '?acgl2grassradius=2', '?acgl2grassradius=1', '?acgl2grassradius=71', '?acgl2grassradius=x', ''].map(acgl2GrassRadiusFromSearch)).toEqual([64, 2, null, null, null, null]);
     expect(createAcgl2Handle('?acgl2grassradius=64').knobs.grassRadius).toBe(64);
-    const host = new GrassHost({ record: { eligible: true, effect: true, shadows: false } });
+    const host = new GrassHost({ record: { eligible: true, effect: true, shadows: false, high: false } });
     const own = host.input(null, 1)!.radiusM;
     expect(host.input(null, 1, null, null, null, null, 2 * own)!.radiusM).toBe(2 * own);
     expect(host.input(null, 1)!.radiusM).toBe(own); // the next frame does not keep the knob's value
@@ -171,7 +171,7 @@ describe('the band reaches the program', () => {
   it('the live knob: ?acgl2grassband and knobs.grassBand override the look\'s band, and absent leaves it', () => {
     expect(['?acgl2grassband=6', '?acgl2grassband=0', '?acgl2grassband=2.5', '?acgl2grassband=99', '?acgl2grassband=x', ''].map(acgl2GrassBandFromSearch)).toEqual([6, 0, 2.5, null, null, null]);
     expect(createAcgl2Handle('?acgl2grassband=6').knobs.grassBand).toBe(6);
-    const host = new GrassHost({ record: { eligible: true, effect: true, shadows: false } });
+    const host = new GrassHost({ record: { eligible: true, effect: true, shadows: false, high: false } });
     expect(host.input(null, 1, null, null, null, 3)!.fadeBandM).toBe(3);
     expect(host.input(null, 1, null, null, null, null)!.fadeBandM).toBe(GRASS_DEFAULT_FADE_BAND_M); // the next frame does not keep the knob's value
   });
