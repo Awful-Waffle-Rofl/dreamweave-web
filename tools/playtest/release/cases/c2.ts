@@ -1,5 +1,5 @@
 /** C-2: the Colosseum Ticket Vendor leaves a mule its note (ACE #2901). */
-import type { ReleaseCase } from '../lib.ts';
+import type { CaseContext, ReleaseCase } from '../lib.ts';
 import { handOver, lineEvidence, recall, summon, teleloc, walkTo } from './common.ts';
 
 const NOTE = 20630; // Trade Note (250,000)
@@ -13,7 +13,7 @@ export const c2: ReleaseCase = {
   title: 'Ticket Vendor leaves the note with a mule',
   needs: { clients: ['staff', 'plain'] },
   timeLimitS: 180,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
     await recall(ctx, staff, '/mp', 0x01f5);
     await teleloc(ctx, staff, BY_OZAWA);
