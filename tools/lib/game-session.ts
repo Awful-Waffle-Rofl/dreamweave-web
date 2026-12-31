@@ -295,6 +295,15 @@ export function ownFilesBootParams(env: NodeJS.ProcessEnv = process.env): Array<
 }
 
 /**
+ * ownFilesBootParams in gameUrl's final params, so a hand-written probe and the default URL of enterWorld / enterCharSelect get it
+ * too. Not added when the URL or the params already name `fastboot`. Same shape as withToolTipsOff.
+ */
+export function withToolOwnFilesBoot(url: string, params: Array<[string, string]>, env: NodeJS.ProcessEnv = process.env): Array<[string, string]> {
+  if (params.some(([k]) => k === 'fastboot') || /[?&]fastboot=/.test(url)) return params;
+  return [...params, ...ownFilesBootParams(env)];
+}
+
+/**
  * The URL a tool actually navigates to: `url` with the tools' `tips=0` decision applied (withToolTipsOff), idempotent, and `url`
  * untouched when it already names `tips` or `AC_TIPS` opts out. enterWorld / enterCharSelect take a caller's own URL (often one
  * the tool assembled by hand), so the decision is made here, on the way to `page.goto`, and ONLY there: the account claim and
@@ -376,7 +385,7 @@ export function gameUrl(opts: UrlOptions = {}): string {
   if (opts.cb && !/[?&]cb=/.test(url)) url += `${sep()}cb=${encodeURIComponent(opts.cb)}`;
   // `--param k=v`: appended last, replacing the same key when the URL already carries it (AC_URL may), so a repeated flag's last value wins.
   const params = opts.params ?? withToolDiagnostics(url, paramArgsOrExit());
-  return withParams(url, withToolNoRender(url, withToolTipsOff(url, params, env), env));
+  return withParams(url, withToolNoRender(url, withToolTipsOff(url, withToolOwnFilesBoot(url, params, env), env), env));
 }
 
 /** `url` with each [k, v] appended, replacing the same key when the URL already carries it (the last value of a repeated key wins). */

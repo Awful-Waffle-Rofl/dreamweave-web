@@ -20,6 +20,7 @@ import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
 import { COMBAT_NAME, COMBAT_SETTLE_MS, CREATURES, FAR_BAND_M, FRONT_M, LAYOUT_X2, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, X2_COMBAT_NAME, X2_CROWD_ID, X2_NAME, mlFightReplayCombatFile, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
 import { COMBAT_ENGAGE_M, COMBAT_MIN_ENGAGED, COMBAT_PREP, COMBAT_RESTORE, COMBAT_START } from '../tools/lib/combat-gate.ts';
 import { dropUnrestorable, nothingToRestore, parseRestoreArgs, restorable, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
+import { gameUrl } from '../tools/lib/game-session.ts';
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, godOwedPath, planSpawns, restoreOwedPath, scenarioOrigin, worldToCell } from '../tools/lib/crowd-spawn.ts';
@@ -1326,6 +1327,17 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
     expect(new URL(await perfLoginUrl('perf-scenario', env)).searchParams.has('fastboot')).toBe(false);
     expect(new URL(await perfLoginUrl('perf-scenario', { ...env, AC_DW_FILES_DIR: '' })).searchParams.has('fastboot')).toBe(false);
     expect(new URL(await perfLoginUrl('perf-scenario', own, [['fastboot', '1']])).searchParams.getAll('fastboot')).toEqual(['1']);
+  });
+  it('gameUrl: fastboot=0 for any tool that imports its own game files, unless the caller, a --param or AC_URL names fastboot', () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3233/', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacjs' } as NodeJS.ProcessEnv;
+    const own = { ...env, AC_DW_FILES_DIR: '/dw-files' } as NodeJS.ProcessEnv;
+    const boot = (o: Parameters<typeof gameUrl>[0]): string[] => new URL(gameUrl(o)).searchParams.getAll('fastboot');
+    expect(boot({ env: own, cb: 'probe', role: 'perf' })).toEqual(['0']); // the default URL of enterWorld and enterCharSelect
+    expect(boot({ env: own, params: [['debug', '1']] })).toEqual(['0']);
+    expect(boot({ env: own, params: [['fastboot', '1']] })).toEqual(['1']);
+    expect(boot({ env: { ...own, AC_URL: 'http://h/?ace&account=a&fastboot=1' }, params: [] })).toEqual(['1']);
+    expect(boot({ env, params: [] })).toEqual([]);
+    expect(boot({ env: { ...env, AC_DW_FILES_DIR: '' }, params: [] })).toEqual([]);
   });
   it('N4: a CrowdTargetError thrown mid-loop propagates and the restore commands are NOT sent to that page', async () => {
     const noRestore = { crowds: ['x'], sweep: false, restore: true, home: 'town-noon' };
