@@ -1,6 +1,6 @@
 # Quests window tabs, Watari Jun stamp list and turn-in signal
 
-Status: awaiting owner approval. Mockup: https://claude.ai/artifact/Bu9zgoyvTsdCJf4ReRdfrA (first frame).
+Status: approved by the owner 2026-12-31. Mockup: https://claude.ai/artifact/Bu9zgoyvTsdCJf4ReRdfrA (first frame).
 
 ## Why
 
@@ -17,13 +17,14 @@ Status: awaiting owner approval. Mockup: https://claude.ai/artifact/Bu9zgoyvTsdC
 - Kill tasks: tabs in the Quests window (option 1A). Cap how many active ones show.
 - Stamps: the vertical list (2B), as a tab of the same window. It is a view of rewards, not a second quest tracker.
 - Signal: a badge on the Quests icon plus a pop-up (3A + 3C).
+- The stamp ladder at the bottom of Character Information goes away; the Stamps tab replaces it.
 - A character that has gems of its own to collect shows the badge, alts included.
 
 ## Goals, non-goals, what would make it a failure
 
 - Goal: one window, one main icon, for quests, hunts and stamp rewards.
 - Goal: with no window open, a player can still tell that a reward is waiting.
-- Non-goals: server changes; retail client changes; new kill task rules; crate contents (the server does not send
+- Non-goals: server changes (except the two chat lines that say `in the Kill Tasks window`); retail client changes; new kill task rules; crate contents (the server does not send
   them, and fixed text would go stale at the next loot change).
 - Failure: a hunt or a reward becomes harder to find than today; a badge that never clears; any new icon in the row.
 
@@ -45,7 +46,8 @@ Status: awaiting owner approval. Mockup: https://claude.ai/artifact/Bu9zgoyvTsdC
   tab goes away, the window shows `Quest`.
 - The Quest tab holds everything the window shows today, the `Just started` row and the button row included.
 - Folded, the window is its title bar, as today. The title still names the tracked quest.
-- One size is saved for the window, as today. Unsized, it fits the open tab. Sized, the tab body scrolls.
+- One size is saved for the window, as today. Unsized, it fits the open tab, and on Kill tasks and Stamps it stops above the
+  toolbar and the main chat and scrolls, as today's Kill Tasks window does. Sized, the tab body scrolls.
 - Each tab keeps its own scroll position while the window is open.
 
 ### Kill tasks tab
@@ -53,11 +55,12 @@ Status: awaiting owner approval. Mockup: https://claude.ai/artifact/Bu9zgoyvTsdC
 - Same rows, order, colours, Undo, `ready to turn in`, `more`, timers and directions as today's Kill Tasks window
   (`KillTasksModel` is unchanged).
 - Cap: 5 active hunts. The rest sit under the `more` line. Hunts ready to turn in fold into one line and never use one
-  of the 5. If the player makes the window taller, more rows fit, as today.
+  of the 5. If the player makes the window taller, more rows fit, as today; a window made shorter
+  still lists 5 and scrolls.
 - The tab label carries the number of active hunts, and a gold dot while at least one is ready to turn in.
 - With no hunts the tab says `No kill tasks yet.`
 - A Track or a Random that lands on a kill task opens Quests on this tab with the row in view; one that lands on a quest
-  opens the Quest tab. A kill never changes the tab.
+  opens the Quest tab. That includes the Track button of the `Quest started` pop-up. A kill never changes the tab.
 - A kill task route keeps running when the player changes tab. Closing the window ends it, as closing the Kill Tasks
   window does today.
 
@@ -66,8 +69,8 @@ Status: awaiting owner approval. Mockup: https://claude.ai/artifact/Bu9zgoyvTsdC
 - The Kill Tasks window (id 24), its x, its skull icon and the `Show Kill Tasks window` checkbox in Options.
 - A saved place, size or closed state of window 24 is ignored. A window docked to it docks to Quests instead.
 - Tasks the player had hidden stay hidden.
-- Once per character, at the first login with this version: a player who had Quests closed but Kill Tasks showing, and who
-  has hunts, gets Quests opened on the `Kill tasks` tab, so nobody loses sight of their hunts. After that a closed window
+- Once per character, at the first login with this version: a player who had Quests closed or folded but Kill Tasks
+  showing, and who has hunts, gets Quests opened on the `Kill tasks` tab, so nobody loses sight of their hunts. After that a closed window
   stays closed until the player, a Track or a Random opens it.
 
 ### Stamps tab
@@ -110,7 +113,3 @@ reward refused for lack of pack room therefore stays lit.
 - File layout, as long as DreamWeave code stays under `packages/renderer/src/dreamweave/`.
 - How the tab bodies share redraw, focus and scroll handling.
 - Exact pixel values, following the mockup and the window's current styles.
-
-## Open
-
-- Whether the stamp ladder at the bottom of Character Information goes away (recommended) or stays.
