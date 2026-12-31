@@ -33,9 +33,9 @@ const DISABLED = Uint8Array.from([8, 0, 0, 0, 2, 0, 0, 0, ...new Uint8Array(new 
 const ids = (s: KillTaskStore) => [...s.rows.keys()];
 
 describe('kill task store, through the feed', () => {
-  it('subscribes at version 10 and holds nothing before a list', () => {
+  it('subscribes at version 11 and holds nothing before a list', () => {
     const { killTasks, sent } = session();
-    expect(Array.from(sent[0].subarray(4, 8))).toEqual([10, 0, 0, 0]);
+    expect(Array.from(sent[0].subarray(4, 8))).toEqual([11, 0, 0, 0]);
     expect(killTasks.supported).toBe(false);
     expect(killTasks.rows.size).toBe(0);
   });
