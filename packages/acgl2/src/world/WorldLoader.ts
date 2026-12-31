@@ -558,7 +558,8 @@ export class WorldLoader {
   // ---------------------------------------------------------------------------------------------------------- far scenery
   /**
    * The scenery of a loaded block for the far cards (far/FarScenery.ts): the same placements `buildObjects` files (same generator, building cells and edge rule). `ground` holds
-   * four heights for each: on the ground drawn with 8, 4, 2 and 1 cells a side, never above its true one, so nothing floats over a coarser hill. Null while the block, or a file it needs, is not here yet.
+   * four heights for each: on the ground drawn with 8, 4, 2 and 1 cells a side, never above its true one, so nothing floats over a coarser hill. Not followed:
+   * the few edge vertices the `retail` terrain scheme moves where two detail rings meet (`transAdjust`), so a tree in such an edge cell can stand off the ground there (`high`, the High preset's, has none). Null while the block, or a file it needs, is not here yet.
    */
   farPlacements(landblockId: number): { placements: SceneryPlacement[]; ground: Float32Array } | null {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
