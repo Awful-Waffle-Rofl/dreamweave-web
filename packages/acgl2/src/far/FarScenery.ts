@@ -469,7 +469,7 @@ export class FarScenery {
     }
   }
 
-  /** How far each block of a sector has dissolved in. A block starts once every picture it needs is baked, so its trees come in together. */
+  /** How far each block of a sector has dissolved in. A block starts once every picture it needs is baked, so its trees come in together, or PICTURE_WAIT_MS after its upload without the late ones. */
   private fadeSector(s: Sector, now: number, ms: number): void {
     s.fading = false;
     for (const b of s.blocks) {
