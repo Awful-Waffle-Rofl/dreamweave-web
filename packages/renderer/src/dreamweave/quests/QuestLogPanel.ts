@@ -141,7 +141,7 @@ ${r} .dwql-rchip[aria-pressed="true"]{border-color:#c9a04a;color:#e4cc83;backgro
 ${r} .dwql-pop button:focus-visible,${r} .dwql-funnel:focus-visible,${r} .dwql-fpill:focus-visible,${r} .dwql-clear:focus-visible{outline:1px solid #e4cc83;outline-offset:1px}
 ${r} .dwql-body{scroll-padding-top:${BAR_CLEARANCE_PX}px}
 ${r} .dwql-bar{position:sticky;top:0;z-index:1;flex:none;display:flex;gap:6px;align-items:center;width:100%;box-sizing:border-box;margin:4px 0 0;padding:5px 8px;
-  background:#2a2614;border:0;border-radius:4px;font:700 13px/1.35 Inter,system-ui,sans-serif;text-align:left;cursor:pointer}
+  background:#3a3217;border:1px solid #5f5126;border-radius:4px;font:700 13px/1.35 Inter,system-ui,sans-serif;text-align:left;cursor:pointer}
 ${r} .dwql-bar:focus-visible{outline:1px solid #e4cc83;outline-offset:-2px}
 ${r} .dwql-bar svg{flex:none}
 ${r} .dwql-count,${r} .dwql-next{font-size:12px;font-weight:400}

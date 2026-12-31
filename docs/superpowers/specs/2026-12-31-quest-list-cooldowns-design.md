@@ -25,7 +25,10 @@ whatever its level.
 **Every section folds.** One saved choice per section. The first time, Complete and Not available yet are folded and the rest are open. A folded section
 takes no page rows.
 
-**Headers** are full-width button bars: background `#2a2614`, radius 4px, padding 5px 8px. In the bar: chevron, section icon, label (13px bold, normal
+**The tracked quest is never in Not available yet.** If it is locked, above level or out of season and not started, it stays first in Not started with its
+reason text.
+
+**Headers** are full-width button bars: opaque background `#3a3217` with a 1px `#5f5126` border, the same for every section, radius 4px, padding 5px 8px. In the bar: chevron, section icon, label (13px bold, normal
 case), count (`#b9ae8a` 12px), and on On cooldown `next in 42m` in gold at the right. Rows sit under the bar with 8px side padding, and there is 4px of
 extra space above each bar. The bar sticks to the top of the scrolling list. The look lives in one CSS class (`.dwql-bar`).
 
@@ -74,7 +77,7 @@ and works below v11.
 
 Suggested is the usual order. With another choice each section sorts by that amount: tracked quest first, ties in the Suggested order, quests with 0 last.
 On cooldown always stays soonest first. A sorted row shows its amount in gold at the start of its sub line (`200M XP`, `12.5M XP`, `950K XP`,
-`37,500 luminance`, `1 stamp`, `10 MMDs`, `0.2 MMDs`, `under 0.1 MMD`, with `up to ` in front when flagged). It replaces `Ready to start`, `In progress` and
+`37,500 luminance`, `1 stamp`, `10 MMDs`, `0.2 MMDs`, `under 0.1 MMD`, with `up to ` in front when flagged, except before `under 0.1 MMD`). It replaces `Ready to start`, `In progress` and
 `Completed`; a reason and `one-time` stay after it. A quest with 0 keeps its normal text. Cooldown rows do not change. One MMD is 250,000 note value.
 
 Amounts come from wire v11 (op 13 and kind 10, WaffleACE `Docs/WebClient/quest-tracker-v11.md`). They are asked for only while the list is open and the

@@ -69,7 +69,7 @@ export function amountText(a: QuestAmounts | undefined, order: ListOrder): strin
     case 'stamps': return `${n} ${n === 1 ? 'stamp' : 'stamps'}`;
     default: {
       const mmds = n / MMD_VALUE;
-      if (mmds < 0.1) return `${upTo(a.notesUpTo)}under 0.1 MMD`;
+      if (mmds < 0.1) return 'under 0.1 MMD'; // already an upper bound: no "up to"
       const text = oneDecimal(mmds);
       return `${upTo(a.notesUpTo)}${text} ${text === '1' ? 'MMD' : 'MMDs'}`;
     }
@@ -373,7 +373,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
   ];
   const viewGroupOf = (e: LogEntry): GroupId => {
     const g = groupOf(e);
-    if (g === 'notStarted') return reasonsOf(e).length > 0 ? 'unavailable' : g;
+    if (g === 'notStarted') return reasonsOf(e).length > 0 && !trackedOf(e) ? 'unavailable' : g; // the tracked quest is never tucked away
     if (g !== 'repeatable') return g;
     if (!isRepeatableEntry(e)) return 'complete'; // a one-time quest never joins the repeat groups
     return isOnCooldown(e, o.serverNowUnix) ? 'onCooldown' : 'readyAgain';

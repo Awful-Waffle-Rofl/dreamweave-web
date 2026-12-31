@@ -91,6 +91,14 @@ describe('sections', () => {
     expect(rowsOf(buildListView(blocked, opts({ playerLevel: 0 })), 'notStarted')).toEqual(['free', 'high']);
     expect(rowsOf(buildListView([e({ questId: 'go', started: true, levelMin: 99 })], opts()), 'progress')).toEqual(['go']);
   });
+  it('the tracked quest is never put in Not available yet: first in Not started with its reason, under a reason pill too', () => {
+    for (const over of [{}, { reasons: ['locked' as const] }]) {
+      const v = buildListView([e({ questId: 'a-free' }), e({ questId: 'x', locked: true }), e({ questId: 'z-mine', levelMin: 99 })], opts({ trackedId: 'z-mine', ...over }));
+      expect(rowsOf(v, 'unavailable')).toEqual(['x']);
+      expect(rowsOf(v, 'notStarted')[0]).toBe('z-mine');
+      expect(v.groups.find((g) => g.id === 'notStarted')!.rows[0]).toMatchObject({ tracked: true, subText: 'Requires level 99', canTrack: false });
+    }
+  });
   it('orders all six', () => {
     const v = buildListView([e({ questId: 'n' }), e({ questId: 'x', locked: true }), done('d'), cooling('c', 60), ready('r'), e({ questId: 'p', started: true })], opts());
     expect(v.groups.map((g) => g.id)).toEqual(['progress', 'readyAgain', 'onCooldown', 'complete', 'unavailable', 'notStarted']);
@@ -425,6 +433,7 @@ describe('Order by', () => {
     expect([1, 2].map((stamps) => text('stamps', { stamps }))).toEqual(['1 stamp', '2 stamps']);
     expect([2_500_000, 250_000, 50_000, 25_000, 1000].map((noteValue) => text('mmds', { noteValue }))).toEqual(['10 MMDs', '1 MMD', '0.2 MMDs', '0.1 MMDs', 'under 0.1 MMD']);
     expect(text('mmds', { noteValue: 250_000, notesUpTo: true })).toBe('up to 1 MMD');
+    expect(text('mmds', { noteValue: 1000, notesUpTo: true })).toBe('under 0.1 MMD');
     expect(text('xp', {})).toBeNull();
     expect(text('suggested', { xp: 5 })).toBeNull();
   });
@@ -545,7 +554,7 @@ describe('wire v11: the completion time', () => {
 
 const hex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 const unhex = (s: string): Uint8Array => Uint8Array.from(s.match(/../g)!, (x) => parseInt(x, 16));
-/** The goldens of WaffleACE Docs/WebClient/quest-tracker-v11.md. */
+/** The goldens of WaffleACE Docs/WebClient/quest-tracker-v11.md, copied before the server change was final: compare them with the merged document. */
 const GOLDEN = {
   status: '0b00000007000200c086fd6a8d3c0b9c4ca092b4000002000a0c0ad094fd6ab05ffd6a03010000000000000000',
   request: '010000000d00000000008d3c0b9c4ca092b4',
