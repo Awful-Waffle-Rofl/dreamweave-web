@@ -65,6 +65,26 @@ export function waitingText(n: number): string {
   return `${n} ${n === 1 ? 'reward' : 'rewards'} waiting at Watari Jun`;
 }
 
+export interface StampNotice { threshold: number; rewards: StampReward[] }
+
+/**
+ * What started waiting because the best count passed its rung. The first enabled state (after `reset`, no state or the
+ * system off) is the baseline, so a login or a switch turned on announces nothing.
+ */
+export class StampNotices {
+  private best: number | null = null;
+
+  next(s: StampsState | null): StampNotice | null {
+    const before = this.best;
+    this.best = s && s.enabled ? s.highWater : null;
+    if (before === null || !s || !s.enabled) return null;
+    const rewards = waitingRewards(s).filter((r) => r.threshold > before && r.threshold <= s.highWater);
+    return rewards.length > 0 ? { threshold: rewards[rewards.length - 1].threshold, rewards } : null;
+  }
+
+  reset(): void { this.best = null; }
+}
+
 export interface StampRow {
   /** The rung's stamp count, or "You". */
   n: string;

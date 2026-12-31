@@ -1,6 +1,6 @@
 /** Quest stamp rewards (dreamweave/quests/stampRewards): what waits at Watari Jun, its wording and the Stamps tab's view. */
 import { describe, expect, it } from 'vitest';
-import { buildStampsView, rewardList, waitingRewards, waitingText, type StampReward, type StampsView } from '../packages/renderer/src/dreamweave/quests/stampRewards.js';
+import { buildStampsView, rewardList, StampNotices, waitingRewards, waitingText, type StampReward, type StampsView } from '../packages/renderer/src/dreamweave/quests/stampRewards.js';
 import { ladderState } from './_harness/stampLadder.js';
 
 const CLOSED = { earlier: false, later: false };
@@ -120,5 +120,62 @@ describe('stamps view', () => {
     const v = buildStampsView(ladderState(1700), CLOSED);
     expect(at(v, '1,750')).toMatchObject({ what: 'Medium crate', muted: '', tag: 'in 50', shape: 'diamond' });
     expect(v.payWhat).toBe('Medium crate');
+  });
+});
+
+describe('stamp notices', () => {
+  const claimed = [100];
+  const s = (total: number, o: Parameters<typeof ladderState>[1] = {}) => ladderState(total, { claimed, ...o });
+
+  it('the first state is the baseline', () => {
+    expect(new StampNotices().next(s(2000))).toBeNull();
+  });
+  it('740 to 760: one notice for 750 with its rewards', () => {
+    const n = new StampNotices();
+    n.next(s(740));
+    expect(n.next(s(760))).toEqual({ threshold: 750, rewards: [reward(750, 'gem', 'Mines gem'), reward(750, 'crate', 'Low crate')] });
+    expect(n.next(s(760))).toBeNull();
+  });
+  it('240 to 510: one notice for 500 with everything new', () => {
+    const n = new StampNotices();
+    n.next(s(240));
+    const got = n.next(s(510));
+    expect(got?.threshold).toBe(500);
+    expect(got?.rewards.map((r) => `${r.threshold} ${r.name}`)).toEqual(['250 Town Network gem', '250 Low crate', '500 Drift gem', '500 Low crate']);
+  });
+  it('a rung that pays nothing at Watari is silent', () => {
+    const n = new StampNotices();
+    n.next(s(590));
+    expect(n.next(s(610))).toBeNull();
+  });
+  it('the total falling and rising again under the same best is silent', () => {
+    const n = new StampNotices();
+    n.next(s(760));
+    expect(n.next(s(700, { highWater: 760 }))).toBeNull();
+    expect(n.next(s(760))).toBeNull();
+  });
+  it('a gem the total does not cover is not announced', () => {
+    const n = new StampNotices();
+    n.next(s(240));
+    expect(n.next(s(240, { highWater: 260 }))?.rewards.map((r) => r.name)).toEqual(['Low crate']);
+  });
+  it('the system turned on is silent', () => {
+    const n = new StampNotices();
+    n.next(s(100, { enabled: false }));
+    expect(n.next(s(2000))).toBeNull();
+    expect(n.next(s(2000, { enabled: false }))).toBeNull();
+    expect(n.next(s(2500))).toBeNull();
+  });
+  it('no state, then a high count, is silent', () => {
+    const n = new StampNotices();
+    n.next(s(100));
+    expect(n.next(null)).toBeNull();
+    expect(n.next(s(2000))).toBeNull();
+  });
+  it('reset, then a high count, is silent', () => {
+    const n = new StampNotices();
+    n.next(s(100));
+    n.reset();
+    expect(n.next(s(2000))).toBeNull();
   });
 });
