@@ -16,7 +16,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { acFrameMatrix, buildingCellMask, eraLightColor, generateScenery, makeTerrainSampler, getPartPlacements, gateKeyOfLandblockId, retailLightRange, sceneryPlacementMatrix, type AcQuat } from '@ac/world-geom';
+import { acFrameMatrix, buildingCellMask, eraLightColor, generateScenery, makeTerrainSampler, getPartPlacements, gateKeyOfLandblockId, retailLightRange, sceneryPlacementMatrix, type AcQuat, type SceneryPlacement } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import { ModelLib, type ObjectRec } from './ModelLib.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
@@ -552,6 +552,48 @@ export class WorldLoader {
       info.scenery++;
     }
     this.glow?.setBlock(id, glowOut.length > 0 ? Float64Array.from(glowOut) : null);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------- far scenery
+  /**
+   * The scenery of a loaded block for the far cards (far/FarScenery.ts): the same placements `buildObjects` files (same generator, building cells and edge rule), each seated no higher than the REDUCED terrain
+   * the far block is drawn with (`side` cells a side), so nothing floats over a coarser hill. Null while the block, or a file it needs, is not here yet.
+   */
+  farPlacements(landblockId: number, side: 8 | 4 | 2 | 1): SceneryPlacement[] | null {
+    const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
+    if (!this.loaded.has(id)) return null;
+    const missed = structuralMisses();
+    const data = readStruct(this.src.cell, id);
+    if (!data) return null;
+    const lb = CellLandblock.read(new DatReader(data));
+    let exclude = new Set<number>();
+    if (lb.hasObjects) { const d = readStruct(this.src.cell, ((id & 0xffff0000) | 0xfffe) >>> 0); if (d) try { exclude = buildingCellMask(new LandblockInfo(new DatReader(d)).buildings); } catch { /* unreadable: no buildings */ } }
+    const loadScene = (sceneId: number): Scene | null => {
+      const c = this.sceneCache.get(sceneId);
+      if (c !== undefined) return c;
+      let sc: Scene | null = null;
+      const m = structuralMisses();
+      try { const d = readStruct(this.src.portal, sceneId); sc = d ? Scene.read(new DatReader(d)) : null; } catch { sc = null; }
+      if (structuralMisses() === m) this.sceneCache.set(sceneId, sc);
+      return sc;
+    };
+    const all = generateScenery(id, lb, this.src.region, loadScene, makeTerrainSampler(id, lb, this.src.region), { excludeCells: exclude });
+    if (structuralMisses() !== missed) return null;
+    const step = 8 / side, table = this.src.region.landDefs.landHeightTable, cell = 24 * step;
+    const h = (c: number, r: number): number => table[lb.heights[c * 9 + r] ?? 0];
+    const out: SceneryPlacement[] = [];
+    for (const p of all) {
+      const phys = this.physicsOf(p.objId);
+      if (phys && !objWithinBlock(phys, { x: p.x, y: p.y, z: p.z }, p.quat!)) continue;
+      if (step > 1) {
+        const cx = Math.min(side - 1, Math.floor(p.x / cell)), cy = Math.min(side - 1, Math.floor(p.y / cell));
+        const fx = p.x / cell - cx, fy = p.y / cell - cy, c0 = cx * step, r0 = cy * step;
+        const z = (h(c0, r0) * (1 - fx) + h(c0 + step, r0) * fx) * (1 - fy) + (h(c0, r0 + step) * (1 - fx) + h(c0 + step, r0 + step) * fx) * fy;
+        if (z < p.z) p.z = z;
+      }
+      out.push(p);
+    }
+    return structuralMisses() === missed ? out : null;
   }
 
   // ---------------------------------------------------------------------------------------------------------- punch

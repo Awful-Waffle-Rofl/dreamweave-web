@@ -1,4 +1,5 @@
 import { GRASS_STYLE_COUNT } from '@ac/acgl2/grass/contract.js';
+import { FAR_DEFAULTS, type FarInput } from '@ac/acgl2/far/contract.js';
 import type { GpuPassHandle } from './gpuPassHandle.js';
 import type { CoverLoad } from './coverLoad.js';
 /**
@@ -213,6 +214,17 @@ export interface Acgl2Knobs {
    * `__ac.acgl2.knobs.grassBand = 6`. 0 = a hard on / off switch with no fade at the outer edge either (not the look before the band). Absent or `null`: the look's own band. Read every frame. Only matters while grass is on.
    */
   grassBand?: number | null;
+  /**
+   * Far scenery (acgl2 far/FarScenery.ts): trees, large bushes and rocks past the object ring, as cards baked from their real models. `?acgl2far=1` or live `__ac.acgl2.knobs.farScenery = true` turns it on, an
+   * object overrides parts of the shipped settings (`{ minPx: 4 }`); absent, `null` or `false` is off. Read every frame.
+   */
+  farScenery?: boolean | Partial<FarInput> | null;
+}
+
+/** `knobs.farScenery` as the frame's input: null = off. */
+export function farSceneryInput(knob: Acgl2Knobs['farScenery']): FarInput | null {
+  if (!knob) return null;
+  return knob === true ? FAR_DEFAULTS : { ...FAR_DEFAULTS, ...knob };
 }
 
 /**
@@ -283,7 +295,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), grassBand: acgl2GrassBandFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), farScenery: /^(1|true|on|yes)$/i.test((new URLSearchParams(search).get('acgl2far') ?? '').trim()) || null, grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), grassBand: acgl2GrassBandFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

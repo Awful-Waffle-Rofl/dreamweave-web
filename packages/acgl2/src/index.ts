@@ -21,6 +21,10 @@ import { primeOffscreenLimits } from './world/ViewportOffscreen.js';
 import type { ProgramSource } from './shaders/index.js';
 import { softProgramSources } from './shaders/softDepth.js';
 import { shaderParamsFor } from './shaderParams.js';
+import { farProgramSources } from './shaders/far.js';
+import { FarScenery, type FarStats } from './far/FarScenery.js';
+import type { FarInput } from './far/contract.js';
+import { farLodSideCells } from '@ac/world-geom/farLod.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, viewportProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -136,6 +140,8 @@ export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
 export * from './world/Markers.js';
 export * from './world/ContactShadows.js';
 export * from './grass/contract.js';
+export * from './far/contract.js';
+export type { FarStats } from './far/FarScenery.js';
 export { GrassPass, grassLattice, GRASS_MIN_DENSITY, GRASS_MIN_RADIUS_M, type GrassDeps, type GrassLattice } from './grass/GrassPass.js';
 export { GRASS_VERTS_PER_BLADE, GRASS_MAX_INSTANCES, grassTerrainHeight } from './shaders/grass.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
@@ -263,6 +269,8 @@ export interface FrameInput {
    * nothing until it has linked; a link failure turns the grass off for good (one console.warn) and the renderer stays healthy. The host sets it from the `grass` effect.
    */
   grass?: GrassInput | null;
+  /** Far scenery (Enhanced, far/FarScenery.ts): trees past the object ring as cards baked from their real models. Absent or null: none, and everything of it is released. */
+  farScenery?: FarInput | null;
   /**
    * The hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): the render ambient is tinted by the world-up component of each surface normal, cool sky colour above, warm
    * ground colour below (`hemiTint`, shaders/common.ts), on the landscape, objects and the env cells (not the horizon ring, which the old step never tinted). true: on (Frame.look.x = 1). false or omitted: off, and every program computes
@@ -1593,10 +1601,11 @@ export class Acgl2 {
    */
   loadBlock(landblockId: number, objects: boolean): boolean {
     if (!this.loader) throw new Error('acgl2: attachDats first');
+    this.farNote(landblockId, objects);
     return this.loader.loadBlock(landblockId, objects) !== null;
   }
 
-  unloadBlock(landblockId: number): void { this.loader?.unloadBlock(landblockId); }
+  unloadBlock(landblockId: number): void { this.farNote(landblockId, null); this.loader?.unloadBlock(landblockId); }
 
   /** H12 (the host default is ON, `?acgl2listfix=0` turns it off): reuse a static landscape part's visit result while the camera state is unchanged (`World.reuseStatic`). Output-identical either way. */
   setListFix(on: boolean): void { const w = this.world; if (w) w.reuseStatic = on; }
@@ -1650,6 +1659,7 @@ export class Acgl2 {
   /** Move a block in or out of the object ring: its objects load or unload, its terrain stays. */
   setObjectsLoaded(landblockId: number, on: boolean): void {
     if (!this.loader) throw new Error('acgl2: attachDats first');
+    this.farNote(landblockId, on);
     if (on) this.loader.loadBlock(landblockId, true); else this.loader.unloadObjects(landblockId);
   }
 
@@ -2169,6 +2179,7 @@ export class Acgl2 {
     this.markers?.beginFrame(f.view);
     this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance, f.anchorChar); // Enhanced V3: copies the host's list (nothing when the frame carries none)
     if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassNext !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
+    if (f.farScenery || this.far !== null || this.farProgs !== null) this.farFrame(f, w);
     const sg = f.softGlow;
     this.softDepth.fade[0] = this.softBound && sg !== undefined && sg > 0 ? sg : 0; // a typed-array cell of the pass, not a capture argument or a double field: no boxing whatever shapes the frame objects have
     this.softProj = f.proj;
@@ -2213,6 +2224,77 @@ export class Acgl2 {
     this.hazeCube = k > 0 ? tex : null;
     w.hazeStrength = k;
     if (k > 0 || this.hazeRingOn) { this.horizon?.setHaze(this.hazeCube, k, false); this.hazeRingOn = k > 0; }
+  }
+
+  // ---- Far scenery (far/FarScenery.ts): created when a frame first asks for it, released when a frame stops asking.
+  private farProgs: ProgramSet | null = null;
+  private farState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
+  private far: FarScenery | null = null;
+  /** Why the far scenery is off for good, or null. */
+  farFailure: string | null = null;
+  /** The terrain blocks the host loaded and whether their real objects are shown: what the far cards cover is the rest. */
+  private readonly farBlocks = new Map<number, boolean>();
+  get farStats(): Readonly<FarStats> | null { return this.far?.stats ?? null; }
+
+  private farNote(landblockId: number, near: boolean | null): void {
+    const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
+    if (near === null) { this.farBlocks.delete(id); this.far?.remove(id); return; }
+    this.farBlocks.set(id, near);
+    this.far?.add(id, near);
+  }
+
+  private farFrame(f: FrameInput, w: World): void {
+    const fi = f.farScenery;
+    if (!fi || this.farState === 'failed' || !this.programsDone || !this.healthState.ok || !f.view || !f.proj) { if (this.far !== null || this.farProgs !== null) this.farRelease(); return; }
+    try {
+      if (this.farState === 'none') { this.farProgs = this.newSet(farProgramSources(this.shaderParams)); this.farState = 'compiling'; return; }
+      if (this.farState === 'compiling') {
+        if (!this.setReady(this.farProgs!)) return;
+        const fail = this.finishSet(this.farProgs!);
+        if (fail) throw new Error(fail);
+        this.farState = 'ready';
+      }
+      if (this.far === null) { this.far = this.makeFar(); for (const [id, near] of this.farBlocks) this.far.add(id, near); }
+      if (w.landscapeDraws) this.far.beginFrame(fi, f.view, f.proj, f.cameraPos, this.farHeight, f.anchorChar, f.degMul, f.degradeDistance ?? 50);
+      this.farOn = w.landscapeDraws;
+    } catch (e) {
+      this.farFailure = e instanceof Error ? e.message : String(e);
+      console.warn('[acgl2] far scenery disabled:', this.farFailure);
+      try { this.farRelease(); } catch { this.far = null; this.farProgs = null; }
+      this.farState = 'failed';
+    }
+  }
+  private farOn = false;
+  /** The height of the last opaque target, pixels. */
+  private farHeight = 1080;
+
+  private makeFar(): FarScenery {
+    return new FarScenery({
+      gl: this.gl, cache: this.cache, executor: this.executor,
+      lib: () => this.lib,
+      program: (n) => this.farProgs?.programs.get(n) ?? null,
+      bindFrame: () => { this.ubos?.bind(); },
+      prepareBake: () => { this.arena!.upload(this.cache); this.textures!.flush(); this.surfaces!.flush(); return this.arena!.vertexArray; },
+      bucketTexture: (b) => this.textures!.texture(b),
+      surfaceTexture: () => this.surfaces!.tex.texture,
+      hazeCube: () => this.hazeCube,
+      placements: (id) => this.loader?.farPlacements(id, farLodSideCells(this.world?.farLodScheme ?? 'retail', 255)) ?? null,
+      now: () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+    });
+  }
+
+  private farRelease(): void {
+    this.far?.dispose(); this.far = null;
+    this.farProgs?.dispose(); this.farProgs = null;
+    this.farOn = false;
+    if (this.farState !== 'failed') this.farState = 'none';
+  }
+
+  private farDraw(t: DrawTarget): void {
+    this.farHeight = t.height;
+    if (this.far === null || !this.farOn) return;
+    this.far.draw(this.targetSamples(t));
+    if (this.terrainArrays) this.cache.bindTextureArray(TEX_UNIT_TERRAIN, this.terrainArrays.terr.texture(0)); // the alpha list and the grass read the terrain array from this unit
   }
 
   /**
@@ -3003,6 +3085,7 @@ export class Acgl2 {
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
     if (split < 0) this.runDoorwayProbes(w);
     if (split < 0) { // with a split, runWorldList drew the particles (land-cell emitters before the depth clear, env-cell ones after the cells) and the ring (before the clear, with the landscape)
+      this.farDraw(t);
       this.particles?.draw(0);
       this.horizon?.draw(this.frameCamera); // the horizon ring (M6): after the terrain, with a polygon offset, so the terrain wins where they meet; draws nothing unless the host set `active`
     }
@@ -3112,6 +3195,7 @@ export class Acgl2 {
     this.particles?.contextLost();
     if (this.particles === null) this.particleStore?.contextLost(); // with no manager yet, nothing else tells it
     this.horizon?.contextLost();
+    this.far = null; this.farProgs = null; if (this.farState !== 'failed') this.farState = 'none';
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
     this.grassProgs = null; this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecv = false; this.grassRecvBroken = false; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
@@ -3197,6 +3281,7 @@ export class Acgl2 {
     this.markers?.dispose();
     this.contactShadows?.dispose();
     try { this.grassRelease(); } catch { /* the grass objects are gone either way */ }
+    try { this.farRelease(); } catch { /* likewise */ }
     this.post.dispose();
     this.softDepth.release();
     this.gpuTimer.dispose();
