@@ -32,6 +32,7 @@ export async function api(c: ReleaseClient, expression: string): Promise<{ ok: b
 
 /** Walk to a thing and use it; gives the chat that followed (waiting for `until`, else a quiet spell). */
 export async function useThing(ctx: CaseContext, c: ReleaseClient, name: string, until?: RegExp, within = 2): Promise<{ lines: string[]; answer: string }> {
+  ctx.require(await seen(c, name, 20_000), `${name} is not in view: ${(await nearby(c)).map((o) => o.name).join(', ')}`);
   await walkTo(ctx, c, name, within);
   await c.sleep(500);
   const since = await c.mark();
@@ -43,7 +44,7 @@ export async function useThing(ctx: CaseContext, c: ReleaseClient, name: string,
 
 export interface Near { guid: number; name: string; kind?: string }
 export function nearby(c: ReleaseClient, radius = 40): Promise<Near[]> {
-  return c.evaluate<Near[]>(`window.__acAgent.nearby(${radius}).map((o) => ({ guid: o.guid, name: o.name, kind: o.kind }))`);
+  return c.evaluate<Near[]>(`window.__acAgent.observe({ radius: ${radius}, max: 120, full: true }).nearby.map((o) => ({ guid: o.guid, name: o.name, kind: o.kind }))`);
 }
 
 /** Wait until the thing is in view. */
@@ -118,3 +119,23 @@ export async function held(c: ReleaseClient, wcid: number): Promise<number> {
 
 export const tail = (lines: readonly string[], n = 4): string => lines.slice(-n).join(' | ') || 'nothing';
 export const found = (lines: readonly string[], re: RegExp): string | null => firstMatch(lines, re) ?? null;
+
+/**
+ * Staff creates one of `wcid` and hands it to the plain character beside it, with a fresh item on every try: a give the server cuts
+ * ("You have moved too far!", seen just after a teleport) can leave the old item listed but no longer givable.
+ */
+export async function receive(ctx: CaseContext, staff: ReleaseClient, plain: ReleaseClient, wcid: number): Promise<void> {
+  const start = await held(plain, wcid);
+  const tried = new Set<number>((await staff.inventory()).filter((i) => i.wcid === wcid).map((i) => i.guid));
+  let last = '';
+  for (let n = 0; n < 3; n++) {
+    await staff.sleep(3000);
+    await staff.send(`@ci ${wcid}`, { timeoutMs: 3000, quietMs: 600 });
+    const item = await staff.waitFor(async () => (await staff.inventory()).find((i) => i.wcid === wcid && !tried.has(i.guid)), 6000);
+    if (!item) { last = `@ci ${wcid} made no new item`; continue; }
+    tried.add(item.guid);
+    last = (await api(staff, `give(${guidArg(item.guid)}, ${q(plain.name)}, 1)`)).message;
+    if (await plain.waitFor(async () => (await held(plain, wcid)) > start, 8000)) return;
+  }
+  ctx.require((await held(plain, wcid)) > start, `the staff could not hand item ${wcid} to ${plain.name}: ${last}`);
+}

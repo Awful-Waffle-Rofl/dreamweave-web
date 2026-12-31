@@ -3,8 +3,8 @@
  * character, not a mule, which does the same three refused things after the mule and gets the rewards.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { handOver, recall } from './common.ts';
-import { api, BY_OZAWA, clearMonsters, found, goTo, held, hex4, landblock, makeMule, movedTo, MULE_LINE, nearby, q, seen, tail, useThing } from '../quest-kit.ts';
+import { recall } from './common.ts';
+import { api, BY_OZAWA, clearMonsters, found, goTo, held, hex4, landblock, makeMule, movedTo, MULE_LINE, nearby, q, receive, seen, tail, useThing } from '../quest-kit.ts';
 
 const STIPEND = 46423;
 const HIDE = 29562;
@@ -84,7 +84,7 @@ async function portal(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClien
 async function trade(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient): Promise<void> {
   await recall(ctx, staff, '/mp', 0x01f5);
   await goTo(ctx, staff, FLINRALA, mule);
-  await handOver(ctx, staff, mule, MUDDY);
+  await receive(ctx, staff, mule, MUDDY);
   ctx.require(await seen(mule, 'Flinrala Ryndmad'), 'Flinrala Ryndmad is not in view');
   const since = await mule.mark();
   const given = await mule.agent.give('Muddy Towel', 'Flinrala Ryndmad');
@@ -95,11 +95,11 @@ async function trade(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient
   await goTo(ctx, staff, RENALD, mule);
   ctx.require(await seen(mule, 'Shopkeeper Renald the Elder'), 'Shopkeeper Renald is not in view');
   const before = await mule.mark();
-  const sold = await api(mule, `sellAt(${q('Clean, Dry Towel')}, null, ${q('Shopkeeper Renald the Elder')})`);
+  const sold = await api(mule, `sell(${q('Clean, Dry Towel')}, null, ${q('Shopkeeper Renald the Elder')})`);
   const gone = (await mule.waitFor(async () => (await held(mule, CLEAN)) === 0, 10_000)) !== null;
   const said = await mule.linesSince(before);
   ctx.check('selling to a vendor works', gone && !found(said, MULE_LINE), `Clean, Dry Towel ${await held(mule, CLEAN)} after the sale; ${sold.message}`);
-  await api(mule, 'closeWindow()');
+  await api(mule, 'close()');
 }
 
 export const c1: ReleaseCase = {

@@ -4,7 +4,7 @@
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { recall } from './common.ts';
-import { api, clearMonsters, found, goTo, held, hex4, landblock, movedTo, questSteps, raiseLevel, seen, selectClient, tail, useThing } from '../quest-kit.ts';
+import { clearMonsters, found, goTo, held, hex4, landblock, movedTo, questSteps, raiseLevel, seen, selectClient, tail, useThing } from '../quest-kit.ts';
 
 const RESONATOR = 40808;
 const NED = 'Ned the Clever';
@@ -27,7 +27,7 @@ export const q1: ReleaseCase = {
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
     await recall(ctx, staff, '/mp', 0x01f5);
-    const level = await raiseLevel(ctx, staff, plain, 4_000_000_000, 150);
+    const level = await raiseLevel(ctx, staff, plain, 30_000_000_000, 150);
     ctx.log(`  ${plain.name} is level ${level}`);
     const tracked = await plain.send('/quest track NexusCrawl', { until: /Tracking:|No quest|locked|requires|not /i, timeoutMs: 6000 });
     ctx.require(found(tracked, /Tracking:/), `could not track NexusCrawl: ${tail(tracked)}`);
@@ -85,7 +85,6 @@ export const q1: ReleaseCase = {
     const second = await steps(plain);
     const dirty = second.done.filter((l) => !l.includes('Speak with Ned'));
     ctx.check('the second run has no step carried over from the first', second.current.some((l) => l.includes('Nexus Portal')) && dirty.length === 0, `current: ${second.current.join(' | ') || 'none'}; done: ${second.done.join(' | ') || 'none'}; answer: ${tail(second.lines, 3)}`);
-    await api(plain, 'closeWindow()');
     await plain.send(`/quest untrack`, { timeoutMs: 3000, quietMs: 500 });
   },
 };

@@ -40,6 +40,7 @@ async function warMage(ctx: CaseContext, c: ReleaseClient): Promise<string> {
   }, 90_000);
   ctx.require(inWorld, `the War Magic character ${name} never entered the world (screen: ${await c.evaluate<string>('String(window.__ac?.gameUI?.ui?.currentScreen)')})`);
   await c.sleep(5000);
+  await c.dismissPopups(); // the Training Academy's welcome text
   return name;
 }
 
@@ -77,7 +78,7 @@ export const i6: ReleaseCase = {
     await api(mage, `equip(${q('Training Wand')})`);
     await mage.sleep(2000);
     await staff.send(`@create ${DRUDGE}`, { timeoutMs: 3000, quietMs: 300 });
-    ctx.require(await mage.waitFor(async () => mage.evaluate<boolean>(`window.__acAgent.nearby(30).some((o) => o.name === 'Drudge Skulker')`), 8000), 'the created Drudge Skulker is not in view');
+    ctx.require(await mage.waitFor(async () => mage.evaluate<boolean>(`window.__acAgent.observe({ radius: 30, max: 60, full: true }).nearby.some((o) => o.name === 'Drudge Skulker')`), 8000), 'the created Drudge Skulker is not in view');
     ctx.restore('smite the drudge', (raw) => raw.staff.send('@smite all', { timeoutMs: 2000, quietMs: 300 }));
 
     await api(mage, `combatMode('magic')`);
@@ -97,7 +98,7 @@ export const i6: ReleaseCase = {
     await mage.sleep(1500);
     for (const c of COMPONENTS) {
       for (let n = 0; n < 6; n++) {
-        const lies = await mage.evaluate<boolean>(`window.__acAgent.nearby(8).some((o) => o.name.endsWith(${q(c)}) || o.name.endsWith(${q(`${c}s`)}))`);
+        const lies = await mage.evaluate<boolean>(`window.__acAgent.observe({ radius: 8, max: 60, full: true }).nearby.some((o) => o.name.includes(${q(c)}))`);
         if (!lies) break;
         await api(mage, `pickUp(${q(c)})`);
         await mage.sleep(1200);
