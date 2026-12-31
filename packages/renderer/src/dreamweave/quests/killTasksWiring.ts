@@ -96,24 +96,29 @@ export function createKillTasks(doc: Document, deps: KillTasksWiringDeps) {
     wait = null;
   };
 
+  /** Op 1. When it did not go out, `openIfRefused` says whether the Quests window still opens on Quest. */
+  const track = (questId: string, openIfRefused: boolean): boolean => {
+    if (!deps.store.supported) {
+      const sent = deps.track(questId);
+      if (sent || openIfRefused) deps.showTab('quest');
+      return sent;
+    }
+    const known = deps.store.rows.has(questId);
+    const tracker = deps.tracker.tracker;
+    const sent = deps.track(questId);
+    if (sent) wait = { id: questId, known, tracker, until: deps.now() + KT_TRACK_WAIT_MS, answered: false };
+    else if (!known && openIfRefused) deps.showTab('quest');
+    return sent;
+  };
+
   return {
     model,
     tab,
     get supported(): boolean { return deps.store.supported; },
-    /** The Track buttons (Quest List, Quest started, the Random offer box's Accept); false when the request did not go out. */
-    track(questId: string): boolean {
-      if (!deps.store.supported) {
-        const sent = deps.track(questId);
-        deps.showTab('quest');
-        return sent;
-      }
-      const known = deps.store.rows.has(questId);
-      const tracker = deps.tracker.tracker;
-      const sent = deps.track(questId);
-      if (sent) wait = { id: questId, known, tracker, until: deps.now() + KT_TRACK_WAIT_MS, answered: false };
-      else if (!known) deps.showTab('quest');
-      return sent;
-    },
+    /** The Track buttons outside the Quests window (Quest List, the Random offer box's Accept); false when not sent. */
+    track: (questId: string): boolean => track(questId, true),
+    /** The window's own (the "Quest started" pop-up and row): they say "Busy" themselves, so a refused one opens nothing. */
+    trackFromWindow: (questId: string): boolean => track(questId, false),
     /** A Random button was pressed (`sent`: the request went out). The pick may be a kill task. */
     randomSent(sent: boolean): void {
       if (!deps.store.supported || (!sent && wait?.id !== null)) { deps.showTab('quest'); return; }

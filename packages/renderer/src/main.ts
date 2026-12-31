@@ -376,7 +376,7 @@ import { KILL_TASK_PIN_COLOR, QuestPinWatch, currentStepNpcWcid, npcHintGuids, p
 import { QuestDirections } from './dreamweave/quests/questDirections.js';
 import { KillTaskDirections } from './dreamweave/quests/killTaskDirections.js';
 import { PinsWindow, PINS_WINDOW_ROOT_ID } from './dreamweave/pins/PinsWindow.js';
-import { keepClearOf } from './dreamweave/ui/snap/snapHeight.js';
+import { keepClearOf, keepClearOnPage } from './dreamweave/ui/snap/snapHeight.js';
 import { QUESTS_KEEP_CLEAR_IDS, PINS_KEEP_CLEAR_IDS } from './dreamweave/ui/snap/keepClearIds.js';
 import { createRadarPinsButton, hookRadarPinsButton } from './dreamweave/pins/radarPinsButton.js';
 import { KILL_TASK_DIRECTION_STYLE, QuestDirectionMarker } from './dreamweave/quests/QuestDirectionMarker.js';
@@ -10274,7 +10274,7 @@ async function main() {
     done: () => questTrackerFeed.done(),
     markStep: (i, id) => questTrackerFeed.markStep(i, id),
     unmarkStep: (i, id) => questTrackerFeed.unmarkStep(i, id),
-    track: (id) => killTasks.track(id), // the Quest started toast and row: same path as the Quest List's Track
+    track: (id) => killTasks.trackFromWindow(id), // the Quest started toast and row: a refused press opens nothing
     random: () => { randomOffer.pinsRandom(); },
     openList: () => { if (!questLogPanel.isOpen) questLogPanel.open(); },
     openUrl: (url) => { openWikiUrl(url, window); },
@@ -10300,7 +10300,8 @@ async function main() {
     resized: () => gameUI.windowSnap?.placeFollowers(QUEST_TRACKER_WINDOW_ID),
     tabs: () => ({ killTasks: killTasks.tab, stamps: questStamps.tab }),
     stamps: () => questStamps.waiting(),
-    keepClear: () => keepClearOf(gameUI.snapWindowRects(), QUESTS_KEEP_CLEAR_IDS),
+    // This window is in page px, the HUD's rects in its design px.
+    keepClear: () => keepClearOnPage(gameUI.snapWindowRects(), QUESTS_KEEP_CLEAR_IDS, hudDesignScale(gameUI['hudContainer'])),
     closed: () => killTaskDirections.stop(), // the Kill tasks tab's route ends with the window, not with a tab change or a fold
   });
   // A finished main quest leaves the Quests window five minutes after it is first seen complete (dreamweave/quests/finishedQuestLeave.ts).

@@ -11,6 +11,9 @@ import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/que
 import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import type { QpTabBody } from '../packages/renderer/src/dreamweave/quests/qpTab.js';
 import type { WindowSnapHooks } from '../packages/renderer/src/dreamweave/ui/snap/snapController.js';
+import { capHeight, keepClearOnPage } from '../packages/renderer/src/dreamweave/ui/snap/snapHeight.js';
+import { QUESTS_KEEP_CLEAR_IDS } from '../packages/renderer/src/dreamweave/ui/snap/keepClearIds.js';
+import { MAIN_CHAT_WINDOW_ID } from '../packages/renderer/src/ui/FloatyChatModel.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let win: any;
@@ -360,6 +363,51 @@ describe('the window\'s height with a tab', () => {
     r.panel.resetSize();
     expect(r.panel.sizedHeight).toBeNull();
     expect(r.root()!.style.height).toBe('');
+  });
+
+  it('under a scaled HUD the windows to keep clear are converted to page px: a chat at design y 400 is at 320', () => {
+    const root = doc.createElement('div');
+    root.style.left = '8px';
+    root.style.top = '84px';
+    const rects = new Map([[MAIN_CHAT_WINDOW_ID, { x: 0, y: 400, w: 600, h: 200 }]]);
+    capHeight({ root, windowId: 1, w: 340, minH: 140, screenH: () => 600, keepClear: () => keepClearOnPage(rects, QUESTS_KEEP_CLEAR_IDS, { x: 0.8, y: 0.8 }) });
+    expect(root.style.maxHeight).toBe('236px');
+    expect(keepClearOnPage(rects, QUESTS_KEEP_CLEAR_IDS, { x: 0.8, y: 0.8 })).toEqual([{ id: MAIN_CHAT_WINDOW_ID, x: 0, y: 320, w: 480, h: 160 }]);
+  });
+
+  it('never goes under 140 px, however little room there is below', () => {
+    const low = { heightAnchor: () => ({ top: 700 }), followsChain: () => false, isDragging: () => false, dragMove: () => null, drop: () => {} } as unknown as WindowSnapHooks;
+    const r = make({ ui: { tab: 'killTasks' }, deps: { placeFor: () => ({ x: 8, y: 700 }), snapHooks: () => low } });
+    r.frame();
+    expect(win.innerHeight).toBe(768);
+    expect(r.root()!.style.maxHeight).toBe('140px');
+  });
+
+  it('a press on the resize corner that never moves sizes nothing and saves nothing', () => {
+    let saves = 0;
+    const r = make({ ui: { tab: 'killTasks' }, deps: { saveGeometry: () => { saves++; } } });
+    r.frame();
+    const grip = r.root()!.querySelector('.dwqp-grip')!;
+    grip.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 5, clientY: 5, bubbles: true }));
+    win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 5, clientY: 5 }));
+    grip.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 5, clientY: 5, bubbles: true }));
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 5, clientY: 5 })); // a move event that goes nowhere
+    win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 5, clientY: 5 }));
+    expect([r.panel.sizedHeight, saves, r.root()!.style.height, r.root()!.classList.contains('dwqp-sized')]).toEqual([null, 0, '', false]);
+  });
+
+  it('a fold and an unfold keep the scroll of a sized window, read before the height goes', () => {
+    const r = make({ ui: { tab: 'killTasks' } });
+    r.setGeometry({ x: 8, y: 84, w: 340, h: 300 });
+    r.frame();
+    const root = r.root()!;
+    expect(root.style.height).toBe('300px');
+    // As a browser: with no height on the window the body grows to its content and the scroll is clamped to 0.
+    let scroll = 50;
+    Object.defineProperty(r.body(), 'scrollTop', { configurable: true, get: () => (root.style.height ? scroll : 0), set: (v: number) => { scroll = v; } });
+    r.fold();
+    r.fold();
+    expect(r.body().scrollTop).toBe(50);
   });
 
   it('a resize by the corner sets sizedHeight at once', () => {

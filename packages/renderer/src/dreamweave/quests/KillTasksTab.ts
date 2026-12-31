@@ -143,7 +143,8 @@ export class KillTasksTab implements QpTabBody {
   /** The per-frame hook. The model is asked even while the tab is off screen, so it has seen what happened when it comes back. */
   update(nowMs: number): boolean {
     this.refresh(nowMs);
-    if (this.revealId !== null) this.showRevealed();
+    // Under a press nothing is redrawn, so the asked row may not be there yet: wait for the release.
+    if (this.revealId !== null && !this.pressed) this.showRevealed();
     const redrawn = this.redrawn;
     this.redrawn = false;
     return redrawn;

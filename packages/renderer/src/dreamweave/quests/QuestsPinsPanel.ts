@@ -836,6 +836,7 @@ export class QuestsPinsPanel {
 
   private toggleCollapsed(): void {
     const collapsed = !this.ui.collapsed;
+    if (collapsed) this.leaveTab(true); // before the height goes: the browser clamps the body's scroll with it
     this.setUi({ collapsed });
     this.fitFold();
     this.redraw();
@@ -869,7 +870,10 @@ export class QuestsPinsPanel {
       const anchor = this.on !== 'quest' ? this.deps.snapHooks?.()?.heightAnchor(QUEST_TRACKER_WINDOW_ID) : null;
       const most = anchor && 'bottom' in anchor ? r.bottom : w.innerHeight - r.top;
       let last = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+      let moved = false;
       const move = (m: MouseEvent): void => {
+        if (!moved && m.clientX === startX && m.clientY === startY) return;
+        moved = true;
         const maxW = Math.max(QP_WIDTH_MIN, Math.min(QP_WIDTH_MAX, w.innerWidth - r.left));
         const nw = Math.min(Math.max(QP_WIDTH_MIN, r.width + m.clientX - startX), maxW);
         const nh = Math.min(Math.max(140, r.height + (m.clientY - startY)), Math.max(140, Math.min(most, w.innerHeight - QUESTS_PINS_DEFAULT_DY)));
@@ -886,7 +890,8 @@ export class QuestsPinsPanel {
         w.removeEventListener('mousemove', move);
         w.removeEventListener('mouseup', up);
         this.lastHeight = root.offsetHeight;
-        if (this.ui.collapsed) return;
+        // A press that never moved is no resize: the window must not become sized by it.
+        if (!moved || this.ui.collapsed) return;
         this.savedH = last.h;
         this.deps.saveGeometry({ x: last.x, y: last.y, w: last.w, h: last.h });
       };

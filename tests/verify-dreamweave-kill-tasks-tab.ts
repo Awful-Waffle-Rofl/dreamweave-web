@@ -480,6 +480,35 @@ describe('kill tasks tab: characters and reconnects', () => {
   });
 });
 
+describe('kill tasks: a refused Track from the Quests window itself (the pop-up, the Just started row)', () => {
+  it('opens nothing and keeps the remembered tab, a known task or not', () => {
+    for (const supported of [true, false]) {
+      const r = rig();
+      if (supported) r.list(at('A', 10));
+      else r.frame();
+      r.close();
+      r.hunts.length = 0;
+      r.calls.length = 0;
+      r.net.sends = false;
+      expect(r.kt.trackFromWindow('SampleQuest'), String(supported)).toBe(false);
+      r.frame();
+      expect(r.calls, String(supported)).toEqual(['track SampleQuest']);
+      expect(r.hunts).toEqual([]);
+      expect(r.root()).toBeNull();
+      expect(r.panel.uiState).toMatchObject({ closed: true, tab: 'killTasks' });
+      r.end();
+      r.data.clear();
+    }
+  });
+  it('sent, it behaves as the Track in the Quest List does', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    expect(r.kt.trackFromWindow('SampleQuest')).toBe(true);
+    r.pass(KT_TRACK_WAIT_MS);
+    expect(r.calls).toEqual(['track SampleQuest', 'reveal']);
+  });
+});
+
 describe('kill tasks: Track in the Quest List', () => {
   const tracked = (questId: string) => ({ quest: { hasQuest: true, questId } });
 
@@ -939,6 +968,21 @@ describe('kill tasks tab: the asked row is on screen', () => {
     body(r).scrollTop = 300;
     r.change(at('T0', 10, { asked: true }));
     expect(inView(r, 'T0')).toBe(true);
+  });
+
+  it('asked while a press holds the redraw: brought into view after the release', () => {
+    layOut();
+    const r = rig();
+    r.list(...many());
+    body(r).dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true }));
+    r.change(ktRow('P', { state: 'notTaken', touchedAtUnix: 0, asked: true }));
+    body(r).scrollTop = 300;
+    r.pass(16);
+    expect(body(r).scrollTop).toBe(300);
+    win.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true }));
+    r.pass(16);
+    expect(r.all('[data-task="P"]')).toHaveLength(1);
+    expect(inView(r, 'P')).toBe(true);
   });
 
   it('once: the list then stays where the player scrolls it', () => {

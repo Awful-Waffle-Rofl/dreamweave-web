@@ -28,6 +28,14 @@ export function keepClearOf(rects: ReadonlyMap<number, HeightRect>, ids: readonl
 }
 
 /**
+ * `keepClearOf` for a panel in page px (a child of document.body): the HUD's rects are in its design px, scaled down on a
+ * page smaller than 800x600. `scale` is page px per design px (hudDesignScale).
+ */
+export function keepClearOnPage(rects: ReadonlyMap<number, HeightRect>, ids: readonly number[], scale: { x: number; y: number }): HeightRect[] {
+  return keepClearOf(rects, ids).map((r) => ({ ...r, x: r.x * scale.x, y: r.y * scale.y, w: r.w * scale.x, h: r.h * scale.y }));
+}
+
+/**
  * The height between `y` and the screen's bottom, or the top of a window the panel has to keep clear: none when one already
  * covers `y`. A window docked under the panel moves with it, so room for its height is left at the screen's bottom instead.
  */
