@@ -64,7 +64,7 @@ describe.skipIf(!HAS_DATS)('acgl2 far-LOD terrain follows the viewer (Holtburg d
     return { wrong, frames };
   }
 
-  for (const scheme of ['medium', 'high'] as const) {
+  for (const scheme of ['medium', 'high'] as const) { // High has one plan for every block (8 cells, no seam); Medium is the case a missed re-plan shows in
     it(`${scheme}: every block draws the mesh of its own seam plan, at the start and after the viewer moves east, east again and north`, () => {
       const fake = createFakeGl();
       const a = new Acgl2({ gl: fake.gl });

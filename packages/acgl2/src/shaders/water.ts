@@ -4,7 +4,8 @@
  *   - `dwWaMap` (patch.ts:253-273): the map sample's drift, noise warp and, on running water, a two-phase flow along the field's flow axis;
  *   - the sky tint (patch.ts:300-303, `dl1`): `mix(lit, sky(reflect(-V, up).y), 0.2 * schlick(V.y))`, display space, before the fog.
  * The level 2 terms (Medium and High: ripples, sky reflection, sun and moon glints, foam, depth tint) are the second half of this file (`GLSL_WATER_FRAGMENT_L2`, E12); the level 3 mirror is E13. The level 1 text
- * (`GLSL_WATER_FRAGMENT`) is byte for byte what E11 shipped: `waterFragment(false)` adds nothing to it (tests/verify-acgl2-water-level2.ts pins its hash against the E11 head).
+ * (`GLSL_WATER_FRAGMENT`) is what E11 shipped except for the water state and the layer sampler, whose drift, warp and flow now run alike in metres on every block (GLSL_WA_PACE;
+ * tests/verify-acgl2-ground-by-distance.ts runs them). tests/verify-acgl2-water-level2.ts pins the text outside them against the E11 head.
  *
  * Every constant is WATER_LOOK / WATER_L1_SKY_MIX of water/contract.ts. The small pure functions (`GLSL_WA_*`) are plain `float` / `vec3` functions so a test can evaluate the shipped
  * text numerically (tests/_harness/glslEval.ts) and compare it with its JS mirror.
@@ -82,6 +83,111 @@ export const GLSL_WA_FLOW_SCALE = `float dwWaFlowScale( float period ) {
 }`;
 
 /**
+ * How far the texture motion of a block drawn with `side` cells runs against a full block's (8), in texture repeats: retail draws the terrain textures of a reduced block larger on the ground (a quarter of the repeats per
+ * cell, over a cell 2 to 8 times as wide), 8, 16 and 32 times at 4, 2 and 1 cells a side. Every rate here is in repeats, so without this the same river ran 8 times as fast from the first reduced ring on. The flow and the
+ * warp take it as an amplitude (their phases are unchanged, so the clock still wraps without a pop).
+ */
+export const GLSL_WA_PACE = `float dwWaPace( float side ) {
+  return side < 8.0 ? side / 32.0 : 1.0;
+}`;
+/** The still-water drift is a scroll, so it can only be slowed by its rate, and the water clock (WATER_TIME_PERIOD_S) holds a whole number of repeats down to an eighth of it: 2 and 1 cells a side stay at that eighth (0.14 and 0.29 m a second). */
+export const WATER_DRIFT_PACE_MIN = 1 / 8;
+
+/** The broad pattern's weight at `d` metres from the character: 0 up close, 1 far (WATER_LOOK2.farBlend). */
+export const GLSL_WA_FAR_WEIGHT = `float dwWaFarWeight( float d ) {
+  return smoothstep( ${f(WATER_LOOK2.farBlend[0])}, ${f(WATER_LOOK2.farBlend[1])}, d );
+}`;
+
+/** The drift of the broad pattern of level 1, in repeats a second against the small one's: the same metres a second over a repeat 8 times as long (land.ts `groundTexel`; an eighth is what the water clock allows, WATER_DRIFT_PACE_MIN). */
+const L1_BROAD = WATER_DRIFT_PACE_MIN;
+/**
+ * Level 1: the water state and the layer sampler, in the block's own cell fractions (the texture's size is the block's). Where the ground's texture goes by distance (land.ts `g_broad`: High's far-terrain detail keeps
+ * full cells far out) the water takes the same broad size by the same weight, at the same speed in metres; only Low's water under a High ground row meets that.
+ */
+const GLSL_WATER_LAYER_L1 = `// Per-fragment water state, filled once by dwWaPrepare (only when a layer of the fragment is water).
+vec2 g_waDrift;   // drift + warp, in cell-fraction units (texture repeats times 1 / crop; u east, v = minus north), the old 'base - uv'
+vec2 g_waBroad;   // the broad pattern's: the same speed, starting over on ITS repeats
+float g_waW;      // the warp noise value of the fragment's flow phase offset
+float g_waPace;   // dwWaPace of the block
+vec2 g_waAxis;    // the flow axis
+void dwWaPrepare( vec3 rel, float crop, float side ) {
+  vec2 np = ( rel.xz + u_waMisc.zw ) / DW_WA_PERIOD;
+  vec3 wn = dwWaNoised( np * ${f(WATER_LOOK.warpLattice)} + mod( vec2( u_waMisc.x * ${f(WATER_LOOK.warpScroll[0])}, u_waMisc.x * ${f(WATER_LOOK.warpScroll[1])} ), ${f(WATER_LOOK.warpLattice)} ), ${f(WATER_LOOK.warpLattice)} );
+  float period = 1.0 / max( crop, 0.0001 );
+  g_waPace = dwWaPace( side );
+  float dp = max( g_waPace, ${f(WATER_DRIFT_PACE_MIN)} );
+  g_waDrift = vec2( dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[0])} * dp, period ), dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[1])} * dp, period ) ) + dwWaWarp( wn.x, period ) * g_waPace;
+  g_waBroad = vec2( dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[0])} * ${f(L1_BROAD)}, period * ${f(1 / L1_BROAD)} ), dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[1])} * ${f(L1_BROAD)}, period * ${f(1 / L1_BROAD)} ) ) + dwWaWarp( wn.x, period );
+  g_waW = wn.x;
+  g_waAxis = dwWaFlowAxis( rel );
+}
+// The layer moved by the state plus move (cell fractions, u east, v minus north), so the offset enters as (u, -v); past the ground's fade, the broad pattern moved as many metres.
+vec3 waTexel( uint layerPlus1, vec2 ab, vec2 move, vec2 gx, vec2 gy, float crop ) {
+  vec2 o = g_waDrift + move;
+  if ( g_broad <= 0.0 ) return terrainTexel( layerPlus1, ab + vec2( o.x, - o.y ), gx, gy, crop );
+  float len = min( 192.0 / abs( u_sunDir.w ), 192.0 );
+  float k = 192.0 / ( float( v_side ) * len );
+  vec2 b = ( v_side < 8 ? g_waDrift : g_waBroad ) + move; // a reduced block (on screen until High's plan reaches it) repeats that broadly already, and its own state is paced for it
+  vec3 far = terrainTexel( layerPlus1, v_local / len + vec2( b.x, - b.y ) * k, gx * k, gy * k, 1.0 );
+  return g_broad >= 1.0 ? far : mix( terrainTexel( layerPlus1, ab + vec2( o.x, - o.y ), gx, gy, crop ), far, g_broad );
+}
+// A terrain layer's colour, water or not. Water drifts (and, running, flows) by moving the sample point; the alpha maps and the layer composite are untouched.
+// The offset is in cell-fraction units (the old texture-repeat offsets times period = 1 / crop): u is east, v is minus north (the land program's texture coordinate is (ab.x, 1 - ab.y)), so it enters as (u, -v) on the cell fractions.
+vec3 waLayer( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop ) {
+  if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return groundTexel( layerPlus1, ab, gx, gy, crop );
+  if ( type == ${RUNNING_WATER_TYPE}u ) {
+    vec2 dir = vec2( g_waAxis.x, - g_waAxis.y ) * dwWaFlowScale( 1.0 / max( crop, 0.0001 ) ) * g_waPace;
+    float ph0 = fract( u_waMisc.x * ${f(WATER_LOOK.flowRate)} + g_waW * 0.5 );
+    float ph1 = fract( ph0 + 0.5 );
+    return mix( waTexel( layerPlus1, ab, - dir * ph0, gx, gy, crop ), waTexel( layerPlus1, ab, - dir * ph1, gx, gy, crop ), abs( 1.0 - 2.0 * ph0 ) );
+  }
+  return waTexel( layerPlus1, ab, vec2( 0.0 ), gx, gy, crop );
+}
+`;
+
+/** The broad pattern's drift and flow in repeats a second against the small one's: `farPace` times the metres over a repeat `farPattern` times as long. */
+const FAR_RATE = WATER_LOOK2.farPace / WATER_LOOK2.farPattern;
+/** Level 2: the water state and the layer sampler, in metres on the ground: the pattern's size and speed depend on the distance from the character, not on the block's cell count (WATER_LOOK2.farBlend). */
+const GLSL_WATER_LAYER_L2 = `// Per-fragment water state, filled once by dwWaPrepare (only when a layer of the fragment is water).
+float g_waW;      // the warp noise value of the fragment's flow phase offset
+float g_waCell;   // the block's cell edge, metres
+float g_waFar;    // the broad pattern's weight
+vec2 g_waAxis;    // the flow axis
+void dwWaPrepare( vec3 rel, float crop, float side ) {
+  vec2 np = ( rel.xz + u_waMisc.zw ) / DW_WA_PERIOD;
+  vec3 wn = dwWaNoised( np * ${f(WATER_LOOK.warpLattice)} + mod( vec2( u_waMisc.x * ${f(WATER_LOOK.warpScroll[0])}, u_waMisc.x * ${f(WATER_LOOK.warpScroll[1])} ), ${f(WATER_LOOK.warpLattice)} ), ${f(WATER_LOOK.warpLattice)} );
+  g_waCell = 192.0 / side;
+  g_waFar = dwWaFarWeight( length( rel - u_waAnchor.xyz ) );
+  g_waW = wn.x;
+  g_waAxis = dwWaFlowAxis( rel );
+}
+// One pattern of a water layer. It repeats every len metres from the block's south-west corner (a whole number of times a block, so it runs on across cells and blocks); rate = its motion against the small pattern's, in repeats.
+// The offset enters as (u, -v): u is east, v is minus north (the land program's texture coordinate is (ab.x, 1 - ab.y)).
+vec3 waPattern( uint layerPlus1, uint type, vec2 gx, vec2 gy, float len, float rate ) {
+  vec2 q = v_local / len;
+  vec2 dx = gx * ( g_waCell / len );
+  vec2 dy = gy * ( g_waCell / len );
+  vec2 off = vec2( dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[0])} * rate, 1.0 ), dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[1])} * rate, 1.0 ) ) + dwWaWarp( g_waW, 1.0 ) * rate;
+  if ( type != ${RUNNING_WATER_TYPE}u ) return terrainTexel( layerPlus1, q + vec2( off.x, - off.y ), dx, dy, 1.0 );
+  vec2 dir = vec2( g_waAxis.x, - g_waAxis.y ) * dwWaFlowScale( 1.0 ) * rate;
+  float ph0 = fract( u_waMisc.x * ${f(WATER_LOOK.flowRate)} + g_waW * 0.5 );
+  float ph1 = fract( ph0 + 0.5 );
+  vec3 s0 = terrainTexel( layerPlus1, q + vec2( off.x - dir.x * ph0, - ( off.y - dir.y * ph0 ) ), dx, dy, 1.0 );
+  vec3 s1 = terrainTexel( layerPlus1, q + vec2( off.x - dir.x * ph1, - ( off.y - dir.y * ph1 ) ), dx, dy, 1.0 );
+  return mix( s0, s1, abs( 1.0 - 2.0 * ph0 ) );
+}
+// A terrain layer's colour, water or not. The alpha maps and the layer composite are untouched. Two patterns are sampled only inside the cross fade.
+vec3 waLayerRaw( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop ) {
+  if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return groundTexel( layerPlus1, ab, gx, gy, crop );
+  float len = ${f(FIELD_SPACING_M)} / abs( u_sunDir.w );
+  vec3 c = vec3( 0.0 );
+  if ( g_waFar < 1.0 ) c = waPattern( layerPlus1, type, gx, gy, len, 1.0 ) * ( 1.0 - g_waFar );
+  if ( g_waFar > 0.0 ) c = c + waPattern( layerPlus1, type, gx, gy, min( len * ${f(WATER_LOOK2.farPattern)}, 192.0 ), ${f(FAR_RATE)} ) * g_waFar;
+  return c;
+}
+`;
+
+/**
  * The shared GLSL: noise, field sample, the per-fragment water state and the layer sampler. Needs the land fragment's `terrainTexel`, the Water block and `u_fogColor`/`u_fogParams`.
  * `l2` adds the level 2 pieces (below); with `l2` false every conditional piece is the empty string and the text is E11's exactly.
  */
@@ -92,6 +198,7 @@ ${GLSL_WA_SKY_MIX}
 ${GLSL_WA_DRIFT}
 ${GLSL_WA_WARP}
 ${GLSL_WA_FLOW_SCALE}
+${l2 ? GLSL_WA_FAR_WEIGHT : GLSL_WA_PACE}
 #define DW_WA_PERIOD ${f(WATER_NOISE_PERIOD_M)}
 #define DW_WA_SPACING ${f(FIELD_SPACING_M)}
 // Water terrain types 0x10-0x14 (water/contract.ts isWaterType); 0x10 is running.
@@ -119,34 +226,7 @@ vec2 dwWaFlowAxis( vec3 rel ) {
   vec4 fld = textureLod( u_waField, ( u_waXf.xy + rel.xz / DW_WA_SPACING + u_waXf.w ) * u_waXf.z, 0.0 );
 ${l2 ? '  g_waShore = fld.g;\n' : ''}  return ( fld.ba - 0.5 ) * 2.0;
 }
-// Per-fragment water state, filled once by dwWaPrepare (only when a layer of the fragment is water).
-vec2 g_waDrift;   // drift + warp, in cell-fraction units (texture repeats times 1 / crop; u east, v = minus north), the old 'base - uv'
-float g_waW;      // the warp noise value of the fragment's flow phase offset
-vec2 g_waAxis;    // the flow axis
-void dwWaPrepare( vec3 rel, float crop ) {
-  vec2 np = ( rel.xz + u_waMisc.zw ) / DW_WA_PERIOD;
-  vec3 wn = dwWaNoised( np * ${f(WATER_LOOK.warpLattice)} + mod( vec2( u_waMisc.x * ${f(WATER_LOOK.warpScroll[0])}, u_waMisc.x * ${f(WATER_LOOK.warpScroll[1])} ), ${f(WATER_LOOK.warpLattice)} ), ${f(WATER_LOOK.warpLattice)} );
-  float period = 1.0 / max( crop, 0.0001 );
-  g_waDrift = vec2( dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[0])}, period ), dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[1])}, period ) ) + dwWaWarp( wn.x, period );
-  g_waW = wn.x;
-  g_waAxis = dwWaFlowAxis( rel );
-}
-// A terrain layer's colour, water or not. Water drifts (and, running, flows) by moving the sample point; the alpha maps and the layer composite are untouched.
-// The offset is in cell-fraction units (the old texture-repeat offsets times period = 1 / crop): u is east, v is minus north (the land program's texture coordinate is (ab.x, 1 - ab.y)), so it enters as (u, -v) on the cell fractions.
-vec3 ${l2 ? 'waLayerRaw' : 'waLayer'}( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop ) {
-  if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return terrainTexel( layerPlus1, ab, gx, gy, crop );
-  vec2 uvOff = g_waDrift;
-  if ( type == ${RUNNING_WATER_TYPE}u ) {
-    vec2 dir = vec2( g_waAxis.x, - g_waAxis.y ) * dwWaFlowScale( 1.0 / max( crop, 0.0001 ) );
-    float ph0 = fract( u_waMisc.x * ${f(WATER_LOOK.flowRate)} + g_waW * 0.5 );
-    float ph1 = fract( ph0 + 0.5 );
-    vec3 s0 = terrainTexel( layerPlus1, ab + vec2( uvOff.x - dir.x * ph0, - ( uvOff.y - dir.y * ph0 ) ), gx, gy, crop );
-    vec3 s1 = terrainTexel( layerPlus1, ab + vec2( uvOff.x - dir.x * ph1, - ( uvOff.y - dir.y * ph1 ) ), gx, gy, crop );
-    return mix( s0, s1, abs( 1.0 - 2.0 * ph0 ) );
-  }
-  return terrainTexel( layerPlus1, ab + vec2( uvOff.x, - uvOff.y ), gx, gy, crop );
-}
-// The sky tint of a lit colour: mix toward the reflected sky by 0.2 * schlick(V.y), times the share of the fragment that is water and the tint switch (u_waSkyH.w: 0 until the sky
+${l2 ? GLSL_WATER_LAYER_L2 : GLSL_WATER_LAYER_L1}// The sky tint of a lit colour: mix toward the reflected sky by 0.2 * schlick(V.y), times the share of the fragment that is water and the tint switch (u_waSkyH.w: 0 until the sky
 // colours are real). Pure (its inputs are arguments) so a test can evaluate the shipped text. patch.ts:300-303.
 vec3 dwWaTint( vec3 c, vec3 h, vec3 z, float skyOn, float level, vec3 rel, float weight ) {
   if ( weight <= 0.0 ) return c;

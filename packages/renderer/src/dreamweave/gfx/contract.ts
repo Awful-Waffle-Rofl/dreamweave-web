@@ -76,8 +76,8 @@ export interface GfxEffects {
   /** Vivid colour grade (High, W1): the grade runs with a brighter, warmer, more contrasty preset (Warm / Vivid / Golden hour; default Vivid) in place of today's constants. Needs `grade`. */
   vividGrade: boolean;
   /**
-   * Passive grass (PoC, owner approval pending): short blades on grassy terrain near the camera (acgl2 grass/, dreamweave/acgl2/grassHost.ts). Medium and High only: a Low or Classic frame never has it,
-   * whatever this says. Not in any preset yet, so it is an override that defaults off.
+   * Passive grass: short blades on grassy terrain near the camera (acgl2 grass/, dreamweave/acgl2/grassHost.ts). Medium and High only: a Low or Classic frame never has it,
+   * whatever this says. In the High preset only (owner ruling 2026-12-21); at Medium it is an override.
    */
   grass: boolean;
 }

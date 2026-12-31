@@ -8,12 +8,13 @@
  *   2. the one line that adds the term to `v_light`, at the instance's root (the shell: at the ground-quad corner).
  */
 import { GLSL_GRASS_GLOW } from '../../packages/acgl2/src/shaders/grass.js';
+import { preCullGrass } from './preCullGrass.js';
 
 export const GLOW_LINE_ROOT = '  v_light += grassGlow(vec3(relCam.x, gy - u_g[1].z, relCam.y), nrm);\n';
 export const GLOW_LINE_SHELL = '  v_light += grassGlow(vec3(p.x + aRel.x, gy - u_g[1].z, p.y + aRel.y), normalize(vec3(-slope.x, 1.0, -slope.y)));\n';
 
 export const preGlowGrass = (vertex: string): string => {
-  let v = vertex;
+  let v = preCullGrass(vertex); // the newest edit: the card's early exits
   const cut = (piece: string): void => {
     const n = v.split(piece).length - 1;
     if (n !== 1) throw new Error(`preGlowGrass: ${n} x ${JSON.stringify(piece.slice(0, 70))}, not exactly one`); // no vitest import: the smoke page bundles this file

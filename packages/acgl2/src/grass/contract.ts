@@ -296,6 +296,9 @@ export interface GrassFieldApi {
   readonly loadedCells?: number;
   /** Whether the last repack packed block slots (GrassStats.groundArmed). */
   readonly groundArmed?: boolean;
+  /** The lowest and highest ground in the window, whole metres (the card program's view test). A stand-in without them gets no early view test. */
+  readonly minY?: number;
+  readonly maxY?: number;
   /** Pack the land's block slots into the window (true, the default) or leave them 0 (the old placement); a change repacks at the next `update`. Optional: a test's stand-in may omit it. */
   setGround?(on: boolean): void;
   /** Repack when the window centre cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */

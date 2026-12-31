@@ -7,13 +7,15 @@ import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { grassRecord } from '../packages/world-geom/src/records/grass.js';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { createWorldReadyGate } from '../packages/renderer/src/dreamweave/acgl2/worldReady.ts';
 import { linkQueueFor } from '../packages/acgl2/src/gl/LinkQueue.ts';
 import { peekProgramBank, programBankFor } from '../packages/acgl2/src/gl/ProgramBank.ts';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
-import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle, farSceneryInput } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { FAR_DEFAULTS } from '../packages/acgl2/src/far/contract.ts';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { Acgl2FeedHub, fileIdOfBlockKey, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
@@ -328,7 +330,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, grass: null, grassStyle: null, grassShadow: null, grassBand: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, farScenery: null, grass: null, grassStyle: null, grassShadow: null, grassBand: null, grassRadius: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -340,6 +342,11 @@ describe('__ac.acgl2 handle', () => {
 });
 
 describe('the local player\'s kill switch (A4.7b)', () => {
+  it('?acgl2far=1 turns the far scenery on with the shipped settings; anything else, and a player build, leaves it off; an object overrides parts of them', () => {
+    expect(farSceneryInput(createAcgl2Handle('?acgl2far=1').knobs.farScenery)).toEqual(FAR_DEFAULTS);
+    for (const search of ['', '?acgl2far=0', '?acgl2far=', acgl2SearchFor('?acgl2far=1', false)]) expect(farSceneryInput(createAcgl2Handle(search).knobs.farScenery)).toBeNull();
+    expect(farSceneryInput({ minPx: 6 })).toEqual({ ...FAR_DEFAULTS, minPx: 6 });
+  });
   it('?acgl2skip=self is `knobs.objects.skipSelf` and nothing else: the other-player kind knob and the rest stay as they were', () => {
     const on = createAcgl2Handle('?acgl2=1&acgl2skip=self').knobs.objects;
     expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true, dynFeed: 0, listFix: true, feedFx: true });
@@ -366,8 +373,8 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
 function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown; godRaysAtActive?: unknown; strengthAtActive?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number }; grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; recv?: boolean; groundCells?: number; loadedCells?: number; groundArmed?: boolean } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
-  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[]; seenRecords: unknown[] } = {
-    calls, feedCalls, seenSky: [], seenRecords: [],
+  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[]; seenRecords: unknown[]; seenFrames: Array<{ scheme: unknown; radius: unknown }> } = {
+    calls, feedCalls, seenSky: [], seenRecords: [], seenFrames: [],
     health: opts.health ?? { ok: true },
     programsReady: () => true,
     finishPrograms: () => opts.linkFail ?? null,
@@ -375,7 +382,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     profile: false,
     dispose: () => { calls.push('dispose'); },
     invalidateGlState: () => { calls.push('invalidate'); if (opts.throwIn === 'invalidateGlState') throw new Error('gl state broke'); },
-    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); a.seenRecords.push(f.particleRecords); },
+    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); a.seenRecords.push(f.particleRecords); a.seenFrames.push({ scheme: f.farLodScheme, radius: f.grass?.radiusM }); },
     drawSky: (_t, pass) => { calls.push(`sky${pass}`); return 0; },
     drawOpaque: () => { calls.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('not implemented'); },
     drawAlpha: () => { calls.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('alpha broke'); },
@@ -400,7 +407,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
+function rig(opts: { farRow?: 'retail' | 'high'; notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -430,7 +437,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const inst = installAcgl2({
     host, search: opts.search ?? '', notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
     roots: { skyPresent: opts.skyPresentFn ?? (() => !!opts.skyPresent) },
-    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, farLodScheme: () => opts.farRow ?? 'high', landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
     worldParticles: opts.worldParticles,
@@ -688,6 +695,18 @@ describe('acgl2 world feed', () => {
     expect(none.inst.info().cellFrame ?? null).toBeNull();
   });
 
+  it('the Distant Terrain Detail row and the grassRadius knob reach the frame, and the look\'s own radius comes back when the knob is cleared', async () => {
+    const g = { eligible: grassRecord.eligible, effect: grassRecord.effect };
+    Object.assign(grassRecord, { eligible: true, effect: true });
+    try {
+      for (const farRow of ['high', 'retail'] as const) {
+        const a = fakeAcgl2(), r = rig({ acgl2: a, farRow }); expect(await r.enable()).toBe(true);
+        r.frame(); const own = a.seenFrames.at(-1)!; expect(own.scheme).toBe(farRow); expect(own.radius).toBeGreaterThan(0);
+        Object.assign(r.inst.handle.knobs, { grassRadius: 64 }); r.frame(); expect(a.seenFrames.at(-1)).toEqual({ scheme: farRow, radius: 64 });
+        Object.assign(r.inst.handle.knobs, { grassRadius: null }); r.frame(); expect(a.seenFrames.at(-1)).toEqual(own);
+      }
+    } finally { Object.assign(grassRecord, g); }
+  });
   it('info().grass reports the passive grass: { drawing, instances, draws, rebuilds, failure }, built on request; null before acgl2 is built and for a core without grass', async () => {
     const g = { drawing: true, instances: 61009, draws: 1, rebuilds: 4, failure: null };
     const r = rig({ acgl2: fakeAcgl2({ grass: g }) });

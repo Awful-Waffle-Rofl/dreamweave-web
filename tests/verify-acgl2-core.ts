@@ -306,6 +306,9 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(a.textures!.anisotropy).toBe(8); // clamped to the device cap
     a.beginFrame({ ...base, frameNo: 2 });
     expect(sunW()).toBe(1);
+    // negative = the ground's texture goes by distance: only High, which keeps full cells far out
+    for (const [farLodScheme, want] of [['high', -2], ['medium', 2], ['retail', 2]] as const) { a.beginFrame({ ...base, landscapeTexScale: 2, farLodScheme, frameNo: 3 }); expect(sunW(), farLodScheme).toBe(want); }
+    a.beginFrame({ ...base, frameNo: 4 });
     expect(a.textures!.anisotropy).toBe(1);
   });
 

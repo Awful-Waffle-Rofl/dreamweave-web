@@ -244,7 +244,7 @@ describe('terrain LOD rings: the block the character stands in is always drawn a
     ['a 2-block hop east is followed at once, even only 10 m into the new block', BX0 * B + 96, BY0 * B + 96, (BX0 + 2) * B + 10, BY0 * B + 96, BX0 + 2, BY0],
     ['a 2-block diagonal hop is followed on both axes', BX0 * B + 96, BY0 * B + 96, (BX0 - 2) * B + 180, (BY0 + 2) * B + 10, BX0 - 2, BY0 + 2],
   ];
-  for (const scheme of ['retail', 'medium', 'high'] as FarLodScheme[]) {
+  for (const scheme of ['retail', 'medium', 'high'] as FarLodScheme[]) { // on High every block has 8 cells a side, so only the anchor block can be wrong there, never a block's cell count
     for (const [name, x0, z0, x1, z1, abx, aby] of rows) {
       it(`${scheme}: ${name}`, () => {
         const s = scene();

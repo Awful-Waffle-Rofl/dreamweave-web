@@ -29,7 +29,7 @@
  * composite uses it, so a coarser block is read at its own cell size). The `plain` skip below is the one shortcut that assumes side 8: the vertex window (g_vtx) is the full-resolution 9 x 9 grid, so a
  * cell of four equal corner types and no road is "plain" at side 8, while a coarser block would be drawn from larger cells. That never applies within the grass radius: the retail scheme
  * (world-geom LandblockMesh.ts `retailBlockLod`, LScape::get_block_orient) draws every block within one block of the viewer's block at side 8, a coarser block starts at least 192 m from the viewer,
- * and the grass radius is at most 50 m (GRASS_STYLES). A block that is not yet at side 8 under the window (still streaming in) has no slot (-1: bilinear fallback) or reads its own coarser cells; both
+ * and the grass radius is at most 70 m (GRASS_MAX_RADIUS_M). A block that is not yet at side 8 under the window (still streaming in) has no slot (-1: bilinear fallback) or reads its own coarser cells; both
  * are transient and bounded to the first frames of a block.
  *
  * Cost: a cell whose four corners share one terrain type and carry no road bit is `plain` (the land composes nothing there): its density is the vertex density, no texture read. Only a blend cell or a road

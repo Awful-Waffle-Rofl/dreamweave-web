@@ -871,6 +871,12 @@ export class ModelLib {
     return false;
   }
 
+  /** Whether any of these slots still shows a flat colour because its texture is on its way (the far scenery bake waits for it). */
+  slotsWaiting(slots: ArrayLike<number>): boolean {
+    for (let i = 0; i < slots.length; i++) { const b = this.bindingBySlot.get(slots[i]); if (b && b.awaitSince >= 0) return true; }
+    return false;
+  }
+
   private unrefBinding(slot: number): void {
     const b = this.bindingBySlot.get(slot);
     if (!b || --b.refs > 0) return;

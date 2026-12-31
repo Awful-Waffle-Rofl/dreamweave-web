@@ -17,7 +17,7 @@ const GRADED = new Set<string>([
   'meshMulti', 'cellMulti', 'meshFade', 'cellFade', 'meshMultiFade', 'cellMultiFade',
   'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway',
   'meshSoft', 'meshMultiSoft', 'meshSwaySoft', 'meshMultiSwaySoft', 'cellSoft', 'cellMultiSoft', 'particleSoft', // the soft glow variants (shaders/softDepth.ts): fade first, then the grade
-  'landWater', 'landWater2', 'grass', 'grassBlade', 'grassCard', 'grassShell',
+  'landWater', 'landWater2', 'grass', 'grassBlade', 'grassCard', 'grassShell', 'far',
 ]);
 
 /** Is `name` a program that has a grade twin. */

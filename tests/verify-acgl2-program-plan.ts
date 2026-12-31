@@ -11,14 +11,14 @@ import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract
 import { fakeContext, linkedTexts, specText, storageWith, takeOver } from './_harness/earlyProgramsRig.ts';
 
 const PRESETS: GfxPreset[] = ['classic', 'low', 'medium', 'high'];
-const deps = (preset: GfxPreset, oneCopy: boolean): EarlyProgramsDeps => ({
-  renderer: null, door: { inCharge: () => true, state: () => 'door' }, search: '', softwareGpu: false, noRender: false, urlLogin: false, fastBoot: false, ac1999World: false,
+const deps = (preset: GfxPreset, oneCopy: boolean, search = ''): EarlyProgramsDeps => ({
+  renderer: null, door: { inCharge: () => true, state: () => 'door' }, search, softwareGpu: false, noRender: false, urlLogin: false, fastBoot: false, ac1999World: false,
   oneCopyOn: () => oneCopy, particleRecords: () => true, storage: storageWith(preset),
 });
 
-async function compare(preset: GfxPreset, mode: 'queued' | 'parallel', oneCopy = true) {
+async function compare(preset: GfxPreset, mode: 'queued' | 'parallel', oneCopy = true, search = '') {
   const x = fakeContext(mode);
-  const input = earlyProgramsInput(deps(preset, oneCopy), core, x.fake.gl, readCapabilities(x.fake.gl));
+  const input = earlyProgramsInput(deps(preset, oneCopy, search), core, x.fake.gl, readCapabilities(x.fake.gl));
   const plan = programPlan(input);
   const a = await takeOver(x, preset, input);
   expect(a.coreReady).toBe(true);
@@ -44,6 +44,12 @@ describe('the program plan is what the instance links', () => {
     const r = await compare('high', 'parallel', false); // without the queue: its sky probe and the raised copies would be in flight together in this rig
     expect(r.linked).toEqual(r.planned);
     console.log(`[program plan] high onecopy=0 parallel: ${r.plan.length} programs`);
+  });
+
+  it('High with far scenery (?acgl2far=1)', async () => {
+    const r = await compare('high', 'queued', true, '?acgl2far=1');
+    expect(r.linked).toEqual(r.planned);
+    expect(r.plan.filter((s) => s.name.startsWith('far')).length).toBe(3);
   });
 
   it('is ordered longest first by the cost table', () => {
