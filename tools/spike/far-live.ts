@@ -41,11 +41,12 @@ async function main(argv: string[]): Promise<number> {
   const report: Record<string, unknown> = { dd, preset }; let exit = 0;
   const env: NodeJS.ProcessEnv = { ...process.env }; delete env.AC_URL;
   const url = await ablateGameUrl(sc0.pins, env, argv);
-  const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('../lib/game-session.ts');
-  const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'far', needsStaff: true, timing: true, viewport: { width: 1920, height: 1080 }, ...sessionArgs() });
-  closeOwnPageWithBrowser(browser, page);
-  const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, bp = { ...pp, front: async () => undefined, close: async () => undefined };
   const run = async (): Promise<void> => {
+    // The login comes after runLive's preflight: that check counts open bridge sessions, this tool's own included.
+    const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('../lib/game-session.ts');
+    const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'far', needsStaff: true, timing: true, viewport: { width: 1920, height: 1080 }, ...sessionArgs() });
+    closeOwnPageWithBrowser(browser, page);
+    const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, bp = { ...pp, front: async () => undefined, close: async () => undefined };
     let first = true;
     for (const name of spots) {
       const sp = SPOTS[name]!, r: Record<string, unknown> = {}; report[name] = r;
@@ -87,7 +88,8 @@ async function main(argv: string[]): Promise<number> {
       writeFileSync(join(out, `far-dd${dd}.json`), JSON.stringify(report, null, 1));
     }
   };
-  try { await deps.runLive(async () => { await run(); return exit; }); } catch (e) { log(`[far] FAILED ${redactAll((e as Error).stack ?? '').slice(0, 700)}`); exit = exit || 3; } finally { await deps.closeOwnPages(); writeFileSync(join(out, `far-dd${dd}.json`), JSON.stringify(report, null, 1)); }
+  let ran = false;
+  try { const code = await deps.runLive(async () => { ran = true; await run(); return exit; }); exit = exit || code; if (!ran) log(`[far] FAILED: the preflight did not let the run start (code ${code})`); } catch (e) { log(`[far] FAILED ${redactAll((e as Error).stack ?? '').slice(0, 700)}`); exit = exit || 3; } finally { await deps.closeOwnPages(); writeFileSync(join(out, `far-dd${dd}.json`), JSON.stringify(report, null, 1)); }
   console.log(`FAR_LIVE dir=${out} exit=${exit}`); return exit;
 }
 void main(process.argv.slice(2)).catch((e: unknown) => { console.error(redactAll((e as Error).stack ?? String(e))); return 1; }).then(async (code) => { const { exitAfterClosingOwnPages } = await import('../lib/game-session.ts'); await exitAfterClosingOwnPages(code); });
