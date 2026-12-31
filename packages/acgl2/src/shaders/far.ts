@@ -81,10 +81,11 @@ void main() {
 
 export function farVertex(): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}layout(location = 0) in vec4 i_pos; // relative to the sector origin; w = scale
-layout(location = 1) in vec4 i_dat; // model, yaw (0..255 of a turn), tint (0..255), 1 = the block's real objects are shown
+layout(location = 1) in vec4 i_dat; // model, yaw (0..255 of a turn), tint (0..255), the block's place in the sector * 2 + (1 = its real objects are shown)
 ${GLSL_BLOCKS}uniform vec3 u_secRel;
 uniform vec4 u_far; // pixels per metre at 1 m, smallest height in pixels, 1 = blend two views, alpha mode
 uniform vec4 u_char; // the character minus the camera (x, z), 0, 0
+uniform vec4 u_born[4]; // per block of the sector, how far it has dissolved in (0..1)
 uniform vec4 u_model[${FAR_MAX_MODELS}]; // half width, y min, y max, distance past which the real model is not drawn (at scale 1)
 ${GLSL_VERTEX_FOG}out vec2 v_uv;
 out vec2 v_fog;
@@ -99,7 +100,9 @@ void main() {
   float px = (m.z - m.y) * i_pos.w * u_far.x / dist;
   float fade = clamp((px - u_far.y) / max(u_far.y * 0.6, 0.01), 0.0, 1.0);
   // A block that shows its real objects: retail stops drawing a tree past its last degrade level, by the character's horizontal distance to the tree's 24 m land cell (degrade.ts); the card takes over there.
-  if (i_dat.w > 0.5) {
+  int flags = int(i_dat.w + 0.5), at = flags >> 1;
+  fade *= u_born[at >> 2][at & 3];
+  if ((flags & 1) == 1) {
     vec2 cc = (floor(i_pos.xz / 24.0) + 0.5) * 24.0 + u_secRel.xz - u_char.xy;
     if (length(cc) / i_pos.w < m.w * 0.98) fade = 0.0;
   }

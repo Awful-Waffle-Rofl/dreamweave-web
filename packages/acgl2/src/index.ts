@@ -522,6 +522,8 @@ export interface ProgramPlan {
   grass: { programs: number; receiver: boolean } | null;
   /** The god rays post stage. */
   godRays: boolean;
+  /** Far scenery (`FrameInput.farScenery`): its programs, and the GPU memory its pictures go in. */
+  farScenery?: boolean;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -1179,7 +1181,8 @@ export class Acgl2 {
     return {
       programsReady: this.programsReady() && (!this.linkWait || this.featuresSettled()),
       uploadDebt: (this.arena?.pendingUploads ?? 0) + (this.textures?.pendingLayers ?? 0) + (this.parts?.tex.pendingRows ?? 0) + (this.parts?.uv.pendingRows ?? 0) + (this.surfaces?.tex.pendingRows ?? 0)
-        + (this.world?.cellTex && this.terrainArrays ? this.terrainArrays.terr.pendingLayers + this.terrainArrays.alpha.pendingLayers + this.world.cellTex.pendingRows : 0),
+        + (this.world?.cellTex && this.terrainArrays ? this.terrainArrays.terr.pendingLayers + this.terrainArrays.alpha.pendingLayers + this.world.cellTex.pendingRows : 0)
+        + this.farOwed(),
       waitingBlocks: this.loader?.waitingBlocks ?? 0,
     };
   }
@@ -1209,6 +1212,7 @@ export class Acgl2 {
       } else if (this.waterProgState === 'none') { this.waterProgs = this.newSet(waterProgramSources(this.shaderParams)); this.waterProgState = 'compiling'; }
     }
     if (plan.detailFade && this.fadeFailure === null) this.startFade(multi);
+    if (plan.farScenery === true && this.farState === 'none') { this.farProgs = this.newSet(farProgramSources(this.shaderParams)); this.farState = 'compiling'; }
     if (plan.grass !== null && this.grassProgState === 'none') {
       this.grassCompiled = plan.grass.programs;
       this.grassRecv = plan.grass.receiver && !this.grassRecvBroken;
@@ -1235,6 +1239,7 @@ export class Acgl2 {
       this.terrainArrays.alpha.flush();
       this.world.cellTex.flush();
     }
+    if (this.farOwed() > 0) this.farSetUp();
     return this.readiness().uploadDebt;
   }
 
@@ -2244,27 +2249,46 @@ export class Acgl2 {
     this.far?.add(id, near);
   }
 
+  /** Steps of the far scenery's set-up still to pay: from `prepare` on, so a covered frame pays them (`settleUploads`). */
+  private farOwed(): number {
+    if (this.farState !== 'compiling' && this.farState !== 'ready') return 0;
+    return this.far?.setUpOwed ?? 1;
+  }
+
+  /** The far scenery's programs taken over and its object made; false while a link is still running. */
+  private farStart(): boolean {
+    if (this.farState === 'compiling') {
+      if (!this.setReady(this.farProgs!)) return false;
+      const fail = this.finishSet(this.farProgs!);
+      if (fail) throw new Error(fail);
+      this.farState = 'ready';
+    }
+    if (this.far === null) { this.far = this.makeFar(); for (const [id, near] of this.farBlocks) this.far.add(id, near); }
+    return true;
+  }
+
+  /** One step of the set-up under cover. */
+  private farSetUp(): void {
+    try { if (this.programsDone && this.farStart()) this.far!.setUpStep(); } catch (e) { this.farFail(e); }
+  }
+
+  private farFail(e: unknown): void {
+    this.farFailure = e instanceof Error ? e.message : String(e);
+    console.warn('[acgl2] far scenery disabled:', this.farFailure);
+    try { this.farRelease(); } catch { this.far = null; this.farProgs = null; }
+    this.farState = 'failed';
+  }
+
   private farFrame(f: FrameInput, w: World): void {
     const fi = f.farScenery;
     if (!fi || this.farState === 'failed' || !this.programsDone || !this.healthState.ok || !f.view || !f.proj) { if (this.far !== null || this.farProgs !== null) this.farRelease(); return; }
     try {
       if (this.farState === 'none') { this.farProgs = this.newSet(farProgramSources(this.shaderParams)); this.farState = 'compiling'; return; }
-      if (this.farState === 'compiling') {
-        if (!this.setReady(this.farProgs!)) return;
-        const fail = this.finishSet(this.farProgs!);
-        if (fail) throw new Error(fail);
-        this.farState = 'ready';
-      }
-      if (this.far === null) { this.far = this.makeFar(); for (const [id, near] of this.farBlocks) this.far.add(id, near); }
+      if (!this.farStart()) return;
       const ab = f.anchorBlock; // the block the landscape's detail rings centre on (World.beginFrame)
-      if (w.landscapeDraws) this.far.beginFrame(fi, f.view, f.proj, f.cameraPos, this.farHeight, f.anchorChar, f.degMul, f.degradeDistance ?? 50, ab ? ab[0] : Math.floor(f.cameraPos[0] / 192), ab ? ab[1] : Math.floor(f.cameraPos[2] / 192), f.farLodScheme ?? 'retail');
+      if (w.landscapeDraws) this.far!.beginFrame(fi, f.view, f.proj, f.cameraPos, this.farHeight, f.anchorChar, f.degMul, f.degradeDistance ?? 50, ab ? ab[0] : Math.floor(f.cameraPos[0] / 192), ab ? ab[1] : Math.floor(f.cameraPos[2] / 192), f.farLodScheme ?? 'retail');
       this.farOn = w.landscapeDraws;
-    } catch (e) {
-      this.farFailure = e instanceof Error ? e.message : String(e);
-      console.warn('[acgl2] far scenery disabled:', this.farFailure);
-      try { this.farRelease(); } catch { this.far = null; this.farProgs = null; }
-      this.farState = 'failed';
-    }
+    } catch (e) { this.farFail(e); }
   }
   private farOn = false;
   /** The height of the last opaque target, pixels. */

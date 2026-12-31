@@ -8,9 +8,9 @@ import { waterLevelOf } from '@ac/world-geom/records/water.js';
 import type { GfxEffects } from '../gfx/contract.js';
 import { enhancedActive } from './detailFadeHost.js';
 import { softGlowOn } from './softGlowHost.js';
-import type { Acgl2Handle } from './switch.js';
+import { farSceneryInput, type Acgl2Handle } from './switch.js';
 
-export function programPlan(effects: Readonly<Partial<GfxEffects>>, knobs: Pick<Acgl2Handle['knobs'], 'grass' | 'grassStyle' | 'grassShadow'>): ProgramPlan {
+export function programPlan(effects: Readonly<Partial<GfxEffects>>, knobs: Pick<Acgl2Handle['knobs'], 'grass' | 'grassStyle' | 'grassShadow' | 'farScenery'>): ProgramPlan {
   const e = effects as Readonly<GfxEffects>;
   const grass = knobs.grass === null ? e.grass === true : knobs.grass !== false;
   let planned: ProgramPlan['grass'] = null;
@@ -20,5 +20,5 @@ export function programPlan(effects: Readonly<Partial<GfxEffects>>, knobs: Pick<
     grassInputForStyle(style === null || !Number.isInteger(style) ? GRASS_DEFAULT_STYLE : style, input);
     planned = { programs: grassProgramMask(input), receiver: knobs.grassShadow ?? e.shadows === true };
   }
-  return { sway: e.foliage === true, detailFade: enhancedActive(e), softGlow: softGlowOn(e), water: waterLevelOf(e), grass: planned, godRays: e.godRays === true };
+  return { sway: e.foliage === true, detailFade: enhancedActive(e), softGlow: softGlowOn(e), water: waterLevelOf(e), grass: planned, godRays: e.godRays === true, ...(farSceneryInput(knobs.farScenery) !== null ? { farScenery: true } : {}) };
 }

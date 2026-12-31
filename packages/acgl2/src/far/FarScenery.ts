@@ -39,6 +39,8 @@ const SIDE_INDEX: Readonly<Record<8 | 4 | 2 | 1, number>> = { 8: 0, 4: 1, 2: 2, 
 /** Frames between two asks for a block that waits for a file. */
 const RETRY_FRAMES = 15;
 const BAKE_IDLE_FRAMES = 600;
+/** While more blocks are on their way, a sector's new blocks wait up to this many frames so one upload brings several. */
+const GROW_FRAMES = 12;
 
 export interface FarStats { blocks: number; waiting: number; models: number; instances: number; drawnInstances: number; draws: number; sectors: number; refused: number; samples: number; buildMs: number; bakes: number; textureBytes: number }
 
@@ -64,11 +66,14 @@ export interface FarDeps {
 
 /** `index` is the picture slot, -1 without one; `uses` the loaded blocks with an instance of it; `rec` is held only while it waits for its bake. */
 interface Model { index: number; readonly objId: number; readonly halfW: number; readonly y0: number; readonly y1: number; readonly depth: number; rec: ObjectRec | null; uses: number; readonly deg: Array<readonly GfxObjLOD[]> }
-/** `ground`: per instance its height on ground drawn with 8, 4, 2 and 1 cells a side; `side` is the index of the one in use. */
-interface Block { readonly id: number; n: number; data: ArrayBuffer | null; ground: Float32Array | null; side: number; near: boolean; readonly sector: number; readonly models: Set<Model> }
+/** `ground`: per instance its height on ground drawn with 8, 4, 2 and 1 cells a side; `side` is the index of the one in use. `at`: its place in the sector (0..15); `born`: when it began to dissolve in, -1 before, -2 before it is uploaded. */
+interface Block { readonly id: number; n: number; data: ArrayBuffer | null; ground: Float32Array | null; side: number; near: boolean; readonly sector: number; readonly models: Set<Model>; readonly at: number; born: number }
 /** Scenery of one block: `ground` holds four heights per placement (see `Block`). */
 export interface FarPlacements { placements: SceneryPlacement[]; ground: Float32Array }
-interface Sector { key: number; ox: number; oz: number; blocks: Set<Block>; vao: WebGLVertexArrayObject | null; vbo: WebGLBuffer | null; n: number; heights: Float32Array; dirty: boolean; cx: number; cy: number; cz: number; r: number; dist: number }
+interface Sector { key: number; ox: number; oz: number; blocks: Set<Block>; vao: WebGLVertexArrayObject | null; vbo: WebGLBuffer | null; n: number; heights: Float32Array; dirty: boolean; grownAt: number; fading: boolean; readonly fade: Float32Array; cx: number; cy: number; cz: number; r: number; dist: number }
+
+/** A sector whose 16 blocks are all fully in. */
+const ALL_IN = new Float32Array(SECTOR * SECTOR).fill(1);
 
 const sectorKeyOf = (id: number): number => ((((id >>> 24) & 0xff) >> SECTOR_SHIFT) << 8) | (((id >>> 16) & 0xff) >> SECTOR_SHIFT);
 
@@ -84,6 +89,7 @@ export class FarScenery {
   /** Blocks that wait for a file, asked again every RETRY_FRAMES. */
   private readonly late = new Set<number>();
   private retryIn = 0;
+  private frameNo = 0;
   private bakeIdle = 0;
   /** A slot changed hands: a sector that waits for its rebuild may still hold trees of the old model, so none may wait this frame. */
   private slotReused = false;
@@ -105,7 +111,7 @@ export class FarScenery {
   private pipe: ExecPipeline | null = null;
   private pipeA2c: ExecPipeline | null = null;
   private pipeProg: WebGLProgram | null = null;
-  private loc: { sec: WebGLUniformLocation | null; chr: WebGLUniformLocation | null; far: WebGLUniformLocation | null; model: WebGLUniformLocation | null } | null = null;
+  private loc: { sec: WebGLUniformLocation | null; chr: WebGLUniformLocation | null; far: WebGLUniformLocation | null; model: WebGLUniformLocation | null; born: WebGLUniformLocation | null } | null = null;
   private readonly uFar = new Float32Array(4);
   private readonly uSec = new Float32Array(3);
   private readonly cam = new Float64Array(3);
@@ -125,7 +131,7 @@ export class FarScenery {
   add(id: number, near: boolean): void {
     const have = this.blocks.get(id);
     if (have) { this.setNear(id, near); return; }
-    this.blocks.set(id, { id, n: 0, data: null, ground: null, side: 0, near, sector: sectorKeyOf(id), models: new Set() });
+    this.blocks.set(id, { id, n: 0, data: null, ground: null, side: 0, near, sector: sectorKeyOf(id), models: new Set(), at: ((id >>> 24) & (SECTOR - 1)) * SECTOR + ((id >>> 16) & (SECTOR - 1)), born: -2 });
     this.queue.push(id); this.queueSorted = -1;
   }
   remove(id: number): void {
@@ -179,17 +185,17 @@ export class FarScenery {
     b.n = n; b.data = buf.slice(0, n * STRIDE); b.ground = ground.slice(0, n * 4); b.side = this.sideOf(b.id);
     let s = this.sectors.get(b.sector);
     if (!s) {
-      s = { key: b.sector, ox: ((b.sector >> 8) << SECTOR_SHIFT) * BLOCK, oz: ((b.sector & 0xff) << SECTOR_SHIFT) * BLOCK, blocks: new Set(), vao: null, vbo: null, n: 0, heights: new Float32Array(0), dirty: true, cx: 0, cy: 0, cz: 0, r: 0, dist: 0 };
+      s = { key: b.sector, ox: ((b.sector >> 8) << SECTOR_SHIFT) * BLOCK, oz: ((b.sector & 0xff) << SECTOR_SHIFT) * BLOCK, blocks: new Set(), vao: null, vbo: null, n: 0, heights: new Float32Array(0), dirty: false, grownAt: -1, fading: true, fade: new Float32Array(SECTOR * SECTOR), cx: 0, cy: 0, cz: 0, r: 0, dist: 0 };
       this.sectors.set(b.sector, s);
     }
-    s.blocks.add(b); s.dirty = true;
+    s.blocks.add(b); if (s.grownAt < 0) s.grownAt = this.frameNo;
     return true;
   }
 
   /** Take a block's instances away (it unloads, or its ground is gone); its models stay baked until their slot is wanted. */
   private drop(b: Block): void {
     for (const m of b.models) m.uses--;
-    b.models.clear(); b.data = null; b.ground = null; b.n = 0;
+    b.models.clear(); b.data = null; b.ground = null; b.n = 0; b.born = -2;
     const s = this.sectors.get(b.sector);
     if (s && s.blocks.delete(b)) { s.dirty = true; if (s.blocks.size === 0) { this.freeSector(s); this.sectors.delete(s.key); } }
   }
@@ -248,21 +254,42 @@ export class FarScenery {
   }
 
   // ------------------------------------------------------------------------------------------------------------------ bake
-  /** The two picture arrays: colour and normal, one layer a model. */
-  private makePictures(): void {
+  /** The set-up steps still to run before a model can be baked. */
+  get setUpOwed(): number { return (this.colorTex ? 0 : 1) + (this.normalTex ? 0 : 1) + (this.bakeC ? 0 : 1); }
+
+  /**
+   * One step of the GPU memory a bake needs: a picture array (32 MiB each), then the canvas. Each stalls the driver when it is first written to (measured: 40 to 68 ms for all of
+   * them in one frame), so a frame takes one, and writes to it at once; under the portal tunnel the host pays them all (`Acgl2.settleUploads`).
+   */
+  setUpStep(): void {
+    if (!this.colorTex) this.colorTex = this.makePictures();
+    else if (!this.normalTex) this.normalTex = this.makePictures();
+    else if (!this.bakeC) this.makeTargets();
+  }
+
+  /** A picture array, one layer a model. */
+  private makePictures(): WebGLTexture {
     const gl = this.d.gl, cache = this.d.cache;
     const w = FAR_VIEW_W * FAR_VIEWS, h = FAR_VIEW_H;
-    const arr = (): WebGLTexture => {
-      const t = gl.createTexture()!;
-      cache.bindTextureArray(TEX_UNIT_ARRAY, t); cache.activeTexture(TEX_UNIT_ARRAY);
-      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, FAR_LEVELS, gl.RGBA8, w, h, FAR_MAX_MODELS);
-      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      return t;
-    };
-    this.colorTex = arr(); this.normalTex = arr();
-    this.stats.textureBytes = Math.round(2 * w * h * 4 * FAR_MAX_MODELS * 4 / 3);
-    this.layerFb = gl.createFramebuffer(); this.mipFb = gl.createFramebuffer(); this.emptyVao = gl.createVertexArray();
+    const t = gl.createTexture()!;
+    cache.bindTextureArray(TEX_UNIT_ARRAY, t); cache.activeTexture(TEX_UNIT_ARRAY);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, FAR_LEVELS, gl.RGBA8, w, h, FAR_MAX_MODELS);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.stats.textureBytes += Math.round(w * h * 4 * FAR_MAX_MODELS * 4 / 3);
+    this.layerFb ??= gl.createFramebuffer(); this.mipFb ??= gl.createFramebuffer(); this.emptyVao ??= gl.createVertexArray();
+    this.touch(this.mipFb!, w, h, () => gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, t, 0, 0));
+    return t;
+  }
+
+  /** Clear a new texture once, so the driver finds its memory now and not in the middle of a bake. */
+  private touch(fb: WebGLFramebuffer, w: number, h: number, attach: () => void): void {
+    const gl = this.d.gl, cache = this.d.cache;
+    cache.beginOffscreen(fb, w, h);
+    attach();
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.clearBufferfv(gl.COLOR, 0, ZERO4);
+    cache.endOffscreen();
   }
 
   /** The oversized canvas a model is drawn on before it is averaged into its layer (about 9 MB, freed again once nothing has been baked for BAKE_IDLE_FRAMES). */
@@ -280,6 +307,7 @@ export class FarScenery {
     this.bakeZ = gl.createRenderbuffer();
     gl.bindRenderbuffer(gl.RENDERBUFFER, this.bakeZ); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w * FAR_SS, h * FAR_SS); gl.bindRenderbuffer(gl.RENDERBUFFER, null);
     this.bakeFb = gl.createFramebuffer();
+    for (const t of [this.bakeN, this.bakeC]) this.touch(this.bakeFb!, w * FAR_SS, h * FAR_SS, () => gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0));
   }
 
   private freeTargets(): void {
@@ -310,6 +338,7 @@ export class FarScenery {
     if (!lib || !pBake || !pRes || this.bakeQueue.length === 0) return false;
     const at = this.bakeQueue.findIndex((q) => !q.rec!.parts.some((p) => lib.slotsWaiting(lib.chainSlots(p.chain))));
     if (at < 0) return false; // every one waits for a texture
+    if (this.setUpOwed > 0) { this.setUpStep(); return true; }
     const m = this.bakeQueue[at], rec = m.rec!;
     this.bakeQueue.splice(at, 1);
     try { this.bake(m, rec, lib, pBake, pRes); } finally { m.rec = null; lib.releaseObject(rec); }
@@ -318,8 +347,6 @@ export class FarScenery {
 
   private bake(m: Model, rec: ObjectRec, lib: ModelLib, pBake: LinkedProgram, pRes: LinkedProgram): void {
     const gl = this.d.gl, cache = this.d.cache;
-    if (!this.colorTex) this.makePictures();
-    if (!this.bakeC) this.makeTargets();
     const vao = this.d.prepareBake();
     const W = FAR_VIEW_W * FAR_VIEWS, H = FAR_VIEW_H;
     cache.beginOffscreen(this.bakeFb!, W * FAR_SS, H * FAR_SS);
@@ -374,7 +401,10 @@ export class FarScenery {
   }
 
   // ------------------------------------------------------------------------------------------------------------------ frame
-  /** Per frame, before the world is drawn: build queued blocks inside the budget, bake at most one model, choose the visible sectors. */
+  /**
+   * Per frame, before the world is drawn: build queued blocks, nearest first, and upload the sectors that grew, together inside the budget; bake at most one model; choose the
+   * visible sectors. A sector that changed under the viewer (`dirty`: a block's real objects came or went, its ground moved) does not wait for the budget: at least two a frame.
+   */
   beginFrame(input: FarInput, view: ArrayLike<number>, proj: ArrayLike<number>, cam: ArrayLike<number>, height: number, char: ArrayLike<number> | undefined, degMul: number, degradeDistance: number, blockX: number, blockY: number, scheme: FarLodScheme): void {
     this.input = input;
     if (blockX !== this.viewX || blockY !== this.viewY || scheme !== this.scheme) { this.viewX = blockX; this.viewY = blockY; this.scheme = scheme; this.reseat(); }
@@ -383,6 +413,10 @@ export class FarScenery {
     this.cam[0] = cam[0]; this.cam[1] = cam[1]; this.cam[2] = cam[2];
     this.pxPerM = height * 0.5 * proj[5];
     const t0 = this.d.now();
+    this.frameNo++;
+    let grown: Sector | null = null; // the sector that has waited longest
+    for (const s of this.sectors.values()) if (s.grownAt >= 0 && !s.dirty && (grown === null || s.grownAt < grown.grownAt)) grown = s;
+    if (grown !== null && this.frameNo - grown.grownAt >= GROW_FRAMES) this.rebuildSector(grown); // it has waited long enough: its upload comes out of the blocks' time
     if (this.late.size > 0 && --this.retryIn <= 0) { this.queue.push(...this.late); this.late.clear(); this.queueSorted = -1; }
     if (this.queue.length > 0) {
       const bx = Math.floor(cam[0] / BLOCK), by = Math.floor(cam[2] / BLOCK), at = bx * 256 + by;
@@ -399,7 +433,9 @@ export class FarScenery {
     this.visible.length = 0;
     let inst = 0, rebuilt = 0;
     for (const s of this.sectors.values()) {
-      if (s.dirty && (this.slotReused || rebuilt < 2 || this.d.now() - t0 < input.budgetMs * 2)) { this.rebuildSector(s); rebuilt++; }
+      if (s.dirty && (this.slotReused || rebuilt < 2 || this.d.now() - t0 < input.budgetMs)) { this.rebuildSector(s); rebuilt++; }
+      else if (s.grownAt >= 0 && (this.slotReused || (this.queue.length === 0 && this.d.now() - t0 < input.budgetMs))) this.rebuildSector(s);
+      if (s.fading) this.fadeSector(s, t0, input.fadeMs);
       inst += s.n;
       if (s.n === 0 || !this.frustum.sphereVisible(s.cx, s.cy, s.cz, s.r)) continue;
       s.dist = Math.max(1, Math.hypot(s.cx - cam[0], s.cy - cam[1], s.cz - cam[2]) - s.r);
@@ -430,11 +466,22 @@ export class FarScenery {
     }
   }
 
+  /** How far each block of a sector has dissolved in. A block starts once every picture it needs is baked, so its trees come in together. */
+  private fadeSector(s: Sector, now: number, ms: number): void {
+    s.fading = false;
+    for (const b of s.blocks) {
+      if (b.born === -1) { let ready = true; for (const m of b.models) if (m.rec !== null) { ready = false; break; } if (ready) b.born = now; }
+      const v = b.born < 0 ? 0 : ms > 0 ? Math.min(1, (now - b.born) / ms) : 1;
+      s.fade[b.at] = v;
+      if (v < 1) s.fading = true;
+    }
+  }
+
   private rebuildSector(s: Sector): void {
     const gl = this.d.gl, cache = this.d.cache;
-    s.dirty = false;
+    s.dirty = false; s.grownAt = -1; s.fading = true;
     let n = 0;
-    for (const b of s.blocks) n += b.n;
+    for (const b of s.blocks) { n += b.n; if (b.born === -2) b.born = -1; }
     s.n = n;
     if (n === 0) return;
     const all = new Uint8Array(n * STRIDE);
@@ -442,8 +489,9 @@ export class FarScenery {
     const f = new Float32Array(all.buffer);
     for (const b of s.blocks) {
       if (b.n === 0) continue;
+      const flags = b.at * 2 + (b.near ? 1 : 0);
       all.set(new Uint8Array(b.data!), o);
-      for (let i = 0; i < b.n; i++) { f[(o + i * STRIDE) / 4 + 1] = b.ground![i * 4 + b.side]; if (b.near) all[o + i * STRIDE + 19] = 1; }
+      for (let i = 0; i < b.n; i++) { f[(o + i * STRIDE) / 4 + 1] = b.ground![i * 4 + b.side]; all[o + i * STRIDE + 19] = flags; }
       o += b.n * STRIDE;
     }
     const heights = new Float32Array(n), order = new Uint32Array(n);
@@ -486,7 +534,7 @@ export class FarScenery {
       this.pipe = { ...base, blend: null };
       this.pipeA2c = { ...base, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA }, alphaToCoverage: true }; // alpha: a card over the sky (whose own alpha is below 1) leaves the canvas opaque there
       const u = (n: string): WebGLUniformLocation | null => uniformOf(gl, prog.handle, n);
-      this.loc = { sec: u('u_secRel'), chr: u('u_char'), far: u('u_far'), model: u('u_model') };
+      this.loc = { sec: u('u_secRel'), chr: u('u_char'), far: u('u_far'), model: u('u_model'), born: u('u_born') };
       cache.useProgram(prog.handle);
       gl.uniform1i(u('u_farC'), TEX_UNIT_ARRAY); gl.uniform1i(u('u_farN'), TEX_UNIT_TERRAIN);
     }
@@ -499,6 +547,7 @@ export class FarScenery {
     this.uFar[0] = this.pxPerM; this.uFar[1] = i.minPx; this.uFar[2] = i.blendViews ? 1 : 0; this.uFar[3] = a2c ? 1 : 0;
     this.hideDistances();
     cache.uniform4fv(l.chr, this.uChar); cache.uniform4fv(l.far, this.uFar); cache.uniform4fv(l.model, this.table);
+    let allIn = false; // what the program's u_born holds is not known at the start of a frame's draws
     for (const s of this.visible) {
       const need = i.minPx * s.dist / this.pxPerM; // the shortest instance that can still show at the sector's nearest point
       let lo = 0, hi = s.n;
@@ -506,6 +555,7 @@ export class FarScenery {
       if (lo === 0) continue;
       this.uSec[0] = s.ox - this.cam[0]; this.uSec[1] = -this.cam[1]; this.uSec[2] = s.oz - this.cam[2];
       cache.uniform3fv(l.sec, this.uSec);
+      if (s.fading) { cache.uniform4fv(l.born, s.fade); allIn = false; } else if (!allIn) { cache.uniform4fv(l.born, ALL_IN); allIn = true; }
       cache.bindVertexArray(s.vao);
       cache.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, lo);
       st.draws++; st.drawnInstances += lo;

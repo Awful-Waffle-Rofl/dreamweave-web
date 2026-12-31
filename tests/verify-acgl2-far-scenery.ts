@@ -25,7 +25,7 @@ const DEG = [{ gfxObjId: 1, degradeMode: 1, minDist: 10, idealDist: 25, maxDist:
 const place = (objId: number, x: number, y: number, z = 0, scale = 1) => ({ objId, x, y, z, scale, quat: { w: 1, x: 0, y: 0, z: 0 } });
 
 /** A FarScenery on the fake GL: TREE is 20 m tall, BUSH 2 m (the rig's one metre triangle, scaled by the part's matrix). `blocks` answers `placements`. */
-function far(blocks: Record<number, ReturnType<typeof place>[] | null>, more: Array<[number, number]> = []) {
+function far(blocks: Record<number, ReturnType<typeof place>[] | null>, more: Array<[number, number]> = [], warm = true) {
   const r = rig();
   const mesh = addMesh(r, [PIPE_MESH_CLIP]);
   (r.meshes[mesh] as unknown as { geom: unknown }).geom = r.geoms[0].geom;
@@ -45,6 +45,7 @@ function far(blocks: Record<number, ReturnType<typeof place>[] | null>, more: Ar
     bucketTexture: () => null, surfaceTexture: () => null, hazeCube: () => null, isLoaded: (id) => loaded.has(id),
     placements: (id) => { asked.push(id); const p = blocks[id]; return p ? { placements: p as never, ground: new Float32Array(p.flatMap((q) => [q.z, q.z - 1, q.z - 2, q.z - 3])) } : null; }, now: () => (t += 0.01),
   });
+  while (warm && f.setUpOwed > 0) f.setUpStep();
   const step = (cam: [number, number, number], patch: Partial<typeof FAR_DEFAULTS> = {}, degMul = 0, block: [number, number] = [Math.floor(cam[0] / 192), Math.floor(cam[2] / 192)], scheme: 'retail' | 'medium' | 'high' = 'retail') => {
     const fr = frame(cam), from = r.fake.log.length;
     f.beginFrame({ ...FAR_DEFAULTS, ...patch }, fr.view!, fr.proj!, cam, 480, cam, degMul, 50, block[0], block[1], scheme);
@@ -100,15 +101,15 @@ describe('acgl2 far scenery', () => {
   it('a block that shows its real objects is flagged, and the model table carries where retail stops drawing the model', () => {
     const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
     s.f.add(id, false);
-    expect(instances(s.step(at).calls)[0][19]).toBe(0);
+    expect(instances(s.step(at).calls)[0][19]).toBe(8); // place 4 of the sector, real objects not shown
     s.f.setNear(id, true);
-    expect(instances(s.step(at).calls)[0][19]).toBe(1);
+    expect(instances(s.step(at).calls)[0][19]).toBe(9);
     // selectDegradeLevel: the last level that draws ends at degrade distance (50) + ideal (100), or + max (200) at the best detail, or + min (50) at the worst.
     expect(s.step(at, {}, 0).table[3]).toBe(150);
     expect(s.step(at, {}, 1).table[3]).toBe(250);
     expect(s.step(at, {}, -1).table[3]).toBe(100);
     s.f.setNear(id, false);
-    expect(instances(s.step(at).calls)[0][19]).toBe(0);
+    expect(instances(s.step(at).calls)[0][19]).toBe(8); // place 4 of the sector, real objects not shown
   });
 
   it('a block whose files are not here yet is asked again; a model whose texture is on its way is not baked yet', () => {
@@ -175,6 +176,54 @@ describe('acgl2 far scenery', () => {
     expect(s.f.stats.instances).toBe(2);
   });
 
+  it('a block dissolves in over fadeMs once its pictures are baked, alone; a block whose real objects come or go does not start again', () => {
+    const one = blockId(9, 12), two = blockId(10, 12), s = far({ [one]: [place(TREE, 20, 20)], [two]: [place(BUSH, 5, 5), place(TREE, 60, 60)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    const born = (calls: ReturnType<typeof s.step>['calls']) => calls.filter((c) => c.name === 'uniform4fv').map((c) => Array.from(c.args[1] as Float32Array)).filter((v) => v.length === 16);
+    s.f.add(one, false);
+    s.step(at, { fadeMs: 0.4 }); // this frame bakes the tree; the clock moves 0.01 ms at each look
+    expect(born(s.step(at, { fadeMs: 0.4 }).calls)[0][4]).toBeLessThan(0.3);
+    for (let i = 0; i < 40; i++) s.step(at, { fadeMs: 0.4 });
+    expect(born(s.step(at, { fadeMs: 0.4 }).calls)).toEqual([new Array(16).fill(1)]);
+    s.f.add(two, false);
+    s.step(at, { fadeMs: 0.4 }); // the bush waits for its picture: its block holds back, trees and all
+    const mid = born(s.step(at, { fadeMs: 0.4 }).calls)[0];
+    expect(mid[4]).toBe(1);
+    expect(mid[8]).toBeLessThan(0.3);
+    for (let i = 0; i < 40; i++) s.step(at, { fadeMs: 0.4 });
+    s.f.setNear(one, true);
+    expect(born(s.step(at, { fadeMs: 0.4 }).calls)).toEqual([new Array(16).fill(1)]);
+  });
+
+  it('sets its GPU memory up one piece a frame, each written to at once, and bakes only after the last', () => {
+    const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }, [], false), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    s.f.add(id, false);
+    const seen = [0, 1, 2, 3].map(() => {
+      const { calls } = s.step(at), of = (n: string) => calls.filter((c) => c.name === n).length;
+      return [of('texStorage3D'), of('texStorage2D'), of('clearBufferfv'), s.f.stats.bakes, s.f.setUpOwed];
+    });
+    expect(seen).toEqual([[1, 0, 1, 0, 2], [1, 0, 1, 0, 1], [0, 2, 2, 0, 0], [0, 0, 3, 1, 0]]); // the last three clears are the bake's own
+  });
+
+  it('while blocks keep coming, one upload brings several of a sector and shares the frame with them; the last ones go up at once', () => {
+    const ids = Array.from({ length: 14 }, (_, i) => blockId(8 + (i & 3), 12 + (i >> 2))), s = far(Object.fromEntries(ids.map((id) => [id, [place(TREE, 20, 20)]]))), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    for (const id of ids) s.f.add(id, false);
+    const sizes = Array.from({ length: 20 }, () => instances(s.step(at, { budgetMs: 0.015 }).calls).map((b) => b.length / 20)); // time for one block a frame
+    expect(s.f.stats.waiting).toBe(0);
+    expect(s.asked.length).toBe(14);
+    expect(sizes.flat()).toEqual([12, 14]);
+    expect(s.f.stats.instances).toBe(14);
+  });
+
+  it('a block that waits for its sector\'s upload does not start to dissolve in unseen', () => {
+    const one = blockId(8, 12), two = blockId(9, 12), late = blockId(11, 15), s = far({ [one]: [place(TREE, 20, 20)], [two]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    const at4 = () => (s.f as unknown as { sectors: Map<number, { fade: Float32Array }> }).sectors.values().next().value!.fade;
+    s.f.add(one, false); s.step(at, { fadeMs: 0.4 });
+    s.f.add(two, false); s.f.add(late, false);
+    s.step(at, { fadeMs: 0.4, budgetMs: 0.015 }); // block two is built, the third still queues: no upload yet
+    for (let i = 0; i < 5; i++) { (s.f as unknown as { queue: number[] }).queue.push(late); s.step(at, { fadeMs: 0.4, budgetMs: 0 }); }
+    expect(at4()[4]).toBe(0);
+  });
+
   it('leaves the canvas opaque where a card covers the sky, whose own alpha is below 1 (a kept alpha let the page show through and turned saved pictures pale)', () => {
     const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
     s.f.add(id, false);
@@ -184,11 +233,11 @@ describe('acgl2 far scenery', () => {
   });
 
   it('dispose deletes every GL object it made', () => {
-    const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }, [], false), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
     const n = (kind: string) => s.r.fake.count(kind), kinds = ['Texture', 'Buffer', 'VertexArray', 'Framebuffer', 'Renderbuffer'];
     s.r.a.arena!.upload((s.r.a as unknown as { cache: FarDeps['cache'] }).cache); // the renderer's own mesh buffers
     const before = kinds.map((k) => n(`create${k}`) - n(`delete${k}`));
-    s.f.add(id, false); s.step(at); s.step(at);
+    s.f.add(id, false); for (let i = 0; i < 5; i++) s.step(at);
     const during = kinds.map((k) => n(`create${k}`) - n(`delete${k}`));
     expect(during.every((v, i) => v > before[i])).toBe(true);
     s.f.dispose();

@@ -2,6 +2,7 @@
 import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, type ProgramPlanInput } from '../../packages/acgl2/src/index.js';
 import type { GrassInput } from '../../packages/acgl2/src/index.js';
 import { linkQueueFor, type LinkTimers } from '../../packages/acgl2/src/gl/LinkQueue.js';
+import { FAR_DEFAULTS } from '../../packages/acgl2/src/far/contract.js';
 import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, grassInputForStyle } from '../../packages/acgl2/src/grass/contract.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { enhancedActive } from '../../packages/renderer/src/dreamweave/acgl2/detailFadeHost.ts';
@@ -104,7 +105,7 @@ export function frames(x: FakeContext, a: Acgl2, preset: GfxPreset, input: Progr
     ...(e.foliage ? { sway: { timeSec: 1, strength: 1, range: 60 } } : {}),
     detailFade: enhancedActive(e), softGlow: softGlowOn(e) ? 1 : 0,
     ...(water > 0 ? { water: { level: water, time: 1, skyH: [0.5, 0.6, 0.7], skyZ: [0.2, 0.3, 0.5] } } : {}),
-    ...(grass ? { grass } : {}),
+    ...(grass ? { grass } : {}), ...(input.features.farScenery ? { farScenery: { ...FAR_DEFAULTS } } : {}),
   } as never;
   const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 32; return v; }, getContext: () => x.fake.gl };
   const fog = { on: false, color: new Float32Array(3), near: 0, far: 0 };

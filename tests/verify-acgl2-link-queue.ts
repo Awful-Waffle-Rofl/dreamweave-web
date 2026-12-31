@@ -270,6 +270,25 @@ describe('Acgl2 on a context with no parallel compile', () => {
     expect(flushed).toBe(1);
   });
 
+  it('far scenery: the tunnel links its programs, then pays its GPU memory piece by piece, and the first drawn frame has none left', () => {
+    const { c, fake } = setup();
+    const a = make(fake);
+    const plan = { sway: false, detailFade: false, softGlow: false, water: 0, grass: null, godRays: false };
+    c.advance(5000);
+    a.settleUploads();
+    const base = a.readiness().uploadDebt, far = () => (a as unknown as { far: { setUpOwed: number } | null }).far;
+    a.prepare({ ...plan, farScenery: true });
+    expect(a.readiness().uploadDebt).toBe(base + 1);
+    c.advance(20000);
+    const owed: number[] = [], from = fake.log.length;
+    for (let i = 0; i < 4; i++) { a.invalidateGlState(); a.settleUploads(); owed.push(a.readiness().uploadDebt - base); }
+    expect(owed).toEqual([2, 1, 0, 0]);
+    expect(far()!.setUpOwed).toBe(0);
+    expect(fake.since(from).filter((x) => x.name === 'texStorage3D')).toHaveLength(2);
+    expect(a.farFailure).toBeNull();
+    expect(fake.violations).toEqual([]);
+  });
+
   it('the tunnel skips a frame while two of its own are unfinished behind a link', () => {
     const { c, fake } = setup({}, () => 500);
     const a = make(fake);

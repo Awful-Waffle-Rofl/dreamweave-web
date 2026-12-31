@@ -8,5 +8,7 @@ export interface FarInput {
   maxDist: number;
   /** Milliseconds of building allowed per frame. */
   budgetMs: number;
+  /** Milliseconds a block's scenery takes to dissolve in once its pictures are ready (0: it is just there). */
+  fadeMs: number;
 }
-export const FAR_DEFAULTS: Readonly<FarInput> = Object.freeze({ minPx: 3, blendViews: true, maxDist: Infinity, budgetMs: 1.5 });
+export const FAR_DEFAULTS: Readonly<FarInput> = Object.freeze({ minPx: 3, blendViews: true, maxDist: Infinity, budgetMs: 1.5, fadeMs: 1000 });

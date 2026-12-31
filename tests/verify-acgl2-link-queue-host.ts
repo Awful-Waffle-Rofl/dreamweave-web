@@ -201,6 +201,11 @@ describe('the switch and the plan', () => {
 
   const KNOBS = { grass: null, grassStyle: null, grassShadow: null };
 
+  it('plans the far scenery only while its knob is on', () => {
+    expect(programPlan({}, { ...KNOBS, farScenery: true }).farScenery).toBe(true);
+    expect(programPlan({}, { ...KNOBS, farScenery: false })).not.toHaveProperty('farScenery');
+  });
+
   it('asks for what the settings draw with', () => {
     expect(programPlan({}, KNOBS)).toEqual({ sway: false, detailFade: false, softGlow: false, water: 0, grass: null, godRays: false });
     const high = programPlan({ foliage: true, softGlow: true, water: true, waterdetail: true, grass: true, shadows: true, godRays: true }, KNOBS);
