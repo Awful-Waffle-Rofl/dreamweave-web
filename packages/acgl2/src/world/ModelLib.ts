@@ -3,7 +3,7 @@
  * draw-time fact kept in flat typed tables so the frame loop touches no objects it has to allocate.
  *
  *  - `meshFor(gfxId, building)` builds (and caches) one arena mesh per GfxObj: world-geom `buildGfxObjGeometry` (Y up, winding
- *    swapped once more for the mirrored clip transform - see `addMesh` - per-triangle surface / double-sided / clamp flags), triangles regrouped by (surface index, clamp) so MeshArena emits its
+ *    swapped once more for the mirrored clip transform - see `addMesh` - per-triangle surface / double-sided / clamp flags), triangles regrouped by (surface index, wrap) so MeshArena emits its
  *    batches in ascending surface order (retail's batch order), double-sided triangles given reversed copies, and, for a building
  *    (`buildingPass`), the untextured surfaces dropped (D3DPolyRender::DrawMesh skips them). Each batch lands in the global `batches`
  *    table tagged with its pipeline (opaque / clip / the alpha-list blend variants, from world-geom `surfaceDrawState`).
@@ -220,6 +220,16 @@ export function isClipCutout(type: number): boolean {
   return surfaceDelayList(type) === 'clip' && surfaceDrawState(type).alphaTest;
 }
 
+/**
+ * The cut-out digit of an image id: 0 = not a clip map, 1 = a clip map whose alpha shapes it (tested or blended), 2 = one drawn ONE / ONE (Additive without Alpha), which shows the colour of every
+ * texel whatever its alpha. Code 1 images take `fillHiddenColour`, so the digit alone says which bytes an id stands for: surfaces of different types share a layer in any load order (the jungle
+ * canopy 0x05002601 is drawn by an alpha-tested and by a blended surface).
+ */
+export function clipImageCode(type: number): number {
+  if ((type & SurfaceType.Base1ClipMap) === 0) return 0;
+  return (type & (SurfaceType.Additive | SurfaceType.Alpha)) === SurfaceType.Additive ? 2 : 1;
+}
+
 const NO_BYTES = new Uint8Array(0);
 /** A refused override's first-miss time is forgotten after this long (nothing asked for it: its object is gone); a fresh miss then starts a new window. */
 const MISS_FIRST_KEEP_MS = 3_600_000;
@@ -300,11 +310,12 @@ export class ModelLib {
   /**
    * Take a reference on an image's layer (decoding it only when this library holds no layer for it yet). `REFUSED` = decoded but the arrays are
    * full (never cached, sets `pressure`); null = the image cannot be decoded at all.
+   * `clip`: the image id's cut-out digit (`clipImageCode`); 1 fills the pale colour under transparent texels.
    * `alphaTested`: a clip-list surface alpha-tests this image, so the layer is a cut-out (the `foliage` effect's coverage mips, `TextureArrays.acquire`'s `cutoutRef`): the reference is
    * retail's, 100 for a paletted image and 200 otherwise (world-geom `alphaTestRef`), the same byte the surface record carries (`recordFor`).
    * A size whose bucket is full takes another bucket, except for a highres layer (`<id>:h`): it has the portal level to fall back to, and must not spend the budget that level needs.
    */
-  private acquire(id: string, decode: () => RgbaImage | null, wrap: number, shrink = false, scanCutouts = false, alphaTested = false): Acquired {
+  private acquire(id: string, decode: () => RgbaImage | null, wrap: number, shrink = false, scanCutouts = false, alphaTested = false, clip = 0): Acquired {
     const have = this.images.get(id);
     if (have) {
       const h = this.textures.acquire(id, have.key, NO_BYTES, alphaTested ? alphaTestRef(have.paletted) : 0);
@@ -316,7 +327,7 @@ export class ModelLib {
     const raw = decode();
     if (!raw) return null;
     const pal = isPalettedImage(raw);
-    const img = alphaTested && !pal ? fillHiddenColour(raw, alphaTestRef(pal)) : raw; // a paletted cut-out stores black there: nothing pale to fill
+    const img = clip === 1 && !pal ? fillHiddenColour(raw, alphaTestRef(pal)) : raw; // a paletted cut-out stores black there: nothing pale to fill
     const key = { width: img.width, height: img.height, wrap: WRAP_MODES[wrap] };
     const h = this.textures.acquire(id, key, img.data, alphaTested ? alphaTestRef(pal) : 0, !id.endsWith(':h'));
     if (!h) {
@@ -409,11 +420,11 @@ export class ModelLib {
       const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
       const hasTexture = (s.type & SurfaceType.Base1Image) !== 0 || isClip;
       if (hasTexture && s.origTextureId) {
-        const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${wrap}`;
+        const id = `t:${s.origTextureId}:${s.origPaletteId}:${clipImageCode(s.type)}:${wrap}`;
         const hr = this.tryHiRes(s, wrap, isClip);
         hiWant = hr === HI_PENDING;
         const seen = datMissEpoch(); // after the highres try: its "not yet" read says nothing about the portal level's decode below
-        const r = hr !== null && hr !== HI_PENDING ? null : this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), wrap, true, isTranslucentOnlyType(s.type), isClipCutout(s.type));
+        const r = hr !== null && hr !== HI_PENDING ? null : this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), wrap, true, isTranslucentOnlyType(s.type), isClipCutout(s.type), clipImageCode(s.type));
         if (hr !== null && hr !== HI_PENDING) { layer = hr.r.h; imageId = hr.id; baseImageId = id; paletted = hr.r.paletted; cutouts = hr.r.cutouts; hi = true; } // the highres level (Very High)
         else if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
         else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; cutouts = r.cutouts; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too
@@ -545,7 +556,7 @@ export class ModelLib {
       if (!s) { b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; }
       const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
       if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) { b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; }
-      const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${wrap}`;
+      const id = `t:${s.origTextureId}:${s.origPaletteId}:${clipImageCode(s.type)}:${wrap}`;
       // A binding drawing a flat colour may now take a shrunk copy; one already on a shrunk copy only moves when the full image fits (a shrunk-for-shrunk swap would churn layers).
       const flat = b.imageId.startsWith('c:');
       const hr = this.tryHiRes(s, wrap, isClip); // Very High: the highres level first, the portal level below when it is not here yet or does not fit
@@ -556,7 +567,7 @@ export class ModelLib {
         continue;
       }
       const seen = datMissEpoch();
-      const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), wrap, flat, isTranslucentOnlyType(s.type), isClipCutout(s.type));
+      const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), wrap, flat, isTranslucentOnlyType(s.type), isClipCutout(s.type), clipImageCode(s.type));
       if (r === REFUSED) continue; // still full: tried again after the next layer is freed
       if (!r) {
         if (!noDatMissSince(seen)) { if (!waiting) b.awaitSince = this.startWaiting(); continue; } // (its texture or palette) still on its way: tried at the next arrival
@@ -696,14 +707,14 @@ export class ModelLib {
         if (leaf === HI_WAIT) { this.hiWantedOv.add(o); return false; }
         imageId = `${src.baseId}:h`; hi = true;
         const seen = datMissEpoch();
-        r = this.acquire(imageId, this.whole(() => this.hiDecodeOf(src.textureId, src.paletteId, src.paletteColors, src.isClip)), src.wrap, false, false, alphaTested);
+        r = this.acquire(imageId, this.whole(() => this.hiDecodeOf(src.textureId, src.paletteId, src.paletteColors, src.isClip)), src.wrap, false, false, alphaTested, clipImageCode(s.type));
         if (!r || r === REFUSED) { if (r === REFUSED || !noDatMissSince(seen)) this.hiWantedOv.add(o); else this.hiWantedOv.delete(o); return false; } // undecodable for good: the portal level is final
       } else {
         this.hiWantedOv.delete(o);
         if (!o.hi) { this.loWantedOv.delete(o); return false; }
         imageId = src.baseId; hi = false;
         const decode = (): RgbaImage | null => { try { return src.paletteColors ? this.decoder.getRGBAWithPalette(src.textureId, src.paletteColors, src.isClip) : this.decoder.getRGBA(src.textureId, src.paletteId, src.isClip); } catch { return null; } };
-        r = this.acquire(imageId, this.whole(decode), src.wrap, isTranslucentOnlyType(s.type), false, alphaTested);
+        r = this.acquire(imageId, this.whole(decode), src.wrap, isTranslucentOnlyType(s.type), false, alphaTested, clipImageCode(s.type));
         if (!r || r === REFUSED) { this.loWantedOv.add(o); return false; } // keeps the highres image until a layer is freed (`retryHiWanted`)
         this.loWantedOv.delete(o);
       }
@@ -745,7 +756,7 @@ export class ModelLib {
     const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
     if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) return false;
     const wrap = b.key % 4;
-    const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${wrap}`;
+    const id = `t:${s.origTextureId}:${s.origPaletteId}:${clipImageCode(s.type)}:${wrap}`;
     if (this.hiOn) {
       if (b.hi) return false;
       const hr = this.tryHiRes(s, wrap, isClip);
@@ -756,7 +767,7 @@ export class ModelLib {
     }
     this.hiWanted.delete(b);
     if (!b.hi) { this.loWanted.delete(b); return false; }
-    const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), wrap, true, isTranslucentOnlyType(s.type), isClipCutout(s.type));
+    const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), wrap, true, isTranslucentOnlyType(s.type), isClipCutout(s.type), clipImageCode(s.type));
     if (!r || r === REFUSED) { this.loWanted.add(b); return false; } // keeps the highres image until a layer is freed (`retryHiWanted`)
     this.loWanted.delete(b);
     this.rebind(b, s, r, r.id ?? id, id, false, r.id !== undefined);
@@ -803,13 +814,13 @@ export class ModelLib {
    */
   private tryHiRes(s: Surface, wrap: number, isClip: boolean): { r: { h: LayerHandle; paletted: boolean; cutouts: boolean }; id: string } | typeof HI_PENDING | null {
     if (!this.hiOn || !s.origTextureId) return null;
-    const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${wrap}:h`;
+    const id = `t:${s.origTextureId}:${s.origPaletteId}:${clipImageCode(s.type)}:${wrap}:h`;
     const leaf = this.images.has(id) ? 1 : this.hiLeaf(s.origTextureId);
     if (leaf === HI_NONE) return null;
     if (leaf === HI_WAIT) return HI_PENDING;
     const keep = this.pressure;
     const seen = datMissEpoch();
-    const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip, 'hires'); } catch { return null; } }), wrap, false, isTranslucentOnlyType(s.type), isClipCutout(s.type));
+    const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip, 'hires'); } catch { return null; } }), wrap, false, isTranslucentOnlyType(s.type), isClipCutout(s.type), clipImageCode(s.type));
     this.pressure = keep;
     if (r && r !== REFUSED) return { r, id };
     return r === REFUSED || !noDatMissSince(seen) ? HI_PENDING : null;
@@ -891,7 +902,7 @@ export class ModelLib {
     return out;
   }
 
-  /** The surface a slot belongs to (null: the slot is not a live surface binding). */
+  /** The surface a slot belongs to (null: the slot is not a live surface binding). `clamp` is retail's both-axes clamp only: a card clamped on one axis (CardEdges.ts) reads false. */
   slotSurface(slot: number): { surfaceId: number; clamp: boolean; surface: Surface | null; imageId: string } | null {
     const b = this.bindingBySlot.get(slot);
     return b ? { surfaceId: Math.floor(b.key / 4), clamp: b.key % 4 === WRAP_CLAMP, surface: b.surf, imageId: b.imageId } : null;
@@ -913,7 +924,7 @@ export class ModelLib {
     if (!src) return null;
     const wrap = b.key % 4;
     const pal = src.paletteColors ? paletteHash : String(src.paletteId ?? 0);
-    const plainId = `t:${src.textureId}:${pal}:${src.isClip ? 1 : 0}:${wrap}`;
+    const plainId = `t:${src.textureId}:${pal}:${clipImageCode(s.type)}:${wrap}`;
     if (plainId === b.baseImageId) return null;
     // One binding per (surface, wrap, image). The palette hash is a key, not a proof: a hit is confirmed against the palette itself, and two different
     // palettes that hash alike get distinct ids (`#n`), so neither wears the other's colours.
@@ -941,14 +952,14 @@ export class ModelLib {
     else if (leaf !== HI_NONE) {
       const keep = this.pressure;
       const seenHi = datMissEpoch();
-      const rh = this.acquire(`${imageId}:h`, this.whole(() => this.hiDecodeOf(src.textureId, src.paletteId, src.paletteColors, src.isClip)), wrap, false, false, alphaTested);
+      const rh = this.acquire(`${imageId}:h`, this.whole(() => this.hiDecodeOf(src.textureId, src.paletteId, src.paletteColors, src.isClip)), wrap, false, false, alphaTested, clipImageCode(s.type));
       this.pressure = keep;
       if (rh && rh !== REFUSED) { r = rh; hiHeld = true; } else if (rh === REFUSED || !noDatMissSince(seenHi)) hiWait = true; // refused (no room) or not here yet: the portal level now
     }
     const seen = datMissEpoch();
     const whole = this.whole(decode);
-    if (!hiHeld) r = this.acquire(imageId, whole, wrap, scan, false, alphaTested);
-    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, whole, wrap, scan, false, alphaTested);
+    if (!hiHeld) r = this.acquire(imageId, whole, wrap, scan, false, alphaTested, clipImageCode(s.type));
+    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, whole, wrap, scan, false, alphaTested, clipImageCode(s.type));
     if (r === REFUSED) return OVERRIDE_REFUSED;
     if (!r && !noDatMissSince(seen)) {
       // The texture (or its palette) is not here YET (streaming): refused like a full array, so the object keeps what it draws and the caller retries once a file arrived

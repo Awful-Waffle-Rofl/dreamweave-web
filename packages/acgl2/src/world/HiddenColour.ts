@@ -1,16 +1,20 @@
 /**
  * The colour stored under a cut-out picture's transparent texels.
  *
- * Nobody is meant to see it, but the texture filter mixes it into every leaf edge, and so does the box filter that builds the mip chain. Most cut-outs store black or a leaf colour there. A few
+ * A fully transparent texel never shows, but the texture filter mixes its colour into every leaf edge, and so does the box filter that builds the mip chain. Most cut-outs store black or a leaf colour there. A few
  * store something paler than the leaf: 0x05002601, the canopy of the tall jungle trees, stores white, and each of its leaf clusters gets a grey-white outline whatever is behind it.
  *
  * `fillHiddenColour` replaces the colour of the texels the alpha test rejects with the average of the solid texels around them, when that hidden colour is brighter than the leaf beside it. A
- * hidden colour that is darker is left alone: the thin dark outline it gives is what retail shows. Alpha is never touched, so the shape of the leaf stays exactly the same.
+ * hidden colour that is darker is left alone: the thin dark outline it gives is what retail shows. Half-transparent texels under the reference do show under Multiple Pass Alpha; they carry the
+ * same pale mix (0x05002601's average 177,184,158 beside a 90,90,56 leaf), so they are recoloured too. Alpha is never touched, so the shape of the leaf stays exactly the same.
  */
 import type { RgbaImage } from '@ac/world-geom';
 
-/** How much brighter (0..255 luma) the hidden colour must be than the solid texels beside it, on average, before it is replaced. */
-export const HIDDEN_BRIGHTER_MIN = 12;
+/**
+ * How much brighter (0..255 luma) the hidden colour must be than the solid texels beside it, on average, before it is replaced. The shipped cut-outs fall in two groups: nine at 40 and more
+ * (0x05002601 is 89), the rest at 24 and less, where the edge does not read as pale.
+ */
+export const HIDDEN_BRIGHTER_MIN = 30;
 
 /**
  * Mean luma (0..255) of the texels the alpha test rejects minus that of the solid ones, over every pair of texels side by side in a row that it splits; 0 when there is no such pair. Rows are

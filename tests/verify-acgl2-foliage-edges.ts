@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { MeshArena } from '../packages/acgl2/src/gl/MeshArena.js';
 import { TextureArrays, buildMipChain } from '../packages/acgl2/src/gl/TextureArrays.js';
-import { ModelLib, isClipCutout } from '../packages/acgl2/src/world/ModelLib.js';
+import { ModelLib, clipImageCode, isClipCutout } from '../packages/acgl2/src/world/ModelLib.js';
 import { WRAP_CLAMP, WRAP_CLAMP_U, WRAP_CLAMP_V, borderPeriod, cardEdges, moveCardUvs } from '../packages/acgl2/src/world/CardEdges.js';
 import { fillHiddenColour, hiddenBrightness } from '../packages/acgl2/src/world/HiddenColour.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
@@ -159,7 +159,7 @@ function rig(files: { getFileData: (id: number) => ArrayBuffer | null }) {
   const lib = new ModelLib({ portal: files } as never, new MeshArena(fake.gl), arrays, surfaces as never);
   /** The [S, T] wrap a binding's texture was made with, read from the GL log. */
   const wrapOf = (bucket: number): string[] => {
-    const from = fake.log.length; arrays.flush(); void from;
+    arrays.flush();
     const gl = fake.gl, name = (v: unknown): string => (v === gl.CLAMP_TO_EDGE ? 'clamp' : v === gl.REPEAT ? 'repeat' : String(v));
     const sets = fake.log.filter((c) => c.name === 'texParameteri' && (c.args[1] === gl.TEXTURE_WRAP_S || c.args[1] === gl.TEXTURE_WRAP_T));
     return [name(sets[bucket * 2].args[2]), name(sets[bucket * 2 + 1].args[2])]; // one S and one T per bucket, in bucket order: one flush makes them all
@@ -198,10 +198,64 @@ describe('through ModelLib', () => {
   });
 });
 
+describe('one picture on surfaces of different types', () => {
+  const pale = (): RgbaImage => leafImage([60, 90, 40], [245, 246, 242]);
+  const TEST = 0x08000001, BLEND = 0x08000003, ADD = 0x08000004;
+  const files = new Map<number, ArrayBuffer>([[TEST, surfaceFile(SurfaceType.Base1ClipMap, 0x05000001)], [BLEND, surfaceFile(SurfaceType.Base1ClipMap | SurfaceType.Alpha, 0x05000001)], [ADD, surfaceFile(SurfaceType.Base1ClipMap | SurfaceType.Additive, 0x05000001)]]);
+  const held = (order: number[]) => {
+    const r = rig({ getFileData: (id) => files.get(id) ?? null });
+    (r.lib as unknown as { decoder: { getRGBA: () => RgbaImage } }).decoder.getRGBA = pale;
+    const ids = new Map(order.map((s) => [s, r.lib.surfaceBinding(s, false).imageId]));
+    const at = (s: number) => Array.from((r.arrays as unknown as { byId: Map<string, { levels: Uint8Array[] }> }).byId.get(ids.get(s)!)!.levels[0].subarray(0, 4));
+    return { ids, at };
+  };
+
+  it('an alpha-tested and a blended surface share one filled layer, whichever loads first (the jungle canopy 0x05002601 has both)', () => {
+    for (const order of [[TEST, BLEND], [BLEND, TEST]]) {
+      const h = held(order);
+      expect(h.ids.get(TEST)).toBe(h.ids.get(BLEND));
+      expect(h.at(TEST), order.map((x) => x.toString(16)).join()).toEqual([60, 90, 40, 0]);
+    }
+  });
+
+  it('an additive one ignores alpha and would show the filled colour: it keeps the picture as stored, on a layer of its own', () => {
+    for (const order of [[TEST, ADD], [ADD, TEST]]) {
+      const h = held(order);
+      expect(h.at(ADD)).toEqual([245, 246, 242, 0]);
+      expect(h.at(TEST)).toEqual([60, 90, 40, 0]);
+    }
+    expect([0, SurfaceType.Base1Image, SurfaceType.Base1ClipMap, 0x104, 0x10104, 0x10004].map(clipImageCode)).toEqual([0, 0, 1, 1, 1, 2]);
+  });
+});
+
+describe('a wrapped card through meshFor', () => {
+  /** One quad on a stippled (so wrapped) surface, u 1 to 2 and v 0 to 3: the shape of the shipped cards, without the game files. */
+  const mesh = (type: number) => {
+    const r = rig({ getFileData: (id) => (id === 0x08000001 ? surfaceFile(type, 0x05000001) : null) });
+    const at = [[0, 0], [0, 1], [1, 1], [1, 0]], n = { x: 0, y: 0, z: 1 };
+    const gfx = {
+      surfaces: [0x08000001], drawingBSP: null,
+      vertexArray: { vertices: new Map(at.map(([x, y], i) => [i, { origin: { x, y, z: 0 }, normal: n, uvs: [{ u: 1 + x, v: 3 * y }] }])) },
+      polygons: [{ vertexIndices: [0, 1, 2, 3], posUVIndices: [0, 0, 0, 0], negUVIndices: [], posSurface: 0, negSurface: 0, sidesType: 1, stippling: 1 }],
+    };
+    const priv = r.lib as unknown as { decoder: { getRGBA: () => RgbaImage }; loadGfx: () => unknown };
+    priv.decoder.getRGBA = () => leafImage([60, 90, 40], [0, 0, 0]);
+    priv.loadGfx = () => gfx;
+    const m = r.lib.meshes[r.lib.meshFor(0x01000001, false)];
+    const uv = Array.from(m.geom.indices as ArrayLike<number>, (i) => [m.geom.uvs[i * 2], m.geom.uvs[i * 2 + 1]]);
+    return { image: r.lib.slotSurface(m.slots[0])!.imageId, u: [Math.min(...uv.map((x) => x[0])), Math.max(...uv.map((x) => x[0]))], v: [Math.min(...uv.map((x) => x[1])), Math.max(...uv.map((x) => x[1]))] };
+  };
+
+  it('a cut-out clamps u, tiles v, and its UVs move to 0..1; an opaque surface on the same card is untouched', () => {
+    expect(mesh(SurfaceType.Base1ClipMap)).toEqual({ image: `t:${0x05000001}:0:1:${WRAP_CLAMP_U}`, u: [0, 1], v: [0, 3] });
+    expect(mesh(SurfaceType.Base1Image)).toEqual({ image: `t:${0x05000001}:0:0:0`, u: [1, 2], v: [0, 3] });
+  });
+});
+
 describe.skipIf(!existsSync(PORTAL))('the shipped models', () => {
   const portal = existsSync(PORTAL) ? openDat(PORTAL) : (null as never);
 
-  it('the redwood branch cards (0x010036DA, 0x010036DB) clamp u and still tile v; the far side of the mesh is otherwise the same', () => {
+  it('the redwood branch cards (0x010036DA, 0x010036DB) clamp u and still tile v', () => {
     const r = rig(portal);
     for (const id of [0x010036da, 0x010036db]) {
       const m = r.lib.meshes[r.lib.meshFor(id, false)], leaf = m.slots.map((s) => r.lib.slotSurface(s)!).filter((s) => s.surface && isClipCutout(s.surface.type));
