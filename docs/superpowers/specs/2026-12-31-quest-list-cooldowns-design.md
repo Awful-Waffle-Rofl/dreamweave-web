@@ -66,7 +66,11 @@ Nothing is hidden by default. The three "Hide ..." checkboxes and the Rewards bu
 
 ## Order by
 
-In the top row, between the level and the die: **Order by** Suggested, XP, Luminance, Stamps, MMDs. Always highest first. Saved.
+In the top row, between the level and the die: **Order by** Suggested, Rec level, XP, Luminance, Stamps, MMDs. Always highest first. Saved.
+
+**Rec level** goes by the recommended level, then by the top of a range; a quest with none goes last. Tracked quest first and On cooldown soonest first, as
+for the others. It adds no amount to the sub line: the row's own `Rec 150` pill turns gold. It needs no server data, so it never sends an amounts request
+and works below v11.
 
 Suggested is the usual order. With another choice each section sorts by that amount: tracked quest first, ties in the Suggested order, quests with 0 last.
 On cooldown always stays soonest first. A sorted row shows its amount in gold at the start of its sub line (`200M XP`, `12.5M XP`, `950K XP`,
@@ -74,9 +78,9 @@ On cooldown always stays soonest first. A sorted row shows its amount in gold at
 `Completed`; a reason and `one-time` stay after it. A quest with 0 keeps its normal text. Cooldown rows do not change. One MMD is 250,000 note value.
 
 Amounts come from wire v11 (op 13 and kind 10, WaffleACE `Docs/WebClient/quest-tracker-v11.md`). They are asked for only while the list is open and the
-order is not Suggested: when that becomes true, and again when the catalog hash, the player's level or a quest's complete or cooldown flag changes, at most
-once a second. They are forgotten at session end. Until they arrive the list shows the Suggested order. Below v11 the control is not shown and a saved
-choice acts as Suggested.
+order is by an amount: when that becomes true, and again when the catalog hash, the player's level or a quest's complete or cooldown flag changes, at most
+once a second. They are forgotten at session end. Until they arrive the list shows the Suggested order. Below v11 the control offers only Suggested and
+Rec level; a saved XP, Luminance, Stamps or MMDs choice acts as Suggested there and is not overwritten.
 
 ## Saved choices
 

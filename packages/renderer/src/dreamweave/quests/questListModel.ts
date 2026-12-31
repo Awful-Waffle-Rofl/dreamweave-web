@@ -43,16 +43,18 @@ export type ReasonChoice = 'level' | 'locked' | 'season';
 export const REPEAT_CHOICES: ReadonlyArray<{ id: RepeatChoice; label: string }> = [{ id: 'once', label: 'One-time' }, { id: 'repeatable', label: 'Repeatable' }];
 export const REASON_CHOICES: ReadonlyArray<{ id: ReasonChoice; label: string }> = [{ id: 'level', label: 'Level too high' }, { id: 'locked', label: 'Locked' }, { id: 'season', label: 'Out of season' }];
 
-export type ListOrder = 'suggested' | 'xp' | 'luminance' | 'stamps' | 'mmds';
+export type ListOrder = 'suggested' | 'rec' | 'xp' | 'luminance' | 'stamps' | 'mmds';
 export const ORDER_CHOICES: ReadonlyArray<{ id: ListOrder; label: string }> = [
-  { id: 'suggested', label: 'Suggested' }, { id: 'xp', label: 'XP' }, { id: 'luminance', label: 'Luminance' }, { id: 'stamps', label: 'Stamps' }, { id: 'mmds', label: 'MMDs' },
+  { id: 'suggested', label: 'Suggested' }, { id: 'rec', label: 'Rec level' }, { id: 'xp', label: 'XP' }, { id: 'luminance', label: 'Luminance' }, { id: 'stamps', label: 'Stamps' }, { id: 'mmds', label: 'MMDs' },
 ];
+/** Whether an order sorts by what quests pay, which only a v11 server says. */
+export const isAmountOrder = (o: ListOrder): boolean => o !== 'suggested' && o !== 'rec';
 /** Note value of one MMD (a 250,000 trade note). */
 export const MMD_VALUE = 250_000;
 
-/** The amount an order sorts by; 0 with no amounts yet, and always 0 for Suggested. */
+/** The amount an order sorts by; 0 with no amounts yet, and always 0 for an order that is not by amount. */
 export function amountOf(a: QuestAmounts | undefined, order: ListOrder): number {
-  if (!a || order === 'suggested') return 0;
+  if (!a || !isAmountOrder(order)) return 0;
   return order === 'xp' ? a.xp : order === 'luminance' ? a.luminance : order === 'stamps' ? a.stamps : a.noteValue;
 }
 const oneDecimal = (n: number): string => n.toLocaleString('en-US', { maximumFractionDigits: 1 });
@@ -183,6 +185,8 @@ export interface ListRowView {
   pillRed: boolean;
   /** "Rec 80", or "Rec 20-80" for a range; null when there is no recommended level (and on v1/v2). Never red. */
   recText: string | null;
+  /** The list is sorted by the recommended level and this row has one: its pill is gold. */
+  recOrdered: boolean;
   dim: boolean;
   onCooldown: boolean;
   /** A row of the On cooldown section: one line, the name and the time left. */
@@ -407,7 +411,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
     if (amount !== null) subText = subText.replace(/^(Ready to start|In progress|Completed)(, |$)/, '');
     return {
       questId: e.questId, title: e.title, tracked, exclusive: e.exclusive, subText, amountText: amount,
-      pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, recText: recommendedText(e), dim: isAbove || locked || outOfSeason, onCooldown, locked, outOfSeason,
+      pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, recText: recommendedText(e), recOrdered: order === 'rec' && g !== 'onCooldown' && recommendedText(e) !== null, dim: isAbove || locked || outOfSeason, onCooldown, locked, outOfSeason,
       canTrack: !tracked && g !== 'complete' && !onCooldown && !isAbove && !locked && !outOfSeason,
       compact: g === 'onCooldown',
       cooldownBrief: cooldownBriefFor(onCooldown, e.availableAtUnix, o.serverNowUnix),
@@ -431,12 +435,16 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
   // Ready again: the tracked quest, then the most recently completed; no completion time goes last. With none at all this is the usual order.
   const doneAt = (e: LogEntry): number => e.completedAtUnix ?? 0;
   const latest = (a: LogEntry, b: LogEntry): number => Number(trackedOf(b)) - Number(trackedOf(a)) || doneAt(b) - doneAt(a) || cmp(a, b);
-  // Another order: the tracked quest, then the highest amount (none goes last), ties as Suggested has them. On cooldown stays soonest first.
-  const byAmount = (base: (a: LogEntry, b: LogEntry) => number) => (order === 'suggested' ? base
-    : (a: LogEntry, b: LogEntry): number => Number(trackedOf(b)) - Number(trackedOf(a)) || amountOf(b.amounts, order) - amountOf(a.amounts, order) || base(a, b));
+  // Another order: the tracked quest, then the highest (none goes last), ties as Suggested has them. On cooldown stays soonest first.
+  // Rec level goes by the low end, then the top of a range; a quest with no recommended level counts as neither.
+  const recLow = (e: LogEntry): number => e.levelRec ?? 0;
+  const recTop = (e: LogEntry): number => (recLow(e) > 0 ? e.levelRecMax ?? 0 : 0);
+  const higher = (a: LogEntry, b: LogEntry): number => (order === 'rec' ? recLow(b) - recLow(a) || recTop(b) - recTop(a) : amountOf(b.amounts, order) - amountOf(a.amounts, order));
+  const byOrder = (base: (a: LogEntry, b: LogEntry) => number) => (order === 'suggested' ? base
+    : (a: LogEntry, b: LogEntry): number => Number(trackedOf(b)) - Number(trackedOf(a)) || higher(a, b) || base(a, b));
   const groups: ListGroupView[] = [];
   for (const g of GROUP_ORDER) {
-    const list = buckets.get(g)!.slice().sort(g === 'onCooldown' ? soonest : byAmount(g === 'readyAgain' ? latest : cmp));
+    const list = buckets.get(g)!.slice().sort(g === 'onCooldown' ? soonest : byOrder(g === 'readyAgain' ? latest : cmp));
     if (list.length === 0) continue;
     const rows = list.map((e) => rowOf(e, g));
     const folded = sectionFolded(o.folded?.[g] === true, isHeldOpen(g, o.search, reasons), o.foldedWhileHeld?.has(g) === true);

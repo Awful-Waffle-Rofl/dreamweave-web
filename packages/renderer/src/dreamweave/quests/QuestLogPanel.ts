@@ -13,7 +13,7 @@ import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
 import {
   DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, LIST_STALLED_TEXT, NO_REWARD_MATCH_TEXT, ORDER_CHOICES, REASON_CHOICES, REPEAT_CHOICES, REWARD_GROUPS, REWARD_MASK_ALL,
-  SECTION_LOOKS, bitMask, buildListView, groupMask, hiddenMatchesText, isHeldOpen, pickFilteredRandom, type GroupId, type ListGroupView, type ListOrder, type ListPrefs, type ListRowView, type ListView,
+  SECTION_LOOKS, bitMask, buildListView, groupMask, hiddenMatchesText, isAmountOrder, isHeldOpen, pickFilteredRandom, type GroupId, type ListGroupView, type ListOrder, type ListPrefs, type ListRowView, type ListView,
   type ReasonChoice, type RepeatChoice,
 } from './questListModel.js';
 import { CLOCK_SHAPES } from './clockIcon.js';
@@ -64,7 +64,7 @@ export interface QuestLogPanelDeps {
   /** Asks for the whole log (the result lands in the store); false when not sent. Absent: the panel pages with requestPage. */
   requestList?(): boolean;
   playerLevel?(): number;
-  /** Whether the server can say what quests pay (wire v11). Absent or false: no Order by, and a saved order acts as Suggested. */
+  /** Whether the server can say what quests pay (wire v11). Absent or false: Order by offers no amounts, and a saved amount order acts as Suggested. */
   supportsAmounts?(): boolean;
   /** The list is open and sorted by an amount (or is not): called freely, the feed decides when to ask. */
   wantAmounts?(wanted: boolean, playerLevel: number): void;
@@ -106,6 +106,7 @@ ${r} .dwql-name.dwql-tracked{color:#e4cc83}
 ${r} .dwql-sub{display:flex;gap:4px;flex-wrap:wrap;align-items:baseline;color:#b9ae8a;font-size:11px}
 ${r} .dwql-badge,${r} .dwql-chip{border:1px solid #c9a04a;border-radius:4px;padding:0 4px;color:#e4cc83}
 ${r} .dwql-pill{border:1px solid #2a2614;border-radius:10px;padding:0 6px;font-size:11px;color:#b9ae8a;white-space:nowrap}
+${r} .dwql-pill.dwql-gold{border-color:#c9a04a;color:#e4cc83}
 ${r} .dwql-pill.dwql-red{border-color:#8a3a30;background:rgba(138,58,48,.25);color:#e0958a}
 ${r} .dwql-pills{display:flex;flex-direction:column;align-items:flex-end;gap:2px;line-height:1.2}
 ${r} .dwql-tracking{color:#e4cc83;font-size:12px;white-space:nowrap}
@@ -119,7 +120,6 @@ ${r} .dwql-body .dwql-note{padding:6px 8px}
 ${r} .dwql-controls{display:flex;gap:6px;align-items:center}
 ${r} .dwql-search{flex:1;min-width:0;background:#0f0e07;color:#e9e1c8;border:1px solid #2a2614;border-radius:4px;padding:2px 6px;font:inherit;font-size:12px;user-select:text}
 ${r} .dwql-order{display:flex;gap:4px;align-items:center;color:#b9ae8a;font-size:12px;white-space:nowrap}
-${r} .dwql-order[hidden]{display:none}
 ${r} .dwql-order select{background:#0f0e07;color:#e9e1c8;border:1px solid #2a2614;border-radius:4px;padding:1px 2px;font:inherit}
 ${r} .dwql-funnel{display:flex;gap:3px;align-items:center;padding:2px 6px}
 ${r} .dwql-btn.dwql-on{background:#2a2614;color:#f1dc9a}
@@ -157,7 +157,7 @@ ${r} .dwql-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cu
 }
 
 type Mode = 'list' | 'loading' | 'paged';
-interface Shell { level: HTMLElement; order: HTMLSelectElement; orderWrap: HTMLElement; search: HTMLInputElement; body: HTMLElement; funnel: HTMLButtonElement; funnelCount: HTMLElement; active: HTMLElement; pop: HTMLElement; chips: Map<number, HTMLButtonElement>; titles: HTMLButtonElement[]; repeats: Map<RepeatChoice, HTMLButtonElement>; reasons: Map<ReasonChoice, HTMLButtonElement> }
+interface Shell { level: HTMLElement; order: HTMLSelectElement; search: HTMLInputElement; body: HTMLElement; funnel: HTMLButtonElement; funnelCount: HTMLElement; active: HTMLElement; pop: HTMLElement; chips: Map<number, HTMLButtonElement>; titles: HTMLButtonElement[]; repeats: Map<RepeatChoice, HTMLButtonElement>; reasons: Map<ReasonChoice, HTMLButtonElement> }
 
 export class QuestLogPanel {
   private root: HTMLElement | null = null;
@@ -257,11 +257,23 @@ export class QuestLogPanel {
     this.syncAmounts();
   }
 
-  /** The order in force: Suggested below wire v11 whatever was saved. */
-  private order(): ListOrder { return this.deps.supportsAmounts?.() === true ? this.prefs.order : 'suggested'; }
+  /** The order in force: below wire v11 a saved amount order acts as Suggested (and stays saved). */
+  private order(): ListOrder { return isAmountOrder(this.prefs.order) && this.deps.supportsAmounts?.() !== true ? 'suggested' : this.prefs.order; }
+
+  /** The dropdown's choices: the amounts only where the server can say them. */
+  private syncOrderOptions(select: HTMLSelectElement, amounts: boolean): void {
+    const choices = ORDER_CHOICES.filter((c) => amounts || !isAmountOrder(c.id));
+    if (select.options.length === choices.length) return;
+    select.replaceChildren(...choices.map((c) => {
+      const option = this.doc.createElement('option');
+      option.value = c.id;
+      option.textContent = c.label;
+      return option;
+    }));
+  }
 
   private syncAmounts(): void {
-    this.deps.wantAmounts?.(this.root !== null && this.order() !== 'suggested', this.deps.playerLevel?.() ?? 0);
+    this.deps.wantAmounts?.(this.root !== null && isAmountOrder(this.order()), this.deps.playerLevel?.() ?? 0);
   }
 
   /** A redraw changed the window's height: whatever is docked to it has to follow. */
@@ -484,12 +496,6 @@ export class QuestLogPanel {
   private buildShell(root: HTMLElement): Shell {
     const level = this.el('span', 'dwql-level-head');
     const order = this.doc.createElement('select');
-    for (const c of ORDER_CHOICES) {
-      const option = this.doc.createElement('option');
-      option.value = c.id;
-      option.textContent = c.label;
-      order.appendChild(option);
-    }
     // The camera's keydown listener leaves only inputs and textareas alone: keep the select's keys (arrows, letters) from walking the character. Escape goes on.
     order.addEventListener('keydown', (ev) => { if ((ev as KeyboardEvent).key !== 'Escape') ev.stopPropagation(); });
     // A pick with the pointer gives the keyboard back to the game; a keyboard player keeps the focus.
@@ -560,7 +566,7 @@ export class QuestLogPanel {
       body.scrollTop = body.scrollHeight;
     });
     root.replaceChildren(this.titleBar(), head, controls, active, pop, body, this.gripEl());
-    return { level, order, orderWrap, search, body, funnel, funnelCount, active, pop, chips, titles, repeats, reasons };
+    return { level, order, search, body, funnel, funnelCount, active, pop, chips, titles, repeats, reasons };
   }
 
   // ---- the filters
@@ -774,7 +780,7 @@ export class QuestLogPanel {
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
     sh.level.textContent = lv > 0 ? `Level ${lv}` : '';
-    sh.orderWrap.hidden = !amounts;
+    this.syncOrderOptions(sh.order, amounts);
     sh.order.value = this.order();
     this.syncFilters();
     const scroll = sh.body.scrollTop;
@@ -915,7 +921,7 @@ export class QuestLogPanel {
       pills.push(el);
     };
     if (r.pillText) pill(r.pillRed ? 'dwql-pill dwql-red' : 'dwql-pill', r.pillText, 'Minimum level');
-    if (r.recText) pill('dwql-pill', r.recText, 'Recommended level');
+    if (r.recText) pill(r.recOrdered ? 'dwql-pill dwql-gold' : 'dwql-pill', r.recText, 'Recommended level');
     // Two pills are stacked in one column so the title keeps its width; one alone sits in the row itself.
     if (pills.length > 1) {
       const column = this.el('div', 'dwql-pills');

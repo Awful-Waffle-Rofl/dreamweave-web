@@ -443,7 +443,7 @@ describe('Order by', () => {
     const m = await mount([e({ questId: 'n', amounts: amounts({ xp: 2e6 }) })]);
     const head = m.root().querySelector('.dwql-head')!;
     expect([...head.children].map((c) => c.className.split(' ')[0])).toEqual(['dwql-level-head', 'dwql-order', 'dwql-btn']);
-    expect([...m.order().options].map((o) => o.textContent)).toEqual(['Suggested', 'XP', 'Luminance', 'Stamps', 'MMDs']);
+    expect([...m.order().options].map((o) => o.textContent)).toEqual(['Suggested', 'Rec level', 'XP', 'Luminance', 'Stamps', 'MMDs']);
     expect(m.state.wants.every(([wanted]) => !wanted)).toBe(true);
     m.pick('xp');
     expect(m.state.wants.at(-1)).toEqual([true, 50]);
@@ -463,14 +463,46 @@ describe('Order by', () => {
     for (const key of ['ArrowUp', 'w', 'Escape']) m.order().dispatchEvent(new (m.win as Window & typeof globalThis).KeyboardEvent('keydown', { key, bubbles: true }));
     expect(heard).toEqual(['Escape']);
   });
-  it('below wire v11 there is no control and a saved order acts as Suggested', async () => {
+  it('below wire v11 only Suggested and Rec level are offered, and a saved XP choice acts as Suggested and stays saved', async () => {
     const entries = [ready('new', 900), ready('paid', 1, { amounts: amounts({ xp: 9 }) })];
-    const m = await mount(entries, prefsWith({ order: 'xp' }), undefined, false);
-    expect(m.root().querySelector<HTMLElement>('.dwql-order')!.hidden).toBe(true);
+    const saved = prefsWith({ order: 'xp' });
+    const m = await mount(entries, saved, undefined, false);
+    expect([...m.order().options].map((o) => o.value)).toEqual(['suggested', 'rec']);
+    expect(m.order().value).toBe('suggested');
     expect(m.ids()).toEqual(['new', 'paid']);
     expect(m.root().querySelector('.dwql-amount')).toBeNull();
     expect(m.state.wants.some(([wanted]) => wanted)).toBe(false);
+    m.head('readyAgain').click(); // another choice is saved: the order goes along unchanged
+    expect(parseListPrefs(m.state.stored).order).toBe('xp');
+    m.panel.close();
+    expect(parseListPrefs(m.state.stored).order).toBe('xp');
   });
+  it('Rec level: highest first by the low end then the top, none last, after the tracked quest, cooldowns soonest first', () => {
+    const list = [
+      ready('none', 900), ready('low', 1, { levelRec: 20 }), ready('single', 1, { levelRec: 80 }), ready('range', 1, { levelRec: 80, levelRecMax: 100 }),
+      ready('top', 1, { levelRec: 150 }), ready('t', 1, { levelRec: 5 }), ready('tie-old', 100, { levelRec: 20 }),
+      cooling('soon', 60, { levelRec: 1 }), cooling('late', 600, { levelRec: 200 }),
+    ];
+    const v = buildListView(list, opts({ order: 'rec', trackedId: 't' }));
+    expect(rowsOf(v, 'readyAgain')).toEqual(['t', 'top', 'range', 'single', 'tie-old', 'low', 'none']);
+    expect(rowsOf(v, 'onCooldown')).toEqual(['soon', 'late']);
+    expect(v.groups.find((g) => g.id === 'readyAgain')!.rows.every((r) => r.amountText === null && r.subText === 'Completed')).toBe(true);
+  });
+  it('Rec level works below v11: the pill turns gold, the sub line stays, and nothing is asked for', async () => {
+    for (const v11 of [false, true]) {
+      const m = await mount([e({ questId: 'a', levelRec: 20, amounts: amounts({ xp: 9, noteValue: 9 }) }), e({ questId: 'b', levelRec: 150 })], null, undefined, v11);
+      expect(m.ids()).toEqual(['a', 'b']);
+      expect(m.row('b')!.querySelector('.dwql-pill')!.className).toBe('dwql-pill');
+      m.pick('rec');
+      expect(m.ids()).toEqual(['b', 'a']);
+      expect(m.row('b')!.querySelector('.dwql-pill')!.className).toBe('dwql-pill dwql-gold');
+      expect(m.row('a')!.querySelector('.dwql-subtext')!.textContent).toBe('Ready to start, one-time');
+      expect(m.root().querySelector('.dwql-amount')).toBeNull();
+      expect(m.state.wants.some(([wanted]) => wanted)).toBe(false);
+      expect(parseListPrefs(m.state.stored).order).toBe('rec');
+    }
+  });
+
 });
 
 describe('wire v11: the completion time', () => {
