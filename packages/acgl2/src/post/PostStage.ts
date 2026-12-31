@@ -48,6 +48,12 @@ export interface PostStage {
   readonly direct?: boolean;
   /** The stage reads `ctx.depth`: the chain resolves the scene depth into a texture while it is enabled. */
   readonly needsDepth?: boolean;
+  /**
+   * The stage reads the ALPHA of `ctx.color` as how much of the pixel the solid world covers (0 = open sky, 1 = covered, between = a leaf's soft edge or an antialiased outline). While it is enabled the
+   * host clears the scene target to alpha 0 (`PostChain.coverage`) and hands it over as `DrawTarget.coverage`, and acgl2 keeps the sky and the alpha list from writing alpha there. The depth cannot answer this: a soft leaf edge
+   * writes none (the Multiple Pass Alpha depth cut).
+   */
+  readonly needsCoverage?: boolean;
   /** Whether the stage runs this frame. Read once per frame, before the world is drawn; keep it allocation-free. */
   enabled(): boolean;
   /** Queue mode (gl/LinkQueue.ts): `prepare` has a link on its way. */
