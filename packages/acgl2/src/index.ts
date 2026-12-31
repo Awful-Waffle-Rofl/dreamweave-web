@@ -350,7 +350,7 @@ export interface FrameInput {
   environmentHighRes?: import('@ac/dat-parser/DatDatabase.js').DatDatabase | null;
   /**
    * The Distant Terrain Detail row (the DreamWeave tier rows): which far-terrain LOD scheme the landscape blocks are meshed with. 'retail' (the default) is
-   * retail's bands; 'medium' and 'high' draw the finer ones, 'ultra' and 'full' are trials (world-geom farLod.ts). A change re-plans every block's level (nothing is rebuilt that is cached).
+   * retail's bands; 'medium' draws finer ones and 'high' full cells everywhere (world-geom farLod.ts). A change re-plans every block's level (nothing is rebuilt that is cached).
    */
   farLodScheme?: FarLodScheme;
   /**

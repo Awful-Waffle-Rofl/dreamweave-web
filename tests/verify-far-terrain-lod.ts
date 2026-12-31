@@ -37,11 +37,9 @@ describe('(a) band tables', () => {
     // d = 0 .. 8
     retail: [8, 8, 4, 2, 2, 1, 1, 1, 1],
     medium: [8, 8, 4, 2, 2, 2, 2, 2, 2],
-    high: [8, 8, 8, 4, 4, 4, 4, 4, 4],
-    ultra: [8, 8, 8, 8, 8, 8, 4, 4, 4],
-    full: [8, 8, 8, 8, 8, 8, 8, 8, 8],
+    high: [8, 8, 8, 8, 8, 8, 8, 8, 8],
   };
-  it.each([...SCHEMES, 'ultra', 'full'] as const)('%s: cells per side by distance', (scheme) => {
+  it.each(SCHEMES)('%s: cells per side by distance', (scheme) => {
     expect([0, 1, 2, 3, 4, 5, 6, 7, 8].map((d) => farLodSideCells(scheme, d))).toEqual(expected[scheme]);
     expect(farLodSideCells(scheme, 40)).toBe(expected[scheme][8]);
   });
@@ -94,14 +92,8 @@ describe('(c) the seam plan', () => {
     expect(stitch('medium', 4, 0)).toBeNull(); // 2x2 beside 2x2 at d = 5: no adjustment (retail: 2x2 beside 1x1)
     expect(stitch('medium', 5, 3)).toBeNull();
   });
-  it('High: 8x8 meets 4x4 at d = 2 / 3, and 4x4 meets 4x4 from there out', () => {
-    expect(stitch('high', 2, 0)).toEqual({ n: 1, s: 1, e: 2, w: 1 });
-    expect(stitch('high', 2, 2)).toEqual({ n: 2, s: 1, e: 2, w: 1 });
-    expect(stitch('high', 1, 0)).toBeNull();
-    expect(stitch('high', 3, 0)).toBeNull();
-    expect(stitch('high', 4, 0)).toBeNull();
-    expect(stitch('high', 5, 0)).toBeNull();
-    expect(farLodBlock('high', 7, -7).sideCells).toBe(4);
+  it('High: full cells at every offset, so no block has a seam to move', () => {
+    for (let dx = -26; dx <= 26; dx++) for (let dy = -26; dy <= 26; dy++) expect(farLodBlock('high', dx, dy)).toEqual({ sideCells: 8, dir: D.IN_VIEWER_BLOCK });
   });
   it('a block never stitches toward a finer neighbour', () => {
     for (const scheme of ['medium', 'high'] as const) {
@@ -243,9 +235,9 @@ function seamGaps(tr: LodRig, radius: number, cx = CX, cy = CY): Array<{ a: [num
 
 describe('(d) seam continuity through the builders the world plans with', () => {
   const RADIUS = 9; // d up to 9 from the viewer's block, so every band transition (and its far corners) is present
-  it.each(['medium', 'high'] as const)('%s: both edges of every adjacent pair are the same polyline (no cracks)', (scheme) => {
+  it('medium: both edges of every adjacent pair are the same polyline (no cracks)', () => {
     const { tr } = rig(RADIUS);
-    tr.setFarLodScheme(scheme);
+    tr.setFarLodScheme('medium');
     const gaps = seamGaps(tr, RADIUS);
     expect(gaps.length).toBe(2 * (2 * RADIUS + 1) * (2 * RADIUS));
     const mixed = gaps.filter((g) => g.sides[0] !== g.sides[1]);
@@ -254,28 +246,26 @@ describe('(d) seam continuity through the builders the world plans with', () => 
     expect(bad).toEqual([]);
     // The pairs this scheme newly creates are in the set under test.
     const kinds = new Set(mixed.map((g) => [...g.sides].sort((p, q) => q - p).join('/')));
-    expect([...kinds].sort()).toEqual(scheme === 'medium' ? ['4/2', '8/4'] : ['8/4']);
-    const equalFar = gaps.filter((g) => g.sides[0] === g.sides[1] && g.sides[0] === (scheme === 'medium' ? 2 : 4));
+    expect([...kinds].sort()).toEqual(['4/2', '8/4']);
+    const equalFar = gaps.filter((g) => g.sides[0] === g.sides[1] && g.sides[0] === 2);
     expect(equalFar.length).toBeGreaterThan(50);
   });
 
-  it('the trial schemes: ultra has one closed 8/4 ring at 5 blocks, full has no ring and moves no edge', () => {
-    const { tr } = rig(RADIUS);
-    tr.setFarLodScheme('ultra');
-    let gaps = seamGaps(tr, RADIUS);
-    const mixed = gaps.filter((g) => g.sides[0] !== g.sides[1]);
-    expect(mixed.length).toBe(4 * 11);
-    expect(gaps.filter((g) => g.worst > 1e-3)).toEqual([]);
-    tr.setFarLodScheme('full');
-    gaps = seamGaps(tr, RADIUS);
-    expect(gaps.every((g) => g.sides[0] === 8 && g.sides[1] === 8 && g.worst === 0)).toBe(true);
-    expect('stitch' in farLodBlock('full', 7, 3)).toBe(false);
+  it('high: no ring and no moved edge, wherever the viewer stands', () => {
+    const { tr } = rig(12);
+    tr.setFarLodScheme('high');
+    for (const [x, y] of [[CX, CY], [CX + 1, CY + 1]] as const) {
+      tr.update(x * 192 + 96, y * 192 + 96);
+      const gaps = seamGaps(tr, RADIUS, x, y);
+      expect(gaps.length).toBe(2 * (2 * RADIUS + 1) * (2 * RADIUS));
+      expect(gaps.every((g) => g.sides[0] === 8 && g.sides[1] === 8 && g.worst === 0)).toBe(true);
+    }
   });
 
-  it.each(['medium', 'high'] as const)('%s: the seams stay closed after the viewer moves east, then north (both sides of a changed seam rebuild)', (scheme) => {
+  it('medium: the seams stay closed after the viewer moves east, then north (both sides of a changed seam rebuild)', () => {
     const R = 9, RIG = 12; // the rig holds more blocks than the 19 x 19 square checked, so every checked pair is drawn
     const { tr } = rig(RIG);
-    tr.setFarLodScheme(scheme);
+    tr.setFarLodScheme('medium');
     tr.update((CX + 1) * 192 + 96, CY * 192 + 96);
     let gaps = seamGaps(tr, R, CX + 1, CY);
     expect(gaps.filter((g) => g.sides[0] !== g.sides[1]).length).toBeGreaterThanOrEqual(20);
@@ -296,7 +286,7 @@ describe('(d) seam continuity through the builders the world plans with', () => 
     expect(others.filter((g) => g.worst > 1e-3)).toEqual([]);
     const hidden = gaps.filter((g) => g.sides.includes(8) && g.sides.includes(4));
     expect(hidden.length).toBeGreaterThan(5);
-    expect(hidden.some((g) => g.worst > 1e-3)).toBe(true); // it is real, so the other two schemes' zero is not vacuous
+    expect(hidden.some((g) => g.worst > 1e-3)).toBe(true); // it is real, so Medium's zero is not vacuous
   });
 
   it('a stitched full-resolution block keeps its interior and its far edges (only the coarser side moves)', () => {
@@ -314,15 +304,15 @@ describe('(d) seam continuity through the builders the world plans with', () => 
 });
 
 describe('(f) interactions', () => {
-  it('far shading: reduced blocks of the new schemes take full-resolution normals, stitched or not', () => {
+  it('far shading: reduced blocks of the Medium scheme take full-resolution normals, stitched or not', () => {
     const RADIUS = 7;
     const { tr, blocks } = rig(RADIUS);
-    tr.setFarLodScheme('high');
+    tr.setFarLodScheme('medium');
     tr.setFullResFarNormals(true);
     for (const [dx, dy] of [[5, 0], [3, 0], [6, -4], [-7, 2]] as const) {
       const id = fid(CX + dx, CY + dy);
       const lod = tr.getBlockLod(id)!;
-      expect(lod.sideCells).toBe(4);
+      expect(lod.sideCells).toBe(2);
       const want = buildLandblockLod(blocks.get(id)!.source, lod, { fullResNormals: true }).geometry.normals;
       expect(Array.from(tr.normals(id))).toEqual(Array.from(want));
       const plain = buildLandblockLod(blocks.get(id)!.source, lod).geometry.normals;

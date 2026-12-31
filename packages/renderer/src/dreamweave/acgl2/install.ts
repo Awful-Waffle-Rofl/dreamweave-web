@@ -46,7 +46,7 @@ import { initGradeLook } from './gradeHost.js';
 import { cellBoundsOn } from '../perf/cellBounds.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import { gateQueryStats } from '@ac/world-geom';
-import { acgl2ExecFromSearch, acgl2FarDetail, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, farSceneryInput, shadowWanted, ZERO_STATS, type Acgl2Handle, type DoorwayQueryHandle } from './switch.js';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, farSceneryInput, shadowWanted, ZERO_STATS, type Acgl2Handle, type DoorwayQueryHandle } from './switch.js';
 
 /** What a build still waiting for the context reports to the world-ready gate. */
 const BUILDING: WorldReadiness = Object.freeze({ programsReady: false, uploadDebt: 0, waitingBlocks: 0 });
@@ -471,7 +471,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   expose();
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
-  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, farScenery: () => farSceneryInput(handle.knobs.farScenery), grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null, handle.knobs.grassBand ?? null, handle.knobs.grassRadius ?? null), particleRecords: gpuParticlesOn, ...deps.sources, farLodScheme: () => { const row = deps.sources.farLodScheme?.() ?? 'retail'; return row === 'retail' ? row : acgl2FarDetail(handle.knobs.farDetail) ?? row; }, camera: host.cameraRecord });
+  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, farScenery: () => farSceneryInput(handle.knobs.farScenery), grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null, handle.knobs.grassBand ?? null, handle.knobs.grassRadius ?? null), particleRecords: gpuParticlesOn, ...deps.sources, farLodScheme: () => deps.sources.farLodScheme?.() ?? 'retail', camera: host.cameraRecord });
   /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
   const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   const linkQueue = deps.linkQueueOn ?? linkQueueOn;

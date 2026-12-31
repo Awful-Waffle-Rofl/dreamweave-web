@@ -330,7 +330,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, farScenery: null, grass: null, grassStyle: null, grassShadow: null, grassBand: null, grassRadius: null, farDetail: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, farScenery: null, grass: null, grassStyle: null, grassShadow: null, grassBand: null, grassRadius: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -695,15 +695,15 @@ describe('acgl2 world feed', () => {
     expect(none.inst.info().cellFrame ?? null).toBeNull();
   });
 
-  it('the farDetail and grassRadius knobs reach the frame: over the Distant Terrain Detail row (never over Retail, so never in Classic), and back to the row and the look when cleared', async () => {
+  it('the Distant Terrain Detail row and the grassRadius knob reach the frame, and the look\'s own radius comes back when the knob is cleared', async () => {
     const g = { eligible: grassRecord.eligible, effect: grassRecord.effect };
     Object.assign(grassRecord, { eligible: true, effect: true });
     try {
-      for (const [farRow, want] of [['high', 'full'], ['retail', 'retail']] as const) {
+      for (const farRow of ['high', 'retail'] as const) {
         const a = fakeAcgl2(), r = rig({ acgl2: a, farRow }); expect(await r.enable()).toBe(true);
         r.frame(); const own = a.seenFrames.at(-1)!; expect(own.scheme).toBe(farRow); expect(own.radius).toBeGreaterThan(0);
-        Object.assign(r.inst.handle.knobs, { farDetail: 'full', grassRadius: 64 }); r.frame(); expect(a.seenFrames.at(-1)).toEqual({ scheme: want, radius: 64 });
-        Object.assign(r.inst.handle.knobs, { farDetail: null, grassRadius: null }); r.frame(); expect(a.seenFrames.at(-1)).toEqual(own);
+        Object.assign(r.inst.handle.knobs, { grassRadius: 64 }); r.frame(); expect(a.seenFrames.at(-1)).toEqual({ scheme: farRow, radius: 64 });
+        Object.assign(r.inst.handle.knobs, { grassRadius: null }); r.frame(); expect(a.seenFrames.at(-1)).toEqual(own);
       }
     } finally { Object.assign(grassRecord, g); }
   });

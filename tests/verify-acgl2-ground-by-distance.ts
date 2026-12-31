@@ -10,7 +10,6 @@ import { LAND_BROAD_FADE_M } from '../packages/acgl2/src/shaders/land.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { WATER_LOOK, WATER_LOOK2, WATER_TIME_PERIOD_S } from '../packages/acgl2/src/water/contract.js';
 import { farLodByDistance } from '../packages/world-geom/src/farLod.js';
-import { acgl2FarDetail, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.js';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { OLD_WATER_LAYER } from './_harness/preGroundPattern.ts';
 
@@ -147,14 +146,8 @@ describe('the ground by distance (landTexScale negative)', () => {
     for (const side of [4, 2, 1]) expect(w(side, 0)).toBe(1);
     for (const [k, want] of [[0, 12], [0.25, 12 * 0.75 + 96 * 0.25], [1, 96]]) for (const c of ground({ side: 8, scale: 2, x: 60.4, z: 100.9 }, k).color!) expect(c).toBeCloseTo(want, 6);
   });
-  it('the fade is over by the distance the ring stands at now (3 blocks), and only the trial schemes use it', () => {
+  it('the fade is over by the distance the ring stands at now (3 blocks), and only High uses it', () => {
     expect(LAND_BROAD_FADE_M[0]).toBeGreaterThan(100); expect(LAND_BROAD_FADE_M[1]).toBeLessThanOrEqual(3 * 192);
-    expect((['retail', 'medium', 'high', 'ultra', 'full'] as const).map(farLodByDistance)).toEqual([false, false, false, true, true]);
+    expect((['retail', 'medium', 'high'] as const).map(farLodByDistance)).toEqual([false, false, true]);
   });
-});
-
-it('the far detail knob takes a scheme name and nothing else', () => {
-  expect(['ultra', 'full', 'high', 'x', '', null, undefined, 2].map(acgl2FarDetail)).toEqual(['ultra', 'full', 'high', null, null, null, null, null]);
-  expect(createAcgl2Handle('?acgl2fardetail=full').knobs.farDetail).toBe('full');
-  expect(createAcgl2Handle('').knobs.farDetail).toBeNull();
 });
