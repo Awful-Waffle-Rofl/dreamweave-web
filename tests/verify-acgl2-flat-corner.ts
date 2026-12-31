@@ -19,8 +19,8 @@ const P = { partsPerRow: 256, surfacesPerRow: 512 };
 /** Every `flat` varying of the package: what it belongs to, which is never smaller than a triangle. */
 const BELONGS_TO: Readonly<Record<string, string>> = {
   'land v_block': 'instance', 'land v_side': 'instance', 'land v_slot': 'draw',
-  'mesh v_slot': 'draw', 'mesh v_part': 'instance', 'mesh v_dt': 'draw', 'mesh v_hl': 'instance',
-  'cell v_slot': 'draw', 'cell v_part': 'instance', 'cell v_dt': 'draw', 'cell v_hl': 'instance',
+  'mesh v_slot': 'draw', 'mesh v_part': 'instance', 'mesh v_dt': 'instance', 'mesh v_hl': 'instance',
+  'cell v_slot': 'draw', 'cell v_part': 'instance', 'cell v_dt': 'instance', 'cell v_hl': 'instance',
   'shadow v_slot': 'draw', 'sky v_slot': 'draw', 'particle v_slot': 'draw',
   'far v_view': 'instance', 'far v_rot': 'instance', 'far v_tint': 'instance',
   'grass v_fade': 'instance', 'grassBlade v_fade': 'instance', 'grassCard v_fade': 'instance', 'grassCard v_seed': 'quad', 'grassShell v_cell': 'quad', 'grassShell v_k': 'instance',
@@ -34,7 +34,8 @@ describe('the rule is set', () => {
     expect(a.finishPrograms()).toBeNull();
     expect(asked(fake)).toEqual([FIRST]);
     const firstDraw = fake.log.findIndex((c) => /^draw(Arrays|Elements)/.test(c.name));
-    if (firstDraw >= 0) expect(fake.log.findIndex((c) => c.name === 'provokingVertexWEBGL')).toBeLessThan(firstDraw);
+    expect(firstDraw, 'the start-up self-check draws').toBeGreaterThan(0);
+    expect(fake.log.findIndex((c) => c.name === 'provokingVertexWEBGL')).toBeLessThan(firstDraw);
     a.restoreContext();
     expect(asked(fake)).toEqual([FIRST, FIRST]);
   });
@@ -56,24 +57,48 @@ describe('which corner it is cannot be seen', () => {
     ...waterProgramSources(P), ...waterLevel2ProgramSources(P), ...farProgramSources(P), ...grassProgramSources(GRASS_ALL_PROGRAMS, false), ...grassProgramSources(GRASS_ALL_PROGRAMS, true),
     { name: 'scatter', vertex: SCATTER_VERTEX, fragment: '' }, { name: 'check', vertex: CHECK_VERTEX, fragment: '' },
   ];
+  const flats = (v: string): string[] => [...v.matchAll(/^\s*flat out \w+ (\w+);/gm)].map((m) => m[1]!);
   it('every flat varying is on the list, and nothing on the list is gone', () => {
     const seen = new Set<string>();
-    for (const s of all) for (const m of s.vertex.matchAll(/^\s*flat out \w+ (\w+);/gm)) seen.add(`${base(s.name)} ${m[1]}`);
+    for (const s of all) for (const f of flats(s.vertex)) seen.add(`${base(s.name)} ${f}`);
     expect([...seen].sort()).toEqual(Object.keys(BELONGS_TO).sort());
+    for (const s of all) expect(s.vertex.match(/\bflat\b(?= +(?:out|\w+p\b))/g)?.length ?? 0, `${s.name}: every flat varying is declared in the form read here`).toBe(flats(s.vertex).length);
   });
-  it('what belongs to a draw or an instance is worked out from nothing a corner has: no attribute of the mesh, no vertex number', () => {
-    const taint = /\ba_(pos|normal|uv|color)\b|\bgl_VertexID\b/;
-    for (const s of all) for (const m of s.vertex.matchAll(/^\s*flat out \w+ (\w+);/gm)) {
-      if (!/draw|instance/.test(BELONGS_TO[`${base(s.name)} ${m[1]}`]!)) continue;
-      const main = s.vertex.slice(s.vertex.indexOf('void main() {')), sets = [...main.matchAll(new RegExp(`\\b${m[1]} = ([^;]+);`, 'g'))].map((x) => x[1]!);
-      expect(sets.length, `${s.name} ${m[1]} is set in main`).toBeGreaterThan(0);
-      // follow the locals the value is made of, all the way down
-      const done = new Set<string>(), todo = sets.slice();
-      while (todo.length) {
-        const e = todo.pop()!; expect(e, `${s.name} ${m[1]}`).not.toMatch(taint);
-        for (const id of e.match(/\b[a-zA-Z_]\w*\b/g) ?? []) if (!done.has(id)) { done.add(id); for (const d of main.matchAll(new RegExp(`(?:\\b(?:float|int|uint|vec[234]|ivec[234]|uvec4)\\s+|[{;]\\s*)${id} = ([^;]+);`, 'g'))) todo.push(d[1]!); }
+  /** The functions of a shader text: name to body. */
+  const functions = (src: string): Map<string, string> => {
+    const out = new Map<string, string>();
+    for (const m of src.matchAll(/^(?:void|float|int|uint|bool|mat3|[iu]?vec[234]) (\w+)\([^)]*\)\s*\{/gm)) { const a = m.index! + m[0].length; let k = a, d = 1; while (d > 0) { const c = src[k++]; d += c === '{' ? 1 : c === '}' ? -1 : 0; } out.set(m[1]!, `${out.get(m[1]!) ?? ''}${src.slice(a, k - 1)}\n`); }
+    return out;
+  };
+  /**
+   * Everything a value set in main goes back to: every expression assigned to a name on the way (its declaration, `+=` and the like, the rest of the same declaration included), what the functions it calls return, and
+   * the globals (`g_*`) helpers set. It takes too much rather than too little. `from` = the varying, or null for the conditions of main's early exits (they zero the flat values, so all corners must take the same one).
+   */
+  const reach = (text: string, from: string | null): string[] => {
+    const fns = functions(text.replace(/\/\/[^\n]*/g, '')), main = fns.get('main')!;
+    const set = (body: string, id: string): string[] => [...body.matchAll(new RegExp(`(?<![\\w.])${id}(?:\\.\\w+)?\\s*[-+*/|&^]?=(?!=)\\s*([^;]+);`, 'g'))].map((x) => x[1]!);
+    const out: string[] = [], todo: Array<readonly [string, string]> = [], done = new Set<string>();
+    if (from !== null) for (const e of set(main, from)) todo.push([e, 'main']);
+    else for (const m of main.matchAll(/\bif \(/g)) { let k = m.index! + 4, d = 1; while (d > 0) { const c = main[k++]; d += c === '(' ? 1 : c === ')' ? -1 : 0; } if (/^\s*(\{[^}]*)?\breturn;/.test(main.slice(k))) todo.push([main.slice(m.index! + 4, k - 1), 'main']); }
+    if (from !== null) expect(todo.length, `${from} is set in main`).toBeGreaterThan(0);
+    while (todo.length) {
+      const [e, scope] = todo.pop()!; out.push(e);
+      for (const id of e.match(/(?<![\w.])[a-zA-Z_]\w*/g) ?? []) {
+        if (done.has(`${scope} ${id}`)) continue; done.add(`${scope} ${id}`);
+        for (const [name, body] of fns) if (id.startsWith('g_') || name === scope) for (const x of set(body, id)) todo.push([x, name]);
+        const called = fns.get(id); if (called !== undefined) for (const r of called.matchAll(/return ([^;]+);/g)) todo.push([r[1]!, id]);
       }
     }
+    return out;
+  };
+  it('what belongs to a draw or an instance goes back to nothing a corner has: no attribute of the mesh, no vertex number; nor does any early exit', () => {
+    const corner = /\ba_(pos|normal|uv|color)\b|\bgl_VertexID\b/;
+    for (const s of all) for (const f of flats(s.vertex)) if (/draw|instance/.test(BELONGS_TO[`${base(s.name)} ${f}`]!)) for (const e of reach(s.vertex, f)) expect(e, `${s.name} ${f}`).not.toMatch(s.name === 'grassShell' ? /\bcv\b/ : corner);
+    for (const s of all) for (const e of reach(s.vertex, null)) expect(e, `${s.name}, an early exit`).not.toMatch(s.name === 'grassShell' ? /\bcv\b/ : corner);
+    // it does follow: a part's data goes back to the part's own row, a blade's fade to the instance
+    const of = (n: string, f: string): string => reach(all.find((s) => s.name === n)!.vertex, f).join('\n');
+    expect(of('mesh', 'v_part')).toContain('u_draw.x + gl_InstanceID'); expect(of('mesh', 'v_hl')).toContain('u_draw.x + gl_InstanceID'); expect(of('cell', 'v_part')).toContain('u_draw.x + gl_InstanceID');
+    expect(of('meshMulti', 'v_part')).toContain('gl_DrawID'); expect(of('grassCard', 'v_fade')).toContain('gl_InstanceID');
   });
   it('a card\'s seed is one per crossed quad: no triangle of the strip that covers anything spans two', () => {
     const v = all.find((s) => s.name === 'grassCard')!.vertex, i = v.indexOf('  int stride = 6;'), j = v.indexOf('  float yaw = ', i);
@@ -87,9 +112,9 @@ describe('which corner it is cannot be seen', () => {
       expect(covered, d.name).toBe(2 * d.cardQuads);
     }
   });
-  it('a shell\'s cell is one per grid quad, six vertices each', () => {
-    const v = all.find((s) => s.name === 'grassShell')!.vertex;
-    expect(v).toContain('int qid = gl_VertexID / 6;'); expect(v).toContain('v_cell = u_gW.xy + cc;');
-    const cc = /ivec2 cc = ([^;]+);/.exec(v); expect(cc, 'the cell is read from the quad\'s centre').not.toBeNull(); expect(cc![1]).not.toMatch(/\bcv\b|\bcor\b|\bp\b/);
+  it('a shell\'s cell is one per grid quad, six vertices each: it goes back to the quad\'s number, never to the corner\'s', () => {
+    const v = all.find((s) => s.name === 'grassShell')!.vertex, from = reach(v, 'v_cell');
+    expect(from).toContain('gl_VertexID / 6'); for (const e of from) expect(e).not.toMatch(/\bcv\b/);
+    expect(v).toContain('int cv = gl_VertexID % 6;');
   });
 });
