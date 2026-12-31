@@ -92,7 +92,7 @@ describe('makeMultiPassAlphaPipelines: the clip pipelines draw like retail\'s de
       expect(mpa[i].depthFunc, `depth first ${i}`).toBe(gl.LEQUAL);
     }
     for (const i of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
-      expect(mpa[i].blend, `entry ${i}`).toEqual({ src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ZERO, dstA: gl.ONE });
+      expect(mpa[i].blend, `entry ${i}`).toEqual({ src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA });
       expect(mpa[i].pass).toBe(2);
       expect(mpa[i].depthTest).toBe(true);
       expect(mpa[i].depthWrite).toBe(false);
@@ -178,7 +178,7 @@ describe('the executor: what a clip record puts on the GL', () => {
     expect(states[1].depthMask).toBe(true);
   });
 
-  it('on: the clip draw is u_pass 2 with SRC_ALPHA / ONE_MINUS_SRC_ALPHA (alpha channel kept) and the depth mask OFF at the draw; the opaque draw before it kept its mask and pass', () => {
+  it('on: the clip draw is u_pass 2 with SRC_ALPHA / ONE_MINUS_SRC_ALPHA (coverage in the alpha channel) and the depth mask OFF at the draw; the opaque draw before it kept its mask and pass', () => {
     const { gl, states } = run(true);
     expect(states.length).toBe(3);
     expect(states[0].pass).toBe(0);
@@ -186,7 +186,7 @@ describe('the executor: what a clip record puts on the GL', () => {
     expect(states[0].blend).toBe(false);
     expect(states[1].pass).toBe(2);
     expect(states[1].blend).toBe(true);
-    expect(states[1].blendFn).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE]);
+    expect(states[1].blendFn).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]);
     expect(states[1].depthMask).toBe(false);
     expect(states[1].depthFunc).toBe(gl.LEQUAL);
   });
@@ -244,7 +244,7 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     const opaque = o.states.findIndex((s) => s.pass === 0), clip = o.states.findIndex((s) => s.pass === 2 && s.depthMask === false && s.blendFn !== null && s.blendFn[0] === gl.SRC_ALPHA);
     expect(opaque).toBeGreaterThanOrEqual(0);
     expect(clip).toBeGreaterThan(opaque);
-    expect(o.states[clip].blendFn).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE]);
+    expect(o.states[clip].blendFn).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]);
     expect(o.states[clip].blend).toBe(true);
     expect(o.states[clip].depthFunc).toBe(gl.LEQUAL);
     expect(o.r.a.multiPassAlphaStats.lists).toBeGreaterThan(0);

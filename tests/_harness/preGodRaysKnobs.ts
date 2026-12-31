@@ -6,6 +6,7 @@
  * replacements (each must match exactly once, so any OTHER change to the source still fails the caller's comparison).
  */
 import { expect } from 'vitest';
+import { GODRAYS_SKY_DEPTH } from '../../packages/acgl2/src/shaders/godRays.ts';
 
 const once = (src: string, piece: string, instead: string): string => {
   expect(src.split(piece).length - 1, `exactly one '${piece}'`).toBe(1);
@@ -28,7 +29,16 @@ export const preGodRaysKnobs = {
     return once(f, 'wt *= u_decay;', 'wt *= DECAY;');
   },
   composite(fragment: string): string {
-    let f = once(fragment, 'uniform float u_skyShare;\n', '');
+    // The later edit (2026-12-31): the sky share follows the scene alpha (coverage), not the depth, in the helper `dwGrPixel`. Undone first, back to the depth test and the alpha passed through.
+    let f = once(fragment, `vec4 dwGrPixel( vec4 s, float r ) {
+  float sky = 1.0 - clamp( s.a, 0.0, 1.0 );
+  return vec4( dwGrAdd( s.rgb, r, sky ), 1.0 ); // the coverage is spent: the canvas stays opaque
+}
+`, '');
+    f = once(f, '  o_color = dwGrPixel( s, r );', '  float sky = step( SKY_DEPTH, texelFetch( u_depth, p, 0 ).r );\n  o_color = vec4( dwGrAdd( s.rgb, r, sky ), s.a );');
+    f = once(f, 'uniform sampler2D u_rays;', 'uniform sampler2D u_depth;\nuniform sampler2D u_rays;');
+    f = once(f, 'out vec4 o_color;\n', `out vec4 o_color;\nconst float SKY_DEPTH = ${GODRAYS_SKY_DEPTH};\n`);
+    f = once(f, 'uniform float u_skyShare;\n', '');
     f = once(f, `vec3 dwGrAdd( vec3 base, float r, float sky ) {
   return base + u_tint * ( r * mix( 1.0, u_skyShare, sky ) );
 }

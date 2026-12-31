@@ -192,15 +192,14 @@ export function alphaPipelineFor(src: number, dst: number): number {
  * program has the same branch), SAMPLE_ALPHA_TO_COVERAGE on, and the blend of a2c.ts's `blendDst = ZeroFactor`: ONE / ZERO for the colour. Retail's ONE / INV_SRC_ALPHA would add the
  * background twice at an edge (the covered samples keep `dst * (1 - a)`, the uncovered keep all of `dst`); inside the leaf the sharpened alpha is 1 and INV_SRC_ALPHA is 0 already, so ZERO
  * changes only the edge.
- * Deviation: the ALPHA channel keeps the destination's (ZERO / ONE). The old build's blend had no separate alpha factors, so its ZERO applied to alpha too and an edge sample was written with
- * the sharpened alpha (< 1); retail's own ONE / INV_SRC_ALPHA leaves the target's alpha at a + (1 - a) * 1 = 1. The world canvas is `alpha: true, premultipliedAlpha: true`, so a
- * partial alpha written there is a (hypothesised, not measured) fringe against the page behind it; keeping the destination's alpha costs nothing and leaves the canvas as retail's blend does.
+ * The ALPHA channel is retail's ONE / INV_SRC_ALPHA: a covered sample over anything solid stays 1, and over the sky it takes the leaf's coverage, which the god rays read
+ * (`PostStage.needsCoverage`). The old build's ZERO applied to alpha too, so an edge sample was written with the sharpened alpha (< 1) over solid ground as well.
  * Only for a multisampled target (`Acgl2.worldPipelines`): into one sample GL ignores alpha-to-coverage, the ONE / ZERO blend ignores the output alpha and the cut-out would draw as a hard edge dilated by about half a pixel (the discard is only at coverage 0).
  */
 export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {
   const out = std.slice();
   for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
-    out[p] = { ...std[p], pass: PASS_CLIP_A2C, alphaToCoverage: true, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE } };
+    out[p] = { ...std[p], pass: PASS_CLIP_A2C, alphaToCoverage: true, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA } };
   }
   return out;
 }
@@ -221,14 +220,14 @@ export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecP
  *
  * The result is the state of acgl2's alpha pipeline (`PIPE_MESH_ALPHA`: u_pass 2 = texture alpha times the surface and part translucency, no test; blend SRC_ALPHA / ONE_MINUS_SRC_ALPHA; depth test,
  * no depth write), applied to the clip rows, so nothing is added to a shader: the same programs, `u_pass` 2 instead of 1, and the table's order is unchanged (a clip row still sorts after every
- * opaque row and before every alpha row, as retail's flush runs the clip list first). Deviation: the destination ALPHA channel is kept (ZERO / ONE), as `makeA2cPipelines` keeps it, because the
- * canvas is premultiplied and retail's back buffer has no alpha to disturb; the colour factors are retail's. The detail pass is skipped on these rows (`u_pass` 2 draws none), as retail's flush
+ * opaque row and before every alpha row, as retail's flush runs the clip list first). The ALPHA channel takes the leaf's coverage (ONE / ONE_MINUS_SRC_ALPHA; retail's back buffer has none to
+ * disturb): 1 over anything solid, the texture's own alpha over the sky, which is what the god rays weigh a soft edge by (`PostStage.needsCoverage`: that edge writes no depth). The colour factors are retail's. The detail pass is skipped on these rows (`u_pass` 2 draws none), as retail's flush
  * passes `false` for the detail flag of every delayed entry.
  */
 export function makeMultiPassAlphaPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[], depthFirst = true): ExecPipeline[] {
   const out = std.slice();
   for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
-    out[p] = { ...std[p], pass: PASS_ALPHA, depthWrite: false, ...(depthFirst ? { depthFunc: gl.LEQUAL } : null), alphaToCoverage: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ZERO, dstA: gl.ONE } };
+    out[p] = { ...std[p], pass: PASS_ALPHA, depthWrite: false, ...(depthFirst ? { depthFunc: gl.LEQUAL } : null), alphaToCoverage: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA } };
   }
   return out;
 }

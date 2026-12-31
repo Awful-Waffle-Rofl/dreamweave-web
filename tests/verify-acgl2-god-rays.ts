@@ -439,7 +439,7 @@ describe('GodRaysStage: passes, targets and what GL receives', () => {
   it('the shaders declare every uniform the stage sets, the blur has 32 to 48 taps, and GL gets a live location for each', () => {
     expect(GODRAYS_TAPS).toBeGreaterThanOrEqual(32);
     expect(GODRAYS_TAPS).toBeLessThanOrEqual(48);
-    const declared: Array<[string, string[]]> = [[GODRAYS_MASK_FRAGMENT, ['u_depth', 'u_sun', 'u_size']], [GODRAYS_BLUR_FRAGMENT, ['u_mask', 'u_sun']], [GODRAYS_COMPOSITE_FRAGMENT, ['u_color', 'u_depth', 'u_rays', 'u_tint']]];
+    const declared: Array<[string, string[]]> = [[GODRAYS_MASK_FRAGMENT, ['u_depth', 'u_sun', 'u_size']], [GODRAYS_BLUR_FRAGMENT, ['u_mask', 'u_sun']], [GODRAYS_COMPOSITE_FRAGMENT, ['u_color', 'u_rays', 'u_tint']]];
     for (const [src, names] of declared) for (const n of names) expect(new RegExp(`uniform \\w+ ${n};`).test(src), n).toBe(true);
     const r = rig();
     on(r);
@@ -741,7 +741,7 @@ describe('GodRaysStage: the strength knobs', () => {
 
 describe('god rays shaders: the knobs left the shipped picture where it was', () => {
   const hash = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
-  const helper = (src: string, name: string): string => new RegExp(`(float|vec3) ${name}\\([^]*?\\n}`).exec(src)![0];
+  const helper = (src: string, name: string): string => new RegExp(`(float|vec3|vec4) ${name}\\([^]*?\\n}`).exec(src)![0];
 
   it('with the knobs undone the three fragments are the text from before them (hashes taken from that text)', () => {
     expect([hash(preGodRaysKnobs.mask(GODRAYS_MASK_FRAGMENT)), hash(preGodRaysKnobs.blur(GODRAYS_BLUR_FRAGMENT)), hash(preGodRaysKnobs.composite(GODRAYS_COMPOSITE_FRAGMENT))])
@@ -760,5 +760,45 @@ describe('god rays shaders: the knobs left the shipped picture where it was', ()
     names.u_window = 1.8; names.u_skyShare = 1;
     near(mask(1, 0.9) as number, 0.25, 1e-12);
     near((add([0, 0, 0], 1, 1) as number[])[0]!, 0.4, 1e-12);
+  });
+
+  it('a leaf\'s soft edge over the sky is lit as the mix of the lit leaf and the lit sky, whatever its alpha (no dark outline), and the picture leaves opaque', () => {
+    const names: Record<string, number | number[]> = { u_skyShare: GODRAYS_SKY_SHARE, u_tint: [0.5, 0.45, 0.4] };
+    const add = glslFunction(helper(GODRAYS_COMPOSITE_FRAGMENT, 'dwGrAdd'), { names });
+    const pixel = glslFunction(helper(GODRAYS_COMPOSITE_FRAGMENT, 'dwGrPixel'), { names, fns: { dwGrAdd: add } });
+    const leaf = [0.12, 0.14, 0.05], sky = [0.8, 0.7, 0.9], rays = 0.8;
+    const litLeaf = pixel([...leaf, 1], rays) as number[], litSky = pixel([...sky, 0], rays) as number[];
+    leaf.forEach((c, i) => near(litLeaf[i]!, c + [0.5, 0.45, 0.4][i]! * rays, 1e-12)); // the whole of the rays on a solid pixel
+    sky.forEach((c, i) => near(litSky[i]!, c + [0.5, 0.45, 0.4][i]! * rays * GODRAYS_SKY_SHARE, 1e-12)); // the small share on open sky
+    for (const a of [0, 0.1, 0.5, 0.89, 0.9, 1]) {
+      // what the leaf blend leaves in the scene target over the sky: the colour mixed by the texture's alpha, and that alpha
+      const got = pixel([...leaf.map((c, i) => a * c + (1 - a) * sky[i]!), a], rays) as number[];
+      for (let i = 0; i < 3; i++) near(got[i]!, a * litLeaf[i]! + (1 - a) * litSky[i]!, 1e-12);
+      expect(got[3], `alpha ${a}`).toBe(1);
+    }
+    expect((pixel([0, 0, 0, 1.7], 1) as number[])[0]).toBe((pixel([0, 0, 0, 1], 1) as number[])[0]); // a float target's alpha above 1 is no more than solid
+  });
+});
+
+describe('PostChain.coverage: which frames keep the scene alpha for the stages', () => {
+  it('on only while a stage that asks for it is in the frame', () => {
+    const r = rig({ withGrade: true });
+    r.chain.grade = true;
+    r.chain.active();
+    expect(r.chain.coverage()).toBe(false); // the grade alone
+    on(r);
+    r.chain.active();
+    expect(r.chain.coverage()).toBe(true);
+    r.input.strength = 0;
+    r.chain.debug = 'target'; // the chain still runs, without the rays
+    expect(r.chain.active()).toBe(true);
+    expect(r.chain.coverage()).toBe(false);
+  });
+
+  it('a stage that cannot run (a failed link) asks for nothing', () => {
+    const r = rig({ failLinkContaining: 'u_rays' });
+    on(r);
+    r.chain.active();
+    expect(r.chain.coverage()).toBe(false);
   });
 });

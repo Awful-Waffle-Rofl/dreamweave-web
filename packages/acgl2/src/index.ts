@@ -447,6 +447,11 @@ export interface DrawTarget {
    * (framebuffer, size) and remembers it; only the `foliage` effect needs it (alpha-to-coverage does nothing into a single-sampled target).
    */
   samples?: number;
+  /**
+   * The target's alpha is read later as how much of each pixel the solid world covers (`PostStage.needsCoverage`; the host cleared it to 0): `drawSky` and `drawAlpha` leave it as it is. Omitted: every
+   * pass writes alpha by its own blend.
+   */
+  coverage?: boolean;
 }
 
 export interface PlacedObject {
@@ -2873,6 +2878,9 @@ export class Acgl2 {
     try { return this.drawSkyBody(t, pass); } finally { gt.end(); }
   }
 
+  /** The end of a span that left the alpha alone (`DrawTarget.coverage`): the mask is put back before anything draws a target of its own. */
+  private releaseAlpha(): void { this.executor.holdAlpha = false; this.cache.colorMask(true, true, true, true); }
+
   private drawSkyBody(t: DrawTarget, pass: 0 | 1): number {
     const sky = this.sky;
     if (!this.frameBegun) return 0;
@@ -2884,6 +2892,7 @@ export class Acgl2 {
     // An indoor view's sky before the world is landscape: it draws inside the openings only. The sky pipelines do not depth test, so the hold is a scissor round all of the
     // openings. Pass 1 follows the cells' depth clear and is left alone.
     const masked = pass === 0 && this.scissorToOpenings(t);
+    const held = this.executor.holdAlpha = t.coverage === true;
     try {
       // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
       const grad = pass === 0 ? this.skyGradient : null;
@@ -2893,7 +2902,7 @@ export class Acgl2 {
       // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
       const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
       if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
-    } finally { if (masked) this.cache.setScissorTest(false); }
+    } finally { if (masked) this.cache.setScissorTest(false); if (held) this.releaseAlpha(); }
     if (pass === 0 && this.skyProbes.length > 0) this.stepSkyProbes(t); // the probe draws its own cube faces, whole
     return drawn;
   }
@@ -3148,10 +3157,11 @@ export class Acgl2 {
     // Soft glow edges: the snapshot of the opaque depth the alpha list's glows fade against, only when the frame asked and something in the list can fade (a list with no entries and no particle records draws nothing).
     const softMarkers = this.softDepth.fade[0] > 0 && !deferMarkers && this.markers !== null && this.markers.active && this.markers.softItems() > 0;
     if (this.softDepth.fade[0] > 0 && (mixP || w.alphaCount > 0 || softMarkers)) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj);
+    const held = this.executor.holdAlpha = t.coverage === true;
     try {
       this.runWorldList(w.alphaList, w.alphaCount, t, -1, mixP, this.landAlphaDrawn ? this.alphaFrom : 0);
       if (!deferMarkers) this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
-    } finally { this.softDepth.end(); }
+    } finally { this.softDepth.end(); if (held) this.releaseAlpha(); }
   }
 
   /**
