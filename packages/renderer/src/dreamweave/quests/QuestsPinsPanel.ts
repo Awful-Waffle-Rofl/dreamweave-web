@@ -145,6 +145,7 @@ ${r}.dwqp-sized .dwqp-body{flex:1;min-height:0;overflow-y:auto}
 ${r}.dwqp-capped .dwqp-body{min-height:0;overflow-y:auto}
 ${r} .dwqp-body{display:flex;flex-direction:column;gap:6px}
 ${r} .dwqp-tabbody{min-height:0;overflow-y:auto;overflow-x:hidden}
+${r} .dwqp-body,${r} .dwqp-tabbody,${r} .dwqp-steps{scrollbar-width:thin;scrollbar-color:#8a713a transparent}
 ${r} .dwqp-tabbody>*{flex:none}
 ${r} .dwqp-tabs{flex:none;display:flex;gap:2px;height:26px;box-sizing:border-box;border-bottom:1px solid #2a2614}
 ${r} .dwqp-tab{display:flex;align-items:center;gap:5px;padding:0 8px;background:none;border:0;border-bottom:2px solid transparent;color:#b9ae8a;font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
