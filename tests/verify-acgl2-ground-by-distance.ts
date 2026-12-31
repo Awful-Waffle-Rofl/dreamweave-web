@@ -111,6 +111,9 @@ describe('level 1 water: one speed', () => {
     }
     const run = (side: number, type: number) => speed((t) => level1({ side, scale: 2, x: 60.4, z: 100.9, t, type }));
     expect(run(8, RUNNING)).toBeGreaterThan(1.3); expect(run(4, RUNNING) / run(8, RUNNING)).toBeCloseTo(1, 6);
+    // the noise warp shifts the pattern as many metres on a reduced block as on a full one
+    const warpM = (side: number): number => { const g = (w: number): number => (prepare(GLSL_WATER_FRAGMENT, { side, scale: 2, x: 60, z: 90, t: 0, type: STILL, w }, [0, 0, 0]).g_waDrift as V)[0]; return (g(1) - g(0)) * 192 / side; };
+    for (const side of [4, 2, 1]) expect(warpM(side)).toBeCloseTo(warpM(8), 9);
     // still water: the same on 8 and 4 cells a side; its rate cannot go lower on the water clock, so 2 and 1 cells drift 2 and 4 times as fast
     for (const [side, k] of [[4, 1], [2, 2], [1, 4]]) expect(run(side, STILL) / run(8, STILL), `still, side ${side}`).toBeCloseTo(k, 6);
     level1({ side: 8, scale: 2, x: 60, z: 90, t: 12, type: RUNNING }).forEach((s, i) => same(s, level1({ side: 8, scale: 2, x: 60, z: 90, t: 12, type: RUNNING }, OLD_WATER_LAYER)[i]));
