@@ -76,6 +76,9 @@ interface LabelPaint {
   color?: string;
   desc?: OutlineDescLike | null;
   stateId?: number;
+  /** The wrapper the last paint appended, and the element width it was drawn for (relayoutLabel). */
+  wrapper?: HTMLElement;
+  width?: string;
 }
 
 /**
@@ -1994,6 +1997,8 @@ export class LayoutRenderer {
     }
 
     el.appendChild(wrapper);
+    const label = this.labelTexts.get(el);
+    if (label) { label.wrapper = wrapper; label.width = el.style.width; }
   }
 
   /**
@@ -2003,19 +2008,23 @@ export class LayoutRenderer {
    * element that a reflow resized keeps its text where the old width put it
    * (the floaty vitals' numbers, a window title) until the text changes.
    * Move the drawn canvas to the new size's offsets; a label with a p199
-   * truncation is redrawn, since the fitting prefix depends on the width.
+   * truncation whose width changed is redrawn, since the fitting prefix
+   * depends on it. Only while the element still holds the wrapper our paint
+   * appended and no other: a caller that replaced it with a label of its own
+   * keeps that label.
    */
   private relayoutLabel(el: HTMLElement): void {
     const cached = this.labelTexts.get(el);
     if (!cached) return;
-    const { desc, stateId } = cached;
-    if (desc && truncationSpec(desc.properties, getString)) {
+    const { desc, stateId, wrapper } = cached;
+    const direct = el.querySelectorAll(':scope > .layout-text');
+    if (!wrapper || direct.length !== 1 || direct[0] !== wrapper) return;
+    if (desc && el.style.width !== cached.width && truncationSpec(desc.properties, getString)) {
       this.paintText(el, cached.text, cached.color, desc, stateId);
       return;
     }
-    const wrapper = el.querySelector<HTMLElement>(':scope > .layout-text');
-    const canvas = wrapper?.querySelector<HTMLCanvasElement>(':scope > canvas[data-ac-justify]');
-    if (!wrapper || !canvas) return;
+    const canvas = wrapper.querySelector<HTMLCanvasElement>(':scope > canvas[data-ac-justify]');
+    if (!canvas) return;
     const font = canvas.dataset.acOutline ? this.rendererForFont(parseInt(canvas.dataset.acFont ?? '', 16)) : null;
     this.placeByCalcJustification(el, wrapper, canvas, font?.outlinePadding ?? { x: 0, y: 0 },
       textLayoutPropsOf(desc?.properties as Map<number, BaseProperty> | undefined, statePropsOf(desc, stateId)));

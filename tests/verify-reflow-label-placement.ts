@@ -66,9 +66,9 @@ describe('a reflowed label stays justified (synthetic layout)', () => {
   const TEXT = 2;
   const LAYOUT = 0x21000999;
 
-  function render(): { handle: LayoutHandle; host: HTMLElement } {
+  function render(extra: Partial<ElementDesc> = {}): { handle: LayoutHandle; host: HTMLElement } {
     const r = new LayoutRenderer({ getFileData: () => null } as unknown as DatDatabase, {} as never, FONT);
-    const root = desc(ROOT, 0, 400, { children: new Map([[TEXT, desc(TEXT, 0, 400, { rightEdge: 1 })]]) });
+    const root = desc(ROOT, 0, 400, { children: new Map([[TEXT, desc(TEXT, 0, 400, { rightEdge: 1, ...extra })]]) });
     const layout = { id: LAYOUT, width: 400, height: 26, elements: new Map([[ROOT, root]]) } as unknown as LayoutDescData;
     (r as unknown as { layoutCache: Map<number, LayoutDescData> }).layoutCache.set(LAYOUT, layout);
     const host = document.createElement('div');
@@ -85,6 +85,55 @@ describe('a reflowed label stays justified (synthetic layout)', () => {
       expectCentred(handle, TEXT, '499/499');
     }
   });
+
+  it('moves the text drawn on the resized subtree root itself', () => {
+    const { handle } = render();
+    handle.setText(ROOT, 'Apple');
+    handle.resizeSubtree!(700, 26);
+    expectCentred(handle, ROOT, 'Apple');
+  });
+
+  /** A label with the p199 "..." trailer: what it draws depends on its width. */
+  const truncating = () => render({ properties: new Map([[199, { valueString: { stringId: 1 } }]]) as never });
+  const LONG = 'A title far longer than a narrow box';
+
+  it('cuts a truncating label again when its width changes', () => {
+    const { handle } = truncating();
+    handle.setText(TEXT, LONG);
+    expect(canvasOf(handle, TEXT).dataset.acFullText).toBeUndefined();
+    handle.resizeSubtree!(150, 26);
+    expect(canvasOf(handle, TEXT).dataset.acFullText).toBe(LONG);
+    expect(canvasOf(handle, TEXT).width).toBeLessThanOrEqual(150);
+    handle.resizeSubtree!(600, 26);
+    expect(canvasOf(handle, TEXT).dataset.acFullText).toBeUndefined();
+    expectCentred(handle, TEXT, LONG);
+  });
+
+  it('keeps the drawn canvas of a truncating label when only the height changes', () => {
+    const { handle } = truncating();
+    handle.setText(TEXT, LONG);
+    const drawn = canvasOf(handle, TEXT);
+    const top = drawn.style.top;
+    handle.resizeElement!(TEXT, 400, 60);
+    expect(canvasOf(handle, TEXT)).toBe(drawn);
+    expect(drawn.style.top).not.toBe(top);
+  });
+
+  for (const [kind, make] of [['plain', () => render()], ['truncating', truncating]] as const) {
+    it(`leaves a label built by hand over a ${kind} element alone`, () => {
+      const { handle } = make();
+      handle.setText(TEXT, 'OLD');
+      const el = handle.elements.get(TEXT)!;
+      el.querySelector(':scope > .layout-text')!.remove();
+      // The shape GameUI builds: its own .layout-text wrapper with a rendered canvas inside.
+      const byHand = document.createElement('div');
+      byHand.className = 'layout-text';
+      byHand.appendChild(document.createElement('canvas'));
+      el.appendChild(byHand);
+      handle.resizeSubtree!(150, 26);
+      expect([...el.querySelectorAll(':scope > .layout-text')]).toEqual([byHand]);
+    });
+  }
 
   it('resizeElement moves the text of the element it resizes', () => {
     const { handle } = render();
