@@ -311,12 +311,12 @@ describe('Quest started notices', () => {
 describe('saved choices, size and opacity', () => {
   it('parseQpUi reads defensively', () => {
     // A saved indicatorsOpen from the build that had the Indicators section is ignored (the section moved to the Pins window).
-    expect(parseQpUi('{"closed":true,"collapsed":true,"indicatorsOpen":false,"stepsFor":"q"}')).toEqual({ closed: true, collapsed: true, stepsFor: 'q', heightRev: 0 });
-    expect(parseQpUi('{"closed":"yes","stepsFor":7,"heightRev":"x"}')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
-    expect(parseQpUi('{"closed":true,"collapsed":false}')).toEqual({ closed: true, collapsed: false, stepsFor: '', heightRev: 0 }); // a choice the old tracker saved
+    expect(parseQpUi('{"closed":true,"collapsed":true,"indicatorsOpen":false,"stepsFor":"q"}')).toEqual({ closed: true, collapsed: true, stepsFor: 'q', heightRev: 0, tab: 'quest' });
+    expect(parseQpUi('{"closed":"yes","stepsFor":7,"heightRev":"x"}')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' });
+    expect(parseQpUi('{"closed":true,"collapsed":false}')).toEqual({ closed: true, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' }); // a choice the old tracker saved
     expect(parseQpUi('{"heightRev":1.9}')).toMatchObject({ heightRev: 1 });
-    expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
-    expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
+    expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' });
+    expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' });
   });
   it('size: width 290..460 (default 340), height from 140, never past the screen', () => {
     expect(clampQpSize(100, 50, 1920, 1080)).toEqual({ w: 290, h: 140 });

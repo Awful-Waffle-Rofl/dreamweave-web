@@ -4,6 +4,10 @@
  * (a HUD icon reopens it). Player pins live in their own Pins window (pins/PinsWindow.ts, opened from the radar's pin button); the pin rows
  * this window still gets serve only the coordinate links in step text. It holds no quest or pin state: main.ts hands it a TrackerView and the
  * pin rows every frame, and every action is a callback in `deps`. Server text only ever reaches the DOM through textContent.
+ *
+ * Under the title bar it has tabs: Quest (all of the above) and the bodies of qpTab.ts (Kill tasks, Stamps) while they have something
+ * to show. The window owns the frame, the tab row, the size and each tab's scroll position. Another tab's body element is made when the
+ * tab comes on screen and is then never detached, moved or rebuilt until it leaves, so a press inside it cannot lose its click.
  */
 import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
@@ -15,10 +19,12 @@ import type { PinsPanelRow } from '../pins/pinsPanelModel.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { QUESTS_PINS_DEFAULT_DX, QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapModel.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
+import { capHeight, type HeightRect } from '../ui/snap/snapHeight.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { WindowOpacity } from '../ui/windowOpacity.js';
 import { subStepPage, type QuestStarted } from './questTracker.js';
 import type { NavState } from '../nav/navStore.js';
+import type { QpTabBody, QpTabId } from './qpTab.js';
 import { DIRECTIONS_ICON_ATTRS, DIRECTIONS_ICON_SHAPES, directionsLabel } from './directionsIcon.js';
 import { buildLegBox, type LegBoxView, type QuestDirections } from './questDirections.js';
 import {
@@ -26,7 +32,7 @@ import {
   type TrackerRowView, type TrackerView,
 } from './questTrackerPanelModel.js';
 import {
-  DEFAULT_QP_UI, QP_HEIGHT_REV, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
+  DEFAULT_QP_UI, QP_HEIGHT_MIN, QP_HEIGHT_REV, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
   buildStepsView, clampQpSize, collapsedTitle, kindPill, levelPill, questsPinsBackgroundAlpha, rewardTip, tipPosition, splitStepText, stampCount, stampPillText,
   QP_DISABLED_TEXT, QP_SOURCE_TEXT, QP_SOURCE_WIKI_FALLBACK_TIP, QP_SOURCE_WIKI_TEXT,
   NAV_PENDING_TEXT, startedSubline, stepsExpanded, visibleSteps, type QpUiState, type StepsView,
@@ -50,6 +56,16 @@ export const STEP_MARK_TIMEOUT_MS = DONE_TIMEOUT_MS;
 const FALLBACK_LEFT = QUESTS_PINS_DEFAULT_DX;
 const FALLBACK_TOP = QUESTS_PINS_DEFAULT_DY;
 const SVG_NS = 'http://www.w3.org/2000/svg';
+/** The tabs in the order of the row. Quest is always there, the others while their body says so. */
+type OtherTab = Exclude<QpTabId, 'quest'>;
+const OTHER_TABS: readonly OtherTab[] = ['killTasks', 'stamps'];
+const TAB_NAMES: Record<QpTabId, string> = { quest: 'Quest', killTasks: 'Kill tasks', stamps: 'Stamps' };
+
+/** Makes `parts` the element's children, in order, without detaching or moving one that is already where it belongs. */
+function setChildren(el: Element, parts: readonly Element[]): void {
+  for (const c of Array.from(el.children)) if (!parts.includes(c)) c.remove();
+  parts.forEach((p, i) => { if (el.children[i] !== p) el.insertBefore(p, el.children[i] ?? null); });
+}
 
 /** What main.ts builds for each redraw. */
 export interface QuestsPinsInput {
@@ -106,6 +122,12 @@ export interface QuestsPinsDeps {
   directions?: QuestDirections;
   /** The window changed its height by itself: whatever is docked to it has to follow. */
   resized?(): void;
+  /** The Kill tasks and Stamps tabs. Asked once, at the first frame: main.ts makes them after this window. */
+  tabs?(): Partial<Record<'killTasks' | 'stamps', QpTabBody>>;
+  /** Windows that an unsized window on Kill tasks or Stamps stops above and scrolls instead (the toolbar, the main chat). */
+  keepClear?(): ReadonlyArray<HeightRect>;
+  /** The player closed the window. */
+  closed?(): void;
 }
 
 function css(): string {
@@ -118,6 +140,16 @@ ${r}{max-height:calc(100vh - ${QUESTS_PINS_DEFAULT_DY}px)}
 ${r}.dwqp-sized .dwqp-body{flex:1;min-height:0;overflow-y:auto}
 ${r}.dwqp-capped .dwqp-body{min-height:0;overflow-y:auto}
 ${r} .dwqp-body{display:flex;flex-direction:column;gap:6px}
+${r} .dwqp-tabbody{min-height:0;overflow-y:auto;overflow-x:hidden}
+${r} .dwqp-tabbody>*{flex:none}
+${r} .dwqp-tabs{flex:none;display:flex;gap:2px;height:26px;box-sizing:border-box;border-bottom:1px solid #2a2614}
+${r} .dwqp-tab{display:flex;align-items:center;gap:5px;padding:0 8px;background:none;border:0;border-bottom:2px solid transparent;color:#b9ae8a;font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
+${r} .dwqp-tab[aria-pressed="true"]{color:#e4cc83;border-bottom-color:#c9a04a}
+${r} .dwqp-tab:focus-visible{outline:2px solid #ffd24a;outline-offset:-2px}
+${r} .dwqp-tab-count{font-weight:400}
+${r} .dwqp-tab-count:empty{display:none}
+${r} .dwqp-tab-dot{width:7px;height:7px;border-radius:50%;background:#ffd24a}
+${r} .dwqp-tab-dot[hidden]{display:none}
 ${r} .dwqp-title{cursor:move;font-weight:600;color:#e4cc83;display:flex;justify-content:space-between;gap:6px;padding-right:12px}
 ${r} .dwqp-title-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ${r} .dwqp-fold,${r} .dwqp-x{flex:none;cursor:pointer;color:#b9ae8a;width:16px;text-align:center}
@@ -236,6 +268,21 @@ export class QuestsPinsPanel {
   private lastHeight = -1;
   /** Until this clock time the toast and the Just started row say the request limiter refused a Track press. */
   private trackBusyUntilMs = 0;
+  private bodies: Partial<Record<OtherTab, QpTabBody>> | null = null;
+  /** The tab whose body is in the window, and that body; null while the window is closed, folded or not yet drawn. */
+  private on: QpTabId | null = null;
+  private bodyEl: HTMLElement | null = null;
+  private tabRow: HTMLElement | null = null;
+  private readonly tabButtons = new Map<QpTabId, HTMLButtonElement>();
+  /** Where each tab's body (and the Quest tab's step list) was scrolled when it left the screen. Forgotten at a close. */
+  private readonly scrolls = new Map<QpTabId, number>();
+  private stepsScroll = 0;
+  /** Each other tab's marks at the last frame: -1 not listed, else its count and dot. */
+  private readonly marks: number[] = OTHER_TABS.map(() => -1);
+  /** The saved height, read once a session (the Kill tasks tab asks every frame); undefined: not read. */
+  private savedH: number | null | undefined;
+  /** Something outside render() may have changed the height or the room for it. */
+  private stale = false;
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: QuestsPinsDeps) {}
 
@@ -243,6 +290,31 @@ export class QuestsPinsPanel {
   /** True when the player hid the quest pin (world, radar, map). Saved per character. */
   get pinHidden(): boolean { this.loadUiOnce(); return this.pinHiddenNow; }
   get uiState(): QpUiState { this.loadUiOnce(); return { ...this.ui }; }
+  /** The tab on screen; null while the window is closed or folded. */
+  get shownTab(): QpTabId | null { return this.root && !this.ui.collapsed ? this.effectiveTab() : null; }
+  /** The height the player gave the window, null while it fits its content. */
+  get sizedHeight(): number | null {
+    if (this.savedH === undefined) {
+      this.loadUiOnce(); // may drop a stale saved height first
+      const h = this.deps.loadGeometry()?.h;
+      this.savedH = typeof h === 'number' ? h : null;
+    }
+    const w = this.doc.defaultView;
+    return this.savedH === null ? null : clampQpSize(QP_WIDTH_DEFAULT, this.savedH, w?.innerWidth ?? 1024, w?.innerHeight ?? 768).h;
+  }
+
+  /** Opens the window on this tab and saves the choice. A folded window unfolds for Kill tasks and Stamps, not for Quest. */
+  showTab(tab: QpTabId): void {
+    this.loadUiOnce();
+    const unfold = tab !== 'quest' && this.ui.collapsed;
+    this.setUi(unfold ? { tab, closed: false, collapsed: false } : { tab, closed: false });
+    if (!this.root) { this.open(); return; }
+    if (unfold) this.fitFold();
+    this.redraw();
+  }
+
+  /** The snap layout placed the window, moved or not: the next update() measures its room again. */
+  markPlaced(): void { this.stale = true; }
 
   setPinHidden(hidden: boolean): void {
     this.loadUiOnce();
@@ -254,11 +326,14 @@ export class QuestsPinsPanel {
 
   /** The stored size was forgotten: an open window takes the default width and sizes to its content. Folding is kept. */
   resetSize(): void {
+    this.savedH = undefined;
     if (!this.root) return;
     this.root.style.width = `${QP_WIDTH_DEFAULT}px`;
     this.root.style.height = '';
+    this.root.style.maxHeight = '';
     this.root.classList.remove('dwqp-sized');
     this.lastHeight = -1;
+    this.stale = true;
   }
 
   private loadUiOnce(): void {
@@ -347,9 +422,14 @@ export class QuestsPinsPanel {
 
   /** Removes the window without touching the player's choice (teardown). */
   close(): void {
+    this.leaveTab(false);
     this.root?.remove();
     this.root = null;
     this.opacity = null;
+    this.tabRow = null;
+    this.tabButtons.clear();
+    this.scrolls.clear();
+    this.stepsScroll = 0;
   }
 
   /** The world session ended: the window goes, and the next character's saved choices are read afresh. */
@@ -364,6 +444,9 @@ export class QuestsPinsPanel {
     this.doneBusy = false;
     this.stepBusy = false;
     this.notices.clear();
+    this.savedH = undefined;
+    this.stale = false;
+    this.marks.fill(-1);
     if (this.lastIcon !== false) { this.lastIcon = false; this.deps.onIconVisible?.(false); }
   }
 
@@ -371,6 +454,7 @@ export class QuestsPinsPanel {
   userClose(): void {
     this.setUi({ closed: true });
     this.close();
+    this.deps.closed?.();
   }
 
   /** The keybind and the HUD icon: closes an open window as the player's choice, or opens it. */
@@ -422,6 +506,8 @@ export class QuestsPinsPanel {
     this.loadUiOnce();
     this.syncIcon();
     this.syncToast(nowMs);
+    this.syncTabs(nowMs);
+    if (this.stale) { this.stale = false; this.place(); }
     const navVersion = this.deps.nav?.version() ?? 0;
     const dirVersion = this.deps.directions?.version ?? 0;
     const changed = revision !== this.lastRevision || pinVersion !== this.lastPinVersion || navVersion !== this.lastNavVersion || dirVersion !== this.lastDirVersion;
@@ -440,6 +526,79 @@ export class QuestsPinsPanel {
     this.syncToast(nowMs);
   }
 
+  // ---- tabs
+
+  private tabBodies(): Partial<Record<OtherTab, QpTabBody>> { return (this.bodies ??= this.deps.tabs?.() ?? {}); }
+  private listed(id: QpTabId): boolean { return id === 'quest' || this.tabBodies()[id]?.available === true; }
+  /** The chosen tab while it is there, else Quest. Falling back never writes the choice. */
+  private effectiveTab(): QpTabId { return this.listed(this.ui.tab) ? this.ui.tab : 'quest'; }
+
+  /** Every frame: the other tabs run whether or not they are on screen, and a change of their marks redraws the tab row. */
+  private syncTabs(nowMs: number): void {
+    const bodies = this.tabBodies();
+    for (let i = 0; i < OTHER_TABS.length; i++) {
+      const id = OTHER_TABS[i]!;
+      const tab = bodies[id];
+      if (!tab) continue;
+      if (tab.update(nowMs) && id === this.on) this.stale = true;
+      const mark = tab.available ? tab.count * 2 + (tab.dot ? 1 : 0) : -1;
+      if (mark !== this.marks[i]) { this.marks[i] = mark; this.lastRevision = -1; }
+    }
+  }
+
+  /** The body on screen is going: its scroll is kept (not at a close) and another tab is told to let go of the element. */
+  private leaveTab(keepScroll: boolean): void {
+    const on = this.on;
+    if (on === null) return;
+    if (keepScroll) {
+      this.scrolls.set(on, this.bodyEl?.scrollTop ?? 0);
+      if (on === 'quest') this.stepsScroll = (this.bodyEl?.querySelector('.dwqp-steps') as HTMLElement | null)?.scrollTop ?? 0;
+    }
+    this.on = null;
+    this.bodyEl = null;
+    if (on !== 'quest') this.tabBodies()[on]!.unmount();
+  }
+
+  /** The row under the title. Its buttons are updated in place, so a count that changes under a press does not take the button away. */
+  private buildTabRow(on: QpTabId): HTMLElement {
+    let row = this.tabRow;
+    if (!row) {
+      row = this.tabRow = this.el('div', 'dwqp-tabs');
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', `${QP_TITLE} tabs`);
+    }
+    const buttons = (['quest', ...OTHER_TABS] as const).filter((id) => this.listed(id)).map((id) => {
+      const b = this.tabButtons.get(id) ?? this.tabButton(id);
+      const tab = id === 'quest' ? undefined : this.tabBodies()[id];
+      b.setAttribute('aria-pressed', String(id === on));
+      const count = b.children[1] as HTMLElement;
+      const text = tab && tab.count > 0 ? String(tab.count) : '';
+      if (count.textContent !== text) count.textContent = text;
+      (b.children[2] as HTMLElement).hidden = !tab?.dot;
+      return b;
+    });
+    setChildren(row, buttons);
+    return row;
+  }
+
+  private tabButton(id: QpTabId): HTMLButtonElement {
+    const b = this.doc.createElement('button');
+    b.type = 'button';
+    b.className = 'dwqp-tab';
+    b.dataset.tab = id;
+    const dot = this.el('span', 'dwqp-tab-dot');
+    dot.setAttribute('role', 'img');
+    dot.setAttribute('aria-label', 'Ready');
+    b.append(this.el('span', 'dwqp-tab-name', TAB_NAMES[id]), this.el('span', 'dwqp-tab-count'), dot);
+    b.addEventListener('click', (ev) => {
+      // A pointer click leaves no focus behind (Enter opens chat in the game); a keyboard press keeps it.
+      if (ev.detail > 0) b.blur();
+      this.showTab(id);
+    });
+    this.tabButtons.set(id, b);
+    return b;
+  }
+
   // ---- render
 
   render(input: QuestsPinsInput): void {
@@ -451,35 +610,57 @@ export class QuestsPinsPanel {
     this.opacity?.apply(); // a redraw can remove the focused child: re-read hover and focus
     const view = this.effectiveView(input.tracker);
     const just = this.justStarted(view);
-    const sig = JSON.stringify([this.ui, this.doneBusy, input.tracker, input.pins.enabled, just, this.trackBusy(), this.deps.nav?.state() ?? null, this.deps.directions?.active ?? false, this.deps.directions?.step ?? null, this.deps.directions?.waitingFor ?? null]);
+    const want = this.ui.collapsed ? null : this.effectiveTab();
+    const marks = OTHER_TABS.map((id) => { const t = this.tabBodies()[id]; return t?.available ? [t.count, t.dot] : null; });
+    const sig = JSON.stringify([this.ui, this.doneBusy, input.tracker, input.pins.enabled, just, this.trackBusy(), this.deps.nav?.state() ?? null, this.deps.directions?.active ?? false, this.deps.directions?.step ?? null, this.deps.directions?.waitingFor ?? null, want, marks]);
     // place(): a height that changed under a drag is taken up here when the drag ends without a move.
     if (sig === this.lastSig) { this.syncStepButtons(); this.place(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
     this.lastSig = sig;
+    const focusKey = this.focusKeyOf(this.doc.activeElement);
+    const was = this.on;
+    if (was !== want) this.leaveTab(true);
     const parts: HTMLElement[] = [this.buildTitle(view)];
     let prevSteps = 0;
     let prevBody = 0;
-    if (!this.ui.collapsed) {
-      prevSteps = (root.querySelector('.dwqp-steps') as HTMLElement | null)?.scrollTop ?? 0;
-      prevBody = (root.querySelector('.dwqp-body') as HTMLElement | null)?.scrollTop ?? 0;
-      const body = this.el('div', 'dwqp-body');
-      if (just) body.appendChild(this.buildJust(just));
-      if (view.mode === 'empty') body.append(...this.buildEmpty());
-      else if (view.mode === 'quest') body.append(...this.buildQuest(view));
-      if (view.mode === 'quest') body.appendChild(this.buildFooter(view));
-      else if (view.mode === 'disabled') body.appendChild(this.el('div', 'dwqp-note', QP_DISABLED_TEXT));
+    let body: HTMLElement | null = null;
+    if (want !== null) {
+      if (OTHER_TABS.some((id) => this.listed(id))) parts.push(this.buildTabRow(want));
+      if (want === 'quest') {
+        const old = was === 'quest' ? this.bodyEl : null; // still in the page: its scroll is the live one
+        prevSteps = old ? (old.querySelector('.dwqp-steps') as HTMLElement | null)?.scrollTop ?? 0 : this.stepsScroll;
+        prevBody = old ? old.scrollTop : this.scrolls.get('quest') ?? 0;
+        body = this.el('div', 'dwqp-body');
+        if (just) body.appendChild(this.buildJust(just));
+        if (view.mode === 'empty') body.append(...this.buildEmpty());
+        else if (view.mode === 'quest') body.append(...this.buildQuest(view));
+        if (view.mode === 'quest') body.appendChild(this.buildFooter(view));
+        else if (view.mode === 'disabled') body.appendChild(this.el('div', 'dwqp-note', QP_DISABLED_TEXT));
+      } else if (was === want) {
+        body = this.bodyEl!;
+      } else {
+        body = this.el('div', 'dwqp-body dwqp-tabbody');
+        body.addEventListener('click', () => this.place()); // a press that redrew the tab: take up its height now
+      }
       parts.push(body);
     }
     if (!this.ui.collapsed) parts.push(this.buildGrip()); // a collapsed window is its title bar: nothing to resize
     root.classList.toggle('dwqp-sized', !this.ui.collapsed && root.style.height !== '');
-    const focusKey = this.focusKeyOf(this.doc.activeElement);
-    root.replaceChildren(...parts);
-    if (focusKey) this.restoreFocus(focusKey);
-    const list = root.querySelector('.dwqp-steps') as HTMLElement | null;
-    if (list && prevSteps > 0) list.scrollTop = prevSteps;
-    const body = root.querySelector('.dwqp-body') as HTMLElement | null;
-    if (body && prevBody > 0) body.scrollTop = prevBody;
+    setChildren(root, parts);
+    this.on = want;
+    this.bodyEl = body;
+    const mounted = want !== null && want !== 'quest' && want !== was;
+    if (mounted) this.tabBodies()[want]!.mount(body!);
+    if (focusKey && !root.contains(this.doc.activeElement)) this.restoreFocus(focusKey);
+    if (want === 'quest') {
+      const list = body!.querySelector('.dwqp-steps') as HTMLElement | null;
+      if (list && prevSteps > 0) list.scrollTop = prevSteps;
+      if (prevBody > 0) body!.scrollTop = prevBody;
+    }
     this.syncStepButtons();
     this.place();
+    // After place(): only a body held to its height can be scrolled.
+    const at = mounted ? this.scrolls.get(want) ?? 0 : 0;
+    if (at > 0) body!.scrollTop = at;
   }
 
   /** A stable identity for a focused control inside the window (its class and label), so a rebuild can focus its twin. */
@@ -488,6 +669,7 @@ export class QuestsPinsPanel {
     if (!root || !el || el === this.doc.body || !root.contains(el) || !(el instanceof (this.doc.defaultView as any).HTMLElement)) return null;
     const h = el as HTMLElement;
     if (h.tagName === 'INPUT') return null;
+    if (h.dataset.tab !== undefined) return `tab ${h.dataset.tab}`; // its count may change between the two
     // The Directions button's label flips between Directions and Stop on a press: its identity is the button, not the words.
     // Several parts of a step have a button each, so theirs also carry which.
     if (h.dataset.directions !== undefined) return h.dataset.part !== undefined ? `directions ${h.dataset.directions}` : 'directions';
@@ -524,14 +706,25 @@ export class QuestsPinsPanel {
     const root = this.root;
     if (!root) return;
     const w = root.offsetWidth || parseInt(root.style.width, 10) || QP_WIDTH_DEFAULT;
+    const dragging = this.deps.snapHooks?.()?.isDragging(QUEST_TRACKER_WINDOW_ID) ?? false;
+    if (!dragging) this.cap(root, w);
     const h = root.offsetHeight;
     // At the CSS height cap the body scrolls (otherwise it never does when unsized, so the reward tooltip is not clipped by a scroll box).
     root.classList.toggle('dwqp-capped', h >= (this.doc.defaultView?.innerHeight ?? 768) - QUESTS_PINS_DEFAULT_DY - 1);
-    if (h === this.lastHeight || this.deps.snapHooks?.()?.isDragging(QUEST_TRACKER_WINDOW_ID)) return;
+    if (h === this.lastHeight || dragging) return;
     this.lastHeight = h;
     const p = this.deps.placeFor?.(w, h);
     if (p) placePanel(root, p.x, p.y);
     this.deps.resized?.();
+  }
+
+  /** An unsized window on another tab stops above the windows to keep clear and scrolls; on Quest the CSS alone holds it. */
+  private cap(root: HTMLElement, w: number): void {
+    if (this.on === null || this.on === 'quest' || root.style.height) { root.style.maxHeight = ''; return; }
+    capHeight({
+      root, windowId: QUEST_TRACKER_WINDOW_ID, w, minH: QP_HEIGHT_MIN, screenH: () => this.doc.defaultView?.innerHeight ?? 768,
+      placeFor: this.deps.placeFor, snapHooks: this.deps.snapHooks, keepClear: this.deps.keepClear,
+    });
   }
 
   private el(tag: string, cls: string, text?: string): HTMLElement {
@@ -591,13 +784,21 @@ export class QuestsPinsPanel {
   private toggleCollapsed(): void {
     const collapsed = !this.ui.collapsed;
     this.setUi({ collapsed });
-    if (this.root) {
-      // A saved height is for the unfolded window; folded, the window is just its title bar.
-      if (collapsed) this.root.style.height = '';
-      else { const g = this.deps.loadGeometry(); if (g && typeof g.h === 'number') this.root.style.height = `${clampQpSize(g.w ?? QP_WIDTH_DEFAULT, g.h, this.doc.defaultView?.innerWidth ?? 1024, this.doc.defaultView?.innerHeight ?? 768).h}px`; }
-    }
-    this.lastHeight = -1;
+    this.fitFold();
     this.redraw();
+  }
+
+  /** The window's height after a fold or an unfold. A saved height is for the unfolded window; folded, it is just its title bar. */
+  private fitFold(): void {
+    const root = this.root;
+    if (!root) return;
+    if (this.ui.collapsed) root.style.height = '';
+    else {
+      const g = this.deps.loadGeometry();
+      if (g && typeof g.h === 'number') root.style.height = `${clampQpSize(g.w ?? QP_WIDTH_DEFAULT, g.h, this.doc.defaultView?.innerWidth ?? 1024, this.doc.defaultView?.innerHeight ?? 768).h}px`;
+    }
+    root.style.maxHeight = '';
+    this.lastHeight = -1;
   }
 
   /** The resize grip at the bottom-right corner: the window grows downward and rightward, its top-left corner stays (the window is docked by its top). */
@@ -611,24 +812,30 @@ export class QuestsPinsPanel {
       const r = root.getBoundingClientRect();
       const startX = ev.clientX;
       const startY = ev.clientY;
+      // Another tab grows with its content, so it may hang from its bottom edge; held there, it grows upward, above that edge.
+      const anchor = this.on !== 'quest' ? this.deps.snapHooks?.()?.heightAnchor(QUEST_TRACKER_WINDOW_ID) : null;
+      const most = anchor && 'bottom' in anchor ? r.bottom : w.innerHeight - r.top;
       let last = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
       const move = (m: MouseEvent): void => {
         const maxW = Math.max(QP_WIDTH_MIN, Math.min(QP_WIDTH_MAX, w.innerWidth - r.left));
         const nw = Math.min(Math.max(QP_WIDTH_MIN, r.width + m.clientX - startX), maxW);
-        const nh = Math.min(Math.max(140, r.height + (m.clientY - startY)), Math.max(140, Math.min(w.innerHeight - r.top, w.innerHeight - QUESTS_PINS_DEFAULT_DY)));
+        const nh = Math.min(Math.max(140, r.height + (m.clientY - startY)), Math.max(140, Math.min(most, w.innerHeight - QUESTS_PINS_DEFAULT_DY)));
         const at = this.deps.adjustResize?.({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(nw), h: Math.round(nh) })
           ?? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(nw), h: Math.round(nh) };
         last = { x: Math.round(at.x), y: Math.round(at.y), w: Math.round(at.w), h: Math.round(at.h) };
         placePanel(root, last.x, last.y);
         root.style.width = `${last.w}px`;
         root.style.height = `${last.h}px`;
+        root.style.maxHeight = '';
         root.classList.add('dwqp-sized');
       };
       const up = (): void => {
         w.removeEventListener('mousemove', move);
         w.removeEventListener('mouseup', up);
         this.lastHeight = root.offsetHeight;
-        if (!this.ui.collapsed) this.deps.saveGeometry({ x: last.x, y: last.y, w: last.w, h: last.h });
+        if (this.ui.collapsed) return;
+        this.savedH = last.h;
+        this.deps.saveGeometry({ x: last.x, y: last.y, w: last.w, h: last.h });
       };
       w.addEventListener('mousemove', move);
       w.addEventListener('mouseup', up);

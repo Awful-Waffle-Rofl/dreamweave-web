@@ -97,7 +97,7 @@ describe('windows docked to a window whose content changes height', () => {
     let placed = (): void => {};
     const ctl = new SnapController(deps);
     const quests = new QuestsPinsPanel(doc, doc.body, qpDeps({
-      loadUi: () => ({ collapsed: false, closed: questsClosed, stepsFor: 'q', heightRev: 1 }),
+      loadUi: () => ({ collapsed: false, closed: questsClosed, stepsFor: 'q', heightRev: 1, tab: 'quest' }),
       placeFor: (w, h) => ctl.placeFor(21, w, h), snapHooks: () => ctl, resized: () => ctl.placeFollowers(21),
     }));
     const store = new KillTaskStore(() => 0);

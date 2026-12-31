@@ -102,7 +102,7 @@ describe('window layout reset restores default sizes', () => {
     const storage = () => H.win.localStorage;
     const qpGeo = () => local()[21] ?? null;
     const quests = new QuestsPinsPanel(doc, doc.body, qpDeps({
-      loadUi: () => ({ collapsed: opts.folded ?? false, closed: false, stepsFor: 'q', heightRev: 1 }),
+      loadUi: () => ({ collapsed: opts.folded ?? false, closed: false, stepsFor: 'q', heightRev: 1, tab: 'quest' }),
       loadGeometry: qpGeo,
       saveGeometry: (g) => saveFloatyWindowState(storage(), SCOPE, 21, { ...qpGeo(), ...g }),
     }));

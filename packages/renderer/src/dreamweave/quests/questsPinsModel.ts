@@ -10,6 +10,7 @@ import { windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import type { QuestKind, QuestReward, QuestStarted } from './questTracker.js';
 import { isSkippedGuided } from './questTrackerPanelModel.js';
 import type { TrackerRowView, TrackerView } from './questTrackerPanelModel.js';
+import type { QpTabId } from './qpTab.js';
 import type { PinsPanelRow } from '../pins/pinsPanelModel.js';
 import { MAP_COORDS_SOURCE, parseMapCoordsText } from '@ac/shared';
 import { NavClearReason, NavStepFlag, NavStepKind } from '../nav/navWire.js';
@@ -71,9 +72,10 @@ export function clampQpSize(w: number, h: number, viewportW: number, viewportH: 
  * The player's saved window choices. `closed`: the player closed the window (the HUD icon reopens it). `collapsed`: title bar only.
  * `stepsFor`: the quest id whose full step list the player expanded ('' none), so the list folds back to compact on its own when the
  * tracked quest changes. `heightRev`: the window layout revision the saved height was made under (see QP_HEIGHT_REV).
+ * `tab`: the tab the player chose; the window shows Quest instead while that tab is not there, and keeps the choice.
  */
-export interface QpUiState { closed: boolean; collapsed: boolean; stepsFor: string; heightRev: number }
-export const DEFAULT_QP_UI: QpUiState = { closed: false, collapsed: false, stepsFor: '', heightRev: 0 };
+export interface QpUiState { closed: boolean; collapsed: boolean; stepsFor: string; heightRev: number; tab: QpTabId }
+export const DEFAULT_QP_UI: QpUiState = { closed: false, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' };
 /**
  * The window lost its Indicators section (they moved to the Pins window), so a height the player saved while it was there is stale blank
  * space. A state below this revision drops its saved height once, then records this revision.
@@ -90,6 +92,7 @@ export function parseQpUi(raw: string | null | undefined): QpUiState {
       collapsed: o.collapsed === true,
       stepsFor: typeof o.stepsFor === 'string' ? o.stepsFor.slice(0, 64) : '',
       heightRev: typeof o.heightRev === 'number' && Number.isFinite(o.heightRev) ? Math.max(0, Math.floor(o.heightRev)) : 0,
+      tab: o.tab === 'killTasks' || o.tab === 'stamps' ? o.tab : 'quest',
     };
   } catch {
     return { ...DEFAULT_QP_UI };
