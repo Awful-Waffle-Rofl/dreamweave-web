@@ -155,6 +155,25 @@ describe('the chosen tab', () => {
     expect(r.root()!.querySelectorAll('.dwqp-body')).toHaveLength(1);
   });
 
+  it('a press on a tab button lands though its number and dot change under it', () => {
+    const r = make({ kt: { count: 2 } });
+    r.frame();
+    const b = r.tab('killTasks');
+    const watch = new win.MutationObserver(() => {});
+    watch.observe(b.parentElement!, { childList: true });
+    b.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true }));
+    r.kt.count = 3;
+    r.kt.dot = true;
+    r.retitle('Other');
+    r.frame();
+    expect(watch.takeRecords()).toEqual([]); // no button of the row left the page, not even for a moment
+    watch.disconnect();
+    expect(r.tab('killTasks')).toBe(b);
+    b.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true }));
+    click(b);
+    expect([r.ui().tab, r.counts()[1]]).toEqual(['killTasks', '3']);
+  });
+
   it('a pointer press leaves no focus, a keyboard press keeps it', () => {
     const r = make();
     r.frame();

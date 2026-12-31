@@ -4,7 +4,7 @@
  *
  *  - which task's route runs, or whose refusal note shows: the held id, believed only while the nav store says the same;
  *  - the trip ends silently when the task's row leaves the state it was started in, or disappears (a new list included), and
- *    through stop() when the window takes the way to stop it off the screen (the row hidden, the window turned off);
+ *    through stop() when the window takes the way to stop it off the screen (the row hidden, the Quests window closed);
  *  - the notes under an NPC are the route's own, worded for a click on the name (killTaskClearedText);
  *  - the cyan pin (pin()): the route's current leg while a pending or active route is on indicator 6. It stands beside the gold quest pin,
  *    and the player's hide choice for the quest pin does not hide it.

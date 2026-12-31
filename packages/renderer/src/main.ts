@@ -10227,7 +10227,7 @@ async function main() {
   const questLogPanel = new QuestLogPanel(document, document.body, {
     requestPage: (page) => questTrackerFeed.log(page),
     track: (id) => killTasks.track(id), // a kill task goes to the Kill tasks tab, a quest to the Quest tab
-    // The die: an offer box from v9, the pick itself before (randomOffer is made below, after the Kill Tasks it needs).
+    // The die: an offer box from v9, the pick itself before (randomOffer is made below, after the kill task wiring it needs).
     random: () => { randomOffer.listDeps.random(); },
     randomFiltered: (search, mask) => randomOffer.listDeps.randomFiltered(search, mask),
     supportsRandomFiltered: () => randomOffer.listDeps.supportsRandomFiltered(),
