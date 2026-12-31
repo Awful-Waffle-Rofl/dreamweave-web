@@ -1,6 +1,6 @@
 /**
  * `flatFromFirstCorner` (gl/Capabilities.ts): a triangle's `flat` values come from its first corner, Direct3D's own rule. With GL's rule (the last corner) the browser puts a geometry shader behind every draw of a program
- * that has a `flat` varying, and every world program has one. Two things to hold: the rule is set on every context the package draws on, restored ones included, and which corner it is cannot be seen, because a `flat`
+ * that has a `flat` varying, and every world program has one. Two things to hold: the rule is set on every context the package draws on, the world's restored one included, and which corner it is cannot be seen, because a `flat`
  * value is the same at all three corners. A new `flat` varying fails the list below until someone writes down why that is true of it.
  */
 import { describe, expect, it } from 'vitest';
@@ -93,8 +93,9 @@ describe('which corner it is cannot be seen', () => {
   };
   it('what belongs to a draw or an instance goes back to nothing a corner has: no attribute of the mesh, no vertex number; nor does any early exit', () => {
     const corner = /\ba_(pos|normal|uv|color)\b|\bgl_VertexID\b/;
-    for (const s of all) for (const f of flats(s.vertex)) if (/draw|instance/.test(BELONGS_TO[`${base(s.name)} ${f}`]!)) for (const e of reach(s.vertex, f)) expect(e, `${s.name} ${f}`).not.toMatch(s.name === 'grassShell' ? /\bcv\b/ : corner);
-    for (const s of all) for (const e of reach(s.vertex, null)) expect(e, `${s.name}, an early exit`).not.toMatch(s.name === 'grassShell' ? /\bcv\b/ : corner);
+    const quad = (name: string, e: string): string => (name === 'grassShell' ? e.replace('gl_VertexID / 6', '') : e); // the shell's quads, six vertices each, are what its exits go by
+    for (const s of all) for (const f of flats(s.vertex)) if (/draw|instance/.test(BELONGS_TO[`${base(s.name)} ${f}`]!)) for (const e of reach(s.vertex, f)) expect(quad(s.name, e), `${s.name} ${f}`).not.toMatch(corner);
+    for (const s of all) for (const e of reach(s.vertex, null)) expect(quad(s.name, e), `${s.name}, an early exit`).not.toMatch(corner);
     // it does follow: a part's data goes back to the part's own row, a blade's fade to the instance
     const of = (n: string, f: string): string => reach(all.find((s) => s.name === n)!.vertex, f).join('\n');
     expect(of('mesh', 'v_part')).toContain('u_draw.x + gl_InstanceID'); expect(of('mesh', 'v_hl')).toContain('u_draw.x + gl_InstanceID'); expect(of('cell', 'v_part')).toContain('u_draw.x + gl_InstanceID');
@@ -114,7 +115,7 @@ describe('which corner it is cannot be seen', () => {
   });
   it('a shell\'s cell is one per grid quad, six vertices each: it goes back to the quad\'s number, never to the corner\'s', () => {
     const v = all.find((s) => s.name === 'grassShell')!.vertex, from = reach(v, 'v_cell');
-    expect(from).toContain('gl_VertexID / 6'); for (const e of from) expect(e).not.toMatch(/\bcv\b/);
+    expect(from).toContain('gl_VertexID / 6'); for (const e of from) expect(e.replace('gl_VertexID / 6', '')).not.toMatch(/\bgl_VertexID\b/);
     expect(v).toContain('int cv = gl_VertexID % 6;');
   });
 });
