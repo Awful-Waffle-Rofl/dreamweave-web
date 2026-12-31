@@ -96,6 +96,9 @@ void main() {
 `;
 }
 
+/** Metres from the character over which the ground fades from its small texture to the broad one (landTexScale negative): over by where the texture size steps with reduced blocks, 3 blocks out. */
+export const LAND_BROAD_FADE_M = [250, 500] as const;
+
 export function landFragment(p: ShaderParams): string {
   // The water variant (ShaderParams.water, Enhanced water level 1) adds the Water block, a per-fragment water state and a layer sampler that drifts the water layers' sample point,
   // and tints the lit colour toward the sky before the fog (shaders/water.ts). Every piece is the empty string for the plain program, whose text is unchanged.
@@ -106,11 +109,11 @@ export function landFragment(p: ShaderParams): string {
   uint bTypes = t0.w >> 16;
   bool anyWater = dwWaIsWater(baseType);
   for (int i = 0; i < 3; i++) if (((h >> uint(6 + i)) & 1u) == 1u && dwWaIsWater((bTypes >> uint(5 * i)) & 31u)) anyWater = true;
-  if (anyWater) dwWaPrepare(v_rel, crop);
+  if (anyWater) dwWaPrepare(v_rel, crop, side);
   float wW = dwWaIsWater(baseType) ? 1.0 : 0.0;
 ` : '';
-  const baseSample = w ? 'waLayer(baseL, baseType, ab, gx, gy, crop)' : 'terrainTexel(baseL, ab, gx, gy, crop)';
-  const blendSample = w ? 'waLayer(bTex[i], (bTypes >> uint(5 * i)) & 31u, ab, gx, gy, crop)' : 'terrainTexel(bTex[i], ab, gx, gy, crop)';
+  const baseSample = w ? 'waLayer(baseL, baseType, ab, gx, gy, crop)' : 'groundTexel(baseL, ab, gx, gy, crop)';
+  const blendSample = w ? 'waLayer(bTex[i], (bTypes >> uint(5 * i)) & 31u, ab, gx, gy, crop)' : 'groundTexel(bTex[i], ab, gx, gy, crop)';
   const wBlend = w ? '    wW = mix(wW, dwWaIsWater((bTypes >> uint(5 * i)) & 31u) ? 1.0 : 0.0, a);\n' : '';
   const wRoadFull = w ? '      wW = 0.0;\n' : '';
   const wRoad = w ? '        wW = mix(wW, 0.0, a);\n' : '';
@@ -147,6 +150,20 @@ float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
   vec2 gy = e * dpy.x + n * dpy.y;
   return 1.0 - textureGrad(u_alpha, vec3(uv, float(layerPlus1) - 1.0), gx * lodScale(), gy * lodScale()).a; // the alpha map's sampler stage takes the bias too (retail sets all 16)
 }
+// The ground's texture by distance (landTexScale negative: the far-terrain schemes that keep full cells far out). A full block repeats its texture every 24 / scale metres, which is a flat tone with a visible grid some hundred metres
+// off, so past that it fades to the size retail draws a block of 4 cells with. g_broad = that one's weight.
+float g_broad = 0.0;
+// Its weight on a block of side cells at d metres from the character. A reduced block has no small texture of its own to fade from.
+float groundBroad(float side, float d) {
+  return side < 8.0 ? 1.0 : clamp((d - ${LAND_BROAD_FADE_M[0]}.0) / ${LAND_BROAD_FADE_M[1] - LAND_BROAD_FADE_M[0]}.0, 0.0, 1.0);
+}
+vec3 groundTexel(uint layerPlus1, vec2 ab, vec2 gx, vec2 gy, float crop) {
+  if (g_broad <= 0.0) return terrainTexel(layerPlus1, ab, gx, gy, crop);
+  float len = min(192.0 / abs(u_sunDir.w), 192.0);
+  float k = 192.0 / (float(v_side) * len);
+  vec3 b = terrainTexel(layerPlus1, v_local / len, gx * k, gy * k, 1.0);
+  return g_broad >= 1.0 ? b : mix(terrainTexel(layerPlus1, ab, gx, gy, crop), b, g_broad);
+}
 ${wDecl}void main() {
   g_hazeRel = v_rel; // the haze tint's view ray (GLSL_FOG_COLOR_HAZE)
   // The glow term (lamp / torch light, gl/Lights.ts "Glow lights"): per fragment, added to the vertex light before retail's clamp. Zero lights: the loop is not entered.
@@ -169,7 +186,8 @@ ${reencode(p, 'texel0')}    o_color = vec4(retailColorCeil(texel0.rgb, shadedLig
   vec2 dpx = dFdx(p), dpy = dFdy(p);
   vec2 gx = vec2(dpx.x, -dpx.y), gy = vec2(dpy.x, -dpy.y);
   // Terrain texture coordinates per cell: the Frame's landTexScale (retail's merged cell size / 512: 2 at the default Very High, 1 at Medium).
-  float crop = (v_side < 8 ? 0.25 : 1.0) * u_sunDir.w;
+  float crop = (v_side < 8 ? 0.25 : 1.0) * abs(u_sunDir.w);
+  if (u_sunDir.w < 0.0) g_broad = groundBroad(side, length(v_rel - u_fogOrigin.xyz * u_fogOrigin.w));
   int cell = ci.x * v_side + ci.y;
   int cellRowX = (v_block & ${CELL_BLOCKS_PER_ROW - 1}) * ${CELL_TEXELS_PER_BLOCK};
   uvec4 t0 = texelFetch(u_cells, ivec2(cellRowX + cell * 2, v_block >> ${CELL_BLOCKS_PER_ROW_LOG2}), 0);
@@ -188,14 +206,14 @@ ${wBlend}  }
   uint roadL = t0.z >> 16;
   if (roadL > 0u) {
     if (landRoadFull(h)) {
-      c = terrainTexel(roadL, ab, gx, gy, crop);
+      c = groundTexel(roadL, ab, gx, gy, crop);
 ${wRoadFull}    } else {
       uint rAlpha[2] = uint[2](landRoadAlpha(t1, 0), landRoadAlpha(t1, 1));
       for (int i = 0; i < 2; i++) {
         if (!landRoadUsed(h, i) || rAlpha[i] == 0u) continue;
         int rot = landRoadRot(h, i);
         float a = overlayOpacity(rAlpha[i], rot, ab, dpx, dpy);
-        c = mix(c, terrainTexel(roadL, ab, gx, gy, crop), a);
+        c = mix(c, groundTexel(roadL, ab, gx, gy, crop), a);
 ${wRoad}      }
     }
   }

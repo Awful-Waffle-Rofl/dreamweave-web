@@ -8,7 +8,7 @@ import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_STYLES, grassInputForStyle }
 const shipped = (timeSec: number): object => ({ ...grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec }), receiveShadow: false }); // the `shadows` effect is not in these frames: the receiver is not asked for
 import { createGrassRecord } from '@ac/world-geom/records/grass.js';
 import { acgl2GrassFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { GrassHost, grassHost, installGrass } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
+import { GRASS_HIGH_RADIUS_M, GrassHost, grassHost, installGrass } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.ts';
 import { NO_EFFECTS, type GfxEffects, type GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -69,6 +69,20 @@ describe('GrassHost gate', () => {
     expect(h.input(true, 13)).toEqual(shipped(13));
     expect(h.input(2.5, 14)).toEqual({ ...shipped(14), density: 2.5 });
     expect(h.input(true, 15)!.density).toBe(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.density); // back from a numeric knob: the default again
+  });
+  it('at High the shipped look reaches 64 m (owner, 2026-12-31), at Medium its own 32; nothing else of it changes', () => {
+    const h = new GrassHost({ record: createGrassRecord() });
+    expect(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.radiusM).toBe(32); expect(GRASS_HIGH_RADIUS_M).toBe(64);
+    frameOf(h, 'high', true); expect(h.input(null, 1)).toEqual({ ...shipped(1), radiusM: 64 });
+    frameOf(h, 'medium', true); expect(h.input(null, 2)).toEqual(shipped(2)); // High shed to Medium with grass kept by an override: back to the look's own
+    frameOf(h, 'high', true); expect(h.input(null, 3, null, null, null, null, 20)!.radiusM).toBe(20); // the dev knob still wins
+    h.endFrame(); frameOf(h, 'medium', true); expect(h.input(null, 4)!.radiusM).toBe(32);
+  });
+  it('the dev looks keep their own reach at High', () => {
+    const h = new GrassHost({ record: createGrassRecord() });
+    frameOf(h, 'high', true);
+    GRASS_STYLES.forEach((d, i) => { if (i !== GRASS_DEFAULT_STYLE) expect(h.input(null, 1, i)!.radiusM, d.name).toBe(d.radiusM); });
+    expect(h.input(null, 1, GRASS_DEFAULT_STYLE)!.radiusM).toBe(64);
   });
   it('the frame is spent after endFrame', () => {
     const h = new GrassHost({ record: createGrassRecord() });

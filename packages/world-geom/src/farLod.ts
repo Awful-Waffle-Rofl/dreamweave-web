@@ -5,15 +5,15 @@
  * - `retail`: LScape::get_block_orient exactly (retailBlockLod): d <= 1 8x8, d = 2 4x4, d = 3..4 2x2, d >= 5 1x1,
  *   with retail's own seam rule (the ring-edge direction and its near-edge clamp). Classic always uses it.
  * - `medium`: the retail bands, except d >= 5 is 2x2.
- * - `high`: d <= 2 8x8, d = 3..4 4x4, d >= 5 4x4.
+ * - `high`: 8x8 at every distance (owner, 2026-12-31; it was 4x4 from d = 3): the ground is the land the character walks on, no ring, no seams.
  *
  * Why: a reduced cell takes its terrain type from its corners, so one water corner paints a whole 192 m cell
  * of a distant hillside as water (and the Medium and High water shader reflects it). More cells per far block
- * means fewer such cells.
+ * means fewer such cells, and full cells none.
  *
  * Retail's seam rule hides the 8x8/4x4 crack by lowering the coarse edge and only handles the retail band
- * layout. The other two schemes create neighbour pairs retail never has (8x8 beside 4x4 at d = 2 and 3, equal
- * 2x2 or 4x4 blocks at d = 4 and 5), so they derive each side's seam from the neighbour's actual cell count
+ * layout. Medium creates neighbour pairs retail never has (equal 2x2 blocks at d = 4 and 5), so the other two
+ * schemes derive each side's seam from the neighbour's actual cell count
  * (EdgeStitch): the FINER block of a pair moves its edge onto the coarser block's line, and a pair with equal
  * counts moves nothing. Equal heights on both sides of every shared edge: no cracks.
  */
@@ -28,7 +28,7 @@ export const FAR_LOD_SCHEMES: readonly FarLodScheme[] = ['retail', 'medium', 'hi
 export const FAR_LOD_BANDS: Readonly<Record<FarLodScheme, ReadonlyArray<readonly [number, 8 | 4 | 2 | 1]>>> = {
   retail: [[1, 8], [2, 4], [4, 2], [Infinity, 1]],
   medium: [[1, 8], [2, 4], [4, 2], [Infinity, 2]],
-  high: [[2, 8], [4, 4], [Infinity, 4]],
+  high: [[Infinity, 8]],
 };
 
 /** Cells per side a block at Chebyshev distance `d` is drawn with under `scheme`. */
@@ -36,6 +36,9 @@ export function farLodSideCells(scheme: FarLodScheme, d: number): 8 | 4 | 2 | 1 
   for (const [maxD, side] of FAR_LOD_BANDS[scheme]) if (d <= maxD) return side;
   return FAR_LOD_BANDS[scheme][FAR_LOD_BANDS[scheme].length - 1][1];
 }
+
+/** Whether the ground's texture size goes by distance instead of by a block's cell count: High keeps full cells far out, where the small texture is a flat tone. */
+export function farLodByDistance(scheme: FarLodScheme): boolean { return scheme === 'high'; }
 
 /** A stored setting value (0 retail, 1 medium, 2 high) as a scheme; anything else is retail. */
 export function farLodSchemeFromSetting(v: unknown): FarLodScheme {

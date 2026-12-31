@@ -28,12 +28,13 @@ describe('blockLodKey', () => {
         }
       }
       expect(same).toBeGreaterThan(lods.length); // both classes are exercised: the check is not vacuous
-      expect(different).toBeGreaterThan(lods.length);
+      if (scheme === 'high') expect(different).toBe(0); // full cells everywhere: one key
+      else expect(different).toBeGreaterThan(lods.length);
     });
   }
 
-  it('Medium and High carry seam plans that the old (side count, direction) key could not tell apart', () => {
-    for (const scheme of ['medium', 'high'] as FarLodScheme[]) {
+  it('Medium carries seam plans that the old (side count, direction) key could not tell apart', () => {
+    for (const scheme of ['medium'] as FarLodScheme[]) {
       const oldKey = (l: BlockLod): number => l.sideCells * 16 + (l.dir as number);
       let collisions = 0;
       for (let dx = -9; dx <= 9; dx++) for (let dy = -9; dy <= 9; dy++) {

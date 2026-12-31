@@ -13,7 +13,7 @@ import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../pack
 import { gradeTwinFragment, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { createGrassRecord } from '@ac/world-geom/records/grass.js';
 import { acgl2GrassStyleFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { GrassHost } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
+import { GRASS_HIGH_RADIUS_M, GrassHost } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
@@ -95,7 +95,7 @@ describe('GrassHost with a style', () => {
     const plain = h.input(null, 2, null)!;
     expect(plain).toBe(styled); // the one reused object
     expect(plain.style).toBe(GRASS_DEFAULT_STYLE);
-    expect(plain).toEqual({ ...grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec: 2 }), receiveShadow: false }); // no shadows effect in this frame: the receiver is not asked for
+    expect(plain).toEqual({ ...grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec: 2 }), radiusM: GRASS_HIGH_RADIUS_M, receiveShadow: false }); // no shadows effect in this frame: the receiver is not asked for
     expect(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.program).toBe('grassCard');
   });
   it('a style fills the tunables from its row; a numeric grass knob still overrides the density; style 0 is a style (it compiles the family, draws today\'s blades)', () => {

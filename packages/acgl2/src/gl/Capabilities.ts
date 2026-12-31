@@ -61,6 +61,21 @@ export function readCapabilities(gl: WebGL2RenderingContext): Capabilities {
   };
 }
 
+/** WEBGL_provoking_vertex, the part used here. */
+interface ProvokingVertexExt { FIRST_VERTEX_CONVENTION_WEBGL: number; provokingVertexWEBGL(mode: number): void }
+
+/**
+ * Take a triangle's `flat` values from its FIRST corner (Direct3D's and Metal's own rule) instead of its last (GL's). Every program here has a `flat` varying, and to keep GL's rule on Direct3D the browser puts a geometry
+ * shader behind each such draw. Which corner it is cannot be seen: a `flat` value here is the same at every corner of a triangle (it belongs to the draw, the part, the block, the instance or the quad;
+ * tests/verify-acgl2-flat-corner.ts lists each one and why). Context state: ask again on a restored context. False where the browser has no such extension: nothing changes there.
+ */
+export function flatFromFirstCorner(gl: WebGL2RenderingContext): boolean {
+  const ext = gl.getExtension('WEBGL_provoking_vertex') as ProvokingVertexExt | null;
+  if (!ext) return false;
+  ext.provokingVertexWEBGL(ext.FIRST_VERTEX_CONVENTION_WEBGL);
+  return true;
+}
+
 // ---------------------------------------------------------------------------------------------------- derived sizes
 
 /** Texels one part occupies in the part-matrix texture: 3 matrix rows + 1 meta texel. */

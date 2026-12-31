@@ -5,7 +5,7 @@
 // @ac/renderer; tools/check-acgl2-boundary.ts fails CI if either enters the compile graph.
 
 import { clearReadyMarks, readyMarks } from './gl/ReadyMarks.js';
-import { MAX_BLOCKS, assertLimitsUsable, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
+import { MAX_BLOCKS, assertLimitsUsable, flatFromFirstCorner, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
 import { GlStateCache } from './gl/GlStateCache.js';
 import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
 import { TextureArrays, RETAIL_MAX_MIP_LEVELS, type FilterSpace, type MipFilter, type TextureArraysOptions } from './gl/TextureArrays.js';
@@ -350,7 +350,7 @@ export interface FrameInput {
   environmentHighRes?: import('@ac/dat-parser/DatDatabase.js').DatDatabase | null;
   /**
    * The Distant Terrain Detail row (the DreamWeave tier rows): which far-terrain LOD scheme the landscape blocks are meshed with. 'retail' (the default) is
-   * retail's bands; 'medium' and 'high' draw the finer ones (world-geom farLod.ts). A change re-plans every block's level (nothing is rebuilt that is cached).
+   * retail's bands; 'medium' draws finer ones and 'high' full cells everywhere (world-geom farLod.ts). A change re-plans every block's level (nothing is rebuilt that is cached).
    */
   farLodScheme?: FarLodScheme;
   /**
@@ -803,6 +803,7 @@ export class Acgl2 {
     this.post.register(createGradeStage(() => this.post.grade, () => (this.vividFailure === null ? this.post.gradeParams : null))); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.post.register(createGodRaysStage(() => this.post.godRays)); // W4: the god rays, on while the host's `post.godRays.strength` is above 0
     this.caps = readCapabilities(gl);
+    flatFromFirstCorner(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
     this.softDepth = new SoftDepth(gl, this.cache);
@@ -3191,6 +3192,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights' | 'highlight']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.mpaTable = null; this.sampleProbe = null; this.programFailure = null;
+    flatFromFirstCorner(gl); // context state: the new context starts with GL's rule
     this.softDepth.contextLost();
     if (this.doorwayQueries) { this.doorwayQueries.contextLost(); this.doorwayQueries.contextRestored(); } this.doorProbe = null; // every query object died with the context
     this.gradeFailure = null; this.gradeUsing = false; this.gradeEpoch++;

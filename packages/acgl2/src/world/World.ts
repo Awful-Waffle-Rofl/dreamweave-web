@@ -54,7 +54,7 @@ const FAR_SHADING_KEY = 0x40000000;
 
 /** Terrain LOD meshes a call to the LOD pick may build for blocks that already draw a mesh (new blocks always build theirs). */
 export const LOD_BUILDS_PER_FRAME = 2;
-import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
+import { farLodBlock, farLodByDistance, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
 import { Frustum, sphereVisibleIn } from './Frustum.js';
 import type { GrassBlockTerrain, GrassTerrainSource } from '../grass/contract.js';
 import { BackdropClip } from './BackdropClip.js';
@@ -2271,7 +2271,7 @@ export class World implements GrassTerrainSource {
   updateUniforms(f: FrameInputLike): void {
     const u = this.uboIn;
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
-    u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
+    u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = (f.landscapeTexScale ?? 1) * (farLodByDistance(this.scheme) ? -1 : 1); u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
     // Distance rule (fog): per pixel from the character only when the host asks (an Enhanced preset), the frame fogs at all, and the anchor is present and accepted by writeAnchorRel (the origin is the character, or at its x and z with the height pulled in so it is 64 m out at full zoom-out pitched steeply down; a frame mismatch is refused); otherwise w = 0 and every program takes retail's per-vertex fog.
     const fo = this.fogOriginIn;

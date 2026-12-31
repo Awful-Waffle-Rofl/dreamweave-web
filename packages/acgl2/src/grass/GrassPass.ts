@@ -78,6 +78,9 @@ function latticeOf(req: LatticeRequest, out: GrassLattice): GrassLattice {
   return out;
 }
 
+/** A height range (metres either way) that holds any ground: a field that gives none. */
+const GRASS_ANY_HEIGHT_M = 100_000;
+
 const clamp01 = (v: number): number => (v > 0 ? (v < 1 ? v : 1) : 0);
 
 const progIndex = (p: GrassStyleProgram): number => (p === 'grass' ? 0 : p === 'grassBlade' ? 1 : p === 'grassCard' ? 2 : 3);
@@ -172,7 +175,7 @@ export class GrassPass {
   /** Fill the style part of a styled layer (u_gW, u_gS) from the table entry; the alpha mode (slot 0) is written at draw time. */
   private fillStyle(l: Layer, d: Readonly<GrassStyleDef>): void {
     const s = l.sty, w = l.win, field = this.d.field;
-    w[GRASS_W.originVx] = field.originVx; w[GRASS_W.originVz] = field.originVz; w[2] = 0; w[3] = 0;
+    w[GRASS_W.originVx] = field.originVx; w[GRASS_W.originVz] = field.originVz; w[GRASS_W.minY] = field.minY ?? -GRASS_ANY_HEIGHT_M; w[GRASS_W.maxY] = field.maxY ?? GRASS_ANY_HEIGHT_M;
     s.fill(0);
     s[GRASS_S.pairs] = d.pairs; s[GRASS_S.tuftMin] = d.tuftMin; s[GRASS_S.tuftMax] = d.tuftMax;
     s[GRASS_S.curve] = d.curve; s[GRASS_S.tipFade] = clamp01(d.tipFade); s[GRASS_S.heightVar] = d.heightVar; s[GRASS_S.jitter] = d.colorJitter;

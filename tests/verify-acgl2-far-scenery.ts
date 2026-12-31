@@ -319,7 +319,7 @@ describe('acgl2 far scenery', () => {
     expect(y(s.step(at, {}, 0, [11, 12]).calls)).toBe(39); // two blocks off: 4
     expect(y(s.step(at, {}, 0, [12, 12]).calls)).toBe(38); // 2
     expect(y(s.step(at, {}, 0, [9, 20]).calls)).toBe(37); // 1
-    expect(y(s.step(at, {}, 0, [9, 20], 'high').calls)).toBe(39); // High never goes under 4
+    expect(y(s.step(at, {}, 0, [9, 20], 'high').calls)).toBe(40); // High draws every block in full
     expect(instances(s.step(at, {}, 0, [9, 21], 'high').calls)).toHaveLength(0); // the same detail: nothing is uploaded again
   });
 
