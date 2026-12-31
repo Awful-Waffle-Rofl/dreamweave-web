@@ -3,7 +3,7 @@
  * `@qst stamp`: the guide stamps and the tracker's own step rows of Content/quest-guides at ACE aa9d936ae.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { amountValue, click, inSectionOrder, openQuests, orderProblem, relog, snap, stampOn, staffTargets, until } from '../web.ts';
+import { amountValue, click, inSectionOrder, openQuests, orderProblem, relog, snap, stampOn, staffTargets, targetPlain, until } from '../web.ts';
 
 /** Title, the section it must land in, the rows that put it there. */
 const QUESTS: Array<[string, string, string[]]> = [
@@ -15,7 +15,7 @@ const QUESTS: Array<[string, string, string[]]> = [
 ];
 const LABELS: Record<string, string> = { progress: 'In progress', readyAgain: 'Ready again', onCooldown: 'On cooldown', complete: 'Complete', unavailable: 'Not available yet', notStarted: 'Not started' };
 
-interface Row { title: string; sub: string; amount: string | null; time: string | null }
+interface Row { title: string; sub: string; amount: string | null; time: string | null; red: string | null }
 interface Section { id: string; label: string; count: number; folded: boolean; rows: Row[] }
 
 /** Draws every row (the End key), then reads the sections in page order. */
@@ -29,7 +29,7 @@ const READ = `(() => {
     const s = out[out.length - 1];
     if (!s) continue;
     const t = (sel) => { const x = e.querySelector(sel); return x ? x.textContent.trim() : null; };
-    s.rows.push({ title: t('.dwql-name') || '', sub: t('.dwql-subtext') || '', amount: t('.dwql-amount'), time: t('.dwql-time') });
+    s.rows.push({ title: t('.dwql-name') || '', sub: t('.dwql-subtext') || '', amount: t('.dwql-amount'), time: t('.dwql-time'), red: t('.dwql-pill.dwql-red') });
   }
   body.scrollTop = 0;
   return out;
@@ -67,8 +67,7 @@ export const b2: ReleaseCase = {
     const staff = ctx.staff, c = ctx.plain;
     await staffTargets(ctx, staff, c);
     ctx.restore('erase the plain character quest flags', async (raw) => {
-      await raw.staff.evaluate(`window.__acAgent.select(${JSON.stringify(`#${(await raw.plain.self()).guid.toString(16)}`)})`);
-      await raw.staff.sleep(800);
+      await targetPlain(ctx, raw.staff, raw.plain);
       await raw.staff.send('@qst erase *', { until: /erased/i, timeoutMs: 5000 });
     });
     for (const [, , rows] of QUESTS) for (const r of rows) await stampOn(staff, 'stamp', r);
@@ -104,8 +103,8 @@ export const b2: ReleaseCase = {
     pills = await c.evaluate<string[]>(PILLS);
     view = await read(c);
     const gated = view.flatMap((s) => s.rows);
-    ctx.check('filter Level too high: a pill, and only quests above the level', pills.join() === 'Level too high x' && view.length === 1 && view[0]!.id === 'unavailable' && gated.length > 0 && gated.every((r) => /Requires level \d+/.test(r.sub)),
-      `pills ${pills.join(', ')}; ${brief(view)}; rows without "Requires level": ${gated.filter((r) => !/Requires level \d+/.test(r.sub)).slice(0, 3).map((r) => `${r.title} (${r.sub})`).join('; ') || 'none'}`);
+    ctx.check('filter Level too high: a pill, and only quests above the level', pills.join() === 'Level too high x' && view.length === 1 && view[0]!.id === 'unavailable' && gated.length > 0 && gated.every((r) => /^Lv \d+/.test(r.red ?? '')),
+      `pills ${pills.join(', ')}; ${brief(view)}; rows without a red level mark: ${gated.filter((r) => !r.red).slice(0, 3).map((r) => `${r.title} (${r.sub})`).join('; ') || 'none'}; first: ${gated[0]?.title} ${gated[0]?.red}`);
     await click(c, '#dw-quest-log .dwql-active .dwql-clear');
     view = await read(c);
     ctx.check('Clear removes the pills', (await c.evaluate<string[]>(PILLS)).length === 0 && view.length === all.length, brief(view));

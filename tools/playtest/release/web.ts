@@ -176,8 +176,28 @@ export async function staffTargets(ctx: CaseContext, staff: ReleaseClient, plain
   await staff.send(`@teletome ${plain.name}`, { timeoutMs: 3000, quietMs: 500 });
   ctx.require(await plain.waitFor(async () => ((await plain.self()).cell >>> 16) === 0x01f5, 25_000), `@teletome did not bring ${plain.name}`);
   await plain.sleep(3000);
-  await select(staff, guid);
+  await targetPlain(ctx, staff, plain);
   return guid;
+}
+
+/**
+ * The staff selects the plain character, proved by `@qst list` naming it: `@qst` acts on whatever the server last heard the staff ask
+ * about, and a selection made before the other character is in view asks about nothing.
+ */
+export async function targetPlain(ctx: CaseContext, staff: ReleaseClient, plain: ReleaseClient): Promise<void> {
+  const guid = (await plain.self()).guid;
+  let last = '';
+  for (let tries = 0; tries < 6; tries++) {
+    // Clearing first makes the next selection a change, which is what sends the query.
+    await select(staff, (await staff.self()).guid);
+    const r = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.select(${q(`#${guid.toString(16)}`)})`);
+    await staff.sleep(1500);
+    const lines = await staff.send('@qst list zzrcnone', { until: /Quest Registry for|not found/i, timeoutMs: 5000 });
+    if (lines.some((l) => l.includes(`Quest Registry for ${plain.name}`))) return;
+    last = `${r.message}; ${lines.slice(-2).join(' | ')}`;
+    await staff.sleep(2000);
+  }
+  ctx.require(false, `the staff could not select ${plain.name} for @qst: ${last}`);
 }
 
 /** The Quests window on screen: open it from its HUD icon when it is closed. */

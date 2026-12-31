@@ -1,0 +1,57 @@
+/**
+ * B-7: a pin on someone indoors (web #1004, ACE #2902). The staff character stands by Shopkeeper Renald the Elder in his shop in Holtburg,
+ * pins him from the Pins window, turns Directions on and then stands about 30 m away outside. The distance is read from the window and the
+ * radar dot from the radar's own dot list; the beam is drawn by the graphics card, so it is left to a person with a picture.
+ */
+import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
+import { teleloc } from './common.ts';
+import { click, select, snap, until } from '../web.ts';
+
+/** ace_world_prod landblock_instance of wcid 718: 0xA9B40141 at 139.2, 18.3, 94.0. */
+const INSIDE = { cell: 0xa9b40141, x: 138.0, y: 17.0, z: 94.01 };
+/** The same landblock, 32 m north, outdoor cell 0x2B (x 120-144, y 48-72). */
+const OUTSIDE = { cell: 0xa9b4002b, x: 139.0, y: 50.0, z: 94.01 };
+const SHOPKEEPER = 'Shopkeeper Renald the Elder';
+const ROWS = "[...document.querySelectorAll('#dw-pins-window .dwqp-ind-row')].map((r) => ({ label: (r.querySelector('.dwqp-label') || {}).textContent || '', where: (r.querySelector('.dwqp-where') || {}).textContent || '', slot: r.dataset.slot || '', on: !!r.querySelector('.dwqp-nav.dwqp-on') }))";
+const DOTS = "(window.__ac.gameUI.hudState.radarDots || []).filter((d) => d.edge && /Renald/.test(d.name || '')).map((d) => ({ name: d.name, label: d.label, color: d.color, dx: Math.round(d.dx), dz: Math.round(d.dz) }))";
+interface PinRow { label: string; where: string; slot: string; on: boolean }
+const rows = (c: ReleaseClient): Promise<PinRow[]> => c.evaluate<PinRow[]>(ROWS);
+
+export const b7: ReleaseCase = {
+  id: 'B-7',
+  title: 'Pin on someone indoors',
+  needs: { clients: ['staff'] },
+  timeLimitS: 240,
+  async run(ctx: CaseContext) {
+    const c = ctx.staff;
+    await teleloc(ctx, c, INSIDE);
+    await c.sleep(4000);
+    const npc = await until<number>(c, `(() => { const o = window.__acAgent.observe({ radius: 30 }).objects.find((x) => x.name === '${SHOPKEEPER}'); return o ? o.guid : null; })()`, 10_000);
+    ctx.require(npc, `${SHOPKEEPER} is not in the shop`);
+    if (!(await c.evaluate<boolean>("!!document.querySelector('#dw-pins-window')"))) await click(c, '.dwap-pins');
+    ctx.require(await until(c, "!!document.querySelector('#dw-pins-window .dwqp-pin-target')"), 'the Pins window has no Pin target button (pins off on this server?)');
+    const had = (await rows(c)).map((r) => r.slot);
+    await select(c, npc);
+    await click(c, '#dw-pins-window .dwqp-pin-target');
+    const pin = await c.waitFor(async () => (await rows(c)).find((r) => r.label.includes('Renald') && !had.includes(r.slot)), 10_000);
+    ctx.require(pin, `Pin target added no row: ${JSON.stringify(await rows(c))}`);
+    ctx.restore('clear the pin', async (raw) => {
+      await raw.staff.evaluate(`(() => { const row = document.querySelector('#dw-pins-window .dwqp-ind-row[data-slot="${pin.slot}"]'); if (!row) return; const b = [...row.querySelectorAll('button')].find((x) => /clear|remove|delete/i.test((x.getAttribute('aria-label') || '') + ' ' + x.title)); if (b) b.click(); })()`);
+    });
+    await click(c, `#dw-pins-window .dwqp-ind-row[data-slot="${pin.slot}"] .dwqp-nav`);
+    const on = await c.waitFor(async () => (await rows(c)).find((r) => r.slot === pin.slot && r.on), 8000);
+    ctx.check('Directions turns on for the pin', on !== null, on ? `row "${on.label}" ${on.where}, Directions pressed` : 'the Directions button did not stay pressed');
+
+    await teleloc(ctx, c, OUTSIDE);
+    // Face south, to the shop.
+    await c.send(`@teleloc 0x${OUTSIDE.cell.toString(16).toUpperCase()} ${OUTSIDE.x} ${OUTSIDE.y} ${OUTSIDE.z} 0 0 0 1`, { timeoutMs: 3000, quietMs: 600 });
+    await c.sleep(6000);
+    const row = (await rows(c)).find((r) => r.slot === pin.slot);
+    const metres = /(\d+(?:\.\d+)?)\s*m\b/.exec(row?.where ?? '');
+    ctx.check('the Pins window shows a distance from outside', metres !== null && Number(metres[1]) >= 20 && Number(metres[1]) <= 50, `row: ${row ? `${row.label} "${row.where}"` : 'gone'}`);
+    const dots = await c.evaluate<Array<{ name: string; label: string; color: string; dx: number; dz: number }>>(DOTS);
+    ctx.check('a dot for the pin on the radar', dots.length === 1, dots.map((d) => `${d.name} ${d.label} ${d.color} at dx ${d.dx} dz ${d.dz}`).join('; ') || 'no pin dot in the radar list');
+    await snap(ctx, c, 'b7-outside');
+    ctx.skip('a beam over the shop', 'for a person: the beam is a 3D mesh with no element to read; see the picture b7-outside.png');
+  },
+};

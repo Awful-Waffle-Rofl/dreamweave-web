@@ -3,7 +3,7 @@
  * character stamps made-up quest names on it up to 99, then one more. `@qst stamp`, not `bestow`: bestow refuses a name with no world row.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { click, openQuests, relog, snap, stampOn, staffTargets, until } from '../web.ts';
+import { click, openQuests, relog, snap, stampOn, staffTargets, targetPlain, until } from '../web.ts';
 
 const STEP = 100;
 const TOAST = '#dw-quest-started-toast';
@@ -48,8 +48,7 @@ export const b1: ReleaseCase = {
     // Close the window: the Quests icon shows only then.
     await click(c, '#dw-quests-pins .dwqp-x');
     ctx.restore('erase the plain character quest flags', async (raw) => {
-      await raw.staff.evaluate(`window.__acAgent.select(${JSON.stringify(`#${(await raw.plain.self()).guid.toString(16)}`)})`);
-      await raw.staff.sleep(800);
+      await targetPlain(ctx, raw.staff, raw.plain);
       await raw.staff.send('@qst erase *', { until: /erased/i, timeoutMs: 5000 });
     });
 
