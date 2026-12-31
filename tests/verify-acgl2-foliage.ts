@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { COVERAGE_BUDGET_MS, COVERAGE_DUTY, alphaCoverage, coverageChain, coverageCredit, coverageScale, estimateCoverageMs } from '../packages/acgl2/src/gl/CoverageMips.js';
 import { TextureArrays, buildMipChain } from '../packages/acgl2/src/gl/TextureArrays.js';
-import { ModelLib, isClipCutout } from '../packages/acgl2/src/world/ModelLib.js';
+import { ModelLib, clipImageCode, isClipCutout } from '../packages/acgl2/src/world/ModelLib.js';
 import { SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
 import { markPalettedImage } from '../packages/world-geom/src/TextureDecoder.js';
 import { Executor, REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
@@ -377,7 +377,7 @@ describe('ModelLib marks the cut-outs: only an alpha-tested surface\'s image tak
       r.lib.surfaceBinding(0x08000100, false);
       expect(r.arrays.cutoutLayers, c.name).toBe(c.marked ? 1 : 0);
       r.arrays.setCoverageMips(true); r.arrays.stepCoverage();
-      const id = `t:${0x05000100 + i}:0:${(c.type & T.Base1ClipMap) !== 0 ? 1 : 0}:0`;
+      const id = `t:${0x05000100 + i}:0:${clipImageCode(c.type)}:0`;
       expect(r.arrays.chainOf(id), c.name).toBe(c.marked ? 'coverage' : 'box');
     });
   });

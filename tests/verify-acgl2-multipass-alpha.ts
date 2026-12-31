@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { Executor, REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
 import { PIPELINE_COUNT, PIPE_CELL, PIPE_CELL_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, makeA2cPipelines, makeMultiPassAlphaDepthPipelines, makeMultiPassAlphaPipelines, makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
-import { createMultiPassAlphaRecord } from '../packages/world-geom/src/records/multiPassAlpha.js';
+import { MULTI_PASS_ALPHA_DEPTH_CUT, createMultiPassAlphaRecord } from '../packages/world-geom/src/records/multiPassAlpha.js';
 import { FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
@@ -595,13 +595,29 @@ describe('the draw order: depth first (default) shows the nearest card; the lega
     expect(px.colour).toBe(0); // the far card's colour covers the near card's faint 25% blend (the hole of the cut-out)
   });
 
-  it('the depth cut: a texel with alpha between the surface reference and the cut writes no depth, so the card behind survives the depth pass (default 0: it does not)', () => {
+  it('the depth cut: a texel with alpha between the surface reference and the cut writes no depth, so the card behind survives the depth pass (no cut: it does not)', () => {
     const t = twoCards({ multiPassAlpha: true });
     t.cards.get(t.near)!.alpha = 0.7; // survives the reference (0.5)
     const noCut = onePixel(t.log, t.r.fake.gl, t.cards, 0);
     const cut = onePixel(t.log, t.r.fake.gl, t.cards, 0.8);
     expect(noCut.depth).toBe(t.cards.get(t.near)!.depth);
     expect(cut.depth).toBe(t.cards.get(t.far)!.depth);
+  });
+
+  it('the default cut: a near leaf\'s soft edge over a far leaf shows no sky, in either draw order; with no cut it blends with the sky (the pale rim, owner report 2026-12-31)', () => {
+    const SKY = 0.5, NEAR = 1, FAR = 0; // onePixel's background is the sky
+    const t = twoCards({ multiPassAlpha: true });
+    const far = t.cards.get(t.far)!, near = t.cards.get(t.near)!;
+    near.alpha = 0.7; // an edge texel: kept by the alpha test, not solid
+    expect(onePixel(t.log, t.r.fake.gl, t.cards, 0).colour).toBeCloseTo(NEAR * 0.7 + SKY * 0.3, 9); // no cut: 30% sky, though a solid leaf is right behind
+    const cut = createMultiPassAlphaRecord().depthCut;
+    expect(onePixel(t.log, t.r.fake.gl, t.cards, cut).colour).toBe(FAR); // the near card is drawn first here, so the solid far leaf covers the soft texel
+    // The other order: swap the two cards' places at the pixel, so the soft near texel is the one drawn last.
+    t.cards.set(t.near, { ...far }); t.cards.set(t.far, { ...near });
+    expect(onePixel(t.log, t.r.fake.gl, t.cards, cut).colour).toBeCloseTo(NEAR * 0.7 + FAR * 0.3, 9);
+    // A solid near texel still hides the far leaf: the bug the depth-first order fixed stays fixed.
+    t.cards.set(t.near, { ...near, alpha: 0.95 }); t.cards.set(t.far, { ...far });
+    expect(onePixel(t.log, t.r.fake.gl, t.cards, cut).blendedBy).toEqual([t.near]);
   });
 
   it('the legacy order and the default draw the same SET of draws (the clip rows once blended, once depth only); only the order differs', () => {
@@ -691,10 +707,10 @@ describe('mpaDepthFirst and mpaDepthCut: the host record, the frame input, acgl2
   const TARGET = { framebuffer: null, width: 64, height: 64 };
   const src = (extra: Record<string, unknown> = {}) => ({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, ...extra });
 
-  it('the record defaults to depth first with no cut; the host setters write it (the cut is clamped to 0..1 and a non-finite value is 0)', () => {
+  it('the record defaults to depth first with the 0.9 cut; the host setters write it (the cut is clamped to 0..1 and a non-finite value is 0)', () => {
     const record = createMultiPassAlphaRecord();
     expect(record.depthFirst).toBe(true);
-    expect(record.depthCut).toBe(0);
+    expect(record.depthCut).toBe(MULTI_PASS_ALPHA_DEPTH_CUT);
     const h = new MultiPassAlphaHost({ record });
     h.setDepthFirst(false);
     h.setDepthCut(0.6);
@@ -714,19 +730,19 @@ describe('mpaDepthFirst and mpaDepthCut: the host record, the frame input, acgl2
     const b = new FrameInputBuilder(src());
     try {
       expect(b.build(true).multiPassAlphaDepthFirst).toBe(true);
-      expect(b.build(true).multiPassAlphaDepthCut).toBe(0);
+      expect(b.build(true).multiPassAlphaDepthCut).toBe(MULTI_PASS_ALPHA_DEPTH_CUT);
       switches.get('mpaDepthFirst')!(false);
       values.get('mpaDepthCut')!(0.4);
       expect(b.build(true).multiPassAlphaDepthFirst).toBe(false);
       expect(b.build(true).multiPassAlphaDepthCut).toBe(0.4);
-    } finally { switches.get('mpaDepthFirst')!(true); values.get('mpaDepthCut')!(0); }
+    } finally { switches.get('mpaDepthFirst')!(true); values.get('mpaDepthCut')!(MULTI_PASS_ALPHA_DEPTH_CUT); }
     expect(b.build(true).multiPassAlphaDepthFirst).toBe(true);
   });
 
   it('the frame input carries the record\'s order and cut each frame', () => {
     const record = createMultiPassAlphaRecord();
     const b = new FrameInputBuilder(src({ multiPassAlphaEffect: record }));
-    expect([b.build(true).multiPassAlphaDepthFirst, b.build(true).multiPassAlphaDepthCut]).toEqual([true, 0]);
+    expect([b.build(true).multiPassAlphaDepthFirst, b.build(true).multiPassAlphaDepthCut]).toEqual([true, MULTI_PASS_ALPHA_DEPTH_CUT]);
     record.depthFirst = false; record.depthCut = 0.5;
     expect([b.build(true).multiPassAlphaDepthFirst, b.build(true).multiPassAlphaDepthCut]).toEqual([false, 0.5]);
   });
