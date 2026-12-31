@@ -337,7 +337,7 @@ import { MapPinSource, combineMapPins, openMapPopover, questMapPin } from './dre
 import { worldMapPinListSource } from './dreamweave/pins/pinMapList.js';
 import type { MapPin } from './dreamweave/map/MapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
-import { loadFloatyWindowStates, saveFloatyWindowState, KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
+import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { TellPartners } from './dreamweave/chat/tellPartners.js';
@@ -365,8 +365,8 @@ import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
 import { KillTaskStore } from './dreamweave/quests/killTaskStore.js';
 import { createKillTasks } from './dreamweave/quests/killTasksWiring.js';
+import { createStamps } from './dreamweave/quests/stampsWiring.js';
 import { createRandomOffer } from './dreamweave/quests/randomOfferBox.js';
-import { KILL_TASKS_ROOT_ID } from './dreamweave/quests/KillTasksWindow.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsGeometry, type QuestsPinsInput } from './dreamweave/quests/QuestsPinsPanel.js';
 import { createQuestWindowOptions } from './dreamweave/quests/questWindowOptions.js';
 import { parseQpUi } from './dreamweave/quests/questsPinsModel.js';
@@ -376,8 +376,8 @@ import { KILL_TASK_PIN_COLOR, QuestPinWatch, currentStepNpcWcid, npcHintGuids, p
 import { QuestDirections } from './dreamweave/quests/questDirections.js';
 import { KillTaskDirections } from './dreamweave/quests/killTaskDirections.js';
 import { PinsWindow, PINS_WINDOW_ROOT_ID } from './dreamweave/pins/PinsWindow.js';
-import { keepClearOf } from './dreamweave/ui/snap/snapHeight.js';
-import { KILL_TASKS_KEEP_CLEAR_IDS, PINS_KEEP_CLEAR_IDS } from './dreamweave/ui/snap/keepClearIds.js';
+import { keepClearOf, keepClearOnPage } from './dreamweave/ui/snap/snapHeight.js';
+import { QUESTS_KEEP_CLEAR_IDS, PINS_KEEP_CLEAR_IDS } from './dreamweave/ui/snap/keepClearIds.js';
 import { createRadarPinsButton, hookRadarPinsButton } from './dreamweave/pins/radarPinsButton.js';
 import { KILL_TASK_DIRECTION_STYLE, QuestDirectionMarker } from './dreamweave/quests/QuestDirectionMarker.js';
 import { questDirectionTarget, questDirectionPlace } from './dreamweave/quests/questDirectionFrame.js';
@@ -7118,7 +7118,7 @@ async function main() {
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (isDreamWeave()) combatOverlay?.teardown(); // combat overlays: the numbers and rows end with the session, and the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
-    questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false); killTasks.endSession(); randomOffer.endSession();
+    questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false); killTasks.endSession(); randomOffer.endSession(); questStamps.endSession();
     finishedQuestLeave.reset(); // the next character has its own finished-quest clock
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     rynthPolicy.teardown(); // DreamWeave RynthLink: the next login asks the server again
@@ -10207,8 +10207,6 @@ async function main() {
     log: (text) => console.warn(`[AC] ${text}`),
   });
   const questTrackerSession = wireQuestTrackerSession(questTrackerFeed, isDreamWeave);
-  // The Character Information Quest Stamps section reads kind 4 from the same store; the feed subscribes at login, whatever windows are open.
-  if (isDreamWeave()) gameUI.charInfoStampsSource = { stamps: () => questTrackerStore.stamps, subscribe: (fn) => questTrackerStore.subscribe(fn) };
   // The tracker overlay and the quest log (dreamweave/quests): DOM windows on the page, DreamWeave only. Their window positions and
   // the overlay's closed/collapsed choice are saved per character under the same scope as the Pins panel.
   const questUiKey = (): string => `dw-quest-tracker-ui:${pinsPanelScope}`;
@@ -10227,8 +10225,8 @@ async function main() {
   const questWindowOptions = createQuestWindowOptions(gameUI);
   const questLogPanel = new QuestLogPanel(document, document.body, {
     requestPage: (page) => questTrackerFeed.log(page),
-    track: (id) => killTasks.track(id), // a kill task goes to its own window, a quest to Quests
-    // The die: an offer box from v9, the pick itself before (randomOffer is made below, after the Kill Tasks it needs).
+    track: (id) => killTasks.track(id), // a kill task goes to the Kill tasks tab, a quest to the Quest tab
+    // The die: an offer box from v9, the pick itself before (randomOffer is made below, after the kill task wiring it needs).
     random: () => { randomOffer.listDeps.random(); },
     randomFiltered: (search, mask) => randomOffer.listDeps.randomFiltered(search, mask),
     supportsRandomFiltered: () => randomOffer.listDeps.supportsRandomFiltered(),
@@ -10260,7 +10258,6 @@ async function main() {
     return s ? { x: s.x, y: s.y, w: s.w, h: s.h } : null;
   };
   let questsIcon: HTMLElement | null = null; // set where the HUD icons are built
-  let killTasksIcon: HTMLElement | null = null; // likewise
   // Directions for the current quest step (dreamweave/quests/questDirections.ts): local only; rides Nav-to indicator 0, the quest pin.
   const questDirections = new QuestDirections({
     nav: () => navSession?.store.state ?? NAV_NONE,
@@ -10277,7 +10274,7 @@ async function main() {
     done: () => questTrackerFeed.done(),
     markStep: (i, id) => questTrackerFeed.markStep(i, id),
     unmarkStep: (i, id) => questTrackerFeed.unmarkStep(i, id),
-    track: (id) => questTrackerFeed.track(id),
+    track: (id) => killTasks.trackFromWindow(id), // the Quest started toast and row: a refused press opens nothing
     random: () => { randomOffer.pinsRandom(); },
     openList: () => { if (!questLogPanel.isOpen) questLogPanel.open(); },
     openUrl: (url) => { openWikiUrl(url, window); },
@@ -10301,6 +10298,11 @@ async function main() {
     },
     directions: questDirections,
     resized: () => gameUI.windowSnap?.placeFollowers(QUEST_TRACKER_WINDOW_ID),
+    tabs: () => ({ killTasks: killTasks.tab, stamps: questStamps.tab }),
+    stamps: () => questStamps.waiting(),
+    // This window is in page px, the HUD's rects in its design px.
+    keepClear: () => keepClearOnPage(gameUI.snapWindowRects(), QUESTS_KEEP_CLEAR_IDS, hudDesignScale(gameUI['hudContainer'])),
+    closed: () => killTaskDirections.stop(), // the Kill tasks tab's route ends with the window, not with a tab change or a fold
   });
   // A finished main quest leaves the Quests window five minutes after it is first seen complete (dreamweave/quests/finishedQuestLeave.ts).
   const finishedQuestLeave = createFinishedQuestLeave({
@@ -10308,7 +10310,7 @@ async function main() {
   });
   // The Pins window (window id 23): the player's pins, split out of the Quests window. Closed until the radar's pin button or the keybind opens it.
   const pinsOpenKey = (): string => `dw-pins-window-open:${pinsPanelScope}`;
-  // In the HUD layer, so the game's panels draw over it, as Kill Tasks does.
+  // In the HUD layer, so the game's panels draw over it.
   const radarPinsButton = createRadarPinsButton(() => togglePinsWindow());
   const togglePinsWindow = (): void => { if (isDreamWeave() && pinsSession) pinsWindow.toggle(); };
   const pinsWindow = new PinsWindow(document, gameUI['hudContainer'], {
@@ -10334,25 +10336,25 @@ async function main() {
       stop: () => { navSession?.feed.stopNav('questsPinsPanel'); },
     },
   });
-  // The Kill Tasks window (window id 24): the character's kill tasks. Its store stays empty off DreamWeave, so nothing shows there.
-  // In the HUD layer, so the game's panels draw over it (they take PANEL_BASE + 1 and up).
-  const killTasks = createKillTasks(document, gameUI['hudContainer'], {
+  // The Kill tasks tab of the Quests window: the character's kill tasks. Its store stays empty off DreamWeave, so no tab shows there.
+  const killTasks = createKillTasks(document, {
     store: killTaskStore,
     tracker: questTrackerStore,
     track: (id) => questTrackerFeed.track(id),
-    revealQuests: () => questsPinsPanel.reveal(),
+    showTab: (tab) => questsPinsPanel.showTab(tab),
+    questsHidden: () => { const ui = questsPinsPanel.uiState; return ui.closed || ui.collapsed; },
+    sizedHeight: () => questsPinsPanel.sizedHeight,
     directions: killTaskDirections,
     storage: () => pageStorage('local'),
     scope: () => pinsPanelScope,
     now: () => performance.now(),
-    windowOpacity: questWindowOptions.windowOpacity,
-    onWantedChanged: questWindowOptions.onKillTasksWantedChanged,
-    onIconVisible: (v) => { if (killTasksIcon) setWindowIconVisible(killTasksIcon, v); },
-    placeFor: (w, h) => gameUI.windowSnap?.placeFor(KILL_TASKS_WINDOW_ID, w, h) ?? null,
-    adjustResize: (r) => gameUI.windowSnap?.adjustResize(KILL_TASKS_WINDOW_ID, r) ?? r,
-    keepClear: () => keepClearOf(gameUI.snapWindowRects(), KILL_TASKS_KEEP_CLEAR_IDS),
-    resized: () => gameUI.windowSnap?.placeFollowers(KILL_TASKS_WINDOW_ID),
-    snapHooks: () => gameUI.windowSnap,
+  });
+  // Quest stamps: the Stamps tab, the waiting count on the Quests icon and title, and the milestone pop-up.
+  const questStamps = createStamps(document, {
+    store: questTrackerStore,
+    icon: () => questsIcon,
+    notice: (n) => { if (isDreamWeave()) questsPinsPanel.onStampNotice(n); },
+    goMarketplace: () => gameUI.callbacks.onChatSend?.('/mp'),
   });
   // The Random offer box (wire v9): what a die picked, beside the window it was pressed in, until the player accepts or closes it.
   const randomOffer = createRandomOffer(document, document.body, {
@@ -10364,13 +10366,9 @@ async function main() {
     windowOpacity: questWindowOptions.windowOpacity,
   });
   // The UI Options checkboxes; a slider move repaints the quest windows' and the Pins window's backgrounds.
-  questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, killTasks, randomOffer);
-  gameUI.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => document.getElementById(KILL_TASKS_ROOT_ID), {
-    placed: () => killTasks.window.markPlaced(), forgotten: () => killTasks.window.forgetPosition(),
-    resetSize: () => killTasks.window.resetSize(),
-  });
+  questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, randomOffer);
   // The standalone panels take part in window snapping (GameUI only knows the windows it is told about).
-  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID), { resetSize: () => questsPinsPanel.resetSize() });
+  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID), { placed: () => questsPinsPanel.markPlaced(), resetSize: () => questsPinsPanel.resetSize() });
   gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID), {
     forgotten: () => questLogPanel.forgetPosition(), resetSize: () => questLogPanel.resetSize(),
   });
@@ -10563,9 +10561,9 @@ async function main() {
         }),
       });
     };
-    const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm, openQuests: () => questsPinsPanel.reopen(), openKillTasks: () => killTasks.reopen() });
+    const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm, openQuests: () => questsPinsPanel.reopen() });
     questsIcon = extraIcons.find((e) => e.classList.contains('dwap-quests')) ?? null;
-    killTasksIcon = extraIcons.find((e) => e.classList.contains('dwap-kill-tasks')) ?? null;
+    questStamps.badge(); // the count may have arrived before the icon was built
     // The Loot switch's filter: the files are this browser's, the choice is the character's on this server (the launcher's
     // name for the world, else the connect address).
     const lootPicker = createLootFilterPicker({
@@ -10581,7 +10579,6 @@ async function main() {
     });
     autoPlayHud = hud;
     if (questsIcon) setWindowIconVisible(questsIcon, false); // shown by the window while it is closed
-    if (killTasksIcon) setWindowIconVisible(killTasksIcon, false); // the same
     autoPlay.onChange = (st) => hud.render(st);
     // Patrol's ground markers: the route and its next point, placed by updatePatrolMarkers.
     autoPlay.onRouteProgress = (points, next) => { patrolRoute = points; patrolNext = next; patrolMarkersAt = -Infinity; };
@@ -23984,10 +23981,10 @@ async function main() {
             killTaskMapPinNow = questMapPin(kPin, qViewerCell, KILL_TASK_PIN_COLOR);
             refreshMapPins();
           }
+          killTasks.update(qNow); // before the Quests window: it opens the tab a Track or a Random asked for
           questsPinsPanel.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
           if (!blockingForCells()) finishedQuestLeave.frame(Date.now()); // held events may carry the quest the player has moved to
           pinsWindow.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
-          killTasks.update(qNow);
           questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled, questListSource, questTrackerStore.listStalled);
           randomOffer.update(); // after the windows it sits beside
         }

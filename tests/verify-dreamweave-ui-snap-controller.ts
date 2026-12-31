@@ -6,8 +6,8 @@ import { SnapController, type SnapControllerDeps } from '../packages/renderer/sr
 import type { Rect } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.ts';
 
 const S = { w: 1024, h: 768 };
-// Carries windows 21, 23 and 24: a layout without one gets its late default and a one-time save (see the snap file).
-const GOLDEN = '{"v":1,"windows":{"2":{"to":"8","edge":"top","align":"left"},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84},"23":{"to":"14","edge":"bottom","align":"right"},"24":{"to":"21","edge":"bottom","align":"left"}}}';
+// Carries windows 21 and 23: a layout without one gets its late default and a one-time save (see the snap file).
+const GOLDEN = '{"v":1,"windows":{"2":{"to":"8","edge":"top","align":"left"},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84},"23":{"to":"14","edge":"bottom","align":"right"}}}';
 
 function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number; y: number }> = {}, screen = S) {
   const saves: string[] = [];
@@ -32,7 +32,7 @@ describe('SnapController', () => {
     expect(t.c.loaded).toBe(false);
     t.c.onLayoutLoaded(null);
     expect(t.c.loaded).toBe(true);
-    expect(t.saves).toEqual(['{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":7,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84},"23":{"to":"14","edge":"bottom","align":"right"},"24":{"to":"21","edge":"bottom","align":"left"}}}']);
+    expect(t.saves).toEqual(['{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":7,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84},"23":{"to":"14","edge":"bottom","align":"right"}}}']);
   });
 
   it('returns null from placeFor before load for untouched windows', () => {
@@ -56,7 +56,7 @@ describe('SnapController', () => {
     t.saves.length = 0;
     t.c.drop(14, { x: 868, y: 5, w: 150, h: 150 }, true);
     expect(t.saves.length).toBe(1);
-    expect(t.saves[0]).not.toContain('"14":') // its own entry (window 24's dock names it);
+    expect(t.saves[0]).not.toContain('"14":') // its own entry (window 23's dock names it);
   });
 
   it('does not save when a drop leaves the intent unchanged', () => {
@@ -73,7 +73,7 @@ describe('SnapController', () => {
     t.c.onLayoutLoaded(GOLDEN);
     expect(t.c.placeFor(14, 150, 150)).toBeNull();
     expect(t.saves.length).toBe(1);
-    expect(t.saves[0]).not.toContain('"14":') // its own entry (window 24's dock names it);
+    expect(t.saves[0]).not.toContain('"14":') // its own entry (window 23's dock names it);
   });
 
   it('saves the merged layout once when a window was dropped before the load', () => {
@@ -132,7 +132,7 @@ describe('SnapController', () => {
     t.c.resetLayout();
     expect(t.cleared.at(-1)).toEqual([2, 3, 4, 5, 11, 13, 15, 17, 22]);
     expect(t.applied.at(-1)!.get(8)).toEqual({ x: 0, y: 668 });
-    expect(t.saves.at(-1)).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84},"23":{"to":"14","edge":"bottom","align":"right"},"24":{"to":"21","edge":"bottom","align":"left"}}}');
+    expect(t.saves.at(-1)).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84},"23":{"to":"14","edge":"bottom","align":"right"}}}');
   });
 
   it('cancelDrag releases the drag without saving or moving', () => {
@@ -173,7 +173,7 @@ describe('SnapController', () => {
     t.saves.length = 0;
     t.c.drop(14, { x: 400, y: 300, w: 150, h: 150 }, false);
     expect(t.saves.length).toBe(1);
-    expect(t.saves[0]).not.toContain('"14":') // its own entry (window 24's dock names it);
+    expect(t.saves[0]).not.toContain('"14":') // its own entry (window 23's dock names it);
   });
 
   it('teardown clears state', () => {

@@ -260,44 +260,39 @@ describe('indicators', () => {
 describe('Quest started notices', () => {
   const started = (id: string, over: Partial<QuestStarted> = {}): QuestStarted => ({ questId: id, title: `T ${id}`, levelMin: 12, kind: 'daily', ...over });
 
-  it('a started quest gives a toast for 12 s and a Just started row', () => {
+  it('a started quest gives a Just started row and says it is to be announced', () => {
     const n = new StartedNotices();
-    n.onStarted(started('a'), '', 1000);
+    expect(n.onStarted(started('a'), '')).toBe(true);
     expect(n.row()?.questId).toBe('a');
-    expect(n.toast(1000 + QP_TOAST_MS - 1)?.questId).toBe('a');
-    expect(n.toast(1000 + QP_TOAST_MS)).toBeNull(); // auto-dismissed at 12 s
-    expect(n.row()?.questId).toBe('a'); // the row stays until tracked, dismissed or replaced
     expect(QP_TOAST_MS).toBe(12000);
   });
   it('never for the tracked quest', () => {
     const n = new StartedNotices();
-    n.onStarted(started('a'), 'a', 0);
-    expect([n.row(), n.toast(0)]).toEqual([null, null]);
+    expect(n.onStarted(started('a'), 'a')).toBe(false);
+    expect(n.row()).toBeNull();
   });
-  it('a newer one replaces the older row and toast', () => {
+  it('a newer one replaces the older row', () => {
     const n = new StartedNotices();
-    n.onStarted(started('a'), '', 0);
-    n.onStarted(started('b'), '', 5);
-    expect([n.row()?.questId, n.toast(6)?.questId]).toEqual(['b', 'b']);
+    n.onStarted(started('a'), '');
+    n.onStarted(started('b'), '');
+    expect(n.row()?.questId).toBe('b');
   });
-  it('tracking the quest clears the row and the toast for good', () => {
+  it('tracking the quest clears the row for good', () => {
     const n = new StartedNotices();
-    n.onStarted(started('a'), '', 0);
+    n.onStarted(started('a'), '');
     n.sync('b'); // another quest tracked: nothing changes
     expect(n.row()?.questId).toBe('a');
     n.sync('a');
-    expect([n.row(), n.toast(1)]).toEqual([null, null]);
+    expect(n.row()).toBeNull();
     n.sync(''); // untracked again: it does not come back
     expect(n.row()).toBeNull();
   });
-  it('dismissing the toast leaves the row, dismissing the row leaves nothing; an empty id is ignored', () => {
+  it('dismissing the row leaves nothing; an empty id is ignored', () => {
     const n = new StartedNotices();
-    n.onStarted(started('a'), '', 0);
-    n.dismissToast();
-    expect([n.toast(1), n.row()?.questId]).toEqual([null, 'a']);
+    n.onStarted(started('a'), '');
     n.dismissRow();
     expect(n.row()).toBeNull();
-    n.onStarted(started(''), '', 0);
+    expect(n.onStarted(started(''), '')).toBe(false);
     expect(n.row()).toBeNull();
   });
   it('the second line is "Lv N+" then the kind when known', () => {
@@ -311,12 +306,12 @@ describe('Quest started notices', () => {
 describe('saved choices, size and opacity', () => {
   it('parseQpUi reads defensively', () => {
     // A saved indicatorsOpen from the build that had the Indicators section is ignored (the section moved to the Pins window).
-    expect(parseQpUi('{"closed":true,"collapsed":true,"indicatorsOpen":false,"stepsFor":"q"}')).toEqual({ closed: true, collapsed: true, stepsFor: 'q', heightRev: 0 });
-    expect(parseQpUi('{"closed":"yes","stepsFor":7,"heightRev":"x"}')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
-    expect(parseQpUi('{"closed":true,"collapsed":false}')).toEqual({ closed: true, collapsed: false, stepsFor: '', heightRev: 0 }); // a choice the old tracker saved
+    expect(parseQpUi('{"closed":true,"collapsed":true,"indicatorsOpen":false,"stepsFor":"q"}')).toEqual({ closed: true, collapsed: true, stepsFor: 'q', heightRev: 0, tab: 'quest' });
+    expect(parseQpUi('{"closed":"yes","stepsFor":7,"heightRev":"x"}')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' });
+    expect(parseQpUi('{"closed":true,"collapsed":false}')).toEqual({ closed: true, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' }); // a choice the old tracker saved
     expect(parseQpUi('{"heightRev":1.9}')).toMatchObject({ heightRev: 1 });
-    expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
-    expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
+    expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' });
+    expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' });
   });
   it('size: width 290..460 (default 340), height from 140, never past the screen', () => {
     expect(clampQpSize(100, 50, 1920, 1080)).toEqual({ w: 290, h: 140 });

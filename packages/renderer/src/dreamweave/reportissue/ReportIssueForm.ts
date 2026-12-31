@@ -9,6 +9,7 @@ import {
   DESCRIPTION_MAX, DESCRIPTION_MIN, REPORT_CATEGORIES, REPORT_FAILURE_TEXT, checkDescription, isReportCategory,
   type ReportCategory, type ReportDiagnostics, type ReportResult,
 } from './reportIssue.js';
+import { waitingText } from '../quests/stampRewards.js';
 
 export const REPORT_FORM_ROOT_ID = 'dw-report-issue';
 const STYLE_ID = 'dw-report-issue-style';
@@ -224,20 +225,35 @@ export function createReportIssueIcon(doc: Document, onClick: () => void): HTMLB
   return b;
 }
 
+const QUESTS_LABEL = 'Quests';
+const QUESTS_TITLE = 'Quests (Ctrl+K)';
+const BADGE_CSS = 'position:absolute;right:-8px;top:-8px;z-index:3;min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;'
+  + 'background:#ffd24a;color:#16140a;font:700 11px/18px Inter,system-ui,sans-serif;text-align:center;pointer-events:none';
 /** The Quests icon: a scroll with a map pin, in the coin's size and style. It shows only while the Quests window is closed. */
 const QUESTS_SVG =
   '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h14a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M11.5 12h9M11.5 16h9M11.5 20h5"/></svg>';
 
 export function createQuestsIcon(doc: Document, onClick: () => void): HTMLButtonElement {
-  return createWindowIcon(doc, 'quests', 'Quests', 'Quests (Ctrl+K)', QUESTS_SVG, onClick);
+  return createWindowIcon(doc, 'quests', QUESTS_LABEL, QUESTS_TITLE, QUESTS_SVG, onClick);
 }
 
-/** The Kill Tasks icon: a skull. It shows only while the player has the Kill Tasks window closed and there are kill tasks in it. */
-const KILL_TASKS_SVG =
-  '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 5C10 5 6 9.2 6 14.6c0 3.4 1.7 6 4.5 7.4v4.5h11V22c2.8-1.4 4.5-4 4.5-7.4C26 9.2 22 5 16 5z"/><path d="M14.2 26.5v-3M17.8 26.5v-3"/><circle cx="12.2" cy="15.4" r="1.7" fill="currentColor"/><circle cx="19.8" cy="15.4" r="1.7" fill="currentColor"/></svg>';
-
-export function createKillTasksIcon(doc: Document, onClick: () => void): HTMLButtonElement {
-  return createWindowIcon(doc, 'kill-tasks', 'Kill Tasks', 'Kill Tasks', KILL_TASKS_SVG, onClick);
+/** The gold count of waiting stamp rewards at the Quests icon's top right corner; 0 takes it off and puts the plain name back. */
+export function setQuestsIconBadge(icon: HTMLElement, count: number): void {
+  let pill = icon.querySelector<HTMLElement>('.dwap-badge');
+  if (count > 0) {
+    if (!pill) {
+      pill = icon.ownerDocument.createElement('span');
+      pill.className = 'dwap-badge';
+      // Over the icon's face and art (z-index 1 and 2), and never in the way of the click.
+      pill.style.cssText = BADGE_CSS;
+      icon.appendChild(pill);
+    }
+    pill.textContent = String(count);
+  } else pill?.remove();
+  const title = count > 0 ? `${QUESTS_TITLE}\n${waitingText(count)}` : QUESTS_TITLE;
+  icon.title = title;
+  icon.setAttribute('aria-label', count > 0 ? title : QUESTS_LABEL);
+  icon.style.overflow = count > 0 ? 'visible' : ''; // the icon clips its children otherwise
 }
 
 /** An icon that brings a closed window back. */
@@ -256,7 +272,7 @@ function createWindowIcon(doc: Document, name: string, label: string, title: str
   return b;
 }
 
-/** Shows or hides a window's icon (Quests, Kill Tasks) and its row slot. */
+/** Shows or hides a window's icon (Quests) and its row slot. */
 export function setWindowIconVisible(icon: HTMLElement, visible: boolean): void {
   icon.hidden = !visible;
   icon.style.display = visible ? '' : 'none';
@@ -266,10 +282,10 @@ export function setWindowIconVisible(icon: HTMLElement, visible: boolean): void 
 
 /**
  * The HUD's extra icon row, in order: Abilities and Market (only when the market origin is known), then Report Issue, which
- * has no market dependency and is always present, then Quests and Kill Tasks (last, each only when its opener is given). These
- * two start hidden: `setWindowIconVisible` shows each while its window is closed.
+ * has no market dependency and is always present, then Quests (last, only when its opener is given). It
+ * starts hidden: `setWindowIconVisible` shows it while its window is closed.
  */
-export function buildHudIcons(doc: Document, o: { marketOrigin: string; openMarketPage(page: 'abilities' | 'market'): void; openReport(): void; openQuests?(): void; openKillTasks?(): void }): HTMLElement[] {
+export function buildHudIcons(doc: Document, o: { marketOrigin: string; openMarketPage(page: 'abilities' | 'market'): void; openReport(): void; openQuests?(): void }): HTMLElement[] {
   const icons: HTMLElement[] = [];
   if (o.marketOrigin) {
     icons.push(createWebPageIcon(doc, 'abilities', () => o.openMarketPage('abilities')));
@@ -277,6 +293,5 @@ export function buildHudIcons(doc: Document, o: { marketOrigin: string; openMark
   }
   icons.push(createReportIssueIcon(doc, o.openReport));
   if (o.openQuests) icons.push(createQuestsIcon(doc, o.openQuests));
-  if (o.openKillTasks) icons.push(createKillTasksIcon(doc, o.openKillTasks));
   return icons;
 }

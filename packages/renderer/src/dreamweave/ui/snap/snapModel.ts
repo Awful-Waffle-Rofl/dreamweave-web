@@ -4,7 +4,7 @@
  * stored as small JSON and re-resolved to pixels whenever sizes or the screen change.
  * No DOM, no network; all positions go through clampWindowPosition.
  */
-import { KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, clampWindowPosition } from '../../../ui/FloatyWindowModel.ts';
+import { PINS_WINDOW_ID, RETIRED_KILL_TASKS_WINDOW_ID, clampWindowPosition } from '../../../ui/FloatyWindowModel.ts';
 
 export const SNAP_THRESHOLD_PX = 12;
 export const GUIDE_PX = 3;
@@ -21,14 +21,8 @@ export const QUESTS_PINS_DEFAULT_DY = QUESTS_PINS_HUD_ROW_BOTTOM_PX + QUESTS_PIN
 export const QUESTS_PINS_DEFAULT_SNAP: ScreenSnap = { h: 'left', v: 'top', dx: QUESTS_PINS_DEFAULT_DX, dy: QUESTS_PINS_DEFAULT_DY };
 /** The Pins window's default dock: under the radar, right edges aligned. */
 export const PINS_DEFAULT_DOCK: FollowSnap = { to: 14, edge: 'bottom', align: 'right' };
-/** The Kill Tasks window's default dock: a follower under the Quests window, left-aligned. */
-export const KILL_TASKS_DEFAULT_DOCK: FollowSnap = { to: QUESTS_PINS_WINDOW_ID, edge: 'bottom', align: 'left' };
-/** Earlier defaults of the two (a saved entry exactly equal to one moves to the new default): Pins under Quests or under Kill Tasks, Kill Tasks under the radar. */
-export const PINS_OLD_DEFAULT_DOCKS: readonly FollowSnap[] = [
-  { to: QUESTS_PINS_WINDOW_ID, edge: 'bottom', align: 'left' },
-  { to: KILL_TASKS_WINDOW_ID, edge: 'bottom', align: 'left' },
-];
-export const KILL_TASKS_OLD_DEFAULT_DOCKS: readonly FollowSnap[] = [{ to: 14, edge: 'bottom', align: 'right' }];
+/** An earlier default of Pins, under Quests (a saved entry exactly equal to it moves to the new default). */
+export const PINS_OLD_DEFAULT_DOCKS: readonly FollowSnap[] = [{ to: QUESTS_PINS_WINDOW_ID, edge: 'bottom', align: 'left' }];
 /** The revision of the default docks (and of the radar's default size). A character migrates once per step. */
 export const DOCKS_REV = 2;
 /** The earlier default (docked above the chat); a saved entry exactly equal to it migrates to the new default. */
@@ -37,12 +31,12 @@ export const QUESTS_PINS_OLD_DEFAULT_DOCK: FollowSnap = { to: 8, edge: 'top', al
  * Windows added to the snap set after layouts were first saved: a saved layout with no entry for one of them (and no stored
  * position of its own) gets its default dock when it loads, so existing characters see the new window where new ones do.
  */
-export const LATE_DEFAULT_DOCK_IDS: readonly number[] = [QUESTS_PINS_WINDOW_ID, PINS_WINDOW_ID, KILL_TASKS_WINDOW_ID];
-export const SNAPPABLE_WINDOW_IDS: readonly number[] = [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17, 21, 22, 23, 24];
+export const LATE_DEFAULT_DOCK_IDS: readonly number[] = [QUESTS_PINS_WINDOW_ID, PINS_WINDOW_ID];
+export const SNAPPABLE_WINDOW_IDS: readonly number[] = [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17, 21, 22, 23];
 /** Window 9 is never a follow leader; a stored `to: 9` resolves as a missing leader. */
 export const NON_LEADER_WINDOW_IDS: readonly number[] = [9];
-/** The panels the player opens and closes (Quests, Quest List, Pins, Kill Tasks): a dock to one of them is kept while it is closed. */
-export const PLAYER_CLOSED_LEADER_IDS: readonly number[] = [QUESTS_PINS_WINDOW_ID, 22, PINS_WINDOW_ID, KILL_TASKS_WINDOW_ID];
+/** The panels the player opens and closes (Quests, Quest List, Pins): a dock to one of them is kept while it is closed. */
+export const PLAYER_CLOSED_LEADER_IDS: readonly number[] = [QUESTS_PINS_WINDOW_ID, 22, PINS_WINDOW_ID];
 
 export type HEdge = 'left' | 'right';
 export type VEdge = 'top' | 'bottom';
@@ -75,7 +69,8 @@ function parseSnap(id: number, raw: unknown): WindowSnap | null {
   const r = raw as Record<string, unknown>;
   if ('to' in r) {
     if (typeof r.to !== 'string' || !ID_RE.test(r.to)) return null;
-    const to = Number(r.to);
+    // A window docked to the retired Kill Tasks window docks to Quests instead (which itself then has no dock).
+    const to = Number(r.to) === RETIRED_KILL_TASKS_WINDOW_ID ? QUESTS_PINS_WINDOW_ID : Number(r.to);
     if (to === id) return null;
     if (typeof r.edge !== 'string' || !SIDES.includes(r.edge)) return null;
     const edge = r.edge as Side;
@@ -119,7 +114,7 @@ export function parseUiLayout(json: string): UiLayout | null {
   const ws = d.windows;
   const windows = new Map<number, WindowSnap>();
   if (typeof ws === 'object' && ws !== null && !Array.isArray(ws)) {
-    const ids = Object.keys(ws).filter((k) => ID_RE.test(k)).map(Number).sort((a, b) => a - b);
+    const ids = Object.keys(ws).filter((k) => ID_RE.test(k)).map(Number).filter((id) => id !== RETIRED_KILL_TASKS_WINDOW_ID).sort((a, b) => a - b);
     for (const id of ids) {
       if (windows.size >= MAX_WINDOWS) break;
       const snap = parseSnap(id, (ws as Record<string, unknown>)[String(id)]);
@@ -160,9 +155,8 @@ export function defaultLayout(): UiLayout {
       [12, { h: 'left', v: 'top', dx: 0, dy: 0 }],
       [14, { h: 'right', v: 'top', dx: 0, dy: 0 }],
       [QUESTS_PINS_WINDOW_ID, { ...QUESTS_PINS_DEFAULT_SNAP }],
-      // The Pins window docks under the radar (it is closed until opened); Kill Tasks docks under the Quests window.
+      // The Pins window docks under the radar (it is closed until opened).
       [PINS_WINDOW_ID, { ...PINS_DEFAULT_DOCK }],
-      [KILL_TASKS_WINDOW_ID, { ...KILL_TASKS_DEFAULT_DOCK }],
     ]),
   };
 }

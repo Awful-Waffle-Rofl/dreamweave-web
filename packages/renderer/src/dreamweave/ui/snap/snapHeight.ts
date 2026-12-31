@@ -1,6 +1,6 @@
 /**
  * DreamWeave UI window snapping: how tall a panel that grows with its content may get. It stops above the windows it has to
- * keep clear and scrolls instead (Kill Tasks, Pins). Everything is in the px of the panel's own layer.
+ * keep clear and scrolls instead (the Quests window's tabs, Pins). Everything is in the px of the panel's own layer.
  */
 import type { WindowSnapHooks } from './snapController.js';
 
@@ -25,6 +25,14 @@ export interface HeightCapOpts {
 /** Those of `ids` that are on screen, as keepClear wants them. */
 export function keepClearOf(rects: ReadonlyMap<number, HeightRect>, ids: readonly number[]): HeightRect[] {
   return ids.flatMap((id) => { const r = rects.get(id); return r ? [{ ...r, id }] : []; });
+}
+
+/**
+ * `keepClearOf` for a panel in page px (a child of document.body): the HUD's rects are in its design px, scaled down on a
+ * page smaller than 800x600. `scale` is page px per design px (hudDesignScale).
+ */
+export function keepClearOnPage(rects: ReadonlyMap<number, HeightRect>, ids: readonly number[], scale: { x: number; y: number }): HeightRect[] {
+  return keepClearOf(rects, ids).map((r) => ({ ...r, x: r.x * scale.x, y: r.y * scale.y, w: r.w * scale.x, h: r.h * scale.y }));
 }
 
 /**

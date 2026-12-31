@@ -96,7 +96,6 @@ import { QuickMoveRepeatGuard, isMuleVendorWcid } from '../dreamweave/input/quic
 import { readQuickMoveEnabled, setQuickMoveEnabled, QUICK_MOVE_OPTION_KEY, QUICK_MOVE_OPTION_LABEL } from '../dreamweave/input/quickMoveSettings.js';
 import { readQuestDirectionEnabled, setQuestDirectionEnabled, QUEST_DIRECTION_OPTION_KEY, QUEST_DIRECTION_OPTION_LABEL } from '../dreamweave/quests/questDirectionSettings.js';
 import { QP_OPTION_HINT, QP_OPTION_KEY, QP_OPTION_LABEL } from '../dreamweave/quests/questsPinsModel.js';
-import { KT_OPTION_KEY, KT_OPTION_LABEL, type KillTasksWindowControl } from '../dreamweave/quests/questWindowOptions.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import type { MapPin } from '../dreamweave/map/MapView.js';
 import { setPinCursor } from '../dreamweave/pins/pinCursor.js';
@@ -227,8 +226,6 @@ import { AC1999_SPELLBAR_DRAG_SCROLL, DragScrollClock, dragScrollRegion, layoutD
 import { isUseTargetCompatible, spellFormulaTargetingType, inqSpellTargetType } from '@ac/shared';
 import { buildCharacterInfoReport } from './CharacterInfoReport.js';
 import type { CharacterInfoSource } from './CharacterInfoReport.js';
-import { mountStampsSection, type StampsSectionHandle } from '../dreamweave/ui/charInfoStamps/stampsPanel.js';
-import type { StampsState } from '../dreamweave/quests/questTracker.js';
 import { AUG_IDS, charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
 import { buildVitaePanelText, vitaePenaltyPercent, VITAE_STRING_IDS } from './VitaePanelText.js';
 import type { VitaePanelSource } from './VitaePanelText.js';
@@ -3156,9 +3153,6 @@ export class GameUI {
   characterInfoSource: (() => CharacterInfoSource) | null = null;
   /** DreamWeave: the augmentation list under the Character Information text (null elsewhere and while the panel is shut). */
   private charInfoAugList: AugListHandle | null = null;
-  private charInfoStampsList: StampsSectionHandle | null = null;
-  /** DreamWeave Quest Stamps section data (main.ts wires the quest tracker store); null leaves the section out. */
-  charInfoStampsSource: { stamps: () => StampsState | null; subscribe: (fn: () => void) => () => void } | null = null;
 
   // Vitae panel (gmVitaeUI, element class 0x10000020, layout 0x21000020 —
   // CORE.5.b.a). A 300x362 window whose body is one text element
@@ -15442,19 +15436,6 @@ export class GameUI {
   private questsPinsControl: { wanted: boolean; setWanted(on: boolean): void } | null = null;
   setQuestsPinsWindowControl(c: { wanted: boolean; setWanted(on: boolean): void } | null): void { this.questsPinsControl = c; }
 
-  /** The Kill Tasks window as its checkbox sees it; set by main.ts (DreamWeave only). */
-  private killTasksControl: KillTasksWindowControl | null = null;
-  setKillTasksWindowControl(c: KillTasksWindowControl | null): void { this.killTasksControl = c; }
-  /** The window was turned on or off from outside the page (its x, the HUD icon, a Track): the checkbox follows, and it is not an unsaved edit. */
-  killTasksWindowChanged(wanted: boolean): void {
-    if (!this.killTasksControl) return;
-    this.optionsSettings[KT_OPTION_KEY] = wanted;
-    if (!this.bulkApplying) {
-      if (this.optionsSnapshot) this.optionsSnapshot[KT_OPTION_KEY] = wanted;
-      if (this.optionsPanelVisible) this.renderOptionsPanel();
-    }
-  }
-
   /** True while applyOptionsBulk runs: the window's own change notice must not repaint the page half-applied. */
   private bulkApplying = false;
 
@@ -27293,7 +27274,6 @@ export class GameUI {
 
   private disposeCharInfoAugs(): void {
     this.charInfoAugList?.dispose(); this.charInfoAugList = null;
-    this.charInfoStampsList?.dispose(); this.charInfoStampsList = null;
   }
 
   /** A property value arrived: the augmentation list (when shown) redraws if it is one of its counts. */
@@ -27396,12 +27376,6 @@ export class GameUI {
           viewer: () => inqPlayerCoords(this.playerMapCell.x, this.playerMapCell.y, this.playerMapCell.outside),
         },
       });
-    }
-    if (isDreamWeave() && this.charInfoStampsSource) {
-      // Quest Stamps (kind 4 of the quest tracker feed): after the augmentation list; hidden until a v2 server sends it.
-      const src = this.charInfoStampsSource;
-      this.charInfoStampsList = mountStampsSection({ doc: document, stamps: src.stamps, subscribe: src.subscribe, width: WRAP_W });
-      content.appendChild(this.charInfoStampsList.el);
     }
     body.appendChild(viewport);
     const bar = handle.elements.get(0x1000011e);
@@ -32265,7 +32239,6 @@ export class GameUI {
       // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       if (this.questsPinsControl) this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
-      if (this.killTasksControl) this.optionsSettings[KT_OPTION_KEY] = this.killTasksControl.wanted;
       if (isDreamWeave()) { const co = currentCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[HEALTH_BARS_OPTION_KEY] = co.healthBars; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown(); }
       if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
@@ -32858,11 +32831,6 @@ export class GameUI {
           this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
           this.addToggleRow(content, QP_OPTION_LABEL, QP_OPTION_KEY, (on) => this.questsPinsControl?.setWanted(on), false, undefined, QP_OPTION_HINT);
         }
-        // Kill Tasks window: its own per-character choice; no row on a server that sends no kill tasks.
-        if (this.killTasksControl?.supported) {
-          this.optionsSettings[KT_OPTION_KEY] = this.killTasksControl.wanted;
-          this.addToggleRow(content, KT_OPTION_LABEL, KT_OPTION_KEY, (on) => this.killTasksControl?.setWanted(on));
-        }
         // Item hover popover: own store (dreamweave/ui/itemPopover/settings.ts), not in the shared save. End-of-retail
         // only, the same gate as the popover itself (the 1999 client has no such popover).
         if (this.clientRules.appraisalText === 'eor') {
@@ -33044,7 +33012,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues, ...GameUI.dreamWeaveConfigDefaults(),
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [HOVER_HIGHLIGHT_OPTION_KEY]: (this.gfxController?.get().chosen ?? 'classic') !== 'classic', [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}), ...(this.killTasksControl ? { [KT_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests window defaults
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [HOVER_HIGHLIGHT_OPTION_KEY]: (this.gfxController?.get().chosen ?? 'classic') !== 'classic', [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests window defaults
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -33104,7 +33072,6 @@ export class GameUI {
       this.bulkApplying = true;
       try { this.questsPinsControl.setWanted(!!this.optionsSettings[QP_OPTION_KEY]); } finally { this.bulkApplying = false; }
     }
-    if (this.killTasksControl && KT_OPTION_KEY in target) this.killTasksControl.setWanted(!!this.optionsSettings[KT_OPTION_KEY]);
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
@@ -33754,7 +33721,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [HEALTH_BARS_OPTION_KEY]: _hpBars, [QP_OPTION_KEY]: _qp, [KT_OPTION_KEY]: _kt, [QUICK_MOVE_OPTION_KEY]: _quickMove, [QUEST_DIRECTION_OPTION_KEY]: _questDir, [HOVER_HIGHLIGHT_OPTION_KEY]: _hoverHl, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [HEALTH_BARS_OPTION_KEY]: _hpBars, [QP_OPTION_KEY]: _qp, [QUICK_MOVE_OPTION_KEY]: _quickMove, [QUEST_DIRECTION_OPTION_KEY]: _questDir, [HOVER_HIGHLIGHT_OPTION_KEY]: _hoverHl, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
