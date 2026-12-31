@@ -4,16 +4,16 @@
  */
 import type { ReleaseCase } from '../lib.ts';
 import { b1 } from './b1.ts';
-import { b11 } from './b11.ts';
-import { b12 } from './b12.ts';
-import { b14 } from './b14.ts';
-import { b15 } from './b15.ts';
 import { b2 } from './b2.ts';
 import { b3 } from './b3.ts';
 import { b4 } from './b4.ts';
 import { b5 } from './b5.ts';
 import { b6 } from './b6.ts';
 import { b7 } from './b7.ts';
+import { b11 } from './b11.ts';
+import { b12 } from './b12.ts';
+import { b14 } from './b14.ts';
+import { b15 } from './b15.ts';
 import { c2 } from './c2.ts';
 import { i1 } from './i1.ts';
 import { i2 } from './i2.ts';
@@ -22,16 +22,16 @@ import { q7 } from './q7.ts';
 
 export const CASES: readonly ReleaseCase[] = [
   b1,
-  b11,
-  b12,
-  b14,
-  b15,
   b2,
   b3,
   b4,
   b5,
   b6,
   b7,
+  b11,
+  b12,
+  b14,
+  b15,
   c2,
   i1,
   i2,
