@@ -365,6 +365,7 @@ import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
 import { KillTaskStore } from './dreamweave/quests/killTaskStore.js';
 import { createKillTasks } from './dreamweave/quests/killTasksWiring.js';
+import { createStamps } from './dreamweave/quests/stampsWiring.js';
 import { createRandomOffer } from './dreamweave/quests/randomOfferBox.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsGeometry, type QuestsPinsInput } from './dreamweave/quests/QuestsPinsPanel.js';
 import { createQuestWindowOptions } from './dreamweave/quests/questWindowOptions.js';
@@ -7117,7 +7118,7 @@ async function main() {
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (isDreamWeave()) combatOverlay?.teardown(); // combat overlays: the numbers and rows end with the session, and the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
-    questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false); killTasks.endSession(); randomOffer.endSession();
+    questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false); killTasks.endSession(); randomOffer.endSession(); questStamps.endSession();
     finishedQuestLeave.reset(); // the next character has its own finished-quest clock
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     rynthPolicy.teardown(); // DreamWeave RynthLink: the next login asks the server again
@@ -10297,7 +10298,8 @@ async function main() {
     },
     directions: questDirections,
     resized: () => gameUI.windowSnap?.placeFollowers(QUEST_TRACKER_WINDOW_ID),
-    tabs: () => ({ killTasks: killTasks.tab }),
+    tabs: () => ({ killTasks: killTasks.tab, stamps: questStamps.tab }),
+    stamps: () => questStamps.waiting(),
     keepClear: () => keepClearOf(gameUI.snapWindowRects(), QUESTS_KEEP_CLEAR_IDS),
     closed: () => killTaskDirections.stop(), // the Kill tasks tab's route ends with the window, not with a tab change or a fold
   });
@@ -10345,6 +10347,13 @@ async function main() {
     storage: () => pageStorage('local'),
     scope: () => pinsPanelScope,
     now: () => performance.now(),
+  });
+  // Quest stamps: the Stamps tab, the waiting count on the Quests icon and title, and the milestone pop-up.
+  const questStamps = createStamps(document, {
+    store: questTrackerStore,
+    icon: () => questsIcon,
+    notice: (n) => { if (isDreamWeave()) questsPinsPanel.onStampNotice(n); },
+    goMarketplace: () => gameUI.callbacks.onChatSend?.('/mp'),
   });
   // The Random offer box (wire v9): what a die picked, beside the window it was pressed in, until the player accepts or closes it.
   const randomOffer = createRandomOffer(document, document.body, {
@@ -10553,6 +10562,7 @@ async function main() {
     };
     const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm, openQuests: () => questsPinsPanel.reopen() });
     questsIcon = extraIcons.find((e) => e.classList.contains('dwap-quests')) ?? null;
+    questStamps.badge(); // the count may have arrived before the icon was built
     // The Loot switch's filter: the files are this browser's, the choice is the character's on this server (the launcher's
     // name for the world, else the connect address).
     const lootPicker = createLootFilterPicker({
