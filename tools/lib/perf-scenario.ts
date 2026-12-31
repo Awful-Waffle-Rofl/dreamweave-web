@@ -40,6 +40,8 @@ export interface ScenarioTier {
   adaptiveDegradeBias: number;
   /** The far-terrain LOD row (0 Retail, 1 Medium, 2 High; qualityTiers.ts `farTerrainDetail`). Absent: the preset's own value. */
   farTerrainDetail?: number;
+  /** The Distant Trees box (qualityTiers.ts `farScenery`). Absent: the preset's own value. */
+  farScenery?: boolean;
 }
 
 export interface ScenarioPins {
@@ -300,13 +302,14 @@ export function validateScenario(raw: unknown): string[] {
   if (typeof raw.preset !== 'string' || !GFX_PRESET_ORDER.includes(raw.preset as GfxPreset)) e.add('preset', `must be one of ${GFX_PRESET_ORDER.join(', ')}`);
   if (raw.notes !== undefined && typeof raw.notes !== 'string') e.add('notes', 'must be a string');
 
-  const tier = section(e, raw, 'tier', ['landscapeDrawDistance', 'degradeDistance', 'adaptiveDegrade', 'adaptiveDegradeBias', 'farTerrainDetail']);
+  const tier = section(e, raw, 'tier', ['landscapeDrawDistance', 'degradeDistance', 'adaptiveDegrade', 'adaptiveDegradeBias', 'farTerrainDetail', 'farScenery']);
   if (tier) {
     num(e, 'tier.landscapeDrawDistance', tier.landscapeDrawDistance, 1, 64, true);
     num(e, 'tier.degradeDistance', tier.degradeDistance, 0, 1000);
     if (typeof tier.adaptiveDegrade !== 'boolean') e.add('tier.adaptiveDegrade', 'must be a boolean');
     num(e, 'tier.adaptiveDegradeBias', tier.adaptiveDegradeBias, -1, 1);
     if (tier.farTerrainDetail !== undefined) num(e, 'tier.farTerrainDetail', tier.farTerrainDetail, 0, 2, true);
+    if (tier.farScenery !== undefined && typeof tier.farScenery !== 'boolean') e.add('tier.farScenery', 'must be a boolean');
   }
   const pins = section(e, raw, 'pins', ['degmul', 'renderAdapt', 'timeOfDay', 'dayGroup', 'skyEmitters']);
   if (pins) {
@@ -392,7 +395,7 @@ function serializeSpawnEntry(e: SpawnEntry): Record<string, unknown> {
 export function serializeScenario(s: PerfScenario): string {
   const ordered = {
     schema: s.schema, name: s.name, teleport: s.teleport, ...(s.realm === undefined ? {} : { realm: s.realm }), ...(s.prep === undefined ? {} : { prep: [...s.prep] }), heading: s.heading, pitch: s.pitch, cameraDistance: s.cameraDistance, preset: s.preset,
-    tier: { landscapeDrawDistance: s.tier.landscapeDrawDistance, degradeDistance: s.tier.degradeDistance, adaptiveDegrade: s.tier.adaptiveDegrade, adaptiveDegradeBias: s.tier.adaptiveDegradeBias, ...(s.tier.farTerrainDetail === undefined ? {} : { farTerrainDetail: s.tier.farTerrainDetail }) },
+    tier: { landscapeDrawDistance: s.tier.landscapeDrawDistance, degradeDistance: s.tier.degradeDistance, adaptiveDegrade: s.tier.adaptiveDegrade, adaptiveDegradeBias: s.tier.adaptiveDegradeBias, ...(s.tier.farTerrainDetail === undefined ? {} : { farTerrainDetail: s.tier.farTerrainDetail }), ...(s.tier.farScenery === undefined ? {} : { farScenery: s.tier.farScenery }) },
     pins: { degmul: s.pins.degmul, renderAdapt: s.pins.renderAdapt, timeOfDay: s.pins.timeOfDay, dayGroup: s.pins.dayGroup, skyEmitters: s.pins.skyEmitters },
     population: {
       mode: s.population.mode,
@@ -543,6 +546,8 @@ export interface PinState {
   position: { cellId: number; x: number; y: number } | null;
   /** `__ac.farTerrainDetail` (the row's stored value); absent when the page does not expose it. Judged only for a scenario that sets tier.farTerrainDetail. */
   farTerrainDetail?: number | null;
+  /** `__ac.farScenery` (the Distant Trees box); absent or null on a page from before the box, which draws no far trees: judged there, as false, only for a scenario that sets tier.farScenery. */
+  farScenery?: boolean | null;
   /** Errors the apply step caught (a setter that threw, a missing sky emitter list). Always empty on a pure read. */
   errors: string[];
 }
@@ -581,6 +586,7 @@ export function judgePins(s: PerfScenario, st: PinState): PinReport {
   add('adaptiveDegrade', rows.adaptiveDegrade, d?.adaptiveDegrade ?? null, d?.adaptiveDegrade === rows.adaptiveDegrade);
   add('landscapeDrawDistance', rows.landscapeDrawDistance, st.ldd, st.ldd === rows.landscapeDrawDistance);
   if (s.tier.farTerrainDetail !== undefined) add('farTerrainDetail', s.tier.farTerrainDetail, st.farTerrainDetail ?? null, st.farTerrainDetail === s.tier.farTerrainDetail);
+  if (s.tier.farScenery !== undefined || typeof st.farScenery === 'boolean') add('farScenery', rows.farScenery, st.farScenery ?? false, (st.farScenery ?? false) === rows.farScenery);
   for (const k of ['textureFiltering', 'landscapeTextureDetail', 'environmentTextureDetail'] as const) add(k, rows[k], st.tex?.[k] ?? null, st.tex?.[k] === rows[k]);
   add('buildingDetailTextures', rows.buildingDetailTextures, st.detail?.building ?? null, st.detail?.building === rows.buildingDetailTextures);
   add('landscapeDetailTextures', rows.landscapeDetailTextures, st.detail?.landscape ?? null, st.detail?.landscape === rows.landscapeDetailTextures);
@@ -625,6 +631,7 @@ const READ_PINS_FN_JS = `const readPins = () => {
     degrade: safe(() => { const p = ac.degradeLod.prefs; return { degradeDistance: p.degradeDistance, adaptiveDegradeBias: p.adaptiveDegradeBias, adaptiveDegrade: p.adaptiveDegrade }; }),
     ldd: safe(() => ac.landscapeDrawDistance),
     farTerrainDetail: safe(() => ac.farTerrainDetail),
+    farScenery: safe(() => ac.farScenery),
     tex: safe(() => { const v = ac.textureSamplerPrefs.values; return { textureFiltering: v.textureFiltering, landscapeTextureDetail: v.landscapeTextureDetail, environmentTextureDetail: v.environmentTextureDetail }; }),
     detail: safe(() => ({ building: ac.detailTexturing.isEnabled, landscape: ac.detailTexturing.isLandscapeEnabled })),
     highResMounted: safe(() => ac.textureSamplerPrefs.highResMounted),

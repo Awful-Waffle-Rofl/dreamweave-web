@@ -389,6 +389,30 @@ describe.skipIf(!HAS_DATS)('acgl2 far scenery over the real world (needs the cli
     expect(all).toBeGreaterThan(10);
   });
 
+  it('from inside a building: drawn with the landscape, before the depth clear that puts the room in front; not at all where the landscape is not drawn', () => {
+    const { fake, a } = world(), at: [number, number, number] = [0xa9 * 192 + 24, 90, 0xb4 * 192 - 60], CELL = 0xa9b40100;
+    a.loadBlock(ids[0], true); a.loadBlock(ids[1], false);
+    expect(a.loadCell(CELL)).toBe(true);
+    const ids32 = { ids: Uint32Array.of(CELL), count: 1 }, none = { ids: new Uint32Array(0), count: 0 }, rects = { ids: Uint32Array.of(CELL), vals: Float64Array.of(-1, -1, 1, 1), count: 1 };
+    const step = (mode: 0 | 1 | 2, landscape: boolean) => {
+      const from = fake.log.length;
+      a.setCellFrame({ mode, frameNo: 1, landscape, drawn: mode === 0 ? none : ids32, rects: mode === 0 ? { ...none, vals: new Float64Array(0) } : rects, openGate: none, pool: none } as never);
+      a.beginFrame({ ...frame(at), farScenery: { ...FAR_DEFAULTS, budgetMs: 1000 } }); a.drawOpaque(TARGET);
+      const calls = fake.since(from), index = (hit: (c: (typeof calls)[number]) => boolean) => calls.flatMap((c, i) => (hit(c) ? [i] : []));
+      return { far: index((c) => c.name === 'drawArraysInstanced'), clear: index((c) => c.name === 'clear' && c.args[0] === fake.gl.DEPTH_BUFFER_BIT), draws: index((c) => /^draw|MultiDraw/i.test(c.name)) };
+    };
+    for (let i = 0; i < 80; i++) step(0, true);
+    expect(step(0, true).far.length).toBeGreaterThan(0);
+    const inside = step(1, true);
+    expect(inside.far.length).toBeGreaterThan(0);
+    expect(inside.clear).toHaveLength(1);
+    expect(inside.far.at(-1)!).toBeLessThan(inside.clear[0]); // with the landscape, before the clear
+    expect(inside.draws.at(-1)!).toBeGreaterThan(inside.clear[0]); // the room, after it
+    expect(step(1, false).far).toEqual([]); // no opening shows the landscape
+    expect(step(2, true).far).toEqual([]); // a dungeon
+    expect(step(0, true).far.length).toBeGreaterThan(0); // and back outside
+  });
+
   it('draws past the object ring, gives the terrain array back its unit, and goes away with the knob', () => {
     const { fake, a } = world(), at: [number, number, number] = [0xa9 * 192 + 24, 90, 0xb4 * 192 - 60];
     a.loadBlock(ids[0], true); a.loadBlock(ids[1], false);

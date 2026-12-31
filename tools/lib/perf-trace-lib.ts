@@ -105,8 +105,8 @@ export function parseTraceArgs(argv: string[], now: () => Date = () => new Date(
  * The scenario at another tier, in full. `gotoScenarioTask` pins `scenarioTierRows(s)` = TIER_ROWS[s.preset] overlaid with s.tier, through the setters the tier buttons use after
  * `gfx.setPreset(preset, { clearOverrides: true })`. setPreset alone leaves the draw distance, degrade distance, texture rows and far-terrain row where they were
  * (qualityTiers.ts and GfxSettings.ts say so; tests/verify-perf-ablate-tiers.ts pins it), so a scenario that only changed `preset` would measure the OLD tier's rows under the new
- * preset's effects. The five rows a scenario file carries are replaced by the new tier's here; the other five (textures, filtering, detail textures) come from TIER_ROWS[preset] in
- * `scenarioTierRows` already, and the pin check judges all ten.
+ * preset's effects. The rows a scenario file carries are replaced by the new tier's here; the others (textures, filtering, detail textures, Distant Trees) come from TIER_ROWS[preset] in
+ * `scenarioTierRows` already, and the pin check judges them all.
  */
 export function withPreset(s: PerfScenario, preset: GfxPreset | null): PerfScenario {
   if (preset === null || preset === s.preset) return s;

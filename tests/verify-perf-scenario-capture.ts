@@ -503,3 +503,31 @@ describe('far-terrain detail in a captured scenario', () => {
     expect(applyPinsJs(none)).toContain('"farTerrainDetail":2'); // the preset's own row (high = 2) still applies
   });
 });
+
+describe('the Distant Trees box in a captured scenario', () => {
+  const file = (farScenery?: boolean) => JSON.stringify(buildScenario({ ...state(farScenery === undefined ? {} : { farScenery }), name: 'v', at: AT }), null, 2) + '\n';
+  const pinState = (farScenery?: boolean | null): PinState => ({
+    preset: null, chosenEffects: null, degrade: null, ldd: null, tex: null, detail: null, highResMounted: null, degMulPinned: null, urlRenderAdapt: null, urlDegmul: null,
+    tod: null, group: null, sky: null, boom: null, yaw: null, pitch: null, viewPitch: null, position: null, errors: [],
+    ...(farScenery === undefined ? {} : { farScenery }),
+  });
+  it('is recorded only when the page reported it; the file validates and round-trips; a value that is not a boolean is refused', () => {
+    expect('farScenery' in (JSON.parse(file()) as { tier: object }).tier).toBe(false);
+    const text = file(false);
+    expect((JSON.parse(text) as { tier: { farScenery: unknown } }).tier.farScenery).toBe(false);
+    expect(validateScenario(JSON.parse(text))).toEqual([]);
+    expect(serializeScenario(parseScenario(text))).toBe(text);
+    const bad = JSON.parse(text); bad.tier.farScenery = 1;
+    expect(validateScenario(bad).join('\n')).toMatch(/tier\.farScenery/);
+  });
+  it('replay: the captured value is pinned over the preset\'s; a page from before the box is judged only for a scenario that sets it', () => {
+    const off = parseScenario(file(false)), on = parseScenario(file(true)), none = parseScenario(file());
+    expect(applyPinsJs(off)).toContain('"farScenery":false');
+    expect(applyPinsJs(none)).toContain('"farScenery":true'); // High's own row
+    const pin = (sc: typeof off, v?: boolean | null) => judgePins(sc, pinState(v)).checks.find((c) => c.pin === 'farScenery');
+    expect([pin(off, false)!.ok, pin(off, true)!.ok, pin(off, null)!.ok, pin(off)!.ok]).toEqual([true, false, true, true]); // an older page draws none, which is what this scenario asks for
+    expect([pin(on, true)!.ok, pin(on, null)!.ok, pin(on)!.ok]).toEqual([true, false, false]);
+    expect([pin(none, true)!.ok, pin(none, false)!.ok]).toEqual([true, false]);
+    expect([pin(none, null), pin(none)]).toEqual([undefined, undefined]);
+  });
+});

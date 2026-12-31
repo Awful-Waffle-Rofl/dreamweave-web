@@ -7,12 +7,13 @@ import { describe, expect, it } from 'vitest';
 import * as core from '../packages/acgl2/src/index.js';
 import { programPlan, readCapabilities, linkCostOf } from '../packages/acgl2/src/index.js';
 import { earlyProgramsInput, type EarlyProgramsDeps } from '../packages/renderer/src/dreamweave/acgl2/earlyPrograms.ts';
+import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { fakeContext, linkedTexts, specText, storageWith, takeOver } from './_harness/earlyProgramsRig.ts';
 
 const PRESETS: GfxPreset[] = ['classic', 'low', 'medium', 'high'];
 const deps = (preset: GfxPreset, oneCopy: boolean, search = ''): EarlyProgramsDeps => ({
-  renderer: null, door: { inCharge: () => true, state: () => 'door' }, search, softwareGpu: false, noRender: false, urlLogin: false, fastBoot: false, ac1999World: false,
+  renderer: null, door: { inCharge: () => true, state: () => 'door' }, search, softwareGpu: false, farSceneryRow: TIER_ROWS[preset].farScenery, noRender: false, urlLogin: false, fastBoot: false, ac1999World: false,
   oneCopyOn: () => oneCopy, particleRecords: () => true, storage: storageWith(preset),
 });
 

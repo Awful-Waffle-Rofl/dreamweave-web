@@ -342,10 +342,15 @@ describe('__ac.acgl2 handle', () => {
 });
 
 describe('the local player\'s kill switch (A4.7b)', () => {
-  it('?acgl2far=1 turns the far scenery on with the shipped settings; anything else, and a player build, leaves it off; an object overrides parts of them', () => {
-    expect(farSceneryInput(createAcgl2Handle('?acgl2far=1').knobs.farScenery)).toEqual(FAR_DEFAULTS);
-    for (const search of ['', '?acgl2far=0', '?acgl2far=', acgl2SearchFor('?acgl2far=1', false)]) expect(farSceneryInput(createAcgl2Handle(search).knobs.farScenery)).toBeNull();
-    expect(farSceneryInput({ minPx: 6 })).toEqual({ ...FAR_DEFAULTS, minPx: 6 });
+  it('the Distant Trees row decides; ?acgl2far=1 or =0 forces it on or off, never in a player build; an object forces it on and overrides parts of the shipped settings', () => {
+    const input = (search: string, row: boolean) => farSceneryInput(createAcgl2Handle(search).knobs.farScenery, row);
+    for (const search of ['', '?acgl2far=', '?acgl2far=x', acgl2SearchFor('?acgl2far=1', false), acgl2SearchFor('?acgl2far=0', false)]) {
+      expect(input(search, true), search).toEqual(FAR_DEFAULTS);
+      expect(input(search, false), search).toBeNull();
+    }
+    expect(input('?acgl2far=1', false)).toEqual(FAR_DEFAULTS);
+    expect(input('?acgl2far=0', true)).toBeNull();
+    expect(farSceneryInput({ minPx: 6 }, false)).toEqual({ ...FAR_DEFAULTS, minPx: 6 });
   });
   it('?acgl2skip=self is `knobs.objects.skipSelf` and nothing else: the other-player kind knob and the rest stay as they were', () => {
     const on = createAcgl2Handle('?acgl2=1&acgl2skip=self').knobs.objects;
@@ -373,8 +378,8 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
 function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown; godRaysAtActive?: unknown; strengthAtActive?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number }; grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; recv?: boolean; groundCells?: number; loadedCells?: number; groundArmed?: boolean } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
-  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[]; seenRecords: unknown[]; seenFrames: Array<{ scheme: unknown; radius: unknown }> } = {
-    calls, feedCalls, seenSky: [], seenRecords: [], seenFrames: [],
+  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[]; seenRecords: unknown[]; seenFrames: Array<{ scheme: unknown; radius: unknown }>; seenFar: unknown[] } = {
+    calls, feedCalls, seenSky: [], seenRecords: [], seenFrames: [], seenFar: [],
     health: opts.health ?? { ok: true },
     programsReady: () => true,
     finishPrograms: () => opts.linkFail ?? null,
@@ -382,7 +387,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     profile: false,
     dispose: () => { calls.push('dispose'); },
     invalidateGlState: () => { calls.push('invalidate'); if (opts.throwIn === 'invalidateGlState') throw new Error('gl state broke'); },
-    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); a.seenRecords.push(f.particleRecords); a.seenFrames.push({ scheme: f.farLodScheme, radius: f.grass?.radiusM }); },
+    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); a.seenRecords.push(f.particleRecords); a.seenFrames.push({ scheme: f.farLodScheme, radius: f.grass?.radiusM }); a.seenFar.push(f.farScenery); },
     drawSky: (_t, pass) => { calls.push(`sky${pass}`); return 0; },
     drawOpaque: () => { calls.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('not implemented'); },
     drawAlpha: () => { calls.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('alpha broke'); },
@@ -407,7 +412,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { farRow?: 'retail' | 'high'; notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
+function rig(opts: { treesRow?: () => boolean; farRow?: 'retail' | 'high'; notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -437,7 +442,7 @@ function rig(opts: { farRow?: 'retail' | 'high'; notices?: Array<string | null>;
   const inst = installAcgl2({
     host, search: opts.search ?? '', notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
     roots: { skyPresent: opts.skyPresentFn ?? (() => !!opts.skyPresent) },
-    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, farLodScheme: () => opts.farRow ?? 'high', landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, farLodScheme: () => opts.farRow ?? 'high', ...(opts.treesRow ? { farSceneryRow: opts.treesRow } : {}), landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
     worldParticles: opts.worldParticles,
@@ -706,6 +711,17 @@ describe('acgl2 world feed', () => {
         Object.assign(r.inst.handle.knobs, { grassRadius: null }); r.frame(); expect(a.seenFrames.at(-1)).toEqual(own);
       }
     } finally { Object.assign(grassRecord, g); }
+  });
+  it('the Distant Trees row reaches the frame and is read again every frame; the knob wins over it either way; a host without the row draws none', async () => {
+    let on = true;
+    const a = fakeAcgl2(), r = rig({ acgl2: a, treesRow: () => on }); expect(await r.enable()).toBe(true);
+    const next = (): unknown => { r.frame(); return a.seenFar.at(-1); };
+    expect(next()).toEqual(FAR_DEFAULTS);
+    r.inst.handle.knobs.farScenery = false; expect(next()).toBeNull();
+    r.inst.handle.knobs.farScenery = null; on = false; expect(next()).toBeNull();
+    r.inst.handle.knobs.farScenery = true; expect(next()).toEqual(FAR_DEFAULTS);
+    const b = fakeAcgl2(), none = rig({ acgl2: b }); expect(await none.enable()).toBe(true);
+    none.frame(); expect(b.seenFar.at(-1)).toBeNull();
   });
   it('info().grass reports the passive grass: { drawing, instances, draws, rebuilds, failure }, built on request; null before acgl2 is built and for a core without grass', async () => {
     const g = { drawing: true, instances: 61009, draws: 1, rebuilds: 4, failure: null };

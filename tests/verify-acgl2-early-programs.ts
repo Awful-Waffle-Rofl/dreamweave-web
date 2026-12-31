@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import * as core from '../packages/acgl2/src/index.js';
 import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, linkCostOf, peekProgramBank, peekLinkQueue, programBankFor, programPlan, readCapabilities } from '../packages/acgl2/src/index.js';
 import { EARLY_PROGRAMS_SLICE_MS, earlyProgramsInput, earlyProgramsRefusal, startEarlyPrograms, type EarlyProgramsDeps } from '../packages/renderer/src/dreamweave/acgl2/earlyPrograms.ts';
+import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import type { HandoffPhase } from '../packages/renderer/src/dreamweave/frontdoor/handoff.ts';
 import { fakeContext, frames, linkedTexts, specText, storageWith, takeOver, type FakeContext } from './_harness/earlyProgramsRig.ts';
@@ -17,7 +18,7 @@ function door(x: FakeContext, preset: GfxPreset = 'high', over: Partial<EarlyPro
   const deps: EarlyProgramsDeps = {
     renderer: { getContext: () => x.fake.gl, domElement: canvas },
     door: { inCharge: () => state.charge, state: () => state.phase },
-    search: '', softwareGpu: false, noRender: false, urlLogin: false, fastBoot: false, ac1999World: false,
+    search: '', softwareGpu: false, farSceneryRow: TIER_ROWS[preset].farScenery, noRender: false, urlLogin: false, fastBoot: false, ac1999World: false,
     switchOn: () => true, linkQueueOn: () => true, oneCopyOn: () => true, particleRecords: () => true, storage: storageWith(preset), timers: x.c.timers,
     load: async () => { state.loads++; return core; },
     ...over,
@@ -54,6 +55,15 @@ describe('pages that start nothing', () => {
     expect(d.state.loads).toBe(0);
     expect(x.fake.log.length).toBe(from);
     expect(peekProgramBank(x.fake.gl)).toBeNull();
+  });
+});
+
+describe('Distant Trees', () => {
+  it('a saved box links the far tree programs early; unticked, or under Classic, they are not in the plan', () => {
+    const x = fakeContext('queued');
+    const far = (preset: GfxPreset, farSceneryRow: unknown) => door(x, preset, { farSceneryRow }).input().features.farScenery === true;
+    expect(door(x, 'high').input().features.farScenery).toBe(true); // High's own row
+    expect([far('high', false), far('medium', true), far('classic', true), far('high', undefined)]).toEqual([false, true, false, false]);
   });
 });
 

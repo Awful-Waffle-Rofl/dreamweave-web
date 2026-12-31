@@ -97,4 +97,6 @@ export interface UIHost {
   setLandscapeDrawDistance?(blocks: number): boolean;
   /** DreamWeave Enhanced Graphics: the far-terrain detail row's stored value (0 Retail / 1 Medium / 2 High). main.ts keeps Classic on retail. */
   setFarTerrainDetail?(setting: unknown): boolean;
+  /** DreamWeave Enhanced Graphics: the Distant Trees box (trees past the object ring). main.ts keeps Classic without. */
+  setFarScenery?(setting: unknown): boolean;
 }

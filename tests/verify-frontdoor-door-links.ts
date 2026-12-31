@@ -124,7 +124,7 @@ function door(x: ReturnType<typeof contexts>, links: DoorLinks, over: Partial<Ea
   const run = startEarlyPrograms({
     renderer: { getContext: () => x.game.gl, domElement: new EventTarget() },
     door: { inCharge: () => true, state: () => state.phase },
-    search: '', softwareGpu: false, noRender: false, urlLogin: false, fastBoot: false, ac1999World: false,
+    search: '', softwareGpu: false, farSceneryRow: false, noRender: false, urlLogin: false, fastBoot: false, ac1999World: false,
     switchOn: () => true, linkQueueOn: () => true, oneCopyOn: () => true, particleRecords: () => true, storage: storageWith('high'), timers: x.c.timers,
     load: async () => core, links, ...over,
   });

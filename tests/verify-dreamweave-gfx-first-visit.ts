@@ -5,7 +5,7 @@ import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { EOR_ERA_ID, eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { AC1999_WORLD_RULES, EOR_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
 import { eraOptionsStoreKey } from '../packages/renderer/src/ui/EraOptionPrefs.js';
-import { migrateFarTerrainDetail, readDetectionBlob, runFirstVisitDetection, runFirstVisitStartup, type FirstVisitDeps } from '../packages/renderer/src/dreamweave/gfx/firstVisit.js';
+import { migrateAddedTierRows, readDetectionBlob, runFirstVisitDetection, runFirstVisitStartup, type FirstVisitDeps } from '../packages/renderer/src/dreamweave/gfx/firstVisit.js';
 import { GFX_STORAGE_KEY } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { TIER_META_KEY } from '../packages/renderer/src/dreamweave/gfx/tierMeta.js';
 import { TIER_ROWS, deriveTier, tierRowValues, untouchedValues, visibleTierRows, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
@@ -25,9 +25,9 @@ class ThrowingStorage extends MemStorage {
 }
 
 const ALL: TierRowKey[] = ['landscapeTextureDetail', 'environmentTextureDetail', 'textureFiltering', 'landscapeDrawDistance',
-  'buildingDetailTextures', 'landscapeDetailTextures', 'adaptiveDegrade', 'adaptiveDegradeBias', 'degradeDistance', 'farTerrainDetail'];
+  'buildingDetailTextures', 'landscapeDetailTextures', 'adaptiveDegrade', 'adaptiveDegradeBias', 'degradeDistance', 'farTerrainDetail', 'farScenery'];
 const DEFAULTS = { landscapeTextureDetail: 2, environmentTextureDetail: 1, textureFiltering: 0, landscapeDrawDistance: 8,
-  buildingDetailTextures: false, landscapeDetailTextures: false, adaptiveDegrade: false, adaptiveDegradeBias: 0, degradeDistance: 50, farTerrainDetail: 0 };
+  buildingDetailTextures: false, landscapeDetailTextures: false, adaptiveDegrade: false, adaptiveDegradeBias: 0, degradeDistance: 50, farTerrainDetail: 0, farScenery: false };
 const untouched = untouchedValues(DEFAULTS, { landscapeDrawDistance: 3, adaptiveDegrade: true });
 const visible = new Set<TierRowKey>(ALL.filter((k) => k !== 'degradeDistance'));
 
@@ -177,7 +177,7 @@ describe('detection reads the per-era option stores too', () => {
   });
 });
 
-describe('migrateFarTerrainDetail: players saved before the far-terrain row existed', () => {
+describe('migrateAddedTierRows: players saved before a row existed', () => {
   /** A saved graphics choice plus a saved options blob (the tier rows a Medium or High player would have written before the row). */
   function saved(chosen: string | null, blob: Record<string, unknown> | null) {
     const store = new MemStorage();
@@ -196,52 +196,67 @@ describe('migrateFarTerrainDetail: players saved before the far-terrain row exis
   it.each([['medium', 1], ['high', 2]] as const)('chosen %s with no farTerrainDetail key persists the tier value once, so the tier derives and is not Custom', (chosen, want) => {
     const s = saved(chosen, without(chosen));
     expect(deriveTier({ ...without(chosen), farTerrainDetail: 0 }, chosen, visible)).toBe('custom'); // the bug being fixed
-    expect(migrateFarTerrainDetail(s.deps)).toBe(true);
+    expect(migrateAddedTierRows(s.deps)).toBe(true);
     expect(s.written).toEqual([{ farTerrainDetail: want }]);
     expect(deriveTier(s.blob()!, chosen, visible)).toBe(chosen);
-    expect(migrateFarTerrainDetail(s.deps)).toBe(false); // idempotent: the key is there now
+    expect(migrateAddedTierRows(s.deps)).toBe(false); // idempotent: the key is there now
     expect(s.written.length).toBe(1);
   });
-  it('a blob with no tier rows at all (only the choice saved) also gets the tier value', () => {
+  it('a blob with no tier rows at all (only the choice saved) also gets the tier values', () => {
     const s = saved('high', null);
-    expect(migrateFarTerrainDetail(s.deps)).toBe(true);
-    expect(s.written).toEqual([{ farTerrainDetail: 2 }]);
+    expect(migrateAddedTierRows(s.deps)).toBe(true);
+    expect(s.written).toEqual([{ farTerrainDetail: 2, farScenery: true }]);
+  });
+  it('a High player saved before Distant Trees gets it on, once; a Medium player gets nothing written, because off is what a missing key reads as', () => {
+    const old = (t: 'medium' | 'high') => { const r = { ...tierRowValues(t, visible) }; delete r.farScenery; return r; };
+    const s = saved('high', old('high'));
+    expect(deriveTier({ ...old('high'), farScenery: false }, 'high', visible)).toBe('custom'); // what the player would see without the upgrade
+    expect(migrateAddedTierRows(s.deps)).toBe(true);
+    expect(s.written).toEqual([{ farScenery: true }]);
+    expect(deriveTier(s.blob()!, 'high', visible)).toBe('high');
+    expect(migrateAddedTierRows(s.deps)).toBe(false);
+    const med = saved('medium', old('medium'));
+    expect(migrateAddedTierRows(med.deps)).toBe(false);
+    expect(med.written).toEqual([]);
+    const off = saved('high', { ...old('high'), farScenery: false }); // the player's own choice
+    expect(migrateAddedTierRows(off.deps)).toBe(false);
+    expect(off.written).toEqual([]);
   });
   it('a present key is never overwritten, whatever its value', () => {
     for (const v of [0, 1, 2]) {
       const s = saved('high', { ...without('high'), farTerrainDetail: v });
-      expect(migrateFarTerrainDetail(s.deps)).toBe(false);
+      expect(migrateAddedTierRows(s.deps)).toBe(false);
       expect(s.written).toEqual([]);
     }
   });
   it('classic, low, an unknown choice, no saved choice and unreadable storage are left alone', () => {
     for (const chosen of ['classic', 'low', 'custom', 'extreme', '', null]) {
       const s = saved(chosen, without('high'));
-      expect(migrateFarTerrainDetail(s.deps), String(chosen)).toBe(false);
+      expect(migrateAddedTierRows(s.deps), String(chosen)).toBe(false);
       expect(s.written).toEqual([]);
     }
     const bad = saved('high', without('high'));
     bad.deps.storage = () => new ThrowingStorage();
-    expect(migrateFarTerrainDetail(bad.deps)).toBe(false);
+    expect(migrateAddedTierRows(bad.deps)).toBe(false);
     const corrupt = saved('high', without('high'));
     (corrupt.deps.storage() as MemStorage).setItem(GFX_STORAGE_KEY, '{not json');
-    expect(migrateFarTerrainDetail(corrupt.deps)).toBe(false);
+    expect(migrateAddedTierRows(corrupt.deps)).toBe(false);
     expect(corrupt.written).toEqual([]);
   });
   it('a stored choice of the withdrawn Ultra preset is left alone: the far-terrain upgrade is for Medium and High only (the settings store reads it as High; this raw migration does not)', () => {
     const s = saved('ultra', without('high'));
-    expect(migrateFarTerrainDetail(s.deps)).toBe(false);
+    expect(migrateAddedTierRows(s.deps)).toBe(false);
     expect(s.written).toEqual([]);
   });
   it('a row the era does not offer is not written', () => {
     const s = saved('high', without('high'));
     s.deps.visibleRows = new Set([...visible].filter((k) => k !== 'farTerrainDetail'));
-    expect(migrateFarTerrainDetail(s.deps)).toBe(false);
+    expect(migrateAddedTierRows(s.deps)).toBe(false);
   });
   it('after a first-visit detection the key is already there, so migration adds nothing', () => {
     const { store, persisted, deps } = setup();
     expect(runFirstVisitDetection(deps)).toBe('high');
-    expect(migrateFarTerrainDetail({ storage: deps.storage, visibleRows: visible, readBlob: () => persisted[0], persistRows: () => { throw new Error('must not write'); } })).toBe(false);
+    expect(migrateAddedTierRows({ storage: deps.storage, visibleRows: visible, readBlob: () => persisted[0], persistRows: () => { throw new Error('must not write'); } })).toBe(false);
     expect(store.getItem(GFX_STORAGE_KEY)).not.toBeNull();
   });
 });
