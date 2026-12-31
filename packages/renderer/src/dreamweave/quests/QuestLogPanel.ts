@@ -829,10 +829,7 @@ export class QuestLogPanel {
     const inBody = !!active && active !== this.doc.body && sh.body.contains(active);
     const activeRowId = inBody ? (active!.closest('.dwql-row') as HTMLElement | null)?.dataset.questId : undefined;
     const activeFold = inBody ? active!.dataset.fold : undefined;
-    // Placed in place, not replaceChildren: a header taken out and put back in the middle of a click loses the click.
-    const keep = new Set<Node>(nodes);
-    for (const old of [...sh.body.childNodes]) if (!keep.has(old)) old.remove();
-    nodes.forEach((node, i) => { if (sh.body.childNodes[i] !== node) sh.body.insertBefore(node, sh.body.childNodes[i] ?? null); });
+    this.placeNodes(sh.body, nodes);
     if (inBody && this.doc.activeElement !== active) {
       // A reused element is focused again as it is; a rebuilt row or section header gets focus on its matching control.
       if (sh.body.contains(active!)) active!.focus();
@@ -847,6 +844,13 @@ export class QuestLogPanel {
       this.renderLimit += LIST_PAGE_ROWS;
       this.redrawList();
     }
+  }
+
+  /** Placed in place, not replaceChildren: a header taken out and put back in the middle of a click loses the click. */
+  private placeNodes(body: HTMLElement, nodes: readonly HTMLElement[]): void {
+    const keep = new Set<Node>(nodes);
+    for (const old of [...body.childNodes]) if (!keep.has(old)) old.remove();
+    nodes.forEach((node, i) => { if (body.childNodes[i] !== node) body.insertBefore(node, body.childNodes[i] ?? null); });
   }
 
   /** A stroked icon on the 24 px box, in the text's colour. */

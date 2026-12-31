@@ -978,7 +978,7 @@ describe('Quest List: debounced search and incremental rows (happy-dom)', () => 
       m.panel.open();
       m.update();
       const body = m.doc.querySelector('.dwql-body') as HTMLElement;
-      const rebuild = vi.spyOn(body, 'replaceChildren');
+      const rebuild = vi.spyOn(m.panel as unknown as { placeNodes(): void }, 'placeNodes');
       vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS + 5);
       expect(rebuild).not.toHaveBeenCalled(); // the old timer never fired
       expect((m.doc.querySelector('.dwql-search') as HTMLInputElement).value).toBe('');
@@ -991,7 +991,7 @@ describe('Quest List: debounced search and incremental rows (happy-dom)', () => 
     try {
       const ref = { v: mkEntries(300) };
       const m = await mountList(ref);
-      const rebuild = vi.spyOn(m.body, 'replaceChildren');
+      const rebuild = vi.spyOn(m.panel as unknown as { placeNodes(): void }, 'placeNodes');
       for (const v of ['q', 'qu', 'que', 'ques', 'quest 2']) { m.type(v); vi.advanceTimersByTime(30); }
       expect(rebuild).toHaveBeenCalledTimes(0);
       vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS + 5);
