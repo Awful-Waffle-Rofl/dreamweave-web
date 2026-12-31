@@ -653,7 +653,7 @@ describe('enterWorldFirefox with the real BidiGamePage and a fake BiDi server', 
     expect(methods).toContain('browsingContext.setViewport');
     expect(received.find((m) => m.method === 'browsingContext.setViewport')!.params.viewport).toEqual({ width: 1568, height: 775 });
     const nav = received.find((m) => m.method === 'browsingContext.navigate')!;
-    expect(nav.params).toMatchObject({ url: URL_, wait: 'interactive' });
+    expect(nav.params).toMatchObject({ url: `${URL_}&fastboot=0`, wait: 'interactive' }); // own game files: ownFilesPageUrl
     const sf = received.find((m) => m.method === 'input.setFiles')!;
     expect(sf.params.files[0]).toBe(`C:\\Users\\jdoe\\dw-files\\${DAT_FILE_NAMES[ALL_ROLES[0]]}`);
     expect(sf.params.element).toEqual({ sharedId: 'node-1' });
