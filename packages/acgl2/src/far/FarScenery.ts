@@ -39,8 +39,10 @@ const SIDE_INDEX: Readonly<Record<8 | 4 | 2 | 1, number>> = { 8: 0, 4: 1, 2: 2, 
 /** Frames between two asks for a block that waits for a file. */
 const RETRY_FRAMES = 15;
 const BAKE_IDLE_FRAMES = 600;
-/** While more blocks are on their way, a sector's new blocks wait up to this many frames so one upload brings several. */
+/** While more blocks are on their way, a sector's new blocks wait this many frames so one upload brings several (then one waiting sector goes up a frame, the oldest first). */
 const GROW_FRAMES = 12;
+/** A block shows without a model whose picture is still not here this long after its upload (a texture file that never comes must not hide its neighbours). */
+const PICTURE_WAIT_MS = 3000;
 
 export interface FarStats { blocks: number; waiting: number; models: number; instances: number; drawnInstances: number; draws: number; sectors: number; refused: number; samples: number; buildMs: number; bakes: number; textureBytes: number }
 
@@ -66,8 +68,8 @@ export interface FarDeps {
 
 /** `index` is the picture slot, -1 without one; `uses` the loaded blocks with an instance of it; `rec` is held only while it waits for its bake. */
 interface Model { index: number; readonly objId: number; readonly halfW: number; readonly y0: number; readonly y1: number; readonly depth: number; rec: ObjectRec | null; uses: number; readonly deg: Array<readonly GfxObjLOD[]> }
-/** `ground`: per instance its height on ground drawn with 8, 4, 2 and 1 cells a side; `side` is the index of the one in use. `at`: its place in the sector (0..15); `born`: when it began to dissolve in, -1 before, -2 before it is uploaded. */
-interface Block { readonly id: number; n: number; data: ArrayBuffer | null; ground: Float32Array | null; side: number; near: boolean; readonly sector: number; readonly models: Set<Model>; readonly at: number; born: number }
+/** `ground`: per instance its height on ground drawn with 8, 4, 2 and 1 cells a side; `side` is the index of the one in use. `at`: its place in the sector (0..15); `born`: when it began to dissolve in, -1 before, -2 before it is uploaded (`upAt`: when it was). */
+interface Block { readonly id: number; n: number; data: ArrayBuffer | null; ground: Float32Array | null; side: number; near: boolean; readonly sector: number; readonly models: Set<Model>; readonly at: number; born: number; upAt: number }
 /** Scenery of one block: `ground` holds four heights per placement (see `Block`). */
 export interface FarPlacements { placements: SceneryPlacement[]; ground: Float32Array }
 interface Sector { key: number; ox: number; oz: number; blocks: Set<Block>; vao: WebGLVertexArrayObject | null; vbo: WebGLBuffer | null; n: number; heights: Float32Array; dirty: boolean; grownAt: number; fading: boolean; readonly fade: Float32Array; cx: number; cy: number; cz: number; r: number; dist: number }
@@ -131,7 +133,7 @@ export class FarScenery {
   add(id: number, near: boolean): void {
     const have = this.blocks.get(id);
     if (have) { this.setNear(id, near); return; }
-    this.blocks.set(id, { id, n: 0, data: null, ground: null, side: 0, near, sector: sectorKeyOf(id), models: new Set(), at: ((id >>> 24) & (SECTOR - 1)) * SECTOR + ((id >>> 16) & (SECTOR - 1)), born: -2 });
+    this.blocks.set(id, { id, n: 0, data: null, ground: null, side: 0, near, sector: sectorKeyOf(id), models: new Set(), at: ((id >>> 24) & (SECTOR - 1)) * SECTOR + ((id >>> 16) & (SECTOR - 1)), born: -2, upAt: 0 });
     this.queue.push(id); this.queueSorted = -1;
   }
   remove(id: number): void {
@@ -262,6 +264,7 @@ export class FarScenery {
    * them in one frame), so a frame takes one, and writes to it at once; under the portal tunnel the host pays them all (`Acgl2.settleUploads`).
    */
   setUpStep(): void {
+    this.bakeIdle = 0; // made for the bakes to come: the idle count of the old canvas is not its own
     if (!this.colorTex) this.colorTex = this.makePictures();
     else if (!this.normalTex) this.normalTex = this.makePictures();
     else if (!this.bakeC) this.makeTargets();
@@ -416,7 +419,7 @@ export class FarScenery {
     this.frameNo++;
     let grown: Sector | null = null; // the sector that has waited longest
     for (const s of this.sectors.values()) if (s.grownAt >= 0 && !s.dirty && (grown === null || s.grownAt < grown.grownAt)) grown = s;
-    if (grown !== null && this.frameNo - grown.grownAt >= GROW_FRAMES) this.rebuildSector(grown); // it has waited long enough: its upload comes out of the blocks' time
+    if (grown !== null && this.frameNo - grown.grownAt >= GROW_FRAMES) this.rebuildSector(grown, t0); // it has waited long enough: its upload comes out of the blocks' time
     if (this.late.size > 0 && --this.retryIn <= 0) { this.queue.push(...this.late); this.late.clear(); this.queueSorted = -1; }
     if (this.queue.length > 0) {
       const bx = Math.floor(cam[0] / BLOCK), by = Math.floor(cam[2] / BLOCK), at = bx * 256 + by;
@@ -433,8 +436,8 @@ export class FarScenery {
     this.visible.length = 0;
     let inst = 0, rebuilt = 0;
     for (const s of this.sectors.values()) {
-      if (s.dirty && (this.slotReused || rebuilt < 2 || this.d.now() - t0 < input.budgetMs)) { this.rebuildSector(s); rebuilt++; }
-      else if (s.grownAt >= 0 && (this.slotReused || (this.queue.length === 0 && this.d.now() - t0 < input.budgetMs))) this.rebuildSector(s);
+      if (s.dirty && (this.slotReused || rebuilt < 2 || this.d.now() - t0 < input.budgetMs)) { this.rebuildSector(s, t0); rebuilt++; }
+      else if (s.grownAt >= 0 && (this.slotReused || (this.queue.length === 0 && this.d.now() - t0 < input.budgetMs))) this.rebuildSector(s, t0);
       if (s.fading) this.fadeSector(s, t0, input.fadeMs);
       inst += s.n;
       if (s.n === 0 || !this.frustum.sphereVisible(s.cx, s.cy, s.cz, s.r)) continue;
@@ -470,18 +473,18 @@ export class FarScenery {
   private fadeSector(s: Sector, now: number, ms: number): void {
     s.fading = false;
     for (const b of s.blocks) {
-      if (b.born === -1) { let ready = true; for (const m of b.models) if (m.rec !== null) { ready = false; break; } if (ready) b.born = now; }
+      if (b.born === -1) { let ready = true; if (now - b.upAt < PICTURE_WAIT_MS) for (const m of b.models) if (m.rec !== null) { ready = false; break; } if (ready) b.born = now; }
       const v = b.born < 0 ? 0 : ms > 0 ? Math.min(1, (now - b.born) / ms) : 1;
       s.fade[b.at] = v;
       if (v < 1) s.fading = true;
     }
   }
 
-  private rebuildSector(s: Sector): void {
+  private rebuildSector(s: Sector, now: number): void {
     const gl = this.d.gl, cache = this.d.cache;
     s.dirty = false; s.grownAt = -1; s.fading = true;
     let n = 0;
-    for (const b of s.blocks) { n += b.n; if (b.born === -2) b.born = -1; }
+    for (const b of s.blocks) { n += b.n; if (b.born === -2) { b.born = -1; b.upAt = now; } }
     s.n = n;
     if (n === 0) return;
     const all = new Uint8Array(n * STRIDE);

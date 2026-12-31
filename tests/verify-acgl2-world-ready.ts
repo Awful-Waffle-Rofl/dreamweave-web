@@ -86,9 +86,9 @@ describe('upload-debt counters (the real classes, the fake GL)', () => {
 });
 
 /** A stub with only what `Acgl2.readiness` / `settleUploads` read. `order` records the flush order. */
-function stubWorld(o: { programsReady?: boolean; arena?: number; layers?: number; partRows?: number; uvRows?: number; surfaceRows?: number; waiting?: number; ok?: boolean; detail?: boolean; terrain?: { terr: number; alpha: number; cells: number } }) {
+function stubWorld(o: { programsReady?: boolean; arena?: number; layers?: number; partRows?: number; uvRows?: number; surfaceRows?: number; waiting?: number; ok?: boolean; detail?: boolean; far?: number; terrain?: { terr: number; alpha: number; cells: number } }) {
   const order: string[] = [];
-  const debt = { arena: o.arena ?? 0, layers: o.layers ?? 0, partRows: o.partRows ?? 0, uvRows: o.uvRows ?? 0, surfaceRows: o.surfaceRows ?? 0, terr: o.terrain?.terr ?? 0, alpha: o.terrain?.alpha ?? 0, cells: o.terrain?.cells ?? 0 };
+  const debt = { arena: o.arena ?? 0, layers: o.layers ?? 0, partRows: o.partRows ?? 0, uvRows: o.uvRows ?? 0, surfaceRows: o.surfaceRows ?? 0, terr: o.terrain?.terr ?? 0, alpha: o.terrain?.alpha ?? 0, cells: o.terrain?.cells ?? 0, far: o.far ?? 0 };
   const stub = {
     healthState: { ok: o.ok ?? true },
     cache: {},
@@ -104,6 +104,7 @@ function stubWorld(o: { programsReady?: boolean; arena?: number; layers?: number
       alpha: { get pendingLayers() { return debt.alpha; }, flush: () => { order.push('alpha'); debt.alpha = 0; } },
     } : null,
     loader: { waitingBlocks: o.waiting ?? 0 },
+    farOwed: () => debt.far, farSetUp: () => { order.push('far'); debt.far--; },
     readiness(): WorldReadiness { return Acgl2.prototype.readiness.call(this as never); },
   };
   return { stub, order, debt };
@@ -140,6 +141,15 @@ describe('Acgl2.readiness / settleUploads on a stub world', () => {
     expect(order).toEqual(['arena', 'textures', 'parts', 'surfaces', 'terr', 'alpha', 'cells']);
   });
 
+  it('the far scenery\'s set-up counts as debt and is paid one piece a call, last', () => {
+    const { stub, order } = stubWorld({ arena: 1, far: 2 });
+    expect(Acgl2.prototype.readiness.call(stub as never)).toEqual({ programsReady: true, uploadDebt: 3, waitingBlocks: 0 });
+    expect(Acgl2.prototype.settleUploads.call(stub as never)).toBe(1);
+    expect(Acgl2.prototype.settleUploads.call(stub as never)).toBe(0);
+    expect(order.filter((x) => x === 'far')).toHaveLength(2);
+    expect(order.at(-1)).toBe('far');
+  });
+
   it('a world without its terrain arrays settles and counts nothing for the landscape', () => {
     const { stub, order } = stubWorld({ arena: 1 });
     expect(Acgl2.prototype.settleUploads.call(stub as never)).toBe(0);
@@ -155,7 +165,7 @@ describe('Acgl2.readiness / settleUploads on a stub world', () => {
   });
 
   it('a world with no loader, arena or textures reads as debt-free and unwaiting (before attachDats)', () => {
-    const bare = { programsReady: () => true, arena: null, textures: null, parts: null, surfaces: null, loader: null };
+    const bare = { programsReady: () => true, arena: null, textures: null, parts: null, surfaces: null, loader: null, farOwed: () => 0 };
     expect(Acgl2.prototype.readiness.call(bare as never)).toEqual({ programsReady: true, uploadDebt: 0, waitingBlocks: 0 });
   });
 });

@@ -52,7 +52,7 @@ function far(blocks: Record<number, ReturnType<typeof place>[] | null>, more: Ar
     const draws = f.draw(4), calls = r.fake.since(from);
     return { draws, calls, counts: calls.filter((c) => c.name === 'drawArraysInstanced').map((c) => c.args[3] as number), table: Array.from((calls.filter((c) => c.name === 'uniform4fv').map((c) => c.args[1] as Float32Array).find((v) => v.length === FAR_MAX_MODELS * 4) ?? []) as ArrayLike<number>) };
   };
-  return { r, f, step, asked, loaded, away, setWaiting: (w: boolean) => { waiting = w; } };
+  return { r, f, step, asked, loaded, away, setWaiting: (w: boolean) => { waiting = w; }, skip: (ms: number) => { t += ms; } };
 }
 const instances = (calls: ReturnType<ReturnType<typeof far>['step']>['calls']) => calls.filter((c) => c.name === 'bufferData').map((c) => c.args[1] as Uint8Array).filter((v) => v instanceof Uint8Array);
 
@@ -184,10 +184,15 @@ describe('acgl2 far scenery', () => {
     expect(born(s.step(at, { fadeMs: 0.4 }).calls)[0][4]).toBeLessThan(0.3);
     for (let i = 0; i < 40; i++) s.step(at, { fadeMs: 0.4 });
     expect(born(s.step(at, { fadeMs: 0.4 }).calls)).toEqual([new Array(16).fill(1)]);
-    s.f.add(two, false);
-    s.step(at, { fadeMs: 0.4 }); // the bush waits for its picture: its block holds back, trees and all
+    s.f.add(two, false); s.setWaiting(true);
+    for (let i = 0; i < 40; i++) s.step(at, { fadeMs: 0.4 });
+    const held = born(s.step(at, { fadeMs: 0.4 }).calls)[0];
+    expect([held[4], held[8]]).toEqual([1, 0]); // the bush waits for a texture: its block holds back, trees and all
+    s.setWaiting(false);
+    s.step(at, { fadeMs: 0.4 });
     const mid = born(s.step(at, { fadeMs: 0.4 }).calls)[0];
     expect(mid[4]).toBe(1);
+    expect(mid[8]).toBeGreaterThan(0);
     expect(mid[8]).toBeLessThan(0.3);
     for (let i = 0; i < 40; i++) s.step(at, { fadeMs: 0.4 });
     s.f.setNear(one, true);
@@ -222,6 +227,43 @@ describe('acgl2 far scenery', () => {
     s.step(at, { fadeMs: 0.4, budgetMs: 0.015 }); // block two is built, the third still queues: no upload yet
     for (let i = 0; i < 5; i++) { (s.f as unknown as { queue: number[] }).queue.push(late); s.step(at, { fadeMs: 0.4, budgetMs: 0 }); }
     expect(at4()[4]).toBe(0);
+  });
+
+  it('a texture that never comes hides its own model only, after three seconds', () => {
+    const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    const fade = () => (s.f as unknown as { sectors: Map<number, { fade: Float32Array }> }).sectors.values().next().value!.fade[4];
+    s.setWaiting(true); s.f.add(id, false);
+    s.step(at, { fadeMs: 0 });
+    s.skip(2900); s.step(at, { fadeMs: 0 });
+    expect(fade()).toBe(0);
+    s.skip(200); s.step(at, { fadeMs: 0 });
+    expect(fade()).toBe(1);
+  });
+
+  it('each sector draws with its own dissolve: one that has settled never takes the values of the one before it', () => {
+    const near = blockId(9, 12), mid = blockId(9, 16), last = blockId(9, 20), s = far({ [near]: [place(TREE, 20, 20)], [mid]: [place(TREE, 20, 20)], [last]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    s.f.add(near, false); s.f.add(last, false);
+    for (let i = 0; i < 40; i++) s.step(at, { fadeMs: 0.4 });
+    s.f.add(mid, false); s.step(at, { fadeMs: 0.4 });
+    let now: number[] = [];
+    const drawn: number[][] = [];
+    for (const c of s.step(at, { fadeMs: 0.4 }).calls) {
+      if (c.name === 'uniform4fv' && (c.args[1] as Float32Array).length === 16) now = Array.from(c.args[1] as Float32Array);
+      if (c.name === 'drawArraysInstanced') drawn.push(now);
+    }
+    const full = new Array(16).fill(1);
+    expect(drawn).toHaveLength(3);
+    expect([drawn[0], drawn[2]]).toEqual([full, full]);
+    expect(drawn[1][4]).toBeLessThan(1);
+  });
+
+  it('a canvas made again under the tunnel is still there after the first drawn frame, whatever the old one\'s idle count was', () => {
+    const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    s.f.add(id, false);
+    for (let i = 0; i < 603; i++) s.step(at);
+    expect(s.f.setUpOwed).toBe(1);
+    s.f.setUpStep(); s.step(at);
+    expect(s.f.setUpOwed).toBe(0);
   });
 
   it('leaves the canvas opaque where a card covers the sky, whose own alpha is below 1 (a kept alpha let the page show through and turned saved pictures pale)', () => {
