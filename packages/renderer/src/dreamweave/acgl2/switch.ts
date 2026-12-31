@@ -220,16 +220,23 @@ export interface Acgl2Knobs {
    */
   grassRadius?: number | null;
   /**
-   * Far scenery (acgl2 far/FarScenery.ts): trees, large bushes and rocks past the object ring, as cards baked from their real models. `?acgl2far=1` or live `__ac.acgl2.knobs.farScenery = true` turns it on, an
-   * object overrides parts of the shipped settings (`{ minPx: 4 }`); absent, `null` or `false` is off. Read every frame.
+   * Far scenery (acgl2 far/FarScenery.ts): trees, large bushes and rocks past the object ring, as cards baked from their real models. Absent or `null`: the Distant Trees
+   * row decides (gfx/farTerrain.ts). `?acgl2far=1` / `?acgl2far=0`, or live `__ac.acgl2.knobs.farScenery = true` / `false`, forces it; an object forces it on with parts of the shipped settings changed (`{ minPx: 4 }`). Read every frame.
    */
   farScenery?: boolean | Partial<FarInput> | null;
 }
 
-/** `knobs.farScenery` as the frame's input: null = off. */
-export function farSceneryInput(knob: Acgl2Knobs['farScenery']): FarInput | null {
-  if (!knob) return null;
-  return knob === true ? FAR_DEFAULTS : { ...FAR_DEFAULTS, ...knob };
+/** `?acgl2far=1` (also `on`, `true`, `yes`) forces far scenery on, `?acgl2far=0` (also `off`, `false`, `no`) forces it off; anything else is `null`: the Distant Trees row decides. */
+export function acgl2FarFromSearch(search: string): boolean | null {
+  const v = (new URLSearchParams(search).get('acgl2far') ?? '').trim();
+  return /^(1|true|on|yes)$/i.test(v) ? true : /^(0|false|off|no)$/i.test(v) ? false : null;
+}
+
+/** `knobs.farScenery` over the Distant Trees row's answer, as the frame's input: null = off. */
+export function farSceneryInput(knob: Acgl2Knobs['farScenery'], row: boolean): FarInput | null {
+  const v = knob ?? row;
+  if (v === false) return null;
+  return v === true ? FAR_DEFAULTS : { ...FAR_DEFAULTS, ...v };
 }
 
 /**
@@ -308,7 +315,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), farScenery: /^(1|true|on|yes)$/i.test((new URLSearchParams(search).get('acgl2far') ?? '').trim()) || null, grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), grassBand: acgl2GrassBandFromSearch(search), grassRadius: acgl2GrassRadiusFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), farScenery: acgl2FarFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), grassBand: acgl2GrassBandFromSearch(search), grassRadius: acgl2GrassRadiusFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

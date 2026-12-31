@@ -38,7 +38,7 @@ interface HostRig {
   prefs: TextureSamplerPrefs;
   degrade: DegradeLod;
   detail: DetailTexturing;
-  state: { multiPassAlpha: boolean; farLodScheme: 'retail' | 'medium' | 'high' };
+  state: { multiPassAlpha: boolean; farLodScheme: 'retail' | 'medium' | 'high'; farSceneryRow: boolean };
   build: () => FrameInput;
 }
 
@@ -51,7 +51,7 @@ function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
   prefs.setMaxAnisotropy(16);
   const degrade = new DegradeLod(null);
   const detail = new DetailTexturing();
-  const state = { multiPassAlpha: false, farLodScheme: 'retail' as 'retail' | 'medium' | 'high' };
+  const state = { multiPassAlpha: false, farLodScheme: 'retail' as 'retail' | 'medium' | 'high', farSceneryRow: false };
   const camera = new TestCamera(60, 1.5, 0.5, 2000);
   camera.updateMatrixWorld();
   const sun = new TestLight();
@@ -60,7 +60,7 @@ function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
     camera: recordOfCamera(camera),
     ...acgl2FrameSources({
       degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
-      farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha, highResDb: () => null,
+      farLodScheme: () => state.farLodScheme, farSceneryRow: () => state.farSceneryRow, multiPassAlpha: () => state.multiPassAlpha, highResDb: () => null,
     }),
   });
   return { fake, a, prefs, degrade, detail, state, build: () => builder.build(true) };

@@ -23,7 +23,7 @@ import {
   FAR_LOD_SCHEMES, farLodBlock, farLodSideCells, farLodSchemeFromSetting, effectiveFarLodScheme, type FarLodScheme,
 } from '../packages/renderer/src/terrain/farLod.js';
 import type { GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
-import { createFarTerrainDriver } from '../packages/renderer/src/dreamweave/gfx/farTerrain.js';
+import { createFarTerrainDriver, farSceneryRowOn } from '../packages/renderer/src/dreamweave/gfx/farTerrain.js';
 import { TIER_ROWS, TIER_ROW_KEYS, deriveTier, tierRowValues, visibleTierRows } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
 import { CLASSIC_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
 import { RING_SINK_M, RING_SKIRT_M, RING_SAMPLE_CELLS } from '../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
@@ -440,6 +440,19 @@ describe('Classic keeps retail bands (the driver)', () => {
   it('tolerates a terrain host that does not exist yet', () => {
     const drv = createFarTerrainDriver(fakeGfx('high'), () => 1, () => null);
     expect(drv.apply()).toBe('medium');
+  });
+});
+
+describe('Distant Trees (tier row farScenery)', () => {
+  it('on in High only; moving it reads as Custom; every era offers it', () => {
+    expect([TIER_ROWS.classic, TIER_ROWS.low, TIER_ROWS.medium, TIER_ROWS.high].map((r) => r.farScenery)).toEqual([false, false, false, true]);
+    const vis = visibleTierRows(CLASSIC_WORLD_RULES);
+    expect(vis.has('farScenery')).toBe(true);
+    for (const tier of ['classic', 'low', 'medium', 'high'] as const) expect(deriveTier({ ...TIER_ROWS[tier], farScenery: !TIER_ROWS[tier].farScenery }, tier, vis)).toBe('custom');
+  });
+  it('is drawn when ticked under any Enhanced preset; never under Classic, and never where there are no Enhanced Graphics', () => {
+    for (const p of ['low', 'medium', 'high'] as const) expect([farSceneryRowOn(p, true), farSceneryRowOn(p, false), farSceneryRowOn(p, undefined), farSceneryRowOn(p, 1)]).toEqual([true, false, false, false]);
+    expect([farSceneryRowOn('classic', true), farSceneryRowOn(undefined, true)]).toEqual([false, false]);
   });
 });
 

@@ -183,7 +183,7 @@ import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
-import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
+import { createFarTerrainDriver, farSceneryRowOn } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, slowPromptHint, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
@@ -3492,6 +3492,12 @@ async function main() {
   // DreamWeave Enhanced Graphics far-terrain detail (dreamweave/gfx/farTerrain.ts): the row's stored value, and the
   // driver that applies it (created with the gfx controller; absent in the retail edition, which stays on retail bands).
   let farTerrainSetting: unknown = GameUI.readPersistedOptionsSettings().farTerrainDetail;
+  // The Distant Trees row beside it: acgl2 reads it every frame through its frame sources, so it needs no driver.
+  let farScenerySetting: unknown = GameUI.readPersistedOptionsSettings().farScenery;
+  function setFarScenery(setting: unknown): boolean {
+    farScenerySetting = setting;
+    return true;
+  }
   let farTerrainDriver: ReturnType<typeof createFarTerrainDriver> | null = null;
   function setFarTerrainDetail(setting: unknown): boolean {
     farTerrainSetting = setting;
@@ -9383,7 +9389,7 @@ async function main() {
   // DreamWeave front door: a login that skips the launcher (URL login, era reload) is not the door's; it steps aside.
   if (hookSkipsDoor(!!pendingEraLogin, !!urlLogin.autoLogin, frontDoorHandoff)) frontDoorHandoff.abandon();
   // DreamWeave: the world's shader programs start linking while the front door is up (dreamweave/acgl2/earlyPrograms.ts); never waited for.
-  if (isDreamWeave()) startEarlyPrograms({ renderer: sceneManager.renderer, door: frontDoorHandoff, search: acgl2Search, softwareGpu: dwSoftwareGpu, noRender: noRenderMode, urlLogin: !!urlLogin.autoLogin, fastBoot, ac1999World: !!ac1999World });
+  if (isDreamWeave()) startEarlyPrograms({ renderer: sceneManager.renderer, door: frontDoorHandoff, search: acgl2Search, softwareGpu: dwSoftwareGpu, farSceneryRow: farScenerySetting, noRender: noRenderMode, urlLogin: !!urlLogin.autoLogin, fastBoot, ac1999World: !!ac1999World });
   if (pendingEraLogin) {
     // The era reload of a launcher ENTER: log in where the player was going,
     // exactly as that ENTER would have on a page of this era.
@@ -16966,7 +16972,7 @@ async function main() {
         isStaff: () => playerState.isPsr || playerIsPsrLead, // the same staff read as the retail commands' isPsr (PlayerDesc IsAdmin / IsArch / IsPsr)
         diagnosticsOn,
         read: () => readCaptureState({
-          gameStarted: () => gameStarted, movementSync, syncPositionNow, camera: cameraController, gfx: gfxForReport, degradeLod, landblockObjects, farTerrainDetail: () => farTerrainSetting, skybox,
+          gameStarted: () => gameStarted, movementSync, syncPositionNow, camera: cameraController, gfx: gfxForReport, degradeLod, landblockObjects, farTerrainDetail: () => farTerrainSetting, farScenery: () => farScenerySetting, skybox,
           serverObjects: serverObjectManager, viewer: () => ({ x: playerWorldX, z: playerWorldZ, guid: aceCharGuid ?? myPlayerGuid ?? 0 }),
           location: window.location, buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
         }),
@@ -24233,6 +24239,7 @@ async function main() {
     setTexturePrefs,
     setLandscapeDrawDistance,
     setFarTerrainDetail,
+    setFarScenery,
   });
 
   const autoPlayZoneGetter = createAutoPlayZoneGetter({ diag: apOn, threadState: () => threadZoneFeed.state });
@@ -24336,6 +24343,9 @@ async function main() {
     setFarTerrainDetail,
     get farTerrainDetail() { return farTerrainSetting; },
     get farLodScheme() { return landblockEvents.farLodScheme; },
+    /** The Distant Trees row (dreamweave/gfx/farTerrain.ts): its setter and the stored value. */
+    setFarScenery,
+    get farScenery() { return farScenerySetting; },
     /** DEBT.main-ts-extractions — the landblock object streamer (probes). */
     landblockObjects,
     /** CORE.17.h.g.c — Render.TextureFiltering / *TextureDetail (GameUI's
@@ -24508,7 +24518,7 @@ async function main() {
         ...acgl2FrameSources({
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing, ac1999LightPool,
           highResDb: () => (sharedPortal ? highResDb : null), // Very High's highres level, as the world's TextureManager gets it
-          farLodScheme: () => landblockEvents.farLodScheme, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
+          farLodScheme: () => landblockEvents.farLodScheme, farSceneryRow: () => farSceneryRowOn(gfxForReport?.get().active, farScenerySetting), multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
         sky: skyFrameSource(skybox, skyFollowEdition),
       },

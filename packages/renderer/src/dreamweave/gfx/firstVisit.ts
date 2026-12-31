@@ -71,16 +71,18 @@ export function runFirstVisitDetection(deps: FirstVisitDeps): GfxPreset | null {
   }
 }
 
+/** The tier rows added after players had saved a tier, each with its option default (GameUI OPTIONS_DEFAULTS): what a blob without the key reads as. */
+const ADDED_ROWS = { farTerrainDetail: 0, farScenery: false } as const;
+
 /**
- * One-time upgrade for a player whose saved graphics choice is Medium or High but whose saved options predate the
- * `farTerrainDetail` row: without the key the row reads its default (Retail), which differs from the tier's value, so the
- * tier would show as Custom and the terrain would stay on retail's bands. Writes the chosen tier's value for that one key.
+ * One-time upgrade for a player whose saved graphics choice is Medium or High but whose saved options predate a row in
+ * `ADDED_ROWS`: without the key the row reads its default, which differs from the tier's value, so the tier would show as
+ * Custom and the row's effect would stay off. Writes the chosen tier's value for each missing key, unless that is the default.
  * Never overwrites a key that is present (it is the player's, or an earlier run's), and leaves Classic, Low, an absent or
  * unreadable choice, and an invisible row alone. Idempotent: the key exists after the first write.
  */
-export function migrateFarTerrainDetail(deps: Pick<FirstVisitDeps, 'storage' | 'visibleRows' | 'readBlob' | 'persistRows'>): boolean {
+export function migrateAddedTierRows(deps: Pick<FirstVisitDeps, 'storage' | 'visibleRows' | 'readBlob' | 'persistRows'>): boolean {
   try {
-    if (!deps.visibleRows.has('farTerrainDetail')) return false;
     const store = deps.storage();
     if (!store) return false;
     const raw = store.getItem(GFX_STORAGE_KEY);
@@ -89,8 +91,13 @@ export function migrateFarTerrainDetail(deps: Pick<FirstVisitDeps, 'storage' | '
     const chosen = typeof parsed === 'object' && parsed !== null ? (parsed as { chosen?: unknown }).chosen : null;
     if (chosen !== 'medium' && chosen !== 'high') return false;
     const blob = deps.readBlob();
-    if (blob && 'farTerrainDetail' in blob) return false;
-    deps.persistRows({ farTerrainDetail: TIER_ROWS[chosen].farTerrainDetail as number });
+    const patch: Record<string, number | boolean> = {};
+    for (const k of Object.keys(ADDED_ROWS) as (keyof typeof ADDED_ROWS)[]) {
+      if (!deps.visibleRows.has(k) || (blob && k in blob) || TIER_ROWS[chosen][k] === ADDED_ROWS[k]) continue;
+      patch[k] = TIER_ROWS[chosen][k];
+    }
+    if (Object.keys(patch).length === 0) return false;
+    deps.persistRows(patch);
     return true;
   } catch {
     return false;
@@ -99,12 +106,12 @@ export function migrateFarTerrainDetail(deps: Pick<FirstVisitDeps, 'storage' | '
 
 /**
  * The graphics-tier boot step main.ts runs before the options are first read: first-visit detection, then the
- * far-terrain row upgrade over the same deps (order matters: a first visit's detection already writes the row, so the
- * upgrade then finds the key and adds nothing; an existing player is not eligible for detection and gets the upgrade).
+ * added-rows upgrade over the same deps (order matters: a first visit's detection already writes the rows, so the
+ * upgrade then finds the keys and adds nothing; an existing player is not eligible for detection and gets the upgrade).
  * Each part is best-effort and never throws.
  */
 export function runFirstVisitStartup(deps: FirstVisitDeps): { tier: GfxPreset | null; migrated: boolean } {
   const tier = runFirstVisitDetection(deps);
-  const migrated = migrateFarTerrainDetail(deps);
+  const migrated = migrateAddedTierRows(deps);
   return { tier, migrated };
 }

@@ -127,6 +127,28 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     expect(savedTab()).toBe('config');
     H.ui.toggleOptionsPanel();
   });
+  it('the Distant Trees box is listed in the tier rows; a click, a bulk apply and opening the page all reach the host', () => {
+    gate.open = true;
+    const seen: unknown[] = [];
+    H.ui.setUIHost({ setFarScenery: (v: unknown) => { seen.push(v); return true; } });
+    H.ui.optionsSettings.farScenery = false;
+    H.ui.showOptionsConfigPage(false);
+    const row = () => H.ui.optionsPanel!.querySelector('[data-option-key="farScenery"]') as HTMLElement;
+    expect(row()).toBeTruthy();
+    expect(row().querySelector('[data-ac-run-text="Distant Trees"]')).toBeTruthy();
+    expect(seen.at(-1)).toBe(false); // opening applies the stored value
+    H.ui.applyOptionsBulk({ farScenery: true }, false);
+    expect(H.ui.optionsSettings.farScenery).toBe(true);
+    expect(seen.at(-1)).toBe(true);
+    H.ui.applyOptionsBulk({ farScenery: false }, false);
+    expect(seen.at(-1)).toBe(false);
+    H.ui.toggleOptionsPanel();
+    gate.open = false;
+    H.ui.showOptionsConfigPage(false);
+    expect(row()).toBeNull(); // the retail page has no such row
+    H.ui.toggleOptionsPanel();
+    gate.open = true;
+  });
   it('the Distant Terrain Detail row is listed in the tier rows, shows the stored value, and a bulk apply reaches the host', () => {
     gate.open = true;
     const seen: unknown[] = [];

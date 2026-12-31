@@ -8,7 +8,7 @@
  * the row never "keeps" a value across a tier change; choosing a tier again writes that tier's value.
  */
 import { effectiveFarLodScheme, type FarLodScheme } from '../../terrain/farLod.js';
-import type { GfxController } from './contract.js';
+import type { GfxController, GfxPreset } from './contract.js';
 
 /** The row's label. Not a CONFIG_STRINGS entry: the retail string table has no such preference. */
 export const FAR_TERRAIN_DETAIL_LABEL = 'Distant Terrain Detail';
@@ -18,6 +18,18 @@ export const FAR_TERRAIN_RETAIL_LABEL = 'Retail';
 
 /** The option key in the saved Config blob and in the tier rows. */
 export const FAR_TERRAIN_DETAIL_KEY = 'farTerrainDetail';
+
+/**
+ * The Distant Trees box (tier row `farScenery`): trees, large bushes and rocks past the object ring, out to the edge of the drawn landscape
+ * (acgl2 far/FarScenery.ts). Its label is not a CONFIG_STRINGS entry either: retail draws none.
+ */
+export const FAR_SCENERY_LABEL = 'Distant Trees';
+export const FAR_SCENERY_KEY = 'farScenery';
+
+/** Whether far scenery is drawn: the box is ticked, and never under the Classic preset, whatever the box holds (the rule above). */
+export function farSceneryRowOn(active: GfxPreset | undefined, setting: unknown): boolean {
+  return active !== undefined && active !== 'classic' && setting === true;
+}
 
 /** The terrain host's side of the contract: the landblock events record (world-geom records/landblockEvents.ts), which the frame input reads. */
 export interface FarTerrainHost { setFarLodScheme(scheme: FarLodScheme): void }

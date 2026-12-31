@@ -76,7 +76,7 @@ import { disposeFontRenderer, makeFontRenderer, prepareReadoutCanvas, selectionF
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
-import { FAR_TERRAIN_DETAIL_KEY, FAR_TERRAIN_DETAIL_LABEL, FAR_TERRAIN_RETAIL_LABEL } from '../dreamweave/gfx/farTerrain.js';
+import { FAR_SCENERY_KEY, FAR_SCENERY_LABEL, FAR_TERRAIN_DETAIL_KEY, FAR_TERRAIN_DETAIL_LABEL, FAR_TERRAIN_RETAIL_LABEL } from '../dreamweave/gfx/farTerrain.js';
 import { FAR_LOD_SCHEMES, farLodSchemeFromSetting } from '../terrain/farLod.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
@@ -3527,6 +3527,7 @@ export class GameUI {
       landscapeDetailTextures: false,
       // DreamWeave Enhanced Graphics only (dreamweave/gfx/farTerrain.ts): the far-terrain LOD scheme, 0 Retail / 1 Medium / 2 High.
       farTerrainDetail: 0,
+      farScenery: false,                // the same file: the Distant Trees box (High ticks it)
       multiPassAlpha: false,            // AddToggleOption(Render_MultiPassAlpha) → SetDefaultValue(0)
       mouseLookSensitivity: 0.55,       // Input.MouseLookSensitivity 0.01..1.0, SetDefaultValue(0x3f0ccccd = 0.55)
       invertMouseLookYAxis: false,      // AddToggleOption(Input_InvertMouseLookYAxis) → SetDefaultValue(0)
@@ -32695,6 +32696,7 @@ export class GameUI {
             () => this.applyLandscapeDrawDistance());
         }
         if (tierRows.has(FAR_TERRAIN_DETAIL_KEY)) this.addFarTerrainDetailRow(content);
+        if (tierRows.has(FAR_SCENERY_KEY)) this.addToggleRow(content, FAR_SCENERY_LABEL, FAR_SCENERY_KEY, () => this.applyFarScenery());
         this.addToggleRow(content, configString('environmentDetailTextures'), 'buildingDetailTextures',
           () => this.applyDetailTexturing());
         if (tierRows.has('landscapeDetailTextures')) {
@@ -33077,6 +33079,7 @@ export class GameUI {
     this.applyCameraConfig();
     this.applyLandscapeDrawDistance();
     this.applyFarTerrainDetail();
+    this.applyFarScenery();
     this.applyTexturePrefs();
     this.applyDetailTexturing();
     this.applyLandscapeDetailTexturing();
@@ -33398,6 +33401,7 @@ export class GameUI {
     this.applyCameraConfig();
     this.applyLandscapeDrawDistance();
     this.applyFarTerrainDetail();
+    this.applyFarScenery();
     this.applyTexturePrefs();
     this.applyDetailTexturing();
     this.applyLandscapeDetailTexturing();
@@ -33502,6 +33506,13 @@ export class GameUI {
     const host = this.uiHost;
     if (typeof host?.setFarTerrainDetail !== 'function') return;
     host.setFarTerrainDetail(this.optionsSettings.farTerrainDetail);
+  }
+
+  /** DreamWeave Enhanced Graphics: hand the Distant Trees box to the world (UIHost.setFarScenery), as applyFarTerrainDetail does its row. */
+  private applyFarScenery(): void {
+    const host = this.uiHost;
+    if (typeof host?.setFarScenery !== 'function') return;
+    host.setFarScenery(this.optionsSettings.farScenery);
   }
 
   /** The Config page's Distant Terrain Detail row (DreamWeave tier row): Retail / Medium / High, stored as 0 / 1 / 2. */

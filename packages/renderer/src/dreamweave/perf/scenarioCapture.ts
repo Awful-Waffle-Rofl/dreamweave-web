@@ -52,6 +52,8 @@ export interface CaptureState {
   landscapeDrawDistance: number;
   /** The far-terrain detail row (0 Retail, 1 Medium, 2 High; main.ts farTerrainSetting). Absent in a state captured by an older page. */
   farTerrainDetail?: number;
+  /** The Distant Trees box (main.ts farScenerySetting). Absent in a state captured by an older page. */
+  farScenery?: boolean;
   /** skybox.currentTimeOfDay. */
   timeOfDay: number;
   /** skybox.dayGroupIndex (-1 without a SkyDesc). */
@@ -136,6 +138,7 @@ export function buildScenario(s: CaptureState): Record<string, unknown> {
       adaptiveDegrade: s.degrade.adaptiveDegrade,
       adaptiveDegradeBias: r2(clamp(s.degrade.adaptiveDegradeBias, -1, 1)),
       ...(typeof s.farTerrainDetail === 'number' ? { farTerrainDetail: clamp(Math.round(s.farTerrainDetail), 0, 2) } : {}),
+      ...(typeof s.farScenery === 'boolean' ? { farScenery: s.farScenery } : {}),
     },
     pins: {
       degmul: degmul === null ? 1 : clamp(degmul, -1, 1),
@@ -259,6 +262,8 @@ export interface CaptureReadDeps {
   landblockObjects: Pick<LandblockObjectStreamer, 'loadRadius'>;
   /** The far-terrain detail row's stored value (main.ts farTerrainSetting): any stored value, read as an index. */
   farTerrainDetail?: () => unknown;
+  /** The Distant Trees box's stored value (main.ts farScenerySetting). */
+  farScenery?: () => unknown;
   skybox: Pick<SkyboxRenderer, 'currentTimeOfDay' | 'dayGroupIndex'>;
   serverObjects: Pick<ServerObjectManager, 'getAllObjects'> | null;
   viewer: () => { x: number; z: number; guid: number };
@@ -277,6 +282,7 @@ export function readCaptureState(d: CaptureReadDeps): Omit<CaptureState, 'name' 
     preset: g?.chosen ?? 'high', activePreset: g?.active ?? g?.chosen ?? 'high',
     degrade: { ...d.degradeLod.prefs }, landscapeDrawDistance: d.landblockObjects.loadRadius,
     ...(d.farTerrainDetail ? { farTerrainDetail: FAR_LOD_SCHEMES.indexOf(farLodSchemeFromSetting(d.farTerrainDetail())) } : {}),
+    ...(d.farScenery ? { farScenery: d.farScenery() === true } : {}),
     timeOfDay: d.skybox.currentTimeOfDay, dayGroupIndex: d.skybox.dayGroupIndex,
     search: d.location.search, host: d.location.hostname, buildId: d.buildId,
     objects: d.serverObjects.getAllObjects().values(), viewer: d.viewer(),

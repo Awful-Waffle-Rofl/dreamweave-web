@@ -5,6 +5,7 @@
  * `?earlyprograms=0` and config.json `"earlyPrograms": false` turn it off (perfSwitch.ts `earlyProgramsOn`).
  */
 import type { LinkQueue, ProgramBank, ProgramPlanInput } from '@ac/acgl2';
+import { farSceneryRowOn } from '../gfx/farTerrain.js';
 import { createGfxSettings, type GfxSettingsDeps } from '../gfx/GfxSettings.js';
 import { doorLinks, type DoorLinks } from '../frontdoor/doorLinks.js';
 import type { FrontDoorHandoff } from '../frontdoor/handoff.js';
@@ -27,6 +28,8 @@ export interface EarlyProgramsDeps {
   search: string;
   /** Software rendering pins Classic and is not worth a head start. */
   softwareGpu: boolean;
+  /** The saved Distant Trees row (gfx/farTerrain.ts): its programs link early with the rest. */
+  farSceneryRow: unknown;
   noRender: boolean;
   urlLogin: boolean;
   fastBoot: boolean;
@@ -58,9 +61,9 @@ export function earlyProgramsRefusal(d: EarlyProgramsDeps): string | null {
 
 /** What the instance built after Play will be asked for, from the saved graphics choice (read, never written), the page's switches and the context's limits. */
 export function earlyProgramsInput(d: EarlyProgramsDeps, m: Pick<Core, 'shaderParamsFor' | 'particleStoreGate'>, gl: WebGL2RenderingContext, caps: ReturnType<Core['readCapabilities']>): ProgramPlanInput {
-  const effects = createGfxSettings({ isSoftware: () => d.softwareGpu, ...(d.storage !== undefined ? { storage: d.storage } : {}) }).get().effects;
+  const { active, effects } = createGfxSettings({ isSoftware: () => d.softwareGpu, ...(d.storage !== undefined ? { storage: d.storage } : {}) }).get();
   return {
-    features: featurePlan(effects, createAcgl2Handle(d.search).knobs),
+    features: featurePlan(effects, createAcgl2Handle(d.search).knobs, farSceneryRowOn(active, d.farSceneryRow)),
     look: initGradeLook(effects),
     oneCopy: (d.oneCopyOn ?? oneCopyOn)(),
     params: m.shaderParamsFor(caps, acgl2FilterSpace(d.search), (d.particleRecords ?? (() => gpuParticlesInit().particleRecords === true))() && m.particleStoreGate(gl) === null),
