@@ -31,7 +31,7 @@ export const q7: ReleaseCase = {
   title: 'Directions respect what you may use',
   needs: { clients: ['staff', 'plain'] },
   timeLimitS: 240,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     ctx.restore('clear the pins', (c) => c.plain.send('/pin clear all', { timeoutMs: 3000, quietMs: 600 }));
     // From the Marketplace the staff is in the default realm a player routes in.
     await recall(ctx, ctx.staff, '/mp', 0x01f5);
