@@ -76,7 +76,7 @@ describe('stamps view', () => {
     expect([v.earlierText, v.laterText]).toEqual(['Hide earlier milestones', 'Show fewer']);
     expect(ns(v).slice(0, 4)).toEqual(['100', '200', '250', '300']);
     expect(ns(v).at(-1)).toBe('5,000');
-    expect(at(v, '100')).toMatchObject({ what: 'Marketplace gem', muted: 'Market listings +5', tag: 'Collected', collected: true, tone: 'passed' });
+    expect(at(v, '100')).toMatchObject({ what: 'Marketplace gem', muted: 'Market listings +5', tag: 'Collected', tone: 'passed' });
     expect(at(v, '1,750')).toMatchObject({ what: 'Medium crate', muted: '', shape: 'diamond' });
   });
   it('one earlier milestone, one stamp', () => {

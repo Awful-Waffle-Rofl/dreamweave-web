@@ -96,8 +96,6 @@ export interface StampRow {
   tone: 'ready' | 'passed' | 'next' | 'ahead' | 'you';
   /** A diamond is paid by Watari, a circle applies by itself, the bar is the player. */
   shape: 'diamond' | 'circle' | 'bar';
-  /** Everything this rung pays was collected. */
-  collected: boolean;
 }
 
 export interface StampsView {
@@ -152,7 +150,6 @@ export function buildStampsView(s: StampsState, open: { earlier: boolean; later:
         : gemIn !== '' ? gemIn : collected ? 'Collected' : '',
       tone: waiting.length > 0 ? 'ready' : isPassed ? 'passed' : next ? 'next' : 'ahead',
       shape: all.length > 0 ? 'diamond' : 'circle',
-      collected,
     };
   };
 
@@ -163,7 +160,6 @@ export function buildStampsView(s: StampsState, open: { earlier: boolean; later:
     tag: ahead.length > 0 ? `${groupDigits(ahead[0].threshold - best)} to the next one` : '',
     tone: 'you',
     shape: 'bar',
-    collected: false,
   };
 
   // Passed rungs shown unasked: the ones with something to collect, and the last one.
