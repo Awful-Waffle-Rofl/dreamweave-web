@@ -223,6 +223,14 @@ describe('the first-run game-file import', () => {
     expect(r.page.clock).toBeLessThan(90_000);
   });
 
+  it('a reload keeps fastboot=0, and the account claim still gets the URL as given', async () => {
+    const r = rig(env);
+    r.page.firstRun = () => snap({ inputPresent: false });
+    r.page.inWorld = () => r.page.gotos.length >= 2;
+    await enterWorldFirefox({ url: URL_, pollMs: 2000, reloadEveryMs: 10_000 }, r.deps);
+    expect(r.page.gotos.map((g) => g.url)).toEqual([`${URL_}&fastboot=0`, `${URL_}&fastboot=0`]);
+    expect(r.claimed).toEqual([URL_]);
+  });
   it('answers navigator.storage.persist() BEFORE the files are set: the headless lab Firefox never settles that prompt, and the client awaits it before its worker starts (the 0% stall of the second live smoke)', async () => {
     const r = rig(env);
     r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
