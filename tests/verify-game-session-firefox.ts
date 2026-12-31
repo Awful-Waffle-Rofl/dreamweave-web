@@ -179,6 +179,7 @@ describe('the first-run game-file import', () => {
     expect(files.every((f) => /^C:\\/.test(f))).toBe(true);
     expect(r.logs.some((l) => /first-run screen closed/.test(l))).toBe(true);
     expect(w.ms).toBeLessThan(5000); // `ms` starts after the import
+    expect([r.page.gotos.map((g) => g.url), w.url]).toEqual([[`${URL_}&fastboot=0`], `${URL_}&fastboot=0`]); // or the page never gets to this screen
   });
 
   it('maps the host directory with wslpath when no browser dir is given (WSL), and uses the host path on Windows', async () => {
