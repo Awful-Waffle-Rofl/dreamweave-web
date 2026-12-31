@@ -17,7 +17,7 @@
  *
  * Uniforms (set per draw by GrassPass; the window block `Grass` is the same one the `grass` program reads):
  *   u_gI  ivec4  tileX, tileZ, side, half     as in the `grass` program (a shell draw's lattice is its grid: side x side quads)
- *   u_gW  ivec4  window origin vertex (world cell x, z), 0, 0   (the integer the strand hash and the patch noise key on)
+ *   u_gW  ivec4  window origin vertex (world cell x, z) (the integer the strand hash and the patch noise key on), then the lowest and highest ground of the window, whole metres (the card program's view test)
  *   u_g[4] vec4  as in the `grass` program (GRASS_U), the radius and spacing of THIS draw
  *   u_gS[4] vec4 GRASS_S below
  */
@@ -40,7 +40,7 @@ export const GRASS_S = {
   k0: 12, k1: 13, k2: 14, k3: 15,
 } as const;
 /** The components of `uniform ivec4 u_gW`. */
-export const GRASS_W = { originVx: 0, originVz: 1 } as const;
+export const GRASS_W = { originVx: 0, originVz: 1, minY: 2, maxY: 3 } as const;
 
 /** The share of strand cells that grow a strand at full grass density (the rest show the ground). */
 export const GRASS_SHELL_PRESENCE = 0.65;
@@ -163,6 +163,25 @@ vec3 varyTint(float hv, float patch01, float dry, float value) {
 }
 `;
 
+/**
+ * The furthest `varyPoint` moves a lattice point: `tiles` lattice tiles per unit of pull (the nearest clump centre is at most one in the point's own clump square away) and `grad` metres per metre of `varyShiftM / varyPeriodM` (a
+ * value noise's gradient times its period is at most 1.5 on each axis). tests/verify-acgl2-grass-cull.ts samples the move against it.
+ */
+export const GRASS_VARY_REACH = Object.freeze({ tiles: V.clumpTiles * (0.5 + 0.5 * V.clumpJitter) * Math.SQRT2 + 0.05, grad: (V.gradA + V.gradB / V.periodB) * 1.5 * Math.SQRT2 + 0.05 });
+
+/**
+ * Cards nobody can see stop here (the card vertex stage only): every one of a card's 18 vertices works out the whole placement, so a point that is thinned out at its distance or lies outside the view leaves BEFORE the
+ * patches, the ground read and the shadow taps. `lo` and `hi` are the clip coordinates of one ground point at the lowest and the highest height it can have, `r` the metres around it the card can reach, `k` the
+ * length of a view side's plane (VIEW_K, never too small, so the test never drops a card that could show). True = wholly outside one side of the view. The point behind the camera is outside left or right.
+ */
+export const GLSL_GRASS_OFFSCREEN = `bool grassOffScreen(vec4 lo, vec4 hi, vec2 k, float r) {
+  return max(lo.w + lo.x, hi.w + hi.x) < -r * k.x || max(lo.w - lo.x, hi.w - hi.x) < -r * k.x || max(lo.w + lo.y, hi.w + hi.y) < -r * k.y || max(lo.w - lo.y, hi.w - hi.y) < -r * k.y;
+}
+`;
+const VIEW_K = `vec2(length(vec3(u_viewProj[0].x, u_viewProj[1].x, u_viewProj[2].x)), length(vec3(u_viewProj[0].y, u_viewProj[1].y, u_viewProj[2].y))) + length(vec3(u_viewProj[0].w, u_viewProj[1].w, u_viewProj[2].w))`;
+/** How far from its ground point a card can draw, metres: its width plus three heights (the tallest card is 1.6 heights, and lean and sway stay under one). */
+const CARD_REACH = `${gs(GRASS_S.k1)} + 3.0 * ${gu(GRASS_U.height)}`;
+
 // ---- the JS twins of GLSL_GRASS_VARY (for the tests; doubles where the shader has float32) ---------------------------------------------------------------------------------
 
 /** `vnoiseG`: [value, d/dx, d/dy] of the hash value noise at (px, py). */
@@ -275,6 +294,15 @@ function placement(patchOn: boolean, vary = false): string {
   float dist = length(rel);
   if (dist >= radius) { emitNothing(); return; }
 ${vary ? `  float patch01 = 0.5; uint clump = 0u; float hv = ${gs(GRASS_S.varyHeight)};
+  // Out early: past the distance this point ends at on the densest ground, or out of view wherever the patches move it (GLSL_GRASS_OFFSCREEN).
+  float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
+  float farD = ${gu(GRASS_U.farDensity)}, band = ${gu(GRASS_U.band)};
+  if (dist >= grassEndDist(rnd, 1.0, farD, radius, band)) { emitNothing(); return; }
+  vec2 viewK = ${VIEW_K};
+  float reach = ${CARD_REACH}, camY = ${gu(GRASS_U.camY)};
+  float moveM = hv > 0.0 ? ${f(+GRASS_VARY_REACH.tiles.toFixed(3))} * ${gs(GRASS_S.varyPull)} * spacing + ${f(+GRASS_VARY_REACH.grad.toFixed(3))} * ${gs(GRASS_S.varyShift)} / ${gs(GRASS_S.varyPeriod)} : 0.0;
+  vec2 own = rel + ${grassSlot2(GRASS_U.anchorX)};
+  if (grassOffScreen(u_viewProj * vec4(own.x, float(u_gW.${COMP[GRASS_W.minY]}) - camY, own.y, 1.0), u_viewProj * vec4(own.x, float(u_gW.${COMP[GRASS_W.maxY]}) - camY, own.y, 1.0), viewK, reach + moveM)) { emitNothing(); return; }
   if (hv > 0.0) { // cards in patches: every gate below reads the moved point; its distance is never less than its own
     rel += varyPoint(wt, jit, (vec2(wt) + jit) * spacing, spacing, ${gs(GRASS_S.varyPeriod)}, ${gs(GRASS_S.varyShift)}, ${gs(GRASS_S.varyPull)}, patch01, clump);
     dist = varyDist(dist, length(rel));
@@ -286,14 +314,17 @@ ${WINDOW_READ}  float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x
   float patchW = 1.0;
 ${patchOn ? `  float period = ${gs(GRASS_S.patchPeriod)};
   if (period > 0.0) patchW = smoothstep(${gs(GRASS_S.patchLow)}, ${gs(GRASS_S.patchHigh)}, patchField(wpos, period));` : ''}
-  float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
+${vary ? '' : `  float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
   float farD = ${gu(GRASS_U.farDensity)}, band = ${gu(GRASS_U.band)};
-  if (road > ${f(GRASS_ROAD_CUTOFF)} || dist >= grassEndDist(rnd, max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * patchW, farD, radius, band)) { emitNothing(); return; }
-  float endD = grassEndDist(rnd, grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * patchW, farD, radius, band);
+`}  if (road > ${f(GRASS_ROAD_CUTOFF)} || dist >= grassEndDist(rnd, max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * patchW, farD, radius, band)) { emitNothing(); return; }
+${vary ? `  float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
+  vec4 root = u_viewProj * vec4(relCam.x, gy - camY, relCam.y, 1.0);
+  if (grassOffScreen(root, root, viewK, reach)) { emitNothing(); return; } // where it really stands
+` : ''}  float endD = grassEndDist(rnd, grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * patchW, farD, radius, band);
   if (dist >= endD) { emitNothing(); return; }
   float grow = grassGrow(dist, endD, band);
-  float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
-  vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
+${vary ? '' : `  float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
+`}  vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
   vec3 nrm = normalize(vec3(-slope.x, 1.0, -slope.y));
   vec4 vNear = fr.y < 0.5 ? (fr.x < 0.5 ? vSW : vSE) : (fr.x < 0.5 ? vNW : vNE);
 `;
@@ -405,7 +436,7 @@ out vec2 v_fog;
 flat out float v_fade;
 out vec2 v_uv;
 flat out uint v_seed;
-${EMIT_NOTHING.replace('v_fade = 0.0;', 'v_fade = 0.0; v_uv = vec2(0.0); v_seed = 0u;')}${GLSL_GRASS_VARY}void main() {
+${EMIT_NOTHING.replace('v_fade = 0.0;', 'v_fade = 0.0; v_uv = vec2(0.0); v_seed = 0u;')}${GLSL_GRASS_VARY}${GLSL_GRASS_OFFSCREEN}void main() {
 ${placement(false, true)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   int stride = 6;
   int q = gl_VertexID / stride;

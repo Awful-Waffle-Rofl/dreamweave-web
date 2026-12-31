@@ -23,6 +23,9 @@ export class GrassField implements GrassFieldApi {
   groundCells = 0;
   /** Window cells whose block has terrain loaded in the last repack. */
   loadedCells = 0;
+  /** The lowest and highest ground in the window, whole metres (rounded outwards), over the vertices that are loaded; 0, 0 when none is. */
+  minY = 0;
+  maxY = 0;
   private cx = NaN;
   private cz = NaN;
   private gen = NaN;
@@ -48,9 +51,17 @@ export class GrassField implements GrassFieldApi {
     this.cx = cx; this.cz = cz; this.gen = gen; this.lastSrc = src;
     const ox = cx - GRASS_WIN_BACK, oz = cz - GRASS_WIN_BACK;
     this.originVx = ox; this.originVz = oz;
+    let lo = Infinity, hi = -Infinity;
     for (let r = 0; r < GRASS_WIN_VERTS; r++) {
-      for (let c = 0; c < GRASS_WIN_VERTS; c++) this.packVertex(src, ox + c, oz + r, (c + r * GRASS_WIN_VERTS) * 4);
+      for (let c = 0; c < GRASS_WIN_VERTS; c++) {
+        const o = (c + r * GRASS_WIN_VERTS) * 4;
+        if (!this.packVertex(src, ox + c, oz + r, o)) continue;
+        const h = this.data[o]!;
+        if (h < lo) lo = h;
+        if (h > hi) hi = h;
+      }
     }
+    this.minY = lo <= hi ? Math.floor(lo) : 0; this.maxY = lo <= hi ? Math.ceil(hi) : 0;
     this.groundCells = 0; this.loadedCells = 0;
     for (let r = 0; r < GRASS_WIN_CELLS; r++) {
       for (let c = 0; c < GRASS_WIN_CELLS; c++) this.packCell(src, ox + c, oz + r, GRASS_CELL_OFFSET + (c + r * GRASS_WIN_CELLS) * 4);
@@ -59,8 +70,8 @@ export class GrassField implements GrassFieldApi {
     return true;
   }
 
-  /** Read world vertex (vx, vz) from the block that owns it, or (on a shared edge) the neighbour that is loaded. An unloaded vertex is flat, bare, no road. */
-  private packVertex(src: GrassTerrainSource, vx: number, vz: number, o: number): void {
+  /** Read world vertex (vx, vz) from the block that owns it, or (on a shared edge) the neighbour that is loaded. An unloaded vertex is flat, bare, no road, and returns false. */
+  private packVertex(src: GrassTerrainSource, vx: number, vz: number, o: number): boolean {
     const d = this.data;
     const bx0 = Math.floor(vx / BV), bz0 = Math.floor(vz / BV);
     const col0 = vx - bx0 * BV, row0 = vz - bz0 * BV;
@@ -85,10 +96,11 @@ export class GrassField implements GrassFieldApi {
         d[o + 1] = grassDensityOfType(type); // a road vertex keeps its own type's density: the road weight (d[o + 2]) alone makes the road surface bare
         d[o + 2] = road ? 1 : 0;
         d[o + 3] = type;
-        return;
+        return true;
       }
     }
     d[o] = 0; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = 0;
+    return false;
   }
 
   private packCell(src: GrassTerrainSource, wx: number, wz: number, o: number): void {
