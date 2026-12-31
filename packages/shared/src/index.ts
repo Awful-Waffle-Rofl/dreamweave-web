@@ -75,9 +75,10 @@ export { getAppropriateName, getPluralName, withMaterialName } from './inventory
 export {
   InventoryRequest, InventoryRequestTracker, ATTEMPT_FAILED_VERB, ATTEMPT_FAILED_SUFFIX,
   INVENTORY_REQUEST_PENDING_TEXT, INVENTORY_REQUEST_ATTACKING_TEXT, inventoryRequestRefusalText,
-  attemptFailedObjectName, attemptFailedVerbLine, attemptFailedSuffix, attemptFailedText,
+  attemptFailedSuffix,
   INVENTORY_REQUEST_WATCHDOG_1999_SECONDS,
 } from './inventory/InventoryRequest.js';
+export { attemptFailedObjectName, attemptFailedVerbLine, attemptFailedText } from './inventory/AttemptFailedLine.js';
 export type { AttemptFailedNameType, AttemptFailedVerb, AttemptFailedObject, PendingInventoryRequest, InventoryRequestRefusal, InventoryRequestTrackerOptions } from './inventory/InventoryRequest.js';
 
 // Combat (Phase 23)

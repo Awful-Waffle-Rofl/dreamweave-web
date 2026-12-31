@@ -81,6 +81,12 @@ describe('CORE.17.k.c.a — the verb line per pending request', () => {
     expect(attemptFailedVerbLine(InventoryRequest.ShopEvent, SWORD)).toBe('');
   });
 
+  it('the verb line names the object with its material, singular or plural', () => {
+    const plate = { name: 'Dinner Plate', materialType: 2, stackSize: 1 };
+    expect(attemptFailedVerbLine(InventoryRequest.Wield, plate)).toBe("The Porcelain Dinner Plate can't be wielded");
+    expect(attemptFailedVerbLine(InventoryRequest.Merge, plate)).toBe("The Porcelain Dinner Plates can't be merged");
+  });
+
   it('attemptFailedObjectName is GetObjectName(NAME_PLURAL) / (NAME_APPROPRIATE) — the shared helpers', () => {
     expect(attemptFailedObjectName(SWORD, 'plural')).toBe(getPluralName('Sword', undefined));
     expect(attemptFailedObjectName(ARROWS, 'appropriate')).toBe(getAppropriateName('Arrow', undefined, 20));
