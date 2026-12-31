@@ -78,7 +78,7 @@ export async function press(c: ReleaseClient, action: string): Promise<void> {
 }
 
 export const select = async (c: ReleaseClient, guid: number): Promise<void> => {
-  await c.evaluate(`window.__acAgent.select(${q(`#${(guid >>> 0).toString(16)}`)})`);
+  await c.evaluate(`window.__acAgent.select(${guid >>> 0})`);
   await c.sleep(900);
 };
 
@@ -190,7 +190,7 @@ export async function targetPlain(ctx: CaseContext, staff: ReleaseClient, plain:
   for (let tries = 0; tries < 6; tries++) {
     // Clearing first makes the next selection a change, which is what sends the query.
     await select(staff, (await staff.self()).guid);
-    const r = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.select(${q(`#${guid.toString(16)}`)})`);
+    const r = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.select(${guid >>> 0})`);
     await staff.sleep(1500);
     const lines = await staff.send('@qst list zzrcnone', { until: /Quest Registry for|not found/i, timeoutMs: 5000 });
     if (lines.some((l) => l.includes(`Quest Registry for ${plain.name}`))) return;

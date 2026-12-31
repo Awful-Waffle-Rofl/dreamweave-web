@@ -56,10 +56,10 @@ async function packAndAssess(ctx: CaseContext, c: ReleaseClient, s: Sample): Pro
 
 async function ground(ctx: CaseContext, c: ReleaseClient, s: Sample): Promise<void> {
   await press(c, 'ShowHideInventoryPanel'); // the pack shut, so only the ground item can be named
-  await c.evaluate(`window.__acAgent.drop(${JSON.stringify(`#${s.guid.toString(16)}`)})`);
+  await c.evaluate(`window.__acAgent.drop(${s.guid})`);
   if (!(await c.waitFor(async () => !(await held(c)).some((i) => i.guid === s.guid), 8000))) return ctx.skip(`on the ground (${s.material})`, 'the item could not be dropped');
   await c.sleep(1500);
-  ctx.restore('pick the dropped item up', (raw) => raw.plain.evaluate(`window.__acAgent.pickUp(${JSON.stringify(`#${s.guid.toString(16)}`)})`));
+  ctx.restore('pick the dropped item up', (raw) => raw.plain.evaluate(`window.__acAgent.pickUp(${s.guid})`));
   await select(c, s.guid);
   judge(ctx, `on the ground, selected (${s.material})`, await drawn(c, s.core), s.raw, s.material);
   await snap(ctx, c, 'b3-ground');
@@ -82,7 +82,7 @@ async function corpse(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
   await staff.send('@smite', { timeoutMs: 4000, quietMs: 1000 });
   const body = await until<number>(staff, `(() => { const o = window.__acAgent.observe({ radius: 30 }).objects.find((x) => x.name === 'Corpse of ${MONSTER}'); return o ? o.guid : null; })()`, 20_000);
   if (!body) return ctx.skip('on a corpse', 'no corpse after @smite');
-  const used = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.use(${JSON.stringify(`#${body.toString(16)}`)})`);
+  const used = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.use(${body})`);
   await staff.sleep(5000);
   const items = await staff.evaluate<string[]>('(() => { const o = window.__acAgent.observe({ radius: 30 }); return ((o.container && o.container.items) || []).map((i) => i.name); })()');
   if (items.length === 0) return ctx.skip('on a corpse', `the corpse listed nothing (${used.message})`);
@@ -124,7 +124,7 @@ export const b3: ReleaseCase = {
     await staff.send('@cisalvage GreenGarnet', { timeoutMs: 3000, quietMs: 600 });
     const bag = await staff.waitFor(async () => (await held(staff)).find((i) => !had.has(i.guid) && i.name.includes('Salvage')), 6000);
     ctx.require(bag, '@cisalvage GreenGarnet made no bag');
-    await staff.evaluate(`window.__acAgent.give(${JSON.stringify(`#${bag.guid.toString(16)}`)}, ${JSON.stringify(c.name)}, 1)`);
+    await staff.evaluate(`window.__acAgent.give(${bag.guid}, ${JSON.stringify(c.name)}, 1)`);
     const garnet = await c.waitFor(async () => (await held(c)).find((i) => i.name.includes('Salvage (')), 8000);
     ctx.require(garnet, 'the salvage bag did not reach the plain character');
     await handOver(ctx, staff, c, LINEN_WCID);

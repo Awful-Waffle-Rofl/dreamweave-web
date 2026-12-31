@@ -17,7 +17,7 @@ export const b14: ReleaseCase = {
     await handOver(ctx, staff, c, DAGGER_WCID);
     const dagger = (await c.inventory()).find((i) => i.wcid === DAGGER_WCID);
     ctx.require(dagger, 'no weapon was handed over');
-    const eq = await c.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.equip(${JSON.stringify(`#${dagger.guid.toString(16)}`)})`);
+    const eq = await c.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.equip(${dagger.guid})`);
     ctx.require(eq.ok, `could not wield the weapon: ${eq.message}`);
     await c.sleep(2000);
     await press(c, 'ToggleCombatMode');
