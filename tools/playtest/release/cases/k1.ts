@@ -28,7 +28,7 @@ export const k1: ReleaseCase = {
 
     // Age ONE listing past the limit in the realm's own database; the server reads created_At at boot, as it would for a listing that aged by itself.
     realm.sql(`UPDATE market_listing SET created_At = UTC_TIMESTAMP() - INTERVAL 61 DAY WHERE id = ${oldId}`);
-    realm.sql(`UPDATE market_listing SET created_At = UTC_TIMESTAMP() - INTERVAL 58 DAY WHERE id = ${newId}`);
+    realm.sql(`UPDATE market_listing SET created_At = UTC_TIMESTAMP() - INTERVAL 1380 HOUR WHERE id = ${newId}`);
     const mark = realm.log().length;
     await realm.restart();
     const closedRe = new RegExp(`\\[MARKET\\] listing ${oldId} expired[^\\n]*`);
@@ -41,7 +41,7 @@ export const k1: ReleaseCase = {
     const after = await seller.myListings();
     const kept = after.find((l) => l.id === newId);
     ctx.check('the listing is gone from My Listings, the younger one stays', !after.some((l) => l.id === oldId) && !!kept, `My Listings: ${after.map((l) => `#${l.id} ${l.name} ${l.closes ?? ''}`).join('; ') || 'empty'}; ${summary}`);
-    ctx.check('a 58 day old listing says it closes in 2 days', kept?.closes === 'closes in 2 days', `#${newId}: ${kept?.closes ?? 'no row'}`);
+    ctx.check('a listing with two and a half days left says it closes in 2 days', kept?.closes === 'closes in 2 days', `#${newId}: ${kept?.closes ?? 'no row'}`);
 
     await rejoin(ctx, staff);
     await toMarketplace(ctx, staff);

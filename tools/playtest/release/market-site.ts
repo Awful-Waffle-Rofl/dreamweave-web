@@ -221,17 +221,23 @@ export class SitePlayer {
     }));
   }
 
+  /** The site allows 6 searches back to back, the type-ahead included, then about one every 1.6 s: go slower than that. */
+  private static readonly SEARCH_GAP_MS = 3500;
+
   private async view(): Promise<{ count: string; rows: BrowseRow[] }> {
-    return { count: (await this.page.locator('#browse-count').innerText()).trim(), rows: await this.browseRows() };
+    const { error } = await this.flash();
+    return { count: `${(await this.page.locator('#browse-count').innerText()).trim()}${error ? ` (page error: ${error})` : ''}`, rows: await this.browseRows() };
   }
 
   async browse(): Promise<{ count: string; rows: BrowseRow[] }> {
+    await wait(SitePlayer.SEARCH_GAP_MS);
     await this.open('/Browse');
     return this.view();
   }
 
   /** The page replaces its results by script: act, wait for the answer of /Browse, then read. */
   private async after(act: () => Promise<unknown>): Promise<{ count: string; rows: BrowseRow[] }> {
+    await wait(SitePlayer.SEARCH_GAP_MS);
     const answered = this.page.waitForResponse((r) => new URL(r.url()).pathname === '/Browse' && r.request().method() === 'GET', { timeout: 15_000 });
     await act();
     await answered;
