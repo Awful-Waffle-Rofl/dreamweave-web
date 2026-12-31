@@ -4,24 +4,39 @@
  * The staff character is the queue's account (AC_ACCOUNT). A plain character is a NEW account and character each time: the local server
  * creates an account on its first login, the password is made here and never printed or written down.
  */
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { startDaemon } from '../../ac-agent/client.ts';
 import { drawOneFrame } from '../../lib/draw-one-frame.ts';
-import { createCharacterIfNeeded, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, redactSecrets, withParams } from '../../lib/game-session.ts';
-import { bootPage, shardTargetProblem } from '../phase0-gate-lib.ts';
+import { createCharacterIfNeeded, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, ownFilesBootParams, redactSecrets, REPO } from '../../lib/game-session.ts';
+import { bootPage, shardTargetProblem, waitForHttp } from '../phase0-gate-lib.ts';
 import { openBrowserHost, openPlaytestSession, playtestUrlParams, SessionResources, type BrowserHost } from '../session.ts';
 import type { ClientPort, ClientProvider, Dialog, Item, Role, Self } from './lib.ts';
 
-const VITE_PORT = 3251;
+/**
+ * The port Vite serves this job's page on. Two jobs can run on one PC at once (one per browser slot), and the slot's browser profile keeps the
+ * 1.8 GB of game files per origin, so the port is the slot's own: AC_ATTACH names the slot (edge port 9401 + i, 9501 + i through a relay,
+ * 9400 / 9500 the exclusive slot) and the queue's page port of that slot (3300 + i, 3290) is free in a --no-page job.
+ */
+export function slotVitePort(attach: string | undefined): number {
+  if (!attach) return LOCAL_PORT;
+  const n = Number(/:(\d+)\/?$/.exec(attach)?.[1] ?? NaN) % 100;
+  if (n === 0) return 3290;
+  return n >= 1 && n <= 40 ? 3300 + n - 1 : LOCAL_PORT;
+}
+const LOCAL_PORT = 3251;
 const secrets: string[] = [];
 
 /** Text with every password this run knows of masked. */
 export const redact = (text: string): string => secrets.reduce((t, s) => t.split(s).join('***'), redactSecrets(text));
 
 const letters = (n: number): string => Array.from(randomBytes(n), (b) => String.fromCharCode(97 + (b % 26))).join('');
+
+/** No-draw agent pages; a queue job's browser imports the game files from disk, so it must not take the fast boot that reads a served dat/. */
+const urlParams = (): Array<[string, string]> => [...playtestUrlParams(2, null), ...ownFilesBootParams()];
 
 interface Live { port: ClientPort; page: Page; resources: SessionResources; profile: string }
 
@@ -50,6 +65,25 @@ export class LiveProvider implements ClientProvider {
 
   constructor(private readonly log: (line: string) => void) {}
 
+  /**
+   * Serve this worktree as the agent TEST build and set AC_BASE, unless a page is already served. On 127.0.0.1, the origin the queue's own
+   * page uses on that port, so a slot that has imported the game files once does not import them again.
+   */
+  private async serve(): Promise<void> {
+    if (process.env.AC_BASE) return;
+    const port = slotVitePort(process.env.AC_ATTACH);
+    const vite = spawn('node', ['node_modules/.bin/vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+      cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'],
+      env: { ...process.env, ACJS_VITE_NO_RELOAD: '1', ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', NODE_OPTIONS: '--max-old-space-size=2048' },
+    });
+    this.root.children.push(vite);
+    const base = `http://127.0.0.1:${port}/`;
+    const up = await waitForHttp({ probe: () => fetch(base, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false), ms: 120_000, died: () => vite.exitCode !== null || vite.signalCode !== null });
+    if (up !== 'up') throw new Error(`vite ${up === 'died' ? `exited (code ${vite.exitCode}) before answering` : 'did not answer in 120 s'} on ${base} (is the port busy, or node_modules missing?)`);
+    process.env.AC_BASE = base;
+    this.log(`serving this worktree as the agent TEST build on ${base}`);
+  }
+
   private async browser(): Promise<BrowserHost> {
     this.host ??= await openBrowserHost({ attach: process.env.AC_ATTACH || undefined, resources: this.root, viewport: { width: 1280, height: 720 } });
     return this.host;
@@ -57,6 +91,7 @@ export class LiveProvider implements ClientProvider {
 
   async open(role: Role): Promise<ClientPort> {
     if (role === 'staff' && this.staff) return this.staff.port;
+    await this.serve();
     const live = role === 'staff' ? await this.openStaff() : await this.openPlain();
     this.open_.add(live);
     if (role === 'staff') this.staff = live;
@@ -67,7 +102,7 @@ export class LiveProvider implements ClientProvider {
     const profile = 'release-staff';
     const resources = new SessionResources();
     this.open_.add({ resources, profile } as Live);
-    const opened = await openPlaytestSession({ port: VITE_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, urlParams: playtestUrlParams(2, null), log: this.log });
+    const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, urlParams: urlParams(), log: this.log });
     if (!opened.ok) throw new Error(`the staff client did not open (exit ${opened.exit})`);
     const { page, agent, character } = opened.session;
     await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 90_000 });
@@ -79,8 +114,6 @@ export class LiveProvider implements ClientProvider {
 
   /** A new account, a new character, then the daemon on that tab. */
   private async openPlain(): Promise<Live> {
-    // Vite is served by the first open: a plain client therefore needs the staff one first (every case with a plain client also has staff).
-    if (!process.env.AC_BASE) await this.open('staff');
     const n = ++this.seq;
     const account = `rc${letters(8)}`;
     const password = `p${randomBytes(12).toString('hex')}`;
@@ -90,25 +123,20 @@ export class LiveProvider implements ClientProvider {
     const profile = `release-plain-${n}`;
     const resources = new SessionResources();
     this.open_.add({ resources, profile } as Live);
-    const opened = await openPlaytestSession({ port: VITE_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, pageOnly: true, log: this.log });
+    const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, pageOnly: true, log: this.log });
     if (!opened.ok) throw new Error(`the plain client did not open (exit ${opened.exit})`);
     const { page, agent, readIdentity } = opened.session;
-    const url = withParams(gameUrl({ params: playtestUrlParams(2, null), env: { ...process.env, AC_ACCOUNT: account, AC_PASSWORD: password, AC_URL: undefined } }), [['autoenter', 'false']]);
+    const url = gameUrl({ params: urlParams(), env: { ...process.env, AC_ACCOUNT: account, AC_PASSWORD: password, AC_URL: undefined } });
     const refused = shardTargetProblem([{ label: 'login URL', value: url }]);
     if (refused) throw new Error(refused);
+    // An account with no character opens character creation by itself (URL login); the wait fills it in.
     const make = createCharacterIfNeeded(name);
-    let asked = false;
     const boot = await bootPage({
       goto: async () => { await page.goto(url, { waitUntil: 'domcontentloaded' }); },
       readIdentity,
       importFiles: () => importDreamWeaveFilesIfRequested(page, { attached: !!process.env.AC_ATTACH }),
       inWorld: async () => {
         if (await isTrue(page, IN_WORLD_JS)) return true;
-        if (!asked && await isTrue(page, '!!(window.__ac && window.__ac.gameUI)')) {
-          await page.waitForTimeout(5000);
-          await page.evaluate('window.__ac.gameUI.showCharacterCreate()').catch(() => undefined);
-          asked = true;
-        }
         await make(page);
         return false;
       },
