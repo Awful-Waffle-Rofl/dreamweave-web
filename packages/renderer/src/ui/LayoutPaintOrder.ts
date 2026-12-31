@@ -151,6 +151,29 @@ export function applyOwnedObjectLayers<T extends OwnedObjectDesc>(
   return n;
 }
 
+/** Above every lifted owner and its hit targets (a page lifts a handful). */
+export const PAGE_TEXT_Z = OWNED_OBJECT_Z_BASE + 900;
+
+/**
+ * Draw every label under `page` over the owned objects inside it (the examine
+ * page's 3D viewport covered the start of a long health value). The label's
+ * ELEMENT takes the z-index, so a repaint of its text keeps it, and no
+ * element's art moves. A row template rendered on its own is isolated by
+ * {@link applyOwnedObjectLayers}, which traps its texts under the viewport
+ * (retail's stat row texts carry attribute 0xcd and draw in the window's one
+ * object walk), so the isolation between a label and `page` is dropped.
+ */
+export function liftPageText(page: HTMLElement): void {
+  for (const label of Array.from(page.querySelectorAll<HTMLElement>('.layout-text'))) {
+    const el = label.parentElement;
+    if (!el) continue;
+    el.style.zIndex = String(PAGE_TEXT_Z);
+    for (let a = el.parentElement; a && a !== page; a = a.parentElement) {
+      if (a.style.isolation === 'isolate') a.style.isolation = '';
+    }
+  }
+}
+
 /** `UIElement_Button` — the DAT element type of a push button. */
 const BUTTON_ELEMENT_TYPE = 1;
 

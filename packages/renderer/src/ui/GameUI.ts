@@ -10,6 +10,7 @@
 // CORE.17.k.b.b.a.f — the attribute sliders' geometry lives in
 // ui/ChargenAttributeSliders.ts (p134 = value × 0.01 over the 0x100002ea
 // scrollbar's active width); ATTRIBUTE_MAX is no longer read here.
+import { liftPageText } from './LayoutPaintOrder.js';
 import { watchReleaseOutside } from './releaseOutside.js';
 import { fellowshipUpdateLine, fellowAddedLine, fellowQuitLine, fellowDismissedLine, fellowshipDisbandedLine } from './fellowshipChatLines.js';
 import { defaultChargenSkillClasses, chargenTotalNumSkills } from './chargenSkillDefaults.js';
@@ -39749,7 +39750,8 @@ export class GameUI {
     }
     // The viewport, misc list and allegiance line own UIObjects (attribute
     // 0xcd), so they draw over the page's stat-row scrims: LayoutRenderer
-    // lifts them (liftedOwnedObjects, VISUAL.ui-owned-object-layers.a).
+    // lifts them (liftedOwnedObjects, VISUAL.ui-owned-object-layers.a). The
+    // page's text then goes over the model (liftPageText, after the lists).
 
     // A list of DAT row templates (UIElement_ListBox InsertRow of the template id).
     const fillList = (listId: number, templateLayout: number, templateId: number, rows: Array<{ label: string; value: string; color: string }>, labelColor: (i: number) => string | undefined): void => {
@@ -39772,6 +39774,8 @@ export class GameUI {
     fillList(C.miscInfoList, C.miscRowTemplateLayout, C.miscRowTemplate,
       page.miscInfo.map((r) => ({ label: r.label, value: r.value, color: GameUI.argbCss(MISC_INFO_COLORS[r.color as 0 | 1 | 2] ?? MISC_INFO_COLORS[0]) })),
       (i) => GameUI.argbCss(MISC_INFO_COLORS[page.miscInfo[i].color as 0 | 1 | 2] ?? MISC_INFO_COLORS[0]));
+    const pageEl = handle.elements.get(C.page);
+    if (pageEl) liftPageText(pageEl);
   }
 
   /** Close the examine panel. */
