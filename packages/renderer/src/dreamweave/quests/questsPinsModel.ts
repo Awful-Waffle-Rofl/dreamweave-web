@@ -494,35 +494,27 @@ export function buildNavBox(indicator: number, state: NavState): NavBoxView | nu
 
 // ---------------------------------------------------------------- "Quest started"
 
-/** The most recent started-but-untracked quest, for the "Just started" row, and the toast that announces it. */
+/** The most recent started-but-untracked quest, for the "Just started" row. Its pop-up is in toastQueue.ts. */
 export class StartedNotices {
   private latestHeld: QuestStarted | null = null;
-  private toastHeld: { started: QuestStarted; untilMs: number } | null = null;
 
-  /** A kind 3 update arrived. Never for the tracked quest. The newest replaces the older row and toast. */
-  onStarted(s: QuestStarted, trackedId: string, nowMs: number): void {
-    if (s.questId === '' || s.questId === trackedId) return;
+  /** A kind 3 update arrived. False (nothing to announce) for the tracked quest. The newest replaces the older row. */
+  onStarted(s: QuestStarted, trackedId: string): boolean {
+    if (s.questId === '' || s.questId === trackedId) return false;
     this.latestHeld = s;
-    this.toastHeld = { started: s, untilMs: nowMs + QP_TOAST_MS };
+    return true;
   }
 
-  /** The tracked quest changed: a started quest that is now the tracked one has no row and no toast, for good. */
+  /** The tracked quest changed: a started quest that is now the tracked one has no row, for good. */
   sync(trackedId: string): void {
     if (trackedId !== '' && this.latestHeld?.questId === trackedId) this.latestHeld = null;
-    if (trackedId !== '' && this.toastHeld?.started.questId === trackedId) this.toastHeld = null;
   }
 
   /** The row to show, or null. */
   row(): QuestStarted | null { return this.latestHeld; }
-  /** The toast to show now, or null once its 12 s are up. */
-  toast(nowMs: number): QuestStarted | null {
-    if (this.toastHeld && nowMs >= this.toastHeld.untilMs) this.toastHeld = null;
-    return this.toastHeld ? this.toastHeld.started : null;
-  }
-  dismissToast(): void { this.toastHeld = null; }
   dismissRow(): void { this.latestHeld = null; }
   /** The session ended. */
-  clear(): void { this.latestHeld = null; this.toastHeld = null; }
+  clear(): void { this.latestHeld = null; }
 }
 
 /** The toast's second line: "Lv 12+" with the kind after it when known; '' when it has neither. */

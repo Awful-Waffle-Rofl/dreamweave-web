@@ -25,6 +25,8 @@ import { WindowOpacity } from '../ui/windowOpacity.js';
 import { subStepPage, type QuestStarted } from './questTracker.js';
 import type { NavState } from '../nav/navStore.js';
 import type { QpTabBody, QpTabId } from './qpTab.js';
+import { ToastQueue, type QpToast } from './toastQueue.js';
+import { groupDigits, rewardList, waitingText, type StampNotice, type StampReward } from './stampRewards.js';
 import { DIRECTIONS_ICON_ATTRS, DIRECTIONS_ICON_SHAPES, directionsLabel } from './directionsIcon.js';
 import { buildLegBox, type LegBoxView, type QuestDirections } from './questDirections.js';
 import {
@@ -128,6 +130,8 @@ export interface QuestsPinsDeps {
   keepClear?(): ReadonlyArray<HeightRect>;
   /** The player closed the window. */
   closed?(): void;
+  /** The stamp rewards Watari Jun holds, for the folded title and the pop-up; `version` moves with every change of the store. */
+  stamps?(): { waiting: readonly StampReward[]; version: number };
 }
 
 function css(): string {
@@ -153,6 +157,8 @@ ${r} .dwqp-tab-dot[hidden]{display:none}
 ${r} .dwqp-title{cursor:move;font-weight:600;color:#e4cc83;display:flex;justify-content:space-between;gap:6px;padding-right:12px}
 ${r} .dwqp-title-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ${r} .dwqp-fold,${r} .dwqp-x{flex:none;cursor:pointer;color:#b9ae8a;width:16px;text-align:center}
+${r} .dwqp-waiting{flex:none;display:flex;align-items:center;gap:4px;height:18px;padding:0 7px;box-sizing:border-box;border-radius:9px;
+  background:#ffd24a;color:#16140a;font:700 11px/18px Inter,system-ui,sans-serif}
 ${r} .dwqp-grip{position:absolute;right:1px;bottom:1px;width:9px;height:9px;cursor:nwse-resize;
   background:linear-gradient(135deg,transparent 50%,#c9a04a 50%,#c9a04a 58%,transparent 58%,transparent 72%,#c9a04a 72%,#c9a04a 80%,transparent 80%)}
 /* A 14px hit area around the 9px grip, kept inside the root padding on its inner sides so it never covers the body's scrollbar. */
@@ -226,6 +232,7 @@ ${r} .dwqp-step-btn{padding:0 5px;font-size:11px}
 ${t}{position:fixed;left:50%;top:48px;transform:translateX(-50%);box-sizing:border-box;max-width:min(420px,92vw);display:flex;gap:8px;align-items:center;padding:8px 10px;
   background:#16140a;border:1px solid #c9a04a;border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.6);color:#e9e1c8;font:13px/1.35 Inter,system-ui,sans-serif;user-select:none}
 ${t} .dwqp-toast-icon{flex:none;color:#7fc47f;display:flex}
+${t} .dwqp-toast-icon.dwqp-toast-stamp{color:#ffd24a}
 ${t} .dwqp-toast-info{flex:1;min-width:0}
 ${t} .dwqp-toast-title{color:#e4cc83;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ${t} .dwqp-toast-sub{color:#b9ae8a;font-size:11px}
@@ -238,11 +245,17 @@ export class QuestsPinsPanel {
   private root: HTMLElement | null = null;
   private opacity: WindowOpacity | null = null;
   private toastEl: HTMLElement | null = null;
-  private toastKey = '';
+  private toastShown: QpToast | null = null;
+  private toastShownBusy = false;
   private ui: QpUiState = { ...DEFAULT_QP_UI };
   private uiLoaded = false;
   private pinHiddenNow = false;
   private readonly notices = new StartedNotices();
+  private readonly toasts = new ToastQueue();
+  /** The quest the latest Quest started pop-up names, and the latest milestone pushed: what takes a pop-up away early. */
+  private startedToastId = '';
+  private stampNotice: StampNotice | null = null;
+  private stampVersion = -1;
   /** Mark complete was clicked and no tracker update has arrived since (doneRev is the store revision at the click). */
   private doneBusy = false;
   private doneRev = -1;
@@ -444,6 +457,10 @@ export class QuestsPinsPanel {
     this.doneBusy = false;
     this.stepBusy = false;
     this.notices.clear();
+    this.toasts.clear();
+    this.startedToastId = '';
+    this.stampNotice = null;
+    this.stampVersion = -1;
     this.savedH = undefined;
     this.stale = false;
     this.marks.fill(-1);
@@ -481,10 +498,32 @@ export class QuestsPinsPanel {
   /** A kind 3 QuestStarted update arrived (main.ts forwards the store's event). Never announced for the tracked quest. */
   onQuestStarted(s: QuestStarted): void {
     const tracked = this.lastInput?.tracker.mode === 'quest' ? this.lastInput.tracker.questId : '';
-    this.notices.onStarted(s, tracked, this.seenNowMs);
+    if (this.notices.onStarted(s, tracked)) {
+      this.startedToastId = s.questId;
+      this.toasts.push({ kind: 'started', started: s });
+    }
     this.lastSig = '';
     this.redraw();
     this.syncToast(this.seenNowMs);
+  }
+
+  /** A stamp milestone was passed during play (main.ts forwards what StampNotices found). */
+  onStampNotice(n: StampNotice): void {
+    this.stampNotice = n;
+    this.toasts.push({ kind: 'stamps', notice: n });
+    this.syncToast(this.seenNowMs);
+  }
+
+  /** The store moved: a milestone pop-up with nothing left to collect goes, shown or still queued. */
+  private syncStamps(): void {
+    const s = this.deps.stamps?.();
+    if (!s || s.version === this.stampVersion) return;
+    this.stampVersion = s.version;
+    const named = this.stampNotice?.rewards;
+    if (named && !named.some((r) => s.waiting.some((w) => w.threshold === r.threshold && w.kind === r.kind))) {
+      this.toasts.drop('stamps');
+      this.stampNotice = null;
+    }
   }
 
   /**
@@ -505,6 +544,7 @@ export class QuestsPinsPanel {
     }
     this.loadUiOnce();
     this.syncIcon();
+    this.syncStamps();
     this.syncToast(nowMs);
     this.syncTabs(nowMs);
     if (this.stale) { this.stale = false; this.place(); }
@@ -516,7 +556,9 @@ export class QuestsPinsPanel {
     if (!changed && !(this.root && nowMs - this.lastDrawMs >= QP_REFRESH_MS)) return;
     const input = build();
     this.lastInput = input;
-    this.notices.sync(input.tracker.mode === 'quest' ? input.tracker.questId : '');
+    const trackedId = input.tracker.mode === 'quest' ? input.tracker.questId : '';
+    this.notices.sync(trackedId);
+    if (trackedId !== '' && trackedId === this.startedToastId) this.toasts.drop('started');
     if (!this.root && !this.ui.closed) this.open();
     if (this.root) this.render(input);
     // After open(), which resets all three so a keybind open redraws on the next frame.
@@ -612,7 +654,7 @@ export class QuestsPinsPanel {
     const just = this.justStarted(view);
     const want = this.ui.collapsed ? null : this.effectiveTab();
     const marks = OTHER_TABS.map((id) => { const t = this.tabBodies()[id]; return t?.available ? [t.count, t.dot] : null; });
-    const sig = JSON.stringify([this.ui, this.doneBusy, input.tracker, input.pins.enabled, just, this.trackBusy(), this.deps.nav?.state() ?? null, this.deps.directions?.active ?? false, this.deps.directions?.step ?? null, this.deps.directions?.waitingFor ?? null, want, marks]);
+    const sig = JSON.stringify([this.ui, this.doneBusy, input.tracker, input.pins.enabled, just, this.trackBusy(), this.deps.nav?.state() ?? null, this.deps.directions?.active ?? false, this.deps.directions?.step ?? null, this.deps.directions?.waitingFor ?? null, want, marks, this.foldedWaiting()]);
     // place(): a height that changed under a drag is taken up here when the drag ends without a move.
     if (sig === this.lastSig) { this.syncStepButtons(); this.place(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
     this.lastSig = sig;
@@ -770,7 +812,15 @@ export class QuestsPinsPanel {
     const x = this.el('span', 'dwqp-x', 'x');
     x.title = 'Close';
     x.addEventListener('click', () => this.userClose());
-    title.append(fold, text, x);
+    title.append(fold, text);
+    const waiting = this.foldedWaiting();
+    if (waiting > 0) {
+      const mark = this.el('span', 'dwqp-waiting');
+      mark.title = waitingText(waiting);
+      mark.append(this.stampGlyph(), this.doc.createTextNode(String(waiting)));
+      title.appendChild(mark);
+    }
+    title.appendChild(x);
     title.title = 'Drag to move';
     wireSnapPanelDrag({
       doc: this.doc, handle: title, root: () => this.root, windowId: QUEST_TRACKER_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
@@ -780,6 +830,9 @@ export class QuestsPinsPanel {
     });
     return title;
   }
+
+  /** The number the folded title carries: the waiting stamp rewards, 0 while unfolded. */
+  private foldedWaiting(): number { return this.ui.collapsed ? this.deps.stamps?.().waiting.length ?? 0 : 0; }
 
   private toggleCollapsed(): void {
     const collapsed = !this.ui.collapsed;
@@ -1112,9 +1165,9 @@ export class QuestsPinsPanel {
     return s;
   }
 
-  /** The stamp glyph shared by the step icon and the header pill. */
-  private stampGlyph(): Element {
-    return this.svg([['viewBox', '0 0 12 12'], ['width', '11'], ['height', '11']], [
+  /** The stamp glyph shared by the step icon, the header pill, the folded title and the milestone pop-up. */
+  private stampGlyph(size = 11): Element {
+    return this.svg([['viewBox', '0 0 12 12'], ['width', String(size)], ['height', String(size)]], [
       ['rect', [['x', '1.5'], ['y', '1.5'], ['width', '9'], ['height', '9'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.4'], ['stroke-dasharray', '1.6 1.2']]],
       ['circle', [['cx', '6'], ['cy', '6'], ['r', '2'], ['fill', 'currentColor']]],
     ]);
@@ -1167,20 +1220,25 @@ export class QuestsPinsPanel {
     this.redraw();
   }
 
-  // ---- the "Quest started" toast
+  // ---- the pop-ups: "Quest started" and a passed stamp milestone, one at a time (toastQueue.ts)
 
   private removeToast(): void {
     this.toastEl?.remove();
     this.toastEl = null;
-    this.toastKey = '';
+    this.toastShown = null;
   }
 
-  /** Shows, replaces or removes the toast to match the notices. Built from textContent only. */
+  private dismissToast(kind: QpToast['kind']): void {
+    this.toasts.drop(kind);
+    this.syncToast(this.seenNowMs);
+  }
+
+  /** Shows, replaces or removes the pop-up to match the queue. Built from textContent only. */
   private syncToast(nowMs: number): void {
-    const s = this.notices.toast(nowMs);
-    if (!s) { if (this.toastEl) this.removeToast(); return; }
-    const key = `${s.questId}\n${s.title}\n${s.levelMin}\n${s.kind}\n${this.trackBusy(nowMs)}`;
-    if (this.toastEl && key === this.toastKey) { this.placeToast(); return; }
+    const cur = this.toasts.current(nowMs);
+    if (!cur) { if (this.toastEl) this.removeToast(); return; }
+    const busy = cur.kind === 'started' && this.trackBusy(nowMs);
+    if (this.toastEl && cur === this.toastShown && busy === this.toastShownBusy) { this.placeToast(); return; }
     this.removeToast();
     if (!this.doc.getElementById(STYLE_ID)) {
       const style = this.doc.createElement('style');
@@ -1194,21 +1252,37 @@ export class QuestsPinsPanel {
     setRynthTier(t, 'body-docked');
     t.setAttribute('role', 'status');
     const icon = this.el('span', 'dwqp-toast-icon');
-    icon.appendChild(this.strokeSvg(20, [['circle', [['cx', '12'], ['cy', '12'], ['r', '9.5']]], ['path', [['d', 'M7.5 12.5l3 3 6-6.5']]]]));
     const info = this.el('div', 'dwqp-toast-info');
-    info.appendChild(this.el('div', 'dwqp-toast-title', `Quest started: ${s.title}`));
-    const sub = this.trackBusy() ? TRACK_BUSY_TEXT : startedSubline(s);
+    let heading: string;
+    let sub: string;
+    let action: HTMLElement;
+    if (cur.kind === 'started') {
+      const s = cur.started;
+      icon.appendChild(this.strokeSvg(20, [['circle', [['cx', '12'], ['cy', '12'], ['r', '9.5']]], ['path', [['d', 'M7.5 12.5l3 3 6-6.5']]]]));
+      heading = `Quest started: ${s.title}`;
+      sub = busy ? TRACK_BUSY_TEXT : startedSubline(s);
+      action = this.btn('Track', () => this.pressTrack(s.questId));
+    } else {
+      const n = cur.notice;
+      icon.classList.add('dwqp-toast-stamp');
+      icon.appendChild(this.stampGlyph(22));
+      heading = `${groupDigits(n.threshold)} quest stamps reached`;
+      sub = `${rewardList(n.rewards)} waiting at Watari Jun`;
+      action = this.btn('Show', () => { this.showTab('stamps'); this.dismissToast('stamps'); });
+    }
+    info.appendChild(this.el('div', 'dwqp-toast-title', heading));
     if (sub) info.appendChild(this.el('div', 'dwqp-toast-sub', sub));
     const x = this.doc.createElement('button');
     x.type = 'button';
     x.className = 'dwqp-x';
     x.setAttribute('aria-label', 'Dismiss');
     x.textContent = 'x';
-    x.addEventListener('click', () => { this.notices.dismissToast(); this.syncToast(this.seenNowMs); });
-    t.append(icon, info, this.btn('Track', () => this.pressTrack(s.questId)), x);
+    x.addEventListener('click', () => this.dismissToast(cur.kind));
+    t.append(icon, info, action, x);
     this.host.appendChild(t);
     this.toastEl = t;
-    this.toastKey = key;
+    this.toastShown = cur;
+    this.toastShownBusy = busy;
     this.placeToast();
   }
 
@@ -1217,7 +1291,7 @@ export class QuestsPinsPanel {
   /** A Track press from the toast or the Just started row. Dismissed only when sent; a refused press keeps both and says so. */
   private pressTrack(questId: string): void {
     if (this.deps.track(questId)) {
-      this.notices.dismissToast();
+      this.toasts.drop('started');
     } else {
       this.trackBusyUntilMs = this.seenNowMs + TRACK_BUSY_MS;
       this.lastSig = '';
