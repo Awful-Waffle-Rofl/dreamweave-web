@@ -130,7 +130,9 @@ export function makeMeshPipelines(gl: WebGL2RenderingContext, p: MeshPrograms): 
   const out: ExecPipeline[] = [];
   out[PIPE_MESH_OPAQUE] = { ...base, ...variants, pass: 0 };
   out[PIPE_MESH_CLIP] = { ...base, ...variants, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } };
-  out[PIPE_MESH_ALPHA] = { ...base, ...variants, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } };
+  // The alpha channel takes the coverage (a over what is there), as an image target's does: a fading part's clip rows draw with this in the OPAQUE list, where the alpha is the solid world's coverage
+  // (PostStage.needsCoverage), and the colour's own factors would leave a hole of up to a quarter in it over solid ground.
+  out[PIPE_MESH_ALPHA] = { ...base, ...variants, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA } };
   const alphaBase = { ...base, ...variants, pass: 2, depthWrite: false } as const;
   // Soft glow edges (shaders/softDepth.ts): the additive blends of a dat surface fade where they sink into the opaque world (alpha for SRC_ALPHA / ONE, the colour for ONE / ONE). Dormant until SoftDepth has a snapshot live.
   // The soft variants replace `program` and `programMulti` (the fade variants stay: a record with a fade code is drawn by them, far from the camera). A pipeline whose variant is missing keeps the plain program and mode 0.
@@ -192,8 +194,8 @@ export function alphaPipelineFor(src: number, dst: number): number {
  * program has the same branch), SAMPLE_ALPHA_TO_COVERAGE on, and the blend of a2c.ts's `blendDst = ZeroFactor`: ONE / ZERO for the colour. Retail's ONE / INV_SRC_ALPHA would add the
  * background twice at an edge (the covered samples keep `dst * (1 - a)`, the uncovered keep all of `dst`); inside the leaf the sharpened alpha is 1 and INV_SRC_ALPHA is 0 already, so ZERO
  * changes only the edge.
- * The ALPHA channel is retail's ONE / INV_SRC_ALPHA: a covered sample over anything solid stays 1, and over the sky it takes the leaf's coverage, which the god rays read
- * (`PostStage.needsCoverage`). The old build's ZERO applied to alpha too, so an edge sample was written with the sharpened alpha (< 1) over solid ground as well.
+ * The ALPHA channel is retail's ONE / INV_SRC_ALPHA: a covered sample over anything solid stays 1, and over the sky it takes the leaf's alpha, which the god rays read as coverage
+ * (`PostStage.needsCoverage`). There the resolved pixel is a little low (about a of the samples each hold a, so a * a where a is meant): no blend factor writes 1 into a covered sample. The old build's ZERO applied to alpha too, so an edge sample was written with the sharpened alpha (< 1) over solid ground as well.
  * Only for a multisampled target (`Acgl2.worldPipelines`): into one sample GL ignores alpha-to-coverage, the ONE / ZERO blend ignores the output alpha and the cut-out would draw as a hard edge dilated by about half a pixel (the discard is only at coverage 0).
  */
 export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {

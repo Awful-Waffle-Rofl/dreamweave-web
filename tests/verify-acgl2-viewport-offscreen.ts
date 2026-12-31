@@ -142,7 +142,7 @@ describe('Viewport.render into an offscreen target', () => {
     expect(lastFrameBlock(fake.since(from))![FRAME_OUTPUT_SRGB]).toBe(0);
   });
 
-  it('alpha is coverage: a source-alpha blend gets ONE / ONE_MINUS_SRC_ALPHA on the alpha channel in an image target, and the canvas path keeps the colour factors', () => {
+  it('alpha is coverage: a source-alpha blend gets ONE / ONE_MINUS_SRC_ALPHA on the alpha channel in an image target, and on the canvas path too', () => {
     const { vp, fake, gl } = rig(ALPHA_GFX);
     const off = vp.offscreen(8, 8);
     let from = fake.log.length;
@@ -151,8 +151,7 @@ describe('Viewport.render into an offscreen target', () => {
     from = fake.log.length;
     vp.render({ framebuffer: null });
     const canvas = callsOf(fake.since(from), 'blendFuncSeparate').map((c) => c.args);
-    expect(canvas).toContainEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);
-    expect(canvas).not.toContainEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]);
+    expect(canvas).toContainEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]);
   });
 
   it('a canvas render after an image render is unchanged: the rect, a depth-only clear', () => {

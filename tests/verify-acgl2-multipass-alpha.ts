@@ -322,6 +322,11 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     expect(want[1] - want[0]).toBe(3);
     expect(Array.from(w.clipRanges.slice(0, 2 * w.clipRangeCount))).toEqual(want);
     expect(st.filter((x) => !x.colorWrite).length).toBe(clips); // one depth-only redraw per clip record
+    // every colour draw of the opaque list leaves the alpha channel solid over solid ground (the god rays read it as coverage): no blend, or coverage factors; the faded row's own colour factors would not
+    const alphaOf = (x: DrawState): number[] | null => (x.blend === true ? x.blendFn!.slice(2) : null);
+    const faded = st.filter((x) => x.colorWrite && x.blend === true && x.depthFunc === r.fake.gl.LESS);
+    expect(faded.length).toBe(1);
+    for (const x of st.filter((q) => q.colorWrite)) expect(alphaOf(x) ?? [r.fake.gl.ONE, r.fake.gl.ONE_MINUS_SRC_ALPHA]).toEqual([r.fake.gl.ONE, r.fake.gl.ONE_MINUS_SRC_ALPHA]);
     expect(st.length).toBe(w.opaqueCount + clips); // and nothing else is drawn twice (the faded row is not redrawn in colour)
   });
 
