@@ -185,6 +185,8 @@ export class QuestLogPanel {
   private renderLimit = LIST_PAGE_ROWS;
   /** Row elements by quest id with the signature they were built from: a redraw reuses an element whose row did not change. */
   private rowCache = new Map<string, { sig: string; el: HTMLElement }>();
+  /** One header button per section, updated in place: a click that spans a redraw still lands on it. */
+  private barCache = new Map<GroupId, HTMLButtonElement>();
   private listView: ListView | null = null;
   private grip: HTMLElement | null = null;
   private opacity: WindowOpacity | null = null;
@@ -233,6 +235,7 @@ export class QuestLogPanel {
     this.search = '';
     this.renderLimit = LIST_PAGE_ROWS;
     this.rowCache.clear();
+    this.barCache.clear();
     this.host.appendChild(root);
     this.root = root;
     // Background alpha only (text, buttons and borders stay opaque); hover and focus pick the active value.
@@ -289,6 +292,7 @@ export class QuestLogPanel {
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
     this.closeFilters(false);
     this.rowCache.clear(); // detached row trees would otherwise stay referenced until the next open
+    this.barCache.clear();
     this.root?.remove();
     this.root = null;
     this.opacity = null;
@@ -496,12 +500,22 @@ export class QuestLogPanel {
   private buildShell(root: HTMLElement): Shell {
     const level = this.el('span', 'dwql-level-head');
     const order = this.doc.createElement('select');
-    // The camera's keydown listener leaves only inputs and textareas alone: keep the select's keys (arrows, letters) from walking the character. Escape goes on.
-    order.addEventListener('keydown', (ev) => { if ((ev as KeyboardEvent).key !== 'Escape') ev.stopPropagation(); });
-    // A pick with the pointer gives the keyboard back to the game; a keyboard player keeps the focus.
+    const orderWrap = this.el('label', 'dwql-order');
+    orderWrap.append(this.doc.createTextNode('Order by'), order);
+    // A focused select would keep the game's keys (and type-ahead would re-sort the list). Focus taken with the pointer (the select or its
+    // words) goes back on the first key, which changes nothing and reaches the game; Escape always lets go. A player who tabbed here keeps
+    // the keys: they stop at the select, because the camera's listener leaves only inputs and textareas alone.
     let pointed = false;
-    order.addEventListener('pointerdown', () => { pointed = true; });
-    order.addEventListener('keydown', () => { pointed = false; });
+    orderWrap.addEventListener('pointerdown', () => { pointed = true; });
+    orderWrap.addEventListener('click', () => { pointed = true; }); // the words focus the select only now, after any blur
+    order.addEventListener('blur', () => { pointed = false; });
+    order.addEventListener('keydown', (ev) => {
+      const escape = (ev as KeyboardEvent).key === 'Escape';
+      if (!pointed && !escape) { ev.stopPropagation(); return; }
+      ev.preventDefault();
+      if (escape) ev.stopPropagation();
+      order.blur(); // the key bubbles on with nothing focused, so the game takes it
+    });
     order.addEventListener('change', () => {
       this.prefs = { ...this.prefs, order: order.value as ListOrder };
       this.savePrefs();
@@ -510,8 +524,6 @@ export class QuestLogPanel {
       this.redrawList();
       if (pointed) order.blur();
     });
-    const orderWrap = this.el('label', 'dwql-order');
-    orderWrap.append(this.doc.createTextNode('Order by'), order);
     const head = this.el('div', 'dwql-head');
     head.append(level, orderWrap, asRandomQuestButton(this.btn('', () => this.randomClick())));
     const search = this.doc.createElement('input');
@@ -744,7 +756,7 @@ export class QuestLogPanel {
 
   /**
    * Random in the list. With no reward filter the server picks (op 3). With one, a version 7 session asks the server too (op 11, which also carries the
-   * search text); a refused send does nothing, never a local pick. Below version 7 the pick is made here among the rows that pass every active filter
+   * search text); a refused send does nothing, never a local pick. Below version 7 the pick is made here among the rows that match the search text and the reward mask
    * and could be tracked, and goes through the Track button's path (deps.track also reveals the tracker, as the server's Random does).
    */
   private randomClick(): void {
@@ -791,14 +803,14 @@ export class QuestLogPanel {
     let cut = false;
     for (const g of view.groups) {
       if (g.folded) {
-        if (!cut) nodes.push(this.buildGroupHeader(g));
+        if (!cut) nodes.push(this.groupHeader(g));
         continue;
       }
       let headed = false;
       for (const r of g.rows) {
         // Past the page, only the tracked quest's row is still drawn (with its group header), so the player always sees it.
         if (budget <= 0 && !r.tracked) { cut = true; continue; }
-        if (!headed) { nodes.push(this.buildGroupHeader(g)); headed = true; }
+        if (!headed) { nodes.push(this.groupHeader(g)); headed = true; }
         if (budget > 0) budget--;
         const rsig = JSON.stringify(r);
         const hit = this.rowCache.get(r.questId);
@@ -817,7 +829,10 @@ export class QuestLogPanel {
     const inBody = !!active && active !== this.doc.body && sh.body.contains(active);
     const activeRowId = inBody ? (active!.closest('.dwql-row') as HTMLElement | null)?.dataset.questId : undefined;
     const activeFold = inBody ? active!.dataset.fold : undefined;
-    sh.body.replaceChildren(...nodes);
+    // Placed in place, not replaceChildren: a header taken out and put back in the middle of a click loses the click.
+    const keep = new Set<Node>(nodes);
+    for (const old of [...sh.body.childNodes]) if (!keep.has(old)) old.remove();
+    nodes.forEach((node, i) => { if (sh.body.childNodes[i] !== node) sh.body.insertBefore(node, sh.body.childNodes[i] ?? null); });
     if (inBody && this.doc.activeElement !== active) {
       // A reused element is focused again as it is; a rebuilt row or section header gets focus on its matching control.
       if (sh.body.contains(active!)) active!.focus();
@@ -847,24 +862,40 @@ export class QuestLogPanel {
     return svg;
   }
 
-  private buildGroupHeader(g: ListGroupView): HTMLElement {
+  private groupHeader(g: ListGroupView): HTMLElement {
+    const head = this.barCache.get(g.id) ?? this.buildGroupHeader(g);
+    head.setAttribute('aria-expanded', g.folded ? 'false' : 'true');
+    head.querySelector('.dwql-chevron path')!.setAttribute('d', g.folded ? CHEVRON_FOLDED : CHEVRON_OPEN);
+    const count = head.querySelector('.dwql-count')!;
+    if (count.textContent !== `  ${g.count}`) count.textContent = `  ${g.count}`;
+    let next = head.querySelector('.dwql-next');
+    if (!g.soonestText) { next?.remove(); return head; }
+    if (!next) {
+      next = this.el('span', 'dwql-next');
+      next.append(this.strokeSvg(11, CLOCK_SHAPES), this.el('span', 'dwql-next-text'));
+      head.appendChild(next);
+    }
+    const text = next.querySelector('.dwql-next-text')!;
+    if (text.textContent !== `next in ${g.soonestText}`) text.textContent = `next in ${g.soonestText}`;
+    return head;
+  }
+
+  /** The parts of a header that never change; groupHeader fills in the rest. */
+  private buildGroupHeader(g: ListGroupView): HTMLButtonElement {
     const head = this.doc.createElement('button');
     head.type = 'button';
     head.className = 'dwql-group dwql-bar';
     head.dataset.fold = g.id;
-    head.setAttribute('aria-expanded', g.folded ? 'false' : 'true');
     const look = SECTION_LOOKS[g.id];
     head.style.color = look.color; // the chevron, icon and label; the count and "next in" have their own
+    const chevron = this.strokeSvg(12, [['path', [['d', CHEVRON_OPEN]]]]);
+    chevron.classList.add('dwql-chevron');
     const icon = this.strokeSvg(13, look.icon);
     icon.setAttribute('stroke-width', '2.4');
     icon.classList.add('dwql-section-icon');
-    head.append(this.strokeSvg(12, [['path', [['d', g.folded ? CHEVRON_FOLDED : CHEVRON_OPEN]]]]), icon, this.el('span', 'dwql-fold-label', g.label), this.el('span', 'dwql-count', `  ${g.count}`));
-    if (g.soonestText) {
-      const next = this.el('span', 'dwql-next');
-      next.append(this.strokeSvg(11, CLOCK_SHAPES), this.doc.createTextNode(`next in ${g.soonestText}`));
-      head.appendChild(next);
-    }
+    head.append(chevron, icon, this.el('span', 'dwql-fold-label', g.label), this.el('span', 'dwql-count'));
     head.addEventListener('click', () => this.toggleFold(g.id));
+    this.barCache.set(g.id, head);
     return head;
   }
 
@@ -877,6 +908,18 @@ export class QuestLogPanel {
       this.savePrefs();
     }
     this.redrawList();
+    this.showBar(id);
+  }
+
+  /** A bar clicked while stuck stood for a place above the scroll position: after the fold the list goes there, so the bar stays in view. */
+  private showBar(id: GroupId): void {
+    const body = this.shell?.body;
+    const bar = this.barCache.get(id);
+    if (!body || !bar || !body.contains(bar)) return;
+    bar.style.position = 'static'; // a stuck element reports its stuck place
+    const at = bar.offsetTop - body.offsetTop; // both are measured from the fixed window
+    bar.style.position = '';
+    if (at < body.scrollTop) body.scrollTop = at;
   }
 
   /** An On cooldown row: the name, and the time left at the right edge. */

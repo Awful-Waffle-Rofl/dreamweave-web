@@ -31,6 +31,11 @@ reason text.
 **Headers** are full-width button bars: opaque background `#3a3217` with a 1px `#5f5126` border, the same for every section, radius 4px, padding 5px 8px. In the bar: chevron, section icon, label (13px bold, normal
 case), count (`#b9ae8a` 12px), and on On cooldown `next in 42m` in gold at the right. Rows sit under the bar with 8px side padding, and there is 4px of
 extra space above each bar. The bar sticks to the top of the scrolling list. The look lives in one CSS class (`.dwql-bar`).
+Folding or opening from a stuck bar brings the list to that bar. Each section keeps one header button, updated in place and never detached, so a click
+that spans a redraw is not lost.
+
+**Keyboard on Order by.** After a mouse interaction the first key press blurs the select, changes nothing in it and reaches the game. Escape always blurs
+it. A player who tabbed to it can change it with the arrow keys.
 
 The chevron, icon and label take the section's colour. Icons are 13px stroke SVGs (stroke 2.4, round caps and joins), kept with the colours in one table
 keyed by section (`SECTION_LOOKS`):

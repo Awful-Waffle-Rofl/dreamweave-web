@@ -216,7 +216,7 @@ describe('3: folding', () => {
     m.body().scrollTop = 7;
     m.state.now = NOW + 60;
     m.update();
-    expect(m.head('onCooldown')).not.toBe(before);
+    expect(m.head('onCooldown')).toBe(before); // updated in place, never rebuilt
     expect(m.doc.activeElement).toBe(m.head('onCooldown'));
     expect(m.body().scrollTop).toBe(7);
   });
@@ -465,12 +465,79 @@ describe('Order by', () => {
     m.panel.close();
     expect(m.state.wants.at(-1)).toEqual([false, 51]);
   });
-  it('the select keeps its keys from the game, but lets Escape through', async () => {
+  /** A key on the focused Order by select: what the page body heard, whether the select still has focus, and whether the key was cancelled. */
+  const selectKeys = async () => {
     const m = await mount([e()]);
+    const w = m.win as Window & typeof globalThis;
     const heard: string[] = [];
     m.doc.body.addEventListener('keydown', (ev) => heard.push((ev as KeyboardEvent).key));
-    for (const key of ['ArrowUp', 'w', 'Escape']) m.order().dispatchEvent(new (m.win as Window & typeof globalThis).KeyboardEvent('keydown', { key, bubbles: true }));
-    expect(heard).toEqual(['Escape']);
+    const press = (key: string): boolean => {
+      const ev = new w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      (m.doc.activeElement ?? m.doc.body).dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    const focused = (): boolean => m.doc.activeElement === m.order();
+    return { m, w, heard, press, focused };
+  };
+  it('a select focused with the pointer gives the first key back to the game, unchanged', async () => {
+    for (const target of ['select', 'words']) {
+      const k = await selectKeys();
+      const from = target === 'select' ? k.m.order() : k.m.order().parentElement!;
+      from.dispatchEvent(new k.w.Event('pointerdown', { bubbles: true }));
+      k.m.order().focus();
+      expect(k.press('x')).toBe(true); // cancelled: no type-ahead pick
+      expect([k.focused(), k.heard, k.m.order().value]).toEqual([false, ['x'], 'suggested']);
+    }
+  });
+  it('clicking the words while the select already has focus still counts as the pointer', async () => {
+    const k = await selectKeys();
+    k.m.order().focus();
+    const words = k.m.order().parentElement!;
+    words.dispatchEvent(new k.w.Event('pointerdown', { bubbles: true }));
+    k.m.order().blur(); // the browser drops focus on mousedown over the words, then the click gives it back
+    k.m.order().focus();
+    words.dispatchEvent(new k.w.Event('click', { bubbles: true }));
+    k.press('w');
+    expect([k.focused(), k.heard]).toEqual([false, ['w']]);
+  });
+  it('a tabbed-to select keeps the arrows from the game, and Escape always lets go', async () => {
+    const k = await selectKeys();
+    k.m.order().focus();
+    expect(k.press('ArrowDown')).toBe(false);
+    expect([k.focused(), k.heard]).toEqual([true, []]);
+    k.press('Escape');
+    expect([k.focused(), k.heard]).toEqual([false, []]);
+    k.press('w');
+    expect(k.heard).toEqual(['w']);
+  });
+  it('the header button stays the same node, never leaving the list, across a tick that changes "next in"', async () => {
+    const m = await mount([cooling('soon', 3000)]);
+    const head = m.head('onCooldown');
+    const next = (): string => head.querySelector('.dwql-next')!.textContent!;
+    const before = next();
+    const removed: Node[] = [];
+    const watch = new (m.win as Window & typeof globalThis).MutationObserver((list) => { for (const r of list) removed.push(...r.removedNodes); });
+    watch.observe(m.body(), { childList: true });
+    m.state.now = NOW + 600;
+    m.update();
+    await Promise.resolve();
+    expect(next()).not.toBe(before);
+    expect(m.head('onCooldown')).toBe(head);
+    expect(removed).not.toContain(head);
+  });
+  it('folding from a stuck bar brings that bar to the top; a bar already below the top leaves the scroll alone', async () => {
+    const m = await mount([ready('a', 900), ready('b', 800), e({ questId: 'n' })]);
+    const body = m.body();
+    let scroll = 0;
+    Object.defineProperty(body, 'scrollTop', { configurable: true, get: () => scroll, set: (v: number) => { scroll = v; } });
+    Object.defineProperty(body, 'offsetTop', { configurable: true, value: 100 });
+    Object.defineProperty(m.head('readyAgain'), 'offsetTop', { configurable: true, value: 340 });
+    scroll = 3000;
+    m.head('readyAgain').click();
+    expect([scroll, m.isOpen('readyAgain')]).toEqual([240, false]);
+    scroll = 50;
+    m.head('readyAgain').click();
+    expect(scroll).toBe(50);
   });
   it('below wire v11 only Suggested and Rec level are offered, and a saved XP choice acts as Suggested and stays saved', async () => {
     const entries = [ready('new', 900), ready('paid', 1, { amounts: amounts({ xp: 9 }) })];
