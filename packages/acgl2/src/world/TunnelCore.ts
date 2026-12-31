@@ -7,7 +7,7 @@
  * The textures are decoded by `TextureDecoder`'s synchronous path, which needs no `document` (the async JPEG decode in dat-parser's Texture is not reached: the
  * world renderer never calls it, and the tunnel's textures are not JPEG).
  */
-import { assertLimitsUsable, partsPerRow, readCapabilities, surfacesPerRow } from '../gl/Capabilities.js';
+import { assertLimitsUsable, flatFromFirstCorner, partsPerRow, readCapabilities, surfacesPerRow } from '../gl/Capabilities.js';
 import { GlStateCache } from '../gl/GlStateCache.js';
 import { ProgramSet, type LinkedProgram } from '../gl/ProgramSet.js';
 import { MeshArena } from '../gl/MeshArena.js';
@@ -58,6 +58,7 @@ class CoreGl implements ViewportHost {
   constructor(readonly gl: WebGL2RenderingContext, files: TunnelFiles, opts: TunnelCoreOptions) {
     const caps = readCapabilities(gl);
     assertLimitsUsable(caps);
+    flatFromFirstCorner(gl);
     checkAttributes(gl, opts.opaqueAlpha === true);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, caps.multiDraw);

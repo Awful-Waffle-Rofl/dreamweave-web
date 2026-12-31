@@ -127,7 +127,7 @@ vec3 waTexel( uint layerPlus1, vec2 ab, vec2 move, vec2 gx, vec2 gy, float crop 
   if ( g_broad <= 0.0 ) return terrainTexel( layerPlus1, ab + vec2( o.x, - o.y ), gx, gy, crop );
   float len = min( 192.0 / abs( u_sunDir.w ), 192.0 );
   float k = 192.0 / ( float( v_side ) * len );
-  vec2 b = g_waBroad + move;
+  vec2 b = ( v_side < 8 ? g_waDrift : g_waBroad ) + move; // a reduced block (on screen until High's plan reaches it) repeats that broadly already, and its own state is paced for it
   vec3 far = terrainTexel( layerPlus1, v_local / len + vec2( b.x, - b.y ) * k, gx * k, gy * k, 1.0 );
   return g_broad >= 1.0 ? far : mix( terrainTexel( layerPlus1, ab + vec2( o.x, - o.y ), gx, gy, crop ), far, g_broad );
 }

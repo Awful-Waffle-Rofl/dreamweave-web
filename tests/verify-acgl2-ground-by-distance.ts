@@ -132,6 +132,8 @@ describe('level 1 water under a ground that goes by distance (Low water with the
       expect(1 / far[0].gx[0]).toBeCloseTo(192 / scale, 6); // what groundTexel draws the ground with (the test below)
       const v = (broad: number): number => speed((t) => level1({ ...q, scale, t, type }, undefined, broad));
       expect(v(1)).toBeCloseTo(v(0), 6);
+      // a reduced block, on screen until High's plan reaches it, keeps its own speed too
+      for (const side of [4, 2, 1]) { const r = (broad: number): number => speed((t) => level1({ ...q, side, scale, t, type }, undefined, broad)); expect(r(1) / r(0), `side ${side}, type ${type}`).toBeCloseTo(1, 6); }
     }
     for (const type of [RUNNING, STILL]) for (const [w, want] of [[0, 12], [0.25, 12 * 0.75 + 96 * 0.25], [1, 96]]) for (const c of level1({ ...q, scale: 2, t: 9, type }, undefined, w).color!) expect(c).toBeCloseTo(want, 6);
   });

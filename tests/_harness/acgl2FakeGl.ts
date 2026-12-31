@@ -59,7 +59,7 @@ export const ANISO_MAX_PNAME = 0x84ff;
 
 export interface FakeGlOptions {
   limits?: Partial<FakeLimits>;
-  /** Extension names getExtension returns (WEBGL_multi_draw returns an object whose calls are logged). */
+  /** Extension names getExtension returns (WEBGL_multi_draw and WEBGL_provoking_vertex return an object whose calls are logged). */
   extensions?: readonly string[];
   /** MAX_TEXTURE_MAX_ANISOTROPY_EXT answered once 'EXT_texture_filter_anisotropic' is in `extensions` (default 16). */
   maxAnisotropy?: number;
@@ -379,6 +379,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     getExtension: (n) => {
       if (!(opts.extensions ?? []).includes(n as string)) return null;
       if (n === 'EXT_texture_filter_anisotropic') return { TEXTURE_MAX_ANISOTROPY_EXT: ANISO_PNAME, MAX_TEXTURE_MAX_ANISOTROPY_EXT: ANISO_MAX_PNAME };
+      if (n === 'WEBGL_provoking_vertex') return { FIRST_VERTEX_CONVENTION_WEBGL: 0x8e4d, LAST_VERTEX_CONVENTION_WEBGL: 0x8e4e, PROVOKING_VERTEX_WEBGL: 0x8e4f, provokingVertexWEBGL: (mode: number): void => { log.push({ name: 'provokingVertexWEBGL', args: [mode] }); } };
       return n === 'WEBGL_multi_draw' ? multi : {};
     },
     createBuffer: () => make('buffer'),
