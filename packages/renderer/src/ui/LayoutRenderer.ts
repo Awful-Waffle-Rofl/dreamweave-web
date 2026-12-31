@@ -1022,6 +1022,7 @@ export class LayoutRenderer {
           el.style.top = `${y0 * scale}px`;
           if ((child.incorporationFlags & IncorporationFlags.Width) !== 0) el.style.width = `${w * scale}px`;
           if ((child.incorporationFlags & IncorporationFlags.Height) !== 0) el.style.height = `${h * scale}px`;
+          this.relayoutLabel(el);
         }
         reflow(child, w - child.width, h - child.height, w, h);
       }
@@ -1061,6 +1062,7 @@ export class LayoutRenderer {
         if (rootEl) {
           rootEl.style.width = `${newW * scale}px`;
           rootEl.style.height = `${newH * scale}px`;
+          this.relayoutLabel(rootEl);
         }
         // CORE.5.b.c — element IDs repeat inside a subtree (the vitals
         // cluster's three bars share cap/fill/ornament child ids), and the
@@ -1078,6 +1080,7 @@ export class LayoutRenderer {
         if (!desc || !el) return;
         el.style.width = `${newW * scale}px`;
         el.style.height = `${newH * scale}px`;
+        self['relayoutLabel'](el);
         reflow(desc, newW - desc.width, newH - desc.height, newW, newH);
       },
 
@@ -1991,6 +1994,31 @@ export class LayoutRenderer {
     }
 
     el.appendChild(wrapper);
+  }
+
+  /**
+   * UIElement_Text justifies from the element's current size (and UIElement::
+   * UpdateForParentSizeChange @ 00462640 resizes it): our canvas sits at the
+   * pixel offsets placeByCalcJustification computed when it was drawn, so an
+   * element that a reflow resized keeps its text where the old width put it
+   * (the floaty vitals' numbers, a window title) until the text changes.
+   * Move the drawn canvas to the new size's offsets; a label with a p199
+   * truncation is redrawn, since the fitting prefix depends on the width.
+   */
+  private relayoutLabel(el: HTMLElement): void {
+    const cached = this.labelTexts.get(el);
+    if (!cached) return;
+    const { desc, stateId } = cached;
+    if (desc && truncationSpec(desc.properties, getString)) {
+      this.paintText(el, cached.text, cached.color, desc, stateId);
+      return;
+    }
+    const wrapper = el.querySelector<HTMLElement>(':scope > .layout-text');
+    const canvas = wrapper?.querySelector<HTMLCanvasElement>(':scope > canvas[data-ac-justify]');
+    if (!wrapper || !canvas) return;
+    const font = canvas.dataset.acOutline ? this.rendererForFont(parseInt(canvas.dataset.acFont ?? '', 16)) : null;
+    this.placeByCalcJustification(el, wrapper, canvas, font?.outlinePadding ?? { x: 0, y: 0 },
+      textLayoutPropsOf(desc?.properties as Map<number, BaseProperty> | undefined, statePropsOf(desc, stateId)));
   }
 
   /**
