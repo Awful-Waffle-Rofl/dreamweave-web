@@ -155,4 +155,32 @@ describe('quest stamps: from the wire to the badge and the pop-up', () => {
     click(r.root()!.querySelector('.dwst-go'));
     expect(r.said).toEqual(['/mp']);
   });
+  it('the badge and the pop-up go when the quest system or the stamps are turned off', () => {
+    const r = rig();
+    r.hud();
+    r.login();
+    r.send(620, EARLIER);
+    r.send(762, EARLIER);
+    expect([r.badge(), r.toast() !== null]).toEqual(['4', true]);
+    r.disabled();
+    r.frame();
+    expect([r.badge(), r.toast()]).toEqual([null, null]);
+    r.send(762, EARLIER);
+    expect(r.badge()).toBe('4');
+    r.send(762, { ...EARLIER, enabled: false });
+    expect(r.badge()).toBeNull();
+  });
+  it('Show lands on Stamps from a folded window and from another tab', () => {
+    for (const ui of [{ collapsed: true }, {}] as Array<Partial<QpUiState>>) {
+      const r = rig(ui);
+      r.login();
+      r.send(620, EARLIER);
+      expect(r.panel.shownTab).toBe(ui.collapsed ? null : 'quest');
+      r.send(762, EARLIER);
+      click(Array.from(r.toast()!.querySelectorAll('button')).find((b) => b.textContent === 'Show'));
+      r.frame();
+      expect([r.panel.shownTab, r.toast()]).toEqual(['stamps', null]);
+      r.sessionEnd();
+    }
+  });
 });
