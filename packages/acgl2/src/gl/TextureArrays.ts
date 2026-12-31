@@ -18,7 +18,8 @@
  *  so a full budget costs about 2 * 4/3 = 2.7x its number (48 MiB per bucket -> ~128 MiB resident, 512 MiB total -> ~1365 MiB).
  *
  * Format: 'rgba8' only. Textures are plain 8-bit RGBA sampled WITHOUT an sRGB decode, as retail's D3D9 does (see shaders/common.ts);
- * SRGB8_ALPHA8 was dropped with the three-style round trip. Wrap: 'repeat' or 'clamp' (retail's TEXADDRESS_CLAMP for unstippled surfaces).
+ * SRGB8_ALPHA8 was dropped with the three-style round trip. Wrap: 'repeat' or 'clamp' (retail's TEXADDRESS_CLAMP for unstippled surfaces);
+ * 'clampU' / 'clampV' clamp one axis and repeat the other (a cut-out card that tiles along one side only, world/CardEdges.ts).
  *
  * Uploads happen in `flush()`, bound on TEX_UNIT_ARRAY through the state cache so the cache stays truthful.
  */
@@ -30,7 +31,7 @@ import { COVERAGE_BUDGET_MS, coverageChain, coverageCredit, estimateCoverageMs }
 import { linkInFlight } from './LinkQueue.js';
 
 export type ArrayFormat = 'rgba8';
-export type WrapMode = 'repeat' | 'clamp';
+export type WrapMode = 'repeat' | 'clamp' | 'clampU' | 'clampV';
 
 export interface ArrayKey {
   width: number;
@@ -492,11 +493,10 @@ export class TextureArrays {
         const tex = gl.createTexture();
         this.cache.bindTextureArray(TEX_UNIT_ARRAY, tex);
         gl.texStorage3D(gl.TEXTURE_2D_ARRAY, b.mipLevels, this.filterSpace === 'linear' ? gl.SRGB8_ALPHA8 : gl.RGBA8, b.width, b.height, b.capacity);
-        const wrap = b.wrap === 'clamp' ? gl.CLAMP_TO_EDGE : gl.REPEAT;
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, wrap);
-        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, wrap);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, b.wrap === 'clamp' || b.wrap === 'clampU' ? gl.CLAMP_TO_EDGE : gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, b.wrap === 'clamp' || b.wrap === 'clampV' ? gl.CLAMP_TO_EDGE : gl.REPEAT);
         this.cache.note(6);
         b.aniso = 0; b.minMode = 0; b.baseLevel = 0; b.maxLevel = b.mipLevels - 1; // a new texture: the defaults set just above (LINEAR_MIPMAP_LINEAR, level 0, no cap)
         this.applySampler(b);
