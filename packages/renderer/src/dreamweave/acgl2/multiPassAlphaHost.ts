@@ -21,7 +21,7 @@ export interface MultiPassAlphaHostOptions {
 
 /** `__ac.gfxDebug.set(MPA_DEPTH_FIRST_DEBUG_SWITCH, false)`: the order #871 shipped (blended first, depth-only redraw after); true (the default) draws the clip rows depth only first. */
 export const MPA_DEPTH_FIRST_DEBUG_SWITCH = 'mpaDepthFirst';
-/** `__ac.gfxDebug.set(MPA_DEPTH_CUT_DEBUG_VALUE, 0.6)`: the alpha a texel needs to write depth in the depth-only pass (0 = the surface's own alpha-test reference). */
+/** `__ac.gfxDebug.set(MPA_DEPTH_CUT_DEBUG_VALUE, 0.6)`: the alpha a texel needs to write depth in the depth-only pass (default `MULTI_PASS_ALPHA_DEPTH_CUT`; 0 = the surface's own alpha-test reference). */
 export const MPA_DEPTH_CUT_DEBUG_VALUE = 'mpaDepthCut';
 
 export class MultiPassAlphaHost {
@@ -52,7 +52,7 @@ export class MultiPassAlphaHost {
 export const installMultiPassAlpha: GfxFeatureInstaller = (rt) => {
   const host = new MultiPassAlphaHost();
   // Not `rendersWithThree`: the switch is data acgl2 reads.
-  // The live A/B (`__ac.gfxDebug.set('mpaDepthFirst', false)` is the order #871 shipped; `set('mpaDepthCut', 0.6)` raises the depth pass's alpha cut; 0 = the surface's own reference).
+  // The live A/B (`__ac.gfxDebug.set('mpaDepthFirst', false)` is the order #871 shipped; `set('mpaDepthCut', 0)` is the surface's own reference, the pale-rim look before the 0.9 default).
   rt.debugSwitch(MPA_DEPTH_FIRST_DEBUG_SWITCH, (on) => { host.setDepthFirst(on); });
   rt.debugValue?.(MPA_DEPTH_CUT_DEBUG_VALUE, (v) => { host.setDepthCut(v); });
   rt.pipeline.addFrameHook({ id: 'multiPassAlpha', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });

@@ -370,8 +370,8 @@ export interface FrameInput {
    */
   multiPassAlphaDepthFirst?: boolean;
   /**
-   * With `multiPassAlpha` and `multiPassAlphaDepthFirst` on: the alpha a texel needs to write DEPTH in the depth-only pass, as `max(surface reference, this)` (the `mpaDepthCut` debug value). 0 (the default)
-   * is the standard clip alpha-test reference, the depth-first order's own output; a higher cut lets a farther card draw under a near card's soft edge (it trades the lighter rim for a little see-through).
+   * With `multiPassAlpha` and `multiPassAlphaDepthFirst` on: the alpha a texel needs to write DEPTH in the depth-only pass, as `max(surface reference, this)` (the host sends 0.9, the `mpaDepthCut` debug value changes it). 0 (when omitted)
+   * is the standard clip alpha-test reference, the depth-first order's own output; a higher cut lets a farther card draw at a near card's soft edge, where it would otherwise blend with the sky (a pale rim).
    * Ignored (0) when the order is the legacy one. 0 when omitted.
    */
   multiPassAlphaDepthCut?: number;
@@ -2543,7 +2543,7 @@ export class Acgl2 {
    * the option off; retail's clip entries write no depth, so retail draws those over the canopy. (2) The list is emitted segment by segment (a retail flush each: that segment's immediates, then its clip
    * records) and the first pass writes each clip card's depth in its own segment, so a LATER segment's farther immediate is now rejected behind an earlier canopy card (retail lets it overdraw the card's
    * colour); depth and colour agree, retail's colour does not. (3) A card edge that survives the alpha test blends with whatever the colour buffer holds, and the cards behind it were rejected by depth, so
-   * against sky or distant ground the edge shows that background (a lighter rim on a near card in front of the sky) where retail would show the cards behind. In the indoor split every point holds per
+   * with no depth cut the edge shows the sky (a pale rim) where retail would show the cards behind. The host's cut (0.9) keeps soft texels out of the depth buffer, so the cards behind still draw there. In the indoor split every point holds per
    * span (the landscape's before the depth clear, the cells' after it).
    */
   private multiPassAlphaSpan(c: { depth: ExecPipeline[] }, w: World, list: Int32Array, from: number, count: number, ctx: ExecContext): void {

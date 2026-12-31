@@ -49,9 +49,9 @@ describe('quest tracker v2: goldens', () => {
     expect(m.stamps.highWater).toBe(250);
     expect(m.stamps.enabled).toBe(true);
     expect(m.stamps.rows).toEqual([
-      { threshold: 100, reached: true, gem: true, gemClaimed: true, label: 'Portal gem: Marketplace' },
-      { threshold: 250, reached: true, gem: true, gemClaimed: false, label: 'Portal gem: Town Network' },
-      { threshold: 400, reached: false, gem: false, gemClaimed: false, label: 'Mule capacity +100' },
+      { threshold: 100, reached: true, gem: true, gemClaimed: true, crate: 0, crateClaimed: false, pack: false, packClaimed: false, label: 'Portal gem: Marketplace' },
+      { threshold: 250, reached: true, gem: true, gemClaimed: false, crate: 0, crateClaimed: false, pack: false, packClaimed: false, label: 'Portal gem: Town Network' },
+      { threshold: 400, reached: false, gem: false, gemClaimed: false, crate: 0, crateClaimed: false, pack: false, packClaimed: false, label: 'Mule capacity +100' },
     ]);
   });
   it('tracker with no reward lines: levels, kind and unknown reward', () => {
@@ -138,11 +138,19 @@ describe('quest tracker v2: kind 4 Stamps (hand-built from the doc layout)', () 
     expect(m.stamps).toEqual({
       ownCount: 12, accountTotal: 340, highWater: 300, enabled: true,
       rows: [
-        { threshold: 100, reached: true, gem: false, gemClaimed: false, label: 'First' },
-        { threshold: 250, reached: true, gem: true, gemClaimed: false, label: 'Gem' },
-        { threshold: 500, reached: true, gem: true, gemClaimed: true, label: 'Claimed' },
+        { threshold: 100, reached: true, gem: false, gemClaimed: false, crate: 0, crateClaimed: false, pack: false, packClaimed: false, label: 'First' },
+        { threshold: 250, reached: true, gem: true, gemClaimed: false, crate: 0, crateClaimed: false, pack: false, packClaimed: false, label: 'Gem' },
+        { threshold: 500, reached: true, gem: true, gemClaimed: true, crate: 0, crateClaimed: false, pack: false, packClaimed: false, label: 'Claimed' },
       ],
     });
+  });
+  it('reads the crate tier and the crate and Drift Pack bits', () => {
+    const rowsOf = (flags: number) => (ok(stamps([row(750, flags, 'x')])) as QuestTrackerStamps).stamps.rows[0];
+    expect(rowsOf(0x01 | 0x02 | 0x10 | 0x20 | 0x40)).toMatchObject({
+      reached: true, gem: true, gemClaimed: false, crate: 2, crateClaimed: true, pack: true, packClaimed: false,
+    });
+    expect(rowsOf(0x08)).toMatchObject({ crate: 1, crateClaimed: false, pack: false, packClaimed: false });
+    expect(rowsOf(0x18 | 0x80)).toMatchObject({ crate: 3, crateClaimed: false, pack: false, packClaimed: true });
   });
   it('disabled flag, empty ladder, count cap, truncation, version', () => {
     expect((ok(stamps([], 0)) as QuestTrackerStamps).stamps).toMatchObject({ enabled: false, rows: [] });
