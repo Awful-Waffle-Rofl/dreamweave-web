@@ -61,12 +61,24 @@ const errors: string[] = [];
     view: viewMatrix(eye, target), proj: perspective((s.fov ?? 60) * Math.PI / 180, W / H, 0.3, 9000), cameraPos: new Float64Array(eye), anchorChar: new Float64Array(eye), anchorBlock: new Int32Array([bx, by]), anchorPos: new Float64Array(eye),
     env: { sunDir: new Float32Array(s.sun ?? [0.45, 0.68, -0.58]), sunColor: new Float32Array(s.sunColor ?? [0.85, 0.82, 0.74]), ambient: new Float32Array(s.ambient ?? [0.42, 0.43, 0.48]), objectAmbientScale: 1, fog: { color: fogC, near: fog[0], far: fog[1] } },
     degMul: (s as { degMul?: number }).degMul ?? 1, degradeDistance: (s as { degDist?: number }).degDist ?? 100, outputSrgb: true, frameNo: 0, farLodScheme: 'high', farShading: true, anisotropy: 8, fullMipChain: true, landscapeTexScale: 2, foliageA2c: true,
+    ...((s as { frame?: object }).frame ?? {}),
     farScenery: s.far === false ? null : { ...FAR_DEFAULTS, budgetMs: 200, ...(s.farOpts ?? {}) },
   } as FrameInput;
+  // a made-up sky for the haze tint: one flat colour in every direction (the harness draws no sky, so the real probe never fills)
+  const hc = (s as { hazeSky?: number[] }).hazeSky, priv = a as unknown as { hazeProbe: unknown };
+  priv.hazeProbe = null;
+  if (hc) {
+    const tex = gl.createTexture()!; gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
+    for (let i = 0; i < 6; i++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([hc[0], hc[1], hc[2], 255]));
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.NEAREST); a.invalidateGlState();
+    priv.hazeProbe = { ready: true, texture: tex, dispose() { /* the page ends */ } };
+  }
   const n = s.frames ?? 60; let ms = 0;
   for (let i = 0; i < n; i++) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(fogC[0], fogC[1], fogC[2], 1); gl.depthMask(true); gl.disable(gl.SCISSOR_TEST); gl.colorMask(true, true, true, true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    const gd = (s as { grade?: string }).grade;
+    if (gd) { a.post.grade = true; a.post.gradeParams = gd === 'vivid' ? new Float32Array([1, 1.3, 0.5, 1, 0.02, 0.22]) : null; const ok = a.gradeInlineState() === 'ready'; Object.assign(f, { gradeInline: ok, gradeWidth: ok ? W : 0, gradeHeight: ok ? H : 0, gradeParams: a.post.gradeParams }); }
     a.invalidateGlState(); f.frameNo = ++frameNo; const t1 = performance.now(); a.beginFrame(f);
     const st = a.farStats, last = i === n - 1 || (s.far === false ? i >= 3 : i > 4 && st !== null && st.waiting === 0 && st.bakes === st.models);
     if (last) { a.drawOpaque({ framebuffer: null, width: W, height: H }); a.drawAlpha({ framebuffer: null, width: W, height: H }); ms = performance.now() - t1; }
@@ -74,7 +86,7 @@ const errors: string[] = [];
     if (last) break;
     await new Promise((r) => setTimeout(r, 0));
   }
-  return { png: canvas.toDataURL('image/png'), loadMs, drawMs: ms, far: a.farStats && { ...a.farStats }, failure: a.farFailure, stats: a.stats, errors, samples: gl.getParameter(gl.SAMPLES), atlas: (s as { atlas?: boolean }).atlas ? atlas(a) : undefined };
+  return { png: canvas.toDataURL('image/png'), loadMs, drawMs: ms, far: a.farStats && { ...a.farStats }, failure: a.farFailure, grade: a.gradeInlineState(), graded: f.gradeInline, stats: a.stats, errors, samples: gl.getParameter(gl.SAMPLES), atlas: (s as { atlas?: boolean }).atlas ? atlas(a) : undefined };
 };
 function atlas(a: Acgl2): unknown {
   const far = (a as unknown as { far: { colorTex: WebGLTexture; normalTex: WebGLTexture; modelN: number } }).far;

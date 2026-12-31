@@ -29,6 +29,19 @@ const FILL = (ms: number): string => `new Promise((res) => { const i = window.__
       res({ ms: Math.round(n - t0), frames: out.length, buildTotalMs: +b.reduce((x, y) => x + y, 0).toFixed(1), buildP95: b[Math.floor(b.length * 0.95)], buildMax: b[b.length - 1], dtMedian: d[d.length >> 1], dtP95: d[Math.floor(d.length * 0.95)], dtMax: d[d.length - 1], end: s ? { ...s } : null }); } else requestAnimationFrame(step); };
   requestAnimationFrame(step); })`;
 
+const DIAG = `(() => { const i = window.__ac.acgl2.debugInstance(), u = i.world.uboIn, a = (v) => v && typeof v === 'object' && 'length' in v ? Array.from(v).map((x) => +x.toFixed(4)) : v;
+  return { haze: u.haze, hazeStrength: i.world.hazeStrength, cube: !!i.hazeCube, hemi: u.hemi, hdr: u.hdrCeiling, inline: u.gradeInline, params: a(u.gradeParams), size: [u.gradeWidth, u.gradeHeight], outputSrgb: u.outputSrgb, fog: u.fog && { ...u.fog, color: a(u.fog.color) }, fogOrigin: a(u.fogOrigin), sun: a(u.sunColor), sunDir: a(u.sunDir), amb: a(u.ambient), oas: u.objectAmbientScale,
+    look: [i.lookShown, i.lookDrawn, i.lookTarget, i.lookCap], farHolds: i.farProgs && i.farProgs.holds, samples: i.farStats.samples, post: { grade: i.post.grade, params: a(i.post.gradeParams), rays: i.post.godRays && i.post.godRays.strength }, ring: i.horizon && { k: i.horizon.hazeK, on: i.horizon.active } }; })()`;
+/** One thing off at a time: tag, how to turn it off, how to put it back. */
+const TOGGLES: Array<[string, string, string]> = [
+  ['nohaze', 'S.k = i.constructor.HAZE_K; i.constructor.HAZE_K = 0;', 'i.constructor.HAZE_K = S.k;'],
+  ['noa2c', 'S.t = i.targetSamples; i.targetSamples = () => 0;', 'i.targetSamples = S.t;'],
+  ['noring', 'S.h = i.horizon; i.horizon = null;', 'i.horizon = S.h;'],
+  ['nograde', "S.g = i.post.gradeParams; const P = Object.getPrototypeOf(i); S.a = P.gradeApply; i.gradeApply = function () { S.a.call(this, false, 0); };", 'delete i.gradeApply;'],
+  ['noalpha', 'S.d = i.drawAlpha; i.drawAlpha = () => {};', 'delete i.drawAlpha;'],
+  ['nosky1', 'i.drawSky = function (t, p) { if (p === 0) Object.getPrototypeOf(i).drawSky.call(i, t, 0); };', 'delete i.drawSky;'],
+];
+
 async function main(argv: string[]): Promise<number> {
   const flag = (n: string, d: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('--') ? argv[i + 1]! : d; };
   const log = (s: string): void => { console.error(redactAll(s)); };
@@ -63,6 +76,13 @@ async function main(argv: string[]): Promise<number> {
         await pinWorldLook(bp, 2000, SKIES[k]!); await page.waitForTimeout(2500);
         await page.evaluate(KNOB({ maxDist: 0 })); await shot(`${name}-dd${dd}-${k}-off.png`);
         await page.evaluate(KNOB(true)); await shot(`${name}-dd${dd}-${k}-on.png`);
+        if (argv.includes('--diag')) {
+          log(`[far] diag ${k} ${JSON.stringify(await page.evaluate(DIAG))}`);
+          for (const [tag, on, off] of TOGGLES) {
+            try { await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance(), S = window.__farDiag ??= {}; ${on} })()`); await shot(`${name}-${k}-d-${tag}.png`); } catch (e) { log(`[far] diag ${tag} failed ${String((e as Error).message).slice(0, 200)}`); }
+            await page.evaluate(`(() => { const i = window.__ac.acgl2.debugInstance(), S = window.__farDiag; ${off} })()`);
+          }
+        }
       }
       r.state = await page.evaluate(STATS); log(`[far] ${name} state ${JSON.stringify(r.state)}`);
       if ((r.state as { failure: unknown }).failure) exit = 4;

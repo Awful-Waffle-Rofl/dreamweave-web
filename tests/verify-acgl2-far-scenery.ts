@@ -175,6 +175,14 @@ describe('acgl2 far scenery', () => {
     expect(s.f.stats.instances).toBe(2);
   });
 
+  it('leaves the canvas opaque where a card covers the sky, whose own alpha is below 1 (a kept alpha let the page show through and turned saved pictures pale)', () => {
+    const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
+    s.f.add(id, false);
+    const calls = [...s.step(at).calls, ...s.step(at).calls], i = calls.findIndex((c) => c.name === 'drawArraysInstanced'), blend = calls.slice(0, i).filter((c) => c.name === 'blendFuncSeparate').at(-1);
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(blend?.args).toEqual([1, 0, 1, 0x0303]); // colour: replace; alpha: ONE, ONE_MINUS_SRC_ALPHA
+  });
+
   it('dispose deletes every GL object it made', () => {
     const id = blockId(9, 12), s = far({ [id]: [place(TREE, 20, 20)] }), at: [number, number, number] = [9 * 192, 5, 12 * 192 - 100];
     const n = (kind: string) => s.r.fake.count(kind), kinds = ['Texture', 'Buffer', 'VertexArray', 'Framebuffer', 'Renderbuffer'];
