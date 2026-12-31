@@ -185,6 +185,11 @@ describe('CORE.10.e — toolbar strip "%d %hs" uses the wire plural', () => {
     ui.updateHUD();
   }
 
+  it('a single object is named with its material', () => {
+    setTarget({ id: 0x6ff, name: 'Dinner Plate', materialType: 2, stackSize: 1 });
+    expect(ui.targetNameHost.textContent).toBe('Porcelain Dinner Plate');
+  });
+
   it('a stack of >=2 labels "%d <plural>" when the wire sent one', () => {
     setTarget({ id: 0x700, name: 'Arrowhead', pluralName: 'Arrowheads', stackSize: 50 });
     expect(ui.targetNameHost.textContent).toBe('50 Arrowheads');

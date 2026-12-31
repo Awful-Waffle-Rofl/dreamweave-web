@@ -62,7 +62,9 @@
  *     code follows separately (so 0x3ee prints this line AND "The container is closed!").
  */
 
-import { getAppropriateName, getPluralName } from './objectName.js';
+// The bridge bundles this file (util/RefusalTextSafety.ts reads the two tables
+// below), so it imports nothing that names an object: that reaches the material
+// table in loot/. The lines that do are in AttemptFailedLine.ts.
 
 /** ACCWeenieObject::InventoryRequest — the jump table @ 0058ee84 is indexed by value − 1. */
 export enum InventoryRequest {
@@ -116,33 +118,13 @@ export const ATTEMPT_FAILED_SUFFIX: Readonly<Record<number, string>> = Object.fr
 export interface AttemptFailedObject {
   readonly name: string;
   readonly pluralName?: string;
+  readonly materialType?: number;
   readonly stackSize?: number;
-}
-
-/** GetObjectNameWide(this, nameType, 0) as ServerSaysAttemptFailed calls it. */
-export function attemptFailedObjectName(obj: AttemptFailedObject, nameType: AttemptFailedNameType): string {
-  return nameType === 'plural'
-    ? getPluralName(obj.name, obj.pluralName)
-    : getAppropriateName(obj.name, obj.pluralName, obj.stackSize);
-}
-
-/** The verb line for a pending request, or '' when the request has no arm (None / ShopEvent). */
-export function attemptFailedVerbLine(request: InventoryRequest, obj: AttemptFailedObject): string {
-  const verb = ATTEMPT_FAILED_VERB[request];
-  return verb ? verb.template.replace('%s', attemptFailedObjectName(obj, verb.nameType)) : '';
 }
 
 /** The per-code suffix, or '' when the code has none. */
 export function attemptFailedSuffix(code: number): string {
   return ATTEMPT_FAILED_SUFFIX[code] ?? '';
-}
-
-/**
- * The whole 0x1a string ServerSaysAttemptFailed sends for (pending request, code, object):
- * verb line + suffix. '' means retail sent an empty line, i.e. nothing visible.
- */
-export function attemptFailedText(request: InventoryRequest, code: number, obj: AttemptFailedObject): string {
-  return attemptFailedVerbLine(request, obj) + attemptFailedSuffix(code);
 }
 
 /** IsPlayerReadyToMakeInventoryRequest's first refusal — a request is pending (acclient.exe .rdata, UTF-16). */

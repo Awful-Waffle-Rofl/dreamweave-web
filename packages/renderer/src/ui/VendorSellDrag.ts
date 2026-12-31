@@ -76,6 +76,7 @@ export interface VendorSellDragItem {
   guid: number;
   name: string;
   pluralName?: string;
+  materialType?: number;
   weenieClassId: number;
   stackSize: number;
   itemType?: number;
@@ -167,17 +168,17 @@ export function vendorAcceptabilityNotice(code: number): string {
   }
 }
 
-export function vendorSellAppropriateName(item: Pick<VendorSellDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return getAppropriateName(item.name, item.pluralName, Math.floor(item.stackSize));
+export function vendorSellAppropriateName(item: Pick<VendorSellDragItem, 'name' | 'pluralName' | 'stackSize' | 'materialType'>): string {
+  return getAppropriateName(item.name, item.pluralName, Math.floor(item.stackSize), item.materialType);
 }
 
 /** AddItem's walk notice. */
-export function vendorSellContentsNotice(item: Pick<VendorSellDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
+export function vendorSellContentsNotice(item: Pick<VendorSellDragItem, 'name' | 'pluralName' | 'stackSize' | 'materialType'>): string {
   return VENDOR_NOTICE_TEMPLATES.sellContents.replace('%s', () => vendorSellAppropriateName(item));
 }
 
 /** AcceptDragObject's split notice. */
-export function vendorSellSplitNotice(item: Pick<VendorSellDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
+export function vendorSellSplitNotice(item: Pick<VendorSellDragItem, 'name' | 'pluralName' | 'stackSize' | 'materialType'>): string {
   return VENDOR_NOTICE_TEMPLATES.sellSplit.replace('%s', () => vendorSellAppropriateName(item));
 }
 
@@ -313,6 +314,7 @@ export interface VendorSellRow {
   weenieClassId: number;
   name: string;
   pluralName?: string;
+  materialType?: number;
   price: number;
   unitValue?: number;
   priceRate?: number;
@@ -364,6 +366,7 @@ export function buildVendorSellRows(
       name: it.name,
       // CORE.10.f — the selection-seeding fields.
       pluralName: it.pluralName,
+      materialType: it.materialType,
       stackSize: it.stackSize,
       itemType: it.itemType,
       price: vendorBuyPrice({ value: it.value ?? 0, stackSize: it.stackSize, itemType: it.itemType ?? 0 }, buyRate, notes.rates, noteIssuer),

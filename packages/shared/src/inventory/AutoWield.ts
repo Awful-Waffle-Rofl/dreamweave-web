@@ -56,6 +56,7 @@ export interface AutoWieldItem {
   /** For the "You cannot wield more %s" line (GetObjectNameWide NAME_PLURAL). */
   name?: string;
   pluralName?: string;
+  materialType?: number;
 }
 
 /** The ACCWeenieObject fields IsMergeAttemptLegal reads off a wielded stack. */
@@ -325,7 +326,7 @@ export function resolveAutoWield(
       block(EquipMask.MissileAmmo);
     } else {
       legalityNotice = AUTOWIELD_CANNOT_WIELD_MORE.replace(
-        '%s', getPluralName(item.name ?? '', item.pluralName));
+        '%s', getPluralName(item.name ?? '', item.pluralName, item.materialType));
     }
   }
 

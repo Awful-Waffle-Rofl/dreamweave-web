@@ -26,6 +26,7 @@
  * shortcut to an item that already has one (CreateShortcutToItem @ 004bdac0
  * duplicate check), so one objectId maps to at most one slot.
  */
+import { withMaterialName } from '@ac/shared';
 
 /** One PlayerDescription shortcut record (ACE Shortcut.cs: Index u32 +
  *  ObjectId u32 + SpellId u16 + Layer u16). */
@@ -38,6 +39,8 @@ export interface ShortcutRecord {
 export interface ShortcutItemInfo {
   iconDid?: number;
   name: string;
+  /** The slot's tooltip names the item with it (GetObjectName). */
+  materialType?: number;
   /** CORE.18.c.a — the shortcut is a UIItem: IconData::RenderIcons' inputs. */
   itemType?: number;
   uiEffects?: number;
@@ -277,7 +280,7 @@ export class ItemShortcutRestorer {
     this.slots[slot] = objectId;
     if (item) {
       this.pending.delete(objectId);
-      this.setIcon(slot, item.iconDid, item.name, item);
+      this.setIcon(slot, item.iconDid, withMaterialName(item.name, item.materialType), item);
     } else {
       this.setIcon(slot, undefined, '');
       this.pending.set(objectId, slot);
@@ -304,7 +307,7 @@ export class ItemShortcutRestorer {
     placeInBackpack: boolean, quiet: boolean, pickUp: () => boolean = () => false,
   ): string | null {
     if (!objectId || !target) return null;
-    const name = target.name ?? target.item?.name ?? '';
+    const name = withMaterialName(target.name ?? target.item?.name ?? '', target.item?.materialType);
     if (target.eligible === false) return quiet ? null : shortcutIneligibleText(name);
     if (!target.owned) {
       if (!placeInBackpack) return quiet ? null : shortcutIneligibleText(name);
@@ -470,7 +473,7 @@ export class ItemShortcutRestorer {
       this.slots[sc.index] = sc.objectId;
       const item = getItem(sc.objectId);
       if (item) {
-        this.setIcon(sc.index, item.iconDid, item.name, item);
+        this.setIcon(sc.index, item.iconDid, withMaterialName(item.name, item.materialType), item);
         restored++;
       } else {
         this.pending.set(sc.objectId, sc.index);
@@ -490,7 +493,7 @@ export class ItemShortcutRestorer {
     if (slot === undefined) return false;
     this.pending.delete(objectId);
     if (this.slots[slot] !== objectId) return false;
-    this.setIcon(slot, item.iconDid, item.name, item);
+    this.setIcon(slot, item.iconDid, withMaterialName(item.name, item.materialType), item);
     return true;
   }
 

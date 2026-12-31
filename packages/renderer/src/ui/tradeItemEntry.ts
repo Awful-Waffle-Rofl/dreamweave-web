@@ -11,6 +11,7 @@
  */
 export interface TradeItemSource {
   name?: string;
+  materialType?: number;
   value?: number;
   burden?: number;
   iconDid?: number;
@@ -28,6 +29,8 @@ export interface TradeItemSource {
 
 export interface TradeItemRow {
   name: string;
+  /** The list's tooltip names the item with it (GetObjectName). */
+  materialType?: number;
   value: number;
   guid: number;
   burden: number;
@@ -45,6 +48,7 @@ export function tradeItemEntryFor(guid: number, obj: TradeItemSource | undefined
     name: obj?.name ?? `Item 0x${guid.toString(16)}`,
     value: obj?.value ?? 0,
     guid,
+    ...(obj?.materialType ? { materialType: obj.materialType } : {}),
     // FAITHFUL.541 — burden flows through both code paths.
     burden: obj?.burden ?? 0,
     iconDid: (isSelf ? obj?.iconDid : obj?.iconId) ?? 0,

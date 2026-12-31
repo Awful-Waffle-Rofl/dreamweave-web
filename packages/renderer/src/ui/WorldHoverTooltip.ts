@@ -14,9 +14,11 @@
  * "3D tooltip" the Show 3D Tooltips option (ACE CharacterOptions1.ShowTooltips)
  * names.
  */
-export function worldHoverTooltipText(hit: { name?: string } | null | undefined, showTooltips: boolean, hint: string | null = null): string | null {
+import { getAppropriateName } from '@ac/shared';
+export function worldHoverTooltipText(hit: { name?: string; pluralName?: string; stackSize?: number; materialType?: number } | null | undefined, showTooltips: boolean, hint: string | null = null): string | null {
   if (!hit || !showTooltips) return null;
-  const name = hit.name ?? '';
+  // GetObjectName(NAME_APPROPRIATE): the material, and the plural for a stack.
+  const name = getAppropriateName(hit.name ?? '', hit.pluralName, hit.stackSize, hit.materialType);
   if (name === '') return null;
   // 1999 (PW-10): the help bar's second line, the double-click hint (HudTooltips.worldHoverHint1999).
   return hint ? `${name}\n${hint}` : name;

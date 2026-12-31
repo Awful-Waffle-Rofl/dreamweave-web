@@ -10,10 +10,11 @@
 // CORE.17.k.b.b.a.f — the attribute sliders' geometry lives in
 // ui/ChargenAttributeSliders.ts (p134 = value × 0.01 over the 0x100002ea
 // scrollbar's active width); ATTRIBUTE_MAX is no longer read here.
+import { liftPageText } from './LayoutPaintOrder.js';
 import { watchReleaseOutside } from './releaseOutside.js';
 import { fellowshipUpdateLine, fellowAddedLine, fellowQuitLine, fellowDismissedLine, fellowshipDisbandedLine } from './fellowshipChatLines.js';
 import { defaultChargenSkillClasses, chargenTotalNumSkills } from './chargenSkillDefaults.js';
-import { computeSkillFormula, Heritage, Gender, SkillAdvancementClass, EquipMask, DEFAULT_ATTRIBUTE_CREDITS, Sound, CombatMode, ItemType, COINSTACK_WCID, playerKillerStatusLabel, skillIdLabel, skillAdvancementClassLabel, characterOptionIsSet, CHARACTER_OPTION_BIT_MAP, chatColorFor, shopSellPrice, shopBuyPrice } from '@ac/shared';
+import { computeSkillFormula, Heritage, Gender, SkillAdvancementClass, EquipMask, DEFAULT_ATTRIBUTE_CREDITS, Sound, CombatMode, ItemType, COINSTACK_WCID, playerKillerStatusLabel, skillIdLabel, skillAdvancementClassLabel, characterOptionIsSet, CHARACTER_OPTION_BIT_MAP, chatColorFor, shopSellPrice, shopBuyPrice, withMaterialName } from '@ac/shared';
 import type { InventoryItem, EquippedItem, SpellDefinition, NameFilterRules, TabooPredicate, MtChatLine, MtChatSpeech } from '@ac/shared';
 import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, spellbookOrder, spellbookNameOrder, spellbookSchoolBit, toggleSpellbookFilter, spellbookDeleteConfirmText, spellbookFilterOptions, spellbookPageSplit, type SpellbookFilterOptions } from './spellbookFilter.js';
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getAppropriateName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
@@ -1472,6 +1473,7 @@ interface SlumlordSurface {
 interface StagedSlumlordItem {
   guid: number;
   name: string;
+  materialType?: number;
   amount: number;
   weenieId: number;
   iconDid?: number;
@@ -3860,7 +3862,7 @@ export class GameUI {
   // the panel split nested packs/foci (ContainerType.Container/Foci per the
   // ViewContents wire data) from plain items, mirroring the retail client's
   // _itemsList vs _containersList (ACCObjectMaint::ViewObjectContents).
-  private containerItems: Array<{ guid: number; name: string; pluralName?: string; iconDid: number; stackSize: number; containerId?: number; isContainer?: boolean; itemsCapacity?: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }> = [];
+  private containerItems: Array<{ guid: number; name: string; pluralName?: string; materialType?: number; iconDid: number; stackSize: number; containerId?: number; isContainer?: boolean; itemsCapacity?: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }> = [];
   /** [0] = the open container itself, [1..] = nested container guids (the strip's upper lists). */
   private containerPackGuids: number[] = [];
   /**
@@ -15093,7 +15095,7 @@ export class GameUI {
         // a player, a pet or an ObjectIsAttackable object, so a vendor, the
         // Loom or a door never gets a heart — just the glow and the name.
         const hasHealth = targetHealthMeterVisible(this.hud.target);
-        const targetKey = `${this.hud.target.name}|${this.hud.target.pluralName ?? ''}|${this.hud.target.healthFraction.toFixed(2)}|${stackSize}|${this.hud.target.isCoin ? this.hud.coinValue : ''}|${hasMana ? (manaFraction as number).toFixed(2) : ''}|${hasHealth ? 1 : 0}`;
+        const targetKey = `${this.hud.target.name}|${this.hud.target.pluralName ?? ''}|${this.hud.target.materialType ?? 0}|${this.hud.target.healthFraction.toFixed(2)}|${stackSize}|${this.hud.target.isCoin ? this.hud.coinValue : ''}|${hasMana ? (manaFraction as number).toFixed(2) : ''}|${hasHealth ? 1 : 0}`;
         if (targetKey !== this.lastTargetKey) {
           this.lastTargetKey = targetKey;
           // Name in white — UIElement_Text engine default; both retail
@@ -15106,10 +15108,10 @@ export class GameUI {
           const t = this.hud.target;
           // CORE.10.e — %hs = GetObjectName(NAME_APPROPRIATE, 0): a stack
           // of >=2 uses the wire PluralName when sent, else the singular.
-          const tName = getAppropriateName(t.name, t.pluralName, stackSize);
+          const tName = getAppropriateName(t.name, t.pluralName, stackSize, t.materialType);
           const label = t.isCoin && stackSize >= 1
             ? `${stackSize} ${tName} (of ${this.hud.coinValue})`
-            : isStack ? `${stackSize} ${tName}` : t.name;
+            : isStack ? `${stackSize} ${tName}` : tName;
           // RECON.dom-chrome-sweep.c — the name 0x1000019f takes the
           // field's state (SetState 0x1000000b single / 0x1000000c stack,
           // HandleSelectionChanged @ 004bf380); its desc (base
@@ -15290,7 +15292,7 @@ export class GameUI {
    *  sell-tab items live in the player's packs, so no containerId is set
    *  and they seed the full stack like any owned selection. */
   private seedVendorSelection(
-    item: { guid?: number; name: string; pluralName?: string; stackSize?: number; itemType?: number; iconDid?: number; usable?: number; combatUse?: number },
+    item: { guid?: number; name: string; pluralName?: string; materialType?: number; stackSize?: number; itemType?: number; iconDid?: number; usable?: number; combatUse?: number },
     fromBuyTab: boolean,
   ): void {
     if (!item.guid) return;
@@ -15300,7 +15302,7 @@ export class GameUI {
     const shopRow = fromBuyTab ? this.vendorData.buyItems.find((i) => i.guid === item.guid) : undefined;
     const stackSize = shopRow ? (this.vendorShopStack(shopRow) ?? 0) : Math.max(0, item.stackSize ?? 0);
     this.hud.setTarget({
-      id: item.guid, name: item.name, pluralName: item.pluralName,
+      id: item.guid, name: item.name, pluralName: item.pluralName, materialType: item.materialType,
       level: 0, healthFraction: 0, distance: 0, type: 'item',
       iconDid: item.iconDid, stackSize,
       itemType: item.itemType, usable: item.usable, combatUse: item.combatUse,
@@ -18663,7 +18665,7 @@ export class GameUI {
 
   private selectHeldItem(item: InventoryItem): void {
     this.hud.setTarget({
-      id: item.id, name: item.name, pluralName: item.pluralName,
+      id: item.id, name: item.name, pluralName: item.pluralName, materialType: item.materialType,
       level: 0, healthFraction: 0,
       distance: 0, type: 'item', iconDid: item.iconDid,
       stackSize: item.stackSize,
@@ -19364,7 +19366,7 @@ export class GameUI {
     const eraHover = this.clientRules.itemHoverText;
     this.tagHudTooltip(slotEl, equipped && eraHover
       ? itemHoverText({ ...equipped, validLocations: equipped.validLocations ?? equipped.slot }, 'worn', eraHover)
-      : paperdollSlotTooltip(slotDef.mask, equipped ? getAppropriateName(equipped.name, equipped.pluralName, equipped.stackSize) : null));
+      : paperdollSlotTooltip(slotDef.mask, equipped ? getAppropriateName(equipped.name, equipped.pluralName, equipped.stackSize, equipped.materialType) : null));
 
     if (equipped) {
       // CORE.18.c.a — the slot is a UIItem: IconData::RenderIcons' composite.
@@ -19519,7 +19521,7 @@ export class GameUI {
       // player), through UIElementManager's machine (no native title).
       this.tagHudTooltip(slot, packIdx === 0
         ? (this.inventoryOwnerName || 'Main Pack')
-        : (packItem?.name ?? null));
+        : (packItem ? withMaterialName(packItem.name, packItem.materialType) : null));
       if (packItem) markItemPopoverCell(slot, packItem.id, 'sidepack');
     } else {
       this.styleSlotTile(inset, 'empty', 0x06000f6e);
@@ -19723,7 +19725,7 @@ export class GameUI {
     const slotCount = fixedSlots >= 0
       ? Math.max(fixedSlots, shownCount)
       : Math.max(MIN_SLOTS, Math.ceil(shownCount / 6) * 6);
-    const contentsText = this.selectedPackSlot === 0 ? 'Contents of Backpack' : `Contents of ${openPackItem?.name ?? 'Pack'}`;
+    const contentsText = this.selectedPackSlot === 0 ? 'Contents of Backpack' : `Contents of ${openPackItem ? withMaterialName(openPackItem.name, openPackItem.materialType) : 'Pack'}`;
     return { packGuid, packItems, openPackItem: openPackItem ?? null, fixedSlots, pending, pendingAt, slotCount, contentsText };
   }
 
@@ -20105,7 +20107,7 @@ export class GameUI {
    */
   showContainerPanel(
     containerGuid: number,
-    items: Array<{ guid: number; name: string; pluralName?: string; iconDid: number; stackSize: number; containerId?: number; isContainer?: boolean; itemsCapacity?: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>,
+    items: Array<{ guid: number; name: string; pluralName?: string; materialType?: number; iconDid: number; stackSize: number; containerId?: number; isContainer?: boolean; itemsCapacity?: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>,
     listCapacity = -1,
     owner: { name?: string; iconDid?: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; itemsCapacity?: number } = {},
     nestedListCapacity = -1,
@@ -20169,7 +20171,7 @@ export class GameUI {
   }
 
   /** Update items in an already-open container panel. */
-  updateContainerItems(items: Array<{ guid: number; name: string; pluralName?: string; iconDid: number; stackSize: number; containerId?: number; isContainer?: boolean; itemsCapacity?: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>): void {
+  updateContainerItems(items: Array<{ guid: number; name: string; pluralName?: string; materialType?: number; iconDid: number; stackSize: number; containerId?: number; isContainer?: boolean; itemsCapacity?: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>): void {
     this.containerItems = items;
     if (this.containerPanel) {
       this.renderContainerPanel();
@@ -20307,7 +20309,7 @@ export class GameUI {
     const packGuid = this.containerPackGuids[packIdx] ?? (packIdx === 0 ? this.containerGuid : 0);
     const packItem = packIdx > 0 ? this.containerItems.find(it => it.guid === packGuid) : null;
     const isOpen = packGuid !== 0 && packGuid === this.containerOpenMarkerGuid;
-    const name = packIdx === 0 ? (this.containerOwner.name ?? null) : (packItem?.name ?? null);
+    const name = packIdx === 0 ? (this.containerOwner.name ?? null) : (packItem ? withMaterialName(packItem.name, packItem.materialType) : null);
     const iconDid = packIdx === 0 ? this.containerOwner.iconDid : packItem?.iconDid;
     const look = packIdx === 0 ? this.containerOwner : packItem;
 
@@ -20483,10 +20485,10 @@ export class GameUI {
    * cell's click makes it (the toolbar strip follows; the world target's
    * bookkeeping drops via onInventorySelectionToToolbar).
    */
-  private selectContainerObject(guid: number, info: { name: string; pluralName?: string; iconDid?: number; stackSize?: number }): void {
+  private selectContainerObject(guid: number, info: { name: string; pluralName?: string; materialType?: number; iconDid?: number; stackSize?: number }): void {
     if (this.hud.target?.id === guid) return;
     this.hud.setTarget({
-      id: guid, name: info.name, pluralName: info.pluralName,
+      id: guid, name: info.name, pluralName: info.pluralName, materialType: info.materialType,
       level: 0, healthFraction: 0, distance: 0, type: 'item',
       iconDid: info.iconDid, stackSize: info.stackSize,
     });
@@ -21126,7 +21128,7 @@ export class GameUI {
         this.onItemListPress(cell, () => {
           if (this.itemListTargetedClick(item.guid)) return;
           this.selectContainerObject(item.guid, {
-            name: item.name, pluralName: item.pluralName, iconDid: item.iconDid, stackSize: item.stackSize,
+            name: item.name, pluralName: item.pluralName, materialType: item.materialType, iconDid: item.iconDid, stackSize: item.stackSize,
           });
         });
         // Message 8 — select and examine (no Take: retail has no item menu).
@@ -21134,7 +21136,7 @@ export class GameUI {
           e.preventDefault();
           e.stopPropagation();
           this.selectContainerObject(item.guid, {
-            name: item.name, pluralName: item.pluralName, iconDid: item.iconDid, stackSize: item.stackSize,
+            name: item.name, pluralName: item.pluralName, materialType: item.materialType, iconDid: item.iconDid, stackSize: item.stackSize,
           });
           this.onExamineObject?.(item.guid);
         });
@@ -21175,7 +21177,7 @@ export class GameUI {
           if (action !== 'containerTake') return;
           // Whole stack, as the other rows: the selection and the split (a stale lowered split must not apply).
           this.selectContainerObject(item.guid, {
-            name: item.name, pluralName: item.pluralName, iconDid: item.iconDid, stackSize: item.stackSize,
+            name: item.name, pluralName: item.pluralName, materialType: item.materialType, iconDid: item.iconDid, stackSize: item.stackSize,
           });
           const stack = Math.max(1, Math.floor(item.stackSize ?? 1));
           this.toolbarMaxSplitSize = stack;
@@ -21193,7 +21195,7 @@ export class GameUI {
         cell.addEventListener('dragstart', (e) => {
           if (item.guid !== this.containerSelectedGuid()) {
             this.selectContainerObject(item.guid, {
-              name: item.name, pluralName: item.pluralName, iconDid: item.iconDid, stackSize: item.stackSize,
+              name: item.name, pluralName: item.pluralName, materialType: item.materialType, iconDid: item.iconDid, stackSize: item.stackSize,
             });
           }
           this.beginWorldDrag(item.guid, item.iconDid ?? 0, e.dataTransfer,
@@ -21902,7 +21904,7 @@ export class GameUI {
     }
     icon.dataset.endowmentItem = item.id.toString(16);
     icon.dataset.endowmentSpell = this.endowmentSpellId.toString(16);
-    this.tagHudTooltip(icon, endowmentIconTooltip(getAppropriateName(item.name, item.pluralName, item.stackSize), spellName));
+    this.tagHudTooltip(icon, endowmentIconTooltip(getAppropriateName(item.name, item.pluralName, item.stackSize, item.materialType), spellName));
     icon.style.display = '';
   }
 
@@ -22768,7 +22770,7 @@ export class GameUI {
       // The era's talisman table and self rule (webac#9: the 1999 client.exe's own).
       const talismans = this.clientRules.talismanTargetTypes;
       state.untargeted = spellNeedsNoTarget(bitfield, spellFormulaTargetingType(formula, talismans));
-      state.targetName = t ? t.name : null;
+      state.targetName = t ? getAppropriateName(t.name, t.pluralName, t.stackSize, t.materialType) : null;
       state.targetCompatible = !!t && objectCompatibleWithSpellTargetType(inqSpellTargetType(formula, talismans), this.spellTargetObject(t), this.clientRules.spellSelfTargetableTypeMask);
     } else if (this.endowmentItemId) {
       // CORE.17.k.b.b.a.g.e — the endowment branch: m_spellName "%s (%hs)",
@@ -22777,12 +22779,12 @@ export class GameUI {
       const item = this.equippedItems.find((e) => e.id === this.endowmentItemId) ?? null;
       if (item) {
         state.endowment = {
-          itemName: getAppropriateName(item.name, item.pluralName, item.stackSize),
+          itemName: getAppropriateName(item.name, item.pluralName, item.stackSize, item.materialType),
           spellName: this.spellNameFor(this.endowmentSpellId),
           selfTarget: isUseableSelfTarget(item.usable),
           targetCompatible: !!t && isUseTargetCompatible(item.targetType, t.itemType ?? 0),
         };
-        state.targetName = t ? t.name : null;
+        state.targetName = t ? getAppropriateName(t.name, t.pluralName, t.stackSize, t.materialType) : null;
       }
     }
     const faceText = this.clientRules.castButtonText;
@@ -22916,7 +22918,7 @@ export class GameUI {
 
   private spellTargetObject(t: TargetInfo): SpellTargetObject | null {
     if (this.spellTargetObjectFor) return this.spellTargetObjectFor(t.id);
-    return { isSelf: !!t.isSelf, itemType: t.itemType ?? 0, stackSize: t.stackSize, isPlayer: t.isPlayer ?? t.type === 'player', name: t.name };
+    return { isSelf: !!t.isSelf, itemType: t.itemType ?? 0, stackSize: t.stackSize, isPlayer: t.isPlayer ?? t.type === 'player', name: getAppropriateName(t.name, t.pluralName, t.stackSize, t.materialType) };
   }
 
   /** Wire up the retail click / double-click messages and the drop target on a spell bar cell. */
@@ -34852,8 +34854,8 @@ export class GameUI {
     // render the actual DAT item icon next to the name + value, matching
     // AC retail (the original trade window showed 32x32 icons per slot).
     // CORE.18.c.a — plus IconData::RenderIcons' inputs for the UIItem cell.
-    yourItems: Array<{ name: string; value: number; guid: number; burden: number; iconDid: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>;
-    theirItems: Array<{ name: string; value: number; guid: number; burden: number; iconDid: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>;
+    yourItems: Array<{ name: string; materialType?: number; value: number; guid: number; burden: number; iconDid: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>;
+    theirItems: Array<{ name: string; materialType?: number; value: number; guid: number; burden: number; iconDid: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>;
     theirName: string;
     // FAITHFUL.543 — local player's name for the left-side trade label.
     // DAT elem 0x1000007e shows "..." as a placeholder for the runtime
@@ -35215,7 +35217,7 @@ export class GameUI {
     handle: LayoutHandle,
     listId: number,
     barId: number,
-    items: ReadonlyArray<{ name: string; guid: number; iconDid: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>,
+    items: ReadonlyArray<{ name: string; materialType?: number; guid: number; iconDid: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; structure?: number; maxStructure?: number }>,
     trailingEmpty: boolean,
     getScrollX: () => number,
     setScrollX: (x: number) => void,
@@ -35254,7 +35256,7 @@ export class GameUI {
       }
       cell.dataset.acTradeCell = 'item';
       cell.dataset.guid = String(item.guid);
-      this.tagHudTooltip(cell, item.name);
+      this.tagHudTooltip(cell, withMaterialName(item.name, item.materialType));
       markItemPopoverCell(cell, item.guid, 'trade');
       // Both trade lists are ItemLists (UIElement_ItemList::ListenToElementMessage
       // @ 004e4d50): a press runs an armed target mode or selects the object,
@@ -35374,8 +35376,8 @@ export class GameUI {
      *  across refreshes, clamped — VendorItemsUI::OpenVendor tail). */
     typeFilterIdx: number;
     filterMenuOpen: boolean;
-    buyItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; price: number; unitValue?: number; priceRate?: number; pricing?: 'vendorSells' | 'vendorBuys'; usable?: number; combatUse?: number; maxStackSize?: number; descStackSize?: number; objectDescFlags?: number; itemsCapacity?: number; containersCapacity?: number; ammoType?: number; validLocations?: number; clothingPriority?: number; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>;
-    sellItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; price: number; unitValue?: number; priceRate?: number; pricing?: 'vendorSells' | 'vendorBuys'; noteIssuer?: boolean; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>;
+    buyItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; materialType?: number; price: number; unitValue?: number; priceRate?: number; pricing?: 'vendorSells' | 'vendorBuys'; usable?: number; combatUse?: number; maxStackSize?: number; descStackSize?: number; objectDescFlags?: number; itemsCapacity?: number; containersCapacity?: number; ammoType?: number; validLocations?: number; clothingPriority?: number; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>;
+    sellItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; materialType?: number; price: number; unitValue?: number; priceRate?: number; pricing?: 'vendorSells' | 'vendorBuys'; noteIssuer?: boolean; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>;
     /** Buying-tab list (retail m_buyShopList): merchandise guid + qty. */
     buyList: Array<{ guid: number; qty: number }>;
     /** Selling-tab list (retail m_sellShopList): inventory guid + qty,
@@ -35444,8 +35446,8 @@ export class GameUI {
    */
   showVendorWindow(
     name: string,
-    buyItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; price: number; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>,
-    sellItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; price: number; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>,
+    buyItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; materialType?: number; price: number; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>,
+    sellItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; materialType?: number; price: number; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>,
     buyRate?: string,
     sellRate?: string,
     altCurrencyName?: string,
@@ -35544,7 +35546,7 @@ export class GameUI {
   /** Update sellable-inventory candidates (called when player inventory
    *  changes while the vendor is open). Sell-list entries whose item was
    *  sold/dropped are pruned; qtys clamp to the fresh stack size. */
-  updateVendorSellItems(sellItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; price: number; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>): void {
+  updateVendorSellItems(sellItems: Array<{ guid?: number; weenieClassId: number; name: string; pluralName?: string; materialType?: number; price: number; burden: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>): void {
     this.vendorData.sellItems = sellItems;
     this.vendorData.sellList = this.vendorData.sellList
       .filter(e => sellItems.some(i => i.guid === e.guid))
@@ -36019,7 +36021,7 @@ export class GameUI {
       .filter(c => c.containerId === item.id && !seen.has(c.id))
       .map(c => this.vendorDragItemOf(c, seen));
     return {
-      guid: item.id, name: item.name, pluralName: item.pluralName,
+      guid: item.id, name: item.name, pluralName: item.pluralName, materialType: item.materialType,
       weenieClassId: item.weenieClassId, stackSize: item.stackSize, itemType: item.itemType ?? 0,
       value: item.value, objectDescFlags: item.objectDescFlags, itemsCapacity: item.itemsCapacity, containerId: item.containerId,
       ownedByPlayer: true,
@@ -36133,8 +36135,8 @@ export class GameUI {
     if (selected) {
       const split = shopSplit(selected);
       handle.setText(E.itemsName, split < 2
-        ? selected.name
-        : `${split} ${getAppropriateName(selected.name, selected.pluralName, split)}`);
+        ? getAppropriateName(selected.name, selected.pluralName, split, selected.materialType)
+        : `${split} ${getAppropriateName(selected.name, selected.pluralName, split, selected.materialType)}`);
       handle.setText(E.itemsCost, this.vendorCostLineText(this.vendorUnitCost(selected, split), split));
     }
 
@@ -36260,10 +36262,10 @@ export class GameUI {
     const buySel = this.containerSelectedGuid();
     const selBuyIdx = buySel !== 0 ? entries.findIndex(x => x.entry.guid === buySel) : -1;
     // HandleMousePresses: buy list -> "Removing %s from shopping list", RemoveProfileFromList(m_buyList, id, 1).
-    const onBuyRemove = (it: { name: string; pluralName?: string }, idx: number): boolean => {
+    const onBuyRemove = (it: { name: string; pluralName?: string; materialType?: number }, idx: number): boolean => {
       const x = entries[idx];
       if (!x) return false;
-      this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
+      this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty, it.materialType)));
       d.buyList.splice(d.buyList.indexOf(x.entry), 1);
       this.renderVendorPanel();
       return true;
@@ -36388,10 +36390,10 @@ export class GameUI {
     const sellSel = this.containerSelectedGuid();
     const selSellIdx = sellSel !== 0 ? entries.findIndex(x => x.entry.guid === sellSel) : -1;
     // HandleMousePresses: sell list -> the same notice, VendorItemSetSellState(id, 0) and RemoveProfileFromList(m_sellList, id, -1).
-    const onSellRemove = (it: { name: string; pluralName?: string }, idx: number): boolean => {
+    const onSellRemove = (it: { name: string; pluralName?: string; materialType?: number }, idx: number): boolean => {
       const x = entries[idx];
       if (!x) return false;
-      this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
+      this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty, it.materialType)));
       d.sellList.splice(d.sellList.indexOf(x.entry), 1);
       this.renderVendorPanel();
       return true;
@@ -36496,13 +36498,13 @@ export class GameUI {
    * open page for any hovered item; here each list's own cells carry theirs.
    */
   private vendorHoverText(
-    item: { name: string; pluralName?: string; price: number; stackSize?: number; itemType?: number; unitValue?: number; priceRate?: number; pricing?: 'vendorSells' | 'vendorBuys' },
+    item: { name: string; pluralName?: string; materialType?: number; price: number; stackSize?: number; itemType?: number; unitValue?: number; priceRate?: number; pricing?: 'vendorSells' | 'vendorBuys' },
     line: 'buy' | 'buyList' | 'sellList',
   ): string | null {
     const text = this.clientRules.itemHoverText;
     if (!text) return null;
     const qty = Math.max(1, item.stackSize ?? 1);
-    return itemHoverText({ name: item.name, pluralName: item.pluralName, stackSize: item.stackSize, itemType: item.itemType },
+    return itemHoverText({ name: item.name, pluralName: item.pluralName, materialType: item.materialType, stackSize: item.stackSize, itemType: item.itemType },
       line === 'sellList' ? 'pack' : 'external', text, { line, price: this.vendorUnitCost(item, qty) });
   }
 
@@ -36510,7 +36512,7 @@ export class GameUI {
     handle: LayoutHandle,
     listElId: number,
     scrollElId: number,
-    items: Array<{ guid?: number; name: string; pluralName?: string; price: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>,
+    items: Array<{ guid?: number; name: string; pluralName?: string; materialType?: number; price: number; stackSize?: number; itemType?: number; iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number; uiEffects?: number; cooldownId?: number; cooldownDuration?: number; structure?: number; maxStructure?: number }>,
     isSelected: (item: (typeof items)[number], idx: number) => boolean,
     onSelect: (item: (typeof items)[number], idx: number) => void,
     getScrollX: () => number,
@@ -36852,7 +36854,7 @@ export class GameUI {
       salvageMultiple: !!this.optionsSettings.salvageMultipleMaterialsAtOnce,
       owned,
       contents: (guid) => this.inventoryItems.filter(i => i.containerId === guid && i.id !== guid),
-      appropriateName: (i) => getAppropriateName(i.name, i.pluralName, i.stackSize),
+      appropriateName: (i) => getAppropriateName(i.name, i.pluralName, i.stackSize, i.materialType),
     });
     for (const text of plan.notices) this.displayErrorText(text);
     if (plan.added.length > 0) {
@@ -37002,7 +37004,7 @@ export class GameUI {
       .filter(c => c.containerId === item.id && !seen.has(c.id))
       .map(c => this.slumlordDragItemOf(c, seen));
     return {
-      guid: item.id, name: item.name, pluralName: item.pluralName,
+      guid: item.id, name: item.name, pluralName: item.pluralName, materialType: item.materialType,
       weenieClassId: item.weenieClassId, itemType: item.itemType ?? 0, stackSize: item.stackSize, value: item.value,
       ownedByPlayer: true,
       ...(contents.length > 0 ? { contents } : {}),
@@ -37207,7 +37209,7 @@ export class GameUI {
       cell.dataset.acSalvageCell = 'item';
       cell.dataset.guid = String(item.id);
       cell.style.cursor = 'pointer';
-      this.tagHudTooltip(cell, itemTooltipText(item.name, item.pluralName, item.stackSize));
+      this.tagHudTooltip(cell, itemTooltipText(item.name, item.pluralName, item.stackSize, item.materialType));
       // CORE.18.c.a — RenderIcons' composite.
       const iconEl = this.buildItemIconElement(item.iconDid, CELL, item.iconOverlayDid, item.iconUnderlayDid,
         { itemType: item.itemType, effects: item.uiEffects });
@@ -38703,6 +38705,7 @@ export class GameUI {
     const amount = slumlordPaymentAmount(required, staged, item);
     if (amount <= 0) return false;
     const entry: StagedSlumlordItem = { guid: item.guid, name: item.name, amount, weenieId: slumlordPaymentWcid(item) };
+    if (item.materialType !== undefined) entry.materialType = item.materialType;
     if (item.iconDid !== undefined) entry.iconDid = item.iconDid;
     if (item.iconOverlayDid !== undefined) entry.iconOverlayDid = item.iconOverlayDid;
     if (item.iconUnderlayDid !== undefined) entry.iconUnderlayDid = item.iconUnderlayDid;
@@ -39131,7 +39134,7 @@ export class GameUI {
         staged.map((p) => {
           // CORE.18.c.a — the staged cell's RenderIcons inputs, off the carried object.
           const inv = this.inventoryItems.find(i => i.id === p.guid);
-          return { guid: p.guid, name: p.name, price: 0, stackSize: p.amount, iconDid: p.iconDid, iconOverlayDid: p.iconOverlayDid, iconUnderlayDid: p.iconUnderlayDid, itemType: inv?.itemType, uiEffects: inv?.uiEffects };
+          return { guid: p.guid, name: p.name, materialType: p.materialType, price: 0, stackSize: p.amount, iconDid: p.iconDid, iconOverlayDid: p.iconOverlayDid, iconUnderlayDid: p.iconUnderlayDid, itemType: inv?.itemType, uiEffects: inv?.uiEffects };
         }),
         // gmSlumlordUI's Buy / Rent lists are ItemLists: a click selects
         // (SetSelectedObject) and the ants follow selectedID; an entry only
@@ -39725,7 +39728,8 @@ export class GameUI {
     }
     // The viewport, misc list and allegiance line own UIObjects (attribute
     // 0xcd), so they draw over the page's stat-row scrims: LayoutRenderer
-    // lifts them (liftedOwnedObjects, VISUAL.ui-owned-object-layers.a).
+    // lifts them (liftedOwnedObjects, VISUAL.ui-owned-object-layers.a). The
+    // page's text then goes over the model (liftPageText, after the lists).
 
     // A list of DAT row templates (UIElement_ListBox InsertRow of the template id).
     const fillList = (listId: number, templateLayout: number, templateId: number, rows: Array<{ label: string; value: string; color: string }>, labelColor: (i: number) => string | undefined): void => {
@@ -39748,6 +39752,8 @@ export class GameUI {
     fillList(C.miscInfoList, C.miscRowTemplateLayout, C.miscRowTemplate,
       page.miscInfo.map((r) => ({ label: r.label, value: r.value, color: GameUI.argbCss(MISC_INFO_COLORS[r.color as 0 | 1 | 2] ?? MISC_INFO_COLORS[0]) })),
       (i) => GameUI.argbCss(MISC_INFO_COLORS[page.miscInfo[i].color as 0 | 1 | 2] ?? MISC_INFO_COLORS[0]));
+    const pageEl = handle.elements.get(C.page);
+    if (pageEl) liftPageText(pageEl);
   }
 
   /** Close the examine panel. */
