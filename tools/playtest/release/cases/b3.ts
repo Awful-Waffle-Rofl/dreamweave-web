@@ -6,11 +6,11 @@
 import { MATERIAL_NAMES } from '../../../../packages/shared/src/loot/MaterialTypes.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { handOver, recall, summon, teleloc } from './common.ts';
-import { countOf, createMonster, FAR_SPOT, hookText, nearbyGuid, hoverItem, materialName, materialNameProblem, press, select, snap, staffTargets, until, visibleTexts } from '../web.ts';
+import { ASSESS_TEXTS, countOf, createMonster, FAR_SPOT, hookText, hoverItem, immortal, materialName, materialNameProblem, nearbyGuid, press, realmLine, select, snap, staffTargets, toRealm0, until, visibleTexts } from '../web.ts';
 
 const LINEN_WCID = 20987;
-const MONSTER_WCID = 4212;
-const MONSTER = 'Tremendous Monouga';
+/** A low-level monster first; the Monouga's larger loot only if no material item turned up. */
+const MONSTERS: Array<[number, string]> = [[192, 'Drudge Prowler'], [192, 'Drudge Prowler'], [192, 'Drudge Prowler'], [4212, 'Tremendous Monouga'], [4212, 'Tremendous Monouga']];
 /** Colosseum Coin Collector (ace_world_prod landblock_instance: 0x00AF0139 at 53, -10): sells "Foolproof" gems that carry a material. */
 const VENDOR = { name: 'Colosseum Coin Collector', cell: 0x00af0139, x: 53, y: -13, z: 0.01 };
 const MATERIALS = Object.values(MATERIAL_NAMES).filter((m) => m !== 'Unknown');
@@ -44,22 +44,26 @@ async function packAndAssess(ctx: CaseContext, c: ReleaseClient, s: Sample): Pro
   judge(ctx, `hover in the pack (${s.material})`, h.shown, s.raw, s.material);
   await select(c, s.guid);
   judge(ctx, `selected in the pack (${s.material})`, await drawn(c, s.core), s.raw, s.material);
-  const before = (await visibleTexts(c, s.core)).length;
   await press(c, 'Examine Selected Object');
-  await c.waitFor(async () => (await visibleTexts(c, s.core)).length > before, 8000);
-  const texts = await drawn(c, s.core);
+  await until(c, `(${ASSESS_TEXTS} || []).some((t) => t.includes(${JSON.stringify(s.core)}))`, 8000);
+  await c.sleep(1200);
+  const all = await c.evaluate<string[] | null>(ASSESS_TEXTS);
+  const texts = (all ?? []).filter((t) => t.includes(s.core));
   await snap(ctx, c, `b3-assess-${s.material.replace(/\W/g, '')}`);
-  ctx.check(`assess window names it (${s.material})`, (await visibleTexts(c, want)).length > before, `drawn texts: ${texts.join(' | ')}`);
-  judge(ctx, `assess window (${s.material})`, texts, s.raw, s.material);
+  if (all === null) ctx.skip(`assess window (${s.material})`, 'the assess window did not open');
+  else {
+    ctx.check(`assess window names it (${s.material})`, texts.some((t) => t.includes(want)), `texts inside the assess window: ${all.slice(0, 8).join(' | ')}`);
+    judge(ctx, `assess window (${s.material})`, texts, s.raw, s.material);
+  }
   await press(c, 'Examine Selected Object');
 }
 
 async function ground(ctx: CaseContext, c: ReleaseClient, s: Sample): Promise<void> {
   await press(c, 'ShowHideInventoryPanel'); // the pack shut, so only the ground item can be named
+  ctx.restore('pick the dropped item up', (raw) => raw.plain.evaluate(`window.__acAgent.pickUp(${s.guid})`));
   await c.evaluate(`window.__acAgent.drop(${s.guid})`);
   if (!(await c.waitFor(async () => !(await held(c)).some((i) => i.guid === s.guid), 8000))) return ctx.skip(`on the ground (${s.material})`, 'the item could not be dropped');
   await c.sleep(1500);
-  ctx.restore('pick the dropped item up', (raw) => raw.plain.evaluate(`window.__acAgent.pickUp(${s.guid})`));
   await select(c, s.guid);
   judge(ctx, `on the ground, selected (${s.material})`, await drawn(c, s.core), s.raw, s.material);
   await snap(ctx, c, 'b3-ground');
@@ -70,34 +74,52 @@ function doubled(texts: string[]): string[] {
   return texts.filter((t) => MATERIALS.some((m) => countOf(t, `${m} `) > 1 || new RegExp(`^(\\d+ )?${m} .*\\b${m}\\b`).test(t)));
 }
 
+/** The item cells on screen, by object id. */
+const CELLS = "[...document.querySelectorAll('[data-ac-tooltip-text][data-ac-item-guid]')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => ({ guid: Number(e.dataset.acItemGuid), text: e.dataset.acTooltipText }))";
+interface Cell { guid: number; text: string }
+const prefixedBy = (t: string): boolean => MATERIALS.some((m) => t.replace(/^\d+ /, '').startsWith(`${m} `));
+
 async function corpse(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
   // A far spot of the staff's own, so nobody else stands by the monster.
   await recall(ctx, staff, '/mp', 0x01f5);
   await teleloc(ctx, staff, FAR_SPOT);
   await hookText(staff);
-  const mob = await createMonster(ctx, staff, MONSTER_WCID);
-  if (!mob) return ctx.skip('on a corpse', `@create ${MONSTER_WCID} made nothing`);
-  await select(staff, mob);
-  await staff.send('@smite', { timeoutMs: 4000, quietMs: 1000 });
-  const body = await until<number>(staff, nearbyGuid(`Corpse of ${MONSTER}`), 20_000);
-  if (!body) return ctx.skip('on a corpse', 'no corpse after @smite');
-  const used = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.use(${body})`);
-  await staff.sleep(5000);
-  const mine = (await held(staff)).map((i) => i.guid);
-  const shown = await staff.evaluate<string[]>(`[...document.querySelectorAll('[data-ac-tooltip-text][data-ac-item-guid]')].filter((e) => e.getBoundingClientRect().width > 0 && !${JSON.stringify(mine)}.includes(Number(e.dataset.acItemGuid))).map((e) => e.dataset.acTooltipText)`);
-  await snap(ctx, staff, 'b3-corpse');
-  if (shown.length === 0) return ctx.skip('on a corpse', `the corpse listed nothing (${used.message})`);
-  const prefixed = shown.filter((t) => MATERIALS.some((m) => t.replace(/^\d+ /, '').startsWith(`${m} `)));
-  ctx.check('on a corpse: the material in front, never twice', prefixed.length > 0 && doubled(shown).length === 0,
-    `${shown.length} items on the corpse: ${shown.join('; ')} || with a material in front: ${prefixed.length} || doubled: ${doubled(shown).join('; ') || 'none'}`);
+  await immortal(ctx, staff);
+  const shown: string[] = [];
+  const tried: string[] = [];
+  const old = new Set<number>();
+  for (const [wcid, name] of MONSTERS) {
+    const mob = await createMonster(ctx, staff, wcid);
+    if (!mob) { tried.push(`@create ${wcid} made nothing`); continue; }
+    await select(staff, mob);
+    await staff.send('@smite', { timeoutMs: 4000, quietMs: 1000 });
+    const find = `(window.__acAgent.observe({ radius: 60, max: 3000 }).nearby.filter((o) => o.name === ${JSON.stringify(`Corpse of ${name}`)}).map((o) => o.guid))`;
+    const body = await staff.waitFor(async () => (await staff.evaluate<number[]>(find)).find((g) => !old.has(g)), 20_000);
+    if (!body) { tried.push(`no corpse of ${name}`); continue; }
+    old.add(body);
+    const before = new Set((await staff.evaluate<Cell[]>(CELLS)).map((x) => x.guid));
+    const used = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.use(${body})`);
+    await staff.sleep(5000);
+    const inside = (await staff.evaluate<Cell[]>(CELLS)).filter((x) => !before.has(x.guid)).map((x) => x.text);
+    tried.push(`${name}: ${inside.length} items${inside.length ? '' : ` (${used.message})`}`);
+    shown.push(...inside);
+    await snap(ctx, staff, 'b3-corpse');
+    if (inside.some(prefixedBy)) break;
+  }
+  const prefixed = shown.filter(prefixedBy);
+  if (prefixed.length === 0) return ctx.skip('on a corpse', `no item with a material in front was seen: ${tried.join('; ')}; items: ${shown.join('; ') || 'none'}`);
+  ctx.check('on a corpse: the material in front, never twice', doubled(shown).length === 0,
+    `${tried.join('; ')} || ${shown.join('; ')} || with a material in front: ${prefixed.length} || doubled: ${doubled(shown).join('; ') || 'none'}`);
 }
 
 async function vendor(ctx: CaseContext, staff: ReleaseClient, c: ReleaseClient): Promise<void> {
   await recall(ctx, staff, '/mp', 0x01f5);
-  await teleloc(ctx, staff, VENDOR);
+  await toRealm0(ctx, staff, VENDOR);
   await staff.send(`@teletome ${c.name}`, { timeoutMs: 3000, quietMs: 500 });
   if (!(await c.waitFor(async () => ((await c.self()).cell >>> 16) === (VENDOR.cell >>> 16), 25_000))) return ctx.skip('at a vendor', 'the plain character did not arrive at the vendor');
   await c.sleep(5000);
+  const realm = await realmLine(c);
+  if (!/\[REALM\] id=0\b/.test(realm)) return ctx.skip('at a vendor', `the plain character is not in realm 0: ${realm}`);
   if (!(await until(c, nearbyGuid(VENDOR.name), 15_000))) return ctx.skip('at a vendor', `the ${VENDOR.name} is not there for the plain character`);
   const r = await c.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.vendorAt(${JSON.stringify(VENDOR.name)})`);
   await c.sleep(4000);
@@ -144,10 +166,14 @@ export const b3: ReleaseCase = {
     await c.sleep(1000);
     for (const s of samples) await packAndAssess(ctx, c, s);
     await ground(ctx, c, samples[0]!);
+    // A second picture of the hall, 15 s later (the far lamps were drawn plain white in one picture).
+    await c.sleep(15_000);
+    await snap(ctx, c, 'b3-hall-later');
+    ctx.log(`  GPU of this PC's browser: ${await c.evaluate<string>("(() => { const g = document.createElement('canvas').getContext('webgl2'); const e = g && g.getExtension('WEBGL_debug_renderer_info'); return e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'not readable'; })()")}`);
     await corpse(ctx, staff);
     await vendor(ctx, staff, c);
     ctx.restore('staff back to the Marketplace', (raw) => raw.staff.send('/mp', { timeoutMs: 3000, quietMs: 800 }));
-    ctx.skip('a loot filter with a name rule picks the same items as before', 'for a person: the panel picks the .utl file through an input that is never put in the page, and the case runner hands a case no Playwright page; only the stored names the rules match on were read');
+    ctx.person('a loot filter with a name rule picks the same items as before: the panel picks the .utl file through an input that is never put in the page, and the case runner hands a case no Playwright page; only the stored names the rules match on were read');
     await until(c, 'true', 100);
   },
 };

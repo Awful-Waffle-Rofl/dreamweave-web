@@ -8,6 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO } from '../../lib/game-session.ts';
 import { Blocked, type CaseContext, type ReleaseClient } from './lib.ts';
+import { teleloc } from './cases/common.ts';
 
 // ── pure rules ──
 
@@ -187,7 +188,9 @@ export async function snap(ctx: CaseContext, c: ReleaseClient, name: string): Pr
 
 /** `@qst` on the plain character, by the staff character who has it selected. */
 export async function stampOn(staff: ReleaseClient, verb: 'stamp' | 'erase', quest: string): Promise<void> {
-  await staff.send(`@qst ${verb} ${quest}`, { until: /stamped|erased|not found|Couldn't/i, timeoutMs: 4000 });
+  const said = await staff.send(`@qst ${verb} ${quest}`, { until: /stamped|erased|not found|Couldn't/i, timeoutMs: 4000 });
+  const done = verb === 'stamp' ? /stamped with/i : /erased|not found/i;
+  if (!said.some((l) => done.test(l))) throw new Blocked(`@qst ${verb} ${quest} was not answered: ${said.slice(-2).join(' | ') || 'no line'}`);
 }
 
 /** The staff stands in the Marketplace beside the plain character and has it selected. */
@@ -244,9 +247,14 @@ export async function createMonster(ctx: CaseContext, staff: ReleaseClient, wcid
   const made: number[] = [];
   ctx.restore(`delete the created ${wcid}`, async (raw) => {
     for (const guid of made) {
-      await raw.staff.evaluate(`window.__acAgent.select(${guid})`);
+      const inView = (): Promise<boolean> => raw.staff.evaluate<boolean>(`window.__acAgent.observe({ radius: 200, max: 5000 }).nearby.some((o) => o.guid === ${guid})`);
+      if (!(await inView())) continue; // dead or gone already
+      const picked = await raw.staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.select(${guid})`);
+      if (!picked.ok) throw new Error(`could not select the monster to delete it: ${picked.message}`);
       await raw.staff.sleep(1000);
       await raw.staff.send('@delete', { until: /has deleted/i, timeoutMs: 5000 });
+      await raw.staff.sleep(1500);
+      if (await inView()) throw new Error(`the created ${wcid} is still there after @delete`);
     }
   });
   const lines = await staff.send(`@create ${wcid}`, { until: /has created .*\(0x[0-9A-F]+\) at/i, timeoutMs: 6000 });
@@ -260,3 +268,32 @@ export async function createMonster(ctx: CaseContext, staff: ReleaseClient, wcid
 
 /** An outdoor spot far from every town (ace_world_prod: an object of landblock 0x3126 stands at it), for a monster of a case's own. */
 export const FAR_SPOT = { cell: 0x3126002a, x: 127.9, y: 36.9, z: 101.5 };
+
+/** The staff cannot die until the case ends (a private server's staff has about 30 health). Call before a monster is made. */
+export async function immortal(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
+  ctx.restore('mortal again', (raw) => raw.staff.send('@neversaydie off', { timeoutMs: 3000, quietMs: 600 }));
+  const said = await staff.send('@neversaydie on', { until: /immortal/i, timeoutMs: 5000 });
+  ctx.require(said.some((l) => /now immortal/i.test(l)), `@neversaydie on was not answered: ${said.slice(-2).join(' | ') || 'no line'}`);
+}
+
+/** The last `[REALM]` line the character was sent: the realm it stands in. */
+export const realmLine = async (c: ReleaseClient): Promise<string> => (await c.linesSince(0)).filter((l) => l.includes('[REALM]')).at(-1) ?? 'no [REALM] line';
+
+/**
+ * Into realm 0, where the old world's people and vendors stand (`/mp` leaves a character in realm 1), then to `to`. `to` must be in
+ * another landblock than the one left: a realm change inside one landblock leaves other objects unseen.
+ */
+export async function toRealm0(ctx: CaseContext, c: ReleaseClient, to: { cell: number; x: number; y: number; z: number }): Promise<void> {
+  await c.send('@telerealm 0', { timeoutMs: 6000, quietMs: 1500 });
+  await c.sleep(4000);
+  await teleloc(ctx, c, to);
+  const line = await realmLine(c);
+  ctx.require(/\[REALM\] id=0\b/.test(line), `${c.name} is not in realm 0: ${line}`);
+}
+
+/** The texts on show inside the assess window (element 0x100005f2); null while it is not open. Needs `hookText`. */
+export const ASSESS_TEXTS = `(() => {
+  const w = document.querySelector('[data-element-id="0x100005f2"]');
+  if (!w || w.getBoundingClientRect().width === 0) return null;
+  return [...new Set([...w.querySelectorAll('canvas[data-rc-text]')].filter((e) => e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== 'hidden').map((e) => e.dataset.rcText))];
+})()`;

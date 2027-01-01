@@ -105,6 +105,9 @@ export const b2: ReleaseCase = {
     const gated = view.flatMap((s) => s.rows);
     ctx.check('filter Level too high: a pill, and only quests above the level', pills.join() === 'Level too high x' && view.length === 1 && view[0]!.id === 'unavailable' && gated.length > 0 && gated.every((r) => /^Lv \d+/.test(r.red ?? '')),
       `pills ${pills.join(', ')}; ${brief(view)}; rows without a red level mark: ${gated.filter((r) => !r.red).slice(0, 3).map((r) => `${r.title} (${r.sub})`).join('; ') || 'none'}; first: ${gated[0]?.title} ${gated[0]?.red}`);
+    const locked = gated.filter((r) => r.sub.startsWith('Requires:'));
+    if (locked.length === 0) ctx.skip('locked and above the level: "Requires: X" with the red "Lv N+" mark', 'no quest here is both');
+    else ctx.check('locked and above the level: "Requires: X" with the red "Lv N+" mark', locked.every((r) => /^Lv \d+\+/.test(r.red ?? '')), `${locked.length} rows; first: ${locked[0]!.title}: "${locked[0]!.sub}" ${locked[0]!.red}`);
     await click(c, '#dw-quest-log .dwql-active .dwql-clear');
     view = await read(c);
     ctx.check('Clear removes the pills', (await c.evaluate<string[]>(PILLS)).length === 0 && view.length === all.length, brief(view));

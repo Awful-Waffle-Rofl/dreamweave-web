@@ -5,7 +5,7 @@
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { recall, teleloc } from './common.ts';
-import { click, nearbyGuid, select, snap, until } from '../web.ts';
+import { click, nearbyGuid, select, snap, toRealm0, until } from '../web.ts';
 
 /** ace_world_prod landblock_instance of wcid 718: 0xA9B40141 at 139.2, 18.3, 94.0. */
 const INSIDE = { cell: 0xa9b40141, x: 138.0, y: 17.0, z: 94.01 };
@@ -25,7 +25,7 @@ export const b7: ReleaseCase = {
   async run(ctx: CaseContext) {
     const c = ctx.staff;
     await recall(ctx, c, '/mp', 0x01f5);
-    await teleloc(ctx, c, INSIDE);
+    await toRealm0(ctx, c, INSIDE);
     await c.sleep(4000);
     const npc = await until<number>(c, nearbyGuid(SHOPKEEPER), 15_000);
     ctx.require(npc, `${SHOPKEEPER} is not in the shop`);
@@ -53,6 +53,6 @@ export const b7: ReleaseCase = {
     const dots = await c.evaluate<Array<{ name: string; label: string; color: string; dx: number; dz: number }>>(DOTS);
     ctx.check('a dot for the pin on the radar', dots.length === 1, dots.map((d) => `${d.name} ${d.label} ${d.color} at dx ${d.dx} dz ${d.dz}`).join('; ') || 'no pin dot in the radar list');
     await snap(ctx, c, 'b7-outside');
-    ctx.skip('a beam over the shop', 'for a person: the beam is a 3D mesh with no element to read; see the picture b7-outside.png');
+    ctx.person('a beam over the shop: the beam is a 3D mesh with no element to read; see the picture b7-outside.png');
   },
 };

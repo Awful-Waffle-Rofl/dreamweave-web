@@ -54,6 +54,6 @@ export const b5: ReleaseCase = {
     ctx.require(narrow.width < after.width - 50, `the second drag did not narrow the window (${after.width} to ${narrow.width})`);
     await snap(ctx, c, 'b5-vitals-narrow');
     ctx.check('the numbers stay centred on their bars after resizing again', centred(narrow), say(narrow));
-    ctx.skip('titles stay clear of the close button', 'for a person: which titled window the client lets you widen was not established by script');
+    ctx.person('titles stay clear of the close button: which titled window the client lets you widen was not established by script');
   },
 };
