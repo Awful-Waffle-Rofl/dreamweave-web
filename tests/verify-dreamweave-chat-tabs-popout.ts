@@ -326,11 +326,19 @@ describe('chat tabs pop-out - tabs 1-4', () => {
     inst.w = 333;
     inst.h = 150;
     inst.setTitle('Bargains');
+    r.ui.persistFloatyChatState(2, 'move');
+    r.ui.persistFloatyChatState(2, 'resize', { x: 140, y: 222, w: 300, h: 120 }); // as a drag from 300x120
     const data = r.ui.buildChatWindowOptionsData() as GameplayOptionsData;
-    expect(data.chatWindows.get(3)).toMatchObject({ visible: true, x: 140, y: 222, w: 333, h: 150, title: 'Bargains' });
-    expect(data.chatWindows.get(2)).toMatchObject({ visible: false }); // tab 1 stayed docked
+    // DreamWeave: the title is a setting and goes to the PlayerModule; place, size and open go to the web layout.
+    expect(data.chatWindows.get(3)).toMatchObject({ title: 'Bargains' });
+    for (const k of ['visible', 'x', 'y', 'w', 'h'] as const) expect(data.chatWindows.get(3)![k]).toBeUndefined();
+    const record = new Map(r.ui.webRects.entries());
+    expect(record.get(3)).toEqual({ x: 140, y: 222, w: 333, h: 150, open: true });
+    expect((record.get(2) as { open?: boolean } | undefined)?.open).not.toBe(true); // tab 1 stayed docked
 
     const r2 = await buildRig({ server: viaCodec(data) });
+    r2.ui.webRects.replaceAll(record);
+    r2.ui.applyWebLayout();
     expect(r2.ui.isChatTabPoppedOut(2)).toBe(true);
     expect(r2.ui.isChatTabPoppedOut(1)).toBe(false);
     expect(r2.ui.chatTabName(2)).toBe('Bargains');

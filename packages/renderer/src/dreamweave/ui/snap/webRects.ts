@@ -101,7 +101,7 @@ export function seedRects(desktop: ReadonlyMap<number, WebRect>, screen: Screen)
 export class WebRects {
   private map = new Map<number, WebRect>();
   private whole = false;
-  /** Called after a player's change (patch); loading, forgetting and clearing are silent. */
+  /** Called after a player's change (patch or forget); loading and clearing are silent. */
   onChange: (() => void) | null = null;
 
   /** True once the layout has been replaced (loaded or reset): from then on the desktop layout is not read. */
@@ -130,8 +130,11 @@ export class WebRects {
   forget(id: number, keys: readonly (keyof WebRect)[]): void {
     const cur = this.map.get(id);
     if (!cur) return;
-    for (const k of keys) delete cur[k];
+    const had = keys.filter((k) => cur[k] !== undefined);
+    if (had.length === 0) return;
+    for (const k of had) delete cur[k];
     if (Object.keys(cur).length === 0) this.map.delete(id);
+    this.onChange?.();
   }
 
   replaceAll(m: ReadonlyMap<number, WebRect>): void {

@@ -337,7 +337,7 @@ import { MapPinSource, combineMapPins, openMapPopover, questMapPin } from './dre
 import { worldMapPinListSource } from './dreamweave/pins/pinMapList.js';
 import type { MapPin } from './dreamweave/map/MapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
-import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
+import { PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { TellPartners } from './dreamweave/chat/tellPartners.js';
@@ -10219,8 +10219,8 @@ async function main() {
   // the overlay's closed/collapsed choice are saved per character under the same scope as the Pins panel.
   const questUiKey = (): string => `dw-quest-tracker-ui:${pinsPanelScope}`;
   const savedWindowPos = (id: number): { x: number; y: number } | null => {
-    const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[id];
-    return s && typeof s.x === 'number' && typeof s.y === 'number' ? { x: s.x, y: s.y } : null;
+    const s = gameUI.pageWindowGeometry(id);
+    return typeof s.x === 'number' && typeof s.y === 'number' ? { x: s.x, y: s.y } : null;
   };
   // The Quest List's input: the whole log with the server clock (from whichever held message has a skew) and the tracker's quest.
   const questListSource = (): ListSource | null => {
@@ -10245,12 +10245,12 @@ async function main() {
     playerLevel: () => playerState.level ?? 0,
     // The window's floaty state holds position and size together: each save keeps the other's half.
     loadPosition: () => savedWindowPos(QUEST_LOG_WINDOW_ID),
-    savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_LOG_WINDOW_ID, { ...loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_LOG_WINDOW_ID], ...p }),
+    savePosition: (p) => gameUI.savePageWindowGeometry(QUEST_LOG_WINDOW_ID, p),
     loadSize: () => {
-      const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_LOG_WINDOW_ID];
-      return s && typeof s.w === 'number' && typeof s.h === 'number' ? { w: s.w, h: s.h } : null;
+      const s = gameUI.pageWindowGeometry(QUEST_LOG_WINDOW_ID);
+      return typeof s.w === 'number' && typeof s.h === 'number' ? { w: s.w, h: s.h } : null;
     },
-    saveSize: (sz) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_LOG_WINDOW_ID, { ...loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_LOG_WINDOW_ID], ...sz }),
+    saveSize: (sz) => gameUI.savePageWindowGeometry(QUEST_LOG_WINDOW_ID, sz),
     adjustResize: (r) => gameUI.windowSnap?.adjustResize(QUEST_LOG_WINDOW_ID, r) ?? r,
     snapHooks: () => gameUI.windowSnap,
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(QUEST_LOG_WINDOW_ID, w, h) ?? null,
@@ -10264,8 +10264,8 @@ async function main() {
   // The Quests window (window id 21): the tracked quest, its steps and Directions (the pins live in the Pins window, id 23). Its geometry (position and size
   // together) and choices are saved per character; the Quests HUD icon is shown only while the window is closed.
   const qpGeometry = (): QuestsPinsGeometry | null => {
-    const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_TRACKER_WINDOW_ID];
-    return s ? { x: s.x, y: s.y, w: s.w, h: s.h } : null;
+    const s = gameUI.pageWindowGeometry(QUEST_TRACKER_WINDOW_ID);
+    return Object.keys(s).length > 0 ? { x: s.x, y: s.y, w: s.w, h: s.h } : null;
   };
   let questsIcon: HTMLElement | null = null; // set where the HUD icons are built
   // Directions for the current quest step (dreamweave/quests/questDirections.ts): local only; rides Nav-to indicator 0, the quest pin.
@@ -10291,7 +10291,7 @@ async function main() {
     pinRequest: (r) => { pinsSession?.feed.request(r); },
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     loadGeometry: qpGeometry,
-    saveGeometry: (g) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_TRACKER_WINDOW_ID, { ...loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_TRACKER_WINDOW_ID], ...g }),
+    saveGeometry: (g) => gameUI.savePageWindowGeometry(QUEST_TRACKER_WINDOW_ID, g),
     loadUi: () => parseQpUi(pageStorage('local').getItem(questUiKey())),
     saveUi: (s) => { try { pageStorage('local').setItem(questUiKey(), JSON.stringify(s)); } catch { /* storage disabled: the choice lasts the session */ } },
     loadPinHidden: () => { try { return parsePinHidden(pageStorage('local').getItem(`dw-quest-pin-hidden:${pinsPanelScope}`)); } catch { return false; } },
@@ -10335,7 +10335,7 @@ async function main() {
     loadOpen: () => { try { return pageStorage('local').getItem(pinsOpenKey()) === '1'; } catch { return false; } },
     saveOpen: (open) => { try { pageStorage('local').setItem(pinsOpenKey(), open ? '1' : '0'); } catch { /* storage disabled: the choice lasts the session */ } },
     loadPosition: () => savedWindowPos(PINS_WINDOW_ID),
-    savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, PINS_WINDOW_ID, { ...loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[PINS_WINDOW_ID], ...p }),
+    savePosition: (p) => gameUI.savePageWindowGeometry(PINS_WINDOW_ID, p),
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(PINS_WINDOW_ID, w, h) ?? null,
     snapHooks: () => gameUI.windowSnap,
     windowOpacity: questWindowOptions.windowOpacity,

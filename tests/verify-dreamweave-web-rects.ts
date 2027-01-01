@@ -63,12 +63,13 @@ describe('WebRects', () => {
     expect([changes, s.get(9)]).toEqual([1, { x: 1, w: 310 }]);
     s.patch(9, { h: 400 });
     s.forget(9, ['x', 'w']);
-    expect([changes, s.get(9)]).toEqual([2, { h: 400 }]);
+    s.forget(9, ['x']);
+    expect([changes, s.get(9)]).toEqual([3, { h: 400 }]);
     s.forget(9, ['h']);
     expect(s.get(9)).toBeUndefined();
     expect(s.loaded).toBe(false);
     s.replaceAll(rectsOf([[2, { open: true }]]));
-    expect([s.loaded, changes]).toEqual([true, 2]);
+    expect([s.loaded, changes]).toEqual([true, 4]);
     s.clear();
     expect([s.loaded, s.entries().size]).toEqual([false, 0]);
   });

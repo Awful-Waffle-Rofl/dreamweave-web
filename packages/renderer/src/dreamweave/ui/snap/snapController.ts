@@ -81,6 +81,11 @@ export class SnapController implements WindowSnapHooks {
   private wireVersion = 1;
   private resetBeforeLoad = false;
   private resetting = false;
+  /**
+   * The size each window was last drawn at this session. A followed window's place is not written to storage, so a
+   * closed one is placed by its dock at this size when it opens again.
+   */
+  private lastSizes = new Map<number, Size>();
 
   constructor(private readonly deps: SnapControllerDeps) {
     if (!deps.rectStore) return;
@@ -92,7 +97,10 @@ export class SnapController implements WindowSnapHooks {
 
   private sizes(over?: Map<number, Size>): Map<number, Size> {
     const out = new Map<number, Size>();
-    for (const [id, r] of this.deps.rects()) out.set(id, { w: r.w, h: r.h });
+    for (const [id, r] of this.deps.rects()) {
+      out.set(id, { w: r.w, h: r.h });
+      if (r.w > 0 && r.h > 0) this.lastSizes.set(id, { w: r.w, h: r.h });
+    }
     if (over) for (const [id, s] of over) out.set(id, s);
     return out;
   }
@@ -151,7 +159,11 @@ export class SnapController implements WindowSnapHooks {
     if (!this.layout.windows.has(windowId)) return null;
     let over: Map<number, Size> | undefined;
     if (w !== undefined && h !== undefined) over = new Map([[windowId, { w, h }]]);
-    else if (!this.deps.rects().has(windowId)) return null;
+    else if (!this.deps.rects().has(windowId)) {
+      const last = this.deps.rectStore ? this.lastSizes.get(windowId) : undefined;
+      if (!last) return null;
+      over = new Map([[windowId, last]]);
+    }
     return this.resolve(over).get(windowId) ?? null;
   }
 
@@ -373,6 +385,7 @@ export class SnapController implements WindowSnapHooks {
     this.droppedBeforeLoad = false;
     this.dragging.clear();
     this.memRev = 0; // the next session may be another character's
+    this.lastSizes.clear();
     this.deps.rectStore?.clear();
     this.wireVersion = 1;
     this.resetBeforeLoad = false;

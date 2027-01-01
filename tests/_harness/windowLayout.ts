@@ -2,10 +2,13 @@
  * The real GameUI with a stand-in layout renderer, for the window fit and web layout suites. renderPanel behaves as
  * LayoutRenderer.renderPanel does where it matters: the wrapper gets a place and no size, the caller sizes it.
  */
+import { parseGameplayOptions, serializeGameplayOptions, BinaryReader } from '@ac/network';
 import { mountGameUI, type GameUIFixture } from './gameui.js';
 import { setEdition } from '../../packages/renderer/src/dreamweave/edition.js';
 import { PANELS_WINDOW } from '../../packages/renderer/src/ui/PanelsWindow.js';
 import { EXAMINATION_WINDOW } from '../../packages/renderer/src/ui/examine/ExaminationWindow.js';
+import { FLOATY_TITLE_BAR_ID, GAMEPLAY_LAYOUT_ID } from '../../packages/renderer/src/ui/FloatyChatModel.js';
+import { UI_LAYOUT_SAVE, UI_LAYOUT_UPDATE } from '../../packages/renderer/src/dreamweave/ui/snap/uiLayoutWire.js';
 import { wireWindowSnap, type WindowSnapWiring } from '../../packages/renderer/src/dreamweave/ui/snap/wireWindowSnap.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -15,6 +18,8 @@ type Any = any;
 export const EXAMINE_CORNER = 0x1000067d;
 export const PANELS_BOTTOM_BAR = 0x77;
 export const PANELS_TITLE_BAR = 0x78;
+/** A floaty chat's bottom-right corner handle in this stand-in. */
+export const CHAT_CORNER = 0x79;
 
 const E = EXAMINATION_WINDOW;
 
@@ -36,6 +41,7 @@ export function stubRenderer(win: Any): Any {
     const elements = new Map<number, HTMLElement>();
     for (const id of ids) {
       const el = doc.createElement('div');
+      el.dataset.descId = String(id);
       root.appendChild(el);
       elements.set(id, el);
     }
@@ -58,6 +64,10 @@ export function stubRenderer(win: Any): Any {
     },
     render(layoutId: number, parent: HTMLElement) {
       const P = PANELS_WINDOW;
+      // A floaty chat: its title bar and one corner resize handle.
+      if (layoutId === GAMEPLAY_LAYOUT_ID) {
+        return handle(parent, [FLOATY_TITLE_BAR_ID, CHAT_CORNER], new Map([[CHAT_CORNER, { type: 9, states: new Map(), properties: new Map([[44, flag], [42, flag]]) }]]));
+      }
       if (layoutId !== P.windowLayout) return handle(parent, [], new Map());
       return handle(parent, [PANELS_BOTTOM_BAR, PANELS_TITLE_BAR], descs(P.window, [P.width, P.minHeight], [P.width, P.maxHeight],
         [[PANELS_BOTTOM_BAR, 9, [42]], [PANELS_TITLE_BAR, 2, []]]));
@@ -77,20 +87,55 @@ export interface LayoutFixture extends GameUIFixture {
   /** The toolbar window as the HUD builds it, at the screen's bottom-right. */
   toolbar(): HTMLElement;
   examine(): HTMLElement;
+  /** Every PlayerModule options blob saved, as the server would read it. */
+  blobs: Any[];
+  /** The main chat window's element (window 8). */
+  mainChat(): HTMLElement;
+  /** Wires the layout session and asks for the record; `reply` answers it (null: the server has none). */
+  login(): { wiring: WindowSnapWiring; reply(json: string | null, version?: number): void };
+  /** The layout records sent, oldest first; the session's save throttle is a timer, so advance fake ones first. */
+  saves(): Any[];
 }
 
 export async function mountLayout(size: { w: number; h: number }): Promise<LayoutFixture> {
-  const H = await mountGameUI({ size: { innerWidth: size.w, innerHeight: size.h } });
+  const blobs: Any[] = [];
+  const H = await mountGameUI({
+    size: { innerWidth: size.w, innerHeight: size.h },
+    callbacks: { onSaveChatWindowOptions: (data: Any) => { blobs.push(wireBlob(data)); } },
+  });
   setEdition({ edition: 'dreamweave', features: { automation: false } });
   const ui = H.ui;
   ui.setChatHistoryScope('acct', 'Fitter');
+  // happy-dom does no layout: the HUD fills the window, which the resize drags read.
+  Object.defineProperty(ui.hudContainer, 'offsetWidth', { get: () => H.win.innerWidth, configurable: true });
+  Object.defineProperty(ui.hudContainer, 'offsetHeight', { get: () => H.win.innerHeight, configurable: true });
   ui.layoutRenderer = stubRenderer(H.win);
   ui.vitaePanelSource = () => ({ vitaePenalty: 0.95, vitaeXpPool: 0, level: 10 });
   const sent: Uint8Array[] = [];
   const mouse = (type: string, x: number, y: number): Any => new H.win.MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true });
-  return {
+  const fixture: LayoutFixture = {
     ...H,
     sent,
+    blobs,
+    mainChat: () => {
+      const chat = H.win.document.createElement('div');
+      Object.assign(chat.style, { position: 'absolute', left: '0px', top: `${H.win.innerHeight - 100}px`, width: '410px', height: '100px' });
+      ui.hudContainer.appendChild(chat);
+      ui.chatContainer = chat;
+      return chat;
+    },
+    login: () => {
+      const wiring = fixture.wire();
+      wiring.onPlayerDescription();
+      return {
+        wiring,
+        reply: (json, version = 2) => {
+          wiring.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: UI_LAYOUT_UPDATE, payload: updatePayload(json, version) } });
+        },
+      };
+    },
+    saves: () => sent.filter((b) => new DataView(b.buffer).getUint32(0, true) === UI_LAYOUT_SAVE)
+      .map((b) => JSON.parse(new TextDecoder().decode(b.slice(12)))),
     wire: () => wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: (b) => { sent.push(b); }, log: () => {} }),
     resizeScreen: (w, h) => {
       H.win.happyDOM.setWindowSize({ width: w, height: h });
@@ -125,6 +170,24 @@ export async function mountLayout(size: { w: number; h: number }): Promise<Layou
       return ui.examinePanel;
     },
   };
+  return fixture;
+}
+
+/** UiLayoutUpdate after its opcode: version, kind (0 a record, 1 none), length, bytes. */
+function updatePayload(json: string | null, version: number): Uint8Array {
+  const body = new TextEncoder().encode(json ?? '');
+  const payload = new Uint8Array(12 + body.length);
+  const v = new DataView(payload.buffer);
+  v.setUint32(0, version, true);
+  v.setUint32(4, json === null ? 1 : 0, true);
+  v.setUint32(8, body.length, true);
+  payload.set(body, 12);
+  return payload;
+}
+
+/** A PlayerModule options blob through the wire format and back. */
+export function wireBlob(data: Any): Any {
+  return parseGameplayOptions(new BinaryReader(serializeGameplayOptions(data)));
 }
 
 /** An element's drawn rect from its inline style. */

@@ -9,13 +9,14 @@
  * hooks at onPlayerDescription (or onLoginComplete) and asks for its own character's layout.
  */
 import type { GameUI } from '../../../ui/GameUI.ts';
+import { isDreamWeave } from '../../edition.ts';
 import { SnapController, type WindowSnapHooks } from './snapController.ts';
 import { createSnapGuides } from './snapGuides.ts';
 import { wireUiLayout, type UiLayoutSession } from './uiLayoutSession.ts';
 
 export interface WireWindowSnapDeps {
   gameUI: Pick<GameUI, 'snapWindowRects' | 'applySnapPositions' | 'resetSnapWindowGeometry' | 'resetSnapWindowSizes' | 'hudScreen' | 'storedWindowPosition' | 'adoptRadarDefaultSize'>
-    & Partial<Pick<GameUI, 'fitWebLayout'>>
+    & Partial<Pick<GameUI, 'fitWebLayout' | 'webRects' | 'desktopWindowRects' | 'applyWebLayout'>>
     & { windowSnap: WindowSnapHooks | null };
   /** The HUD layer the guide bars are drawn in (GameUI keeps it private; main.ts passes `gameUI['hudContainer']`). */
   hudContainer: HTMLElement;
@@ -75,6 +76,9 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
     clearGeometry: (ids) => gameUI.resetSnapWindowGeometry(ids),
     resetSizes: (ids) => gameUI.resetSnapWindowSizes(ids),
     refit: () => gameUI.fitWebLayout?.(),
+    rectStore: isDreamWeave() ? gameUI.webRects : undefined,
+    desktopRects: () => gameUI.desktopWindowRects?.() ?? new Map(),
+    applyWebLayout: () => gameUI.applyWebLayout?.(),
     showGuides: (g) => guides.show(g),
     save: (json) => session.save(json),
     docksRev: deps.docksRev,

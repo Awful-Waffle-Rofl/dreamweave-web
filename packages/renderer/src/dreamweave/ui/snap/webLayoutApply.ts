@@ -2,6 +2,8 @@
  * DreamWeave: brings the windows GameUI has built to the size the layout wants on this screen. GameUI says what each
  * window is (its element, its limits, how it draws a size); the rules live here.
  */
+import { clampWindowPosition } from '../../../ui/FloatyWindowModel.ts';
+
 export interface LayoutSize { w: number; h: number }
 
 export interface LayoutWindow {
@@ -33,4 +35,22 @@ export function fitWindows(windows: readonly LayoutWindow[], skip: (id: number) 
     const drawnH = parseInt(win.el.style.height, 10) || s.def.h;
     if (w !== drawnW || h !== drawnH) s.apply(w, h);
   }
+}
+
+/**
+ * Puts a window at its stored place, kept on the screen; with no stored place it takes `home`, the authored CSS
+ * anchoring (a window with no `home` then stays where it is).
+ */
+export function placeAt(
+  el: HTMLElement, at: { x?: number | null; y?: number | null }, screen: { w: number; h: number },
+  home?: Partial<CSSStyleDeclaration>,
+): void {
+  if (typeof at.x === 'number' && typeof at.y === 'number') {
+    const w = parseInt(el.style.width, 10) || el.offsetWidth || 0;
+    const h = parseInt(el.style.height, 10) || el.offsetHeight || 0;
+    const p = clampWindowPosition(at.x, at.y, w, h, screen.w, screen.h);
+    Object.assign(el.style, { left: `${p.x}px`, top: `${p.y}px`, right: '', bottom: '', marginLeft: '' });
+    return;
+  }
+  if (home) Object.assign(el.style, { left: '', top: '', right: '', bottom: '', marginLeft: '', ...home });
 }
