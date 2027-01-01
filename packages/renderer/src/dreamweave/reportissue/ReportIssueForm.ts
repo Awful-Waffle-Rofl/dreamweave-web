@@ -1,9 +1,11 @@
 /**
- * DreamWeave fork: the "Report an issue" modal and its "!" HUD icon. One form at a time; while it is open no keydown reaches the
+ * DreamWeave fork: the "Report an issue" modal (opened from the "?" Help menu, dreamweave/guides/helpMenu.ts) and the HUD's
+ * extra icon row. One form at a time; while it is open no keydown reaches the
  * game (same rule as the framed web pages, webpages/WebPagePanel.ts); main.ts closes it on logout and character switch.
  */
 import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { createHelpIcon } from '../guides/helpMenu.js';
 import { closeWebPagePanel, createWebPageIcon, openWebPagePanel, type WebPagePanelOpts } from '../webpages/WebPagePanel.js';
 import {
   DESCRIPTION_MAX, DESCRIPTION_MIN, REPORT_CATEGORIES, REPORT_FAILURE_TEXT, checkDescription, isReportCategory,
@@ -206,25 +208,6 @@ export function openWebPagePanelExclusive(doc: Document, host: HTMLElement, opts
   return openWebPagePanel(doc, host, opts);
 }
 
-/** The "!" icon: an exclamation mark in a circle, in the coin's size and style. */
-const REPORT_SVG =
-  '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="12" fill="none" stroke="currentColor" stroke-width="2.5"/><path fill="currentColor" d="M14.6 8.5h2.8l-.5 9.2h-1.8z"/><circle cx="16" cy="21.6" r="1.6" fill="currentColor"/></svg>';
-
-export function createReportIssueIcon(doc: Document, onClick: () => void): HTMLButtonElement {
-  const b = doc.createElement('button');
-  b.type = 'button';
-  b.className = 'dwap-icon dwap-report';
-  b.setAttribute('aria-label', 'Report Issue');
-  b.title = 'Report Issue';
-  const art = doc.createElement('span');
-  art.className = 'dwap-art';
-  art.innerHTML = REPORT_SVG;
-  b.appendChild(art);
-  // The movement keys must not stay on a focused button (the HUD's rule).
-  b.addEventListener('click', () => { onClick(); b.blur(); });
-  return b;
-}
-
 const QUESTS_LABEL = 'Quests';
 const QUESTS_TITLE = 'Quests (Ctrl+K)';
 const BADGE_CSS = 'position:absolute;right:-8px;top:-8px;z-index:3;min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;'
@@ -281,17 +264,17 @@ export function setWindowIconVisible(icon: HTMLElement, visible: boolean): void 
 }
 
 /**
- * The HUD's extra icon row, in order: Abilities and Market (only when the market origin is known), then Report Issue, which
+ * The HUD's extra icon row, in order: Abilities and Market (only when the market origin is known), then Help, which
  * has no market dependency and is always present, then Quests (last, only when its opener is given). It
  * starts hidden: `setWindowIconVisible` shows it while its window is closed.
  */
-export function buildHudIcons(doc: Document, o: { marketOrigin: string; openMarketPage(page: 'abilities' | 'market'): void; openReport(): void; openQuests?(): void }): HTMLElement[] {
+export function buildHudIcons(doc: Document, o: { marketOrigin: string; openMarketPage(page: 'abilities' | 'market'): void; openHelp(button: HTMLElement): void; openQuests?(): void }): HTMLElement[] {
   const icons: HTMLElement[] = [];
   if (o.marketOrigin) {
     icons.push(createWebPageIcon(doc, 'abilities', () => o.openMarketPage('abilities')));
     icons.push(createWebPageIcon(doc, 'market', () => o.openMarketPage('market')));
   }
-  icons.push(createReportIssueIcon(doc, o.openReport));
+  icons.push(createHelpIcon(doc, o.openHelp));
   if (o.openQuests) icons.push(createQuestsIcon(doc, o.openQuests));
   return icons;
 }

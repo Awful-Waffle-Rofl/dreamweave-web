@@ -185,6 +185,7 @@ import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstV
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { createFarSceneryRow, createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
+import { guidesWindowOpened, leaveGuides, toggleHelpMenu, wireGuides } from './dreamweave/guides/inGame.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, slowPromptHint, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardAgentAutoplay, guardRynthLink, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
@@ -7136,7 +7137,7 @@ async function main() {
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
     rynthWorld?.worldEnded(); // DreamWeave RynthLink: nothing of Rynth's stays applied
     plannerHolder.dispose(); // DreamWeave fork: so is the auto-play planning worker, ended with the session
-    if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
+    if (isDreamWeave()) { leaveGuides(); closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldSession.left('disconnected');
@@ -10320,6 +10321,7 @@ async function main() {
     // This window is in page px, the HUD's rects in its design px.
     keepClear: () => keepClearOnPage(gameUI.snapWindowRects(), QUESTS_KEEP_CLEAR_IDS, hudDesignScale(gameUI['hudContainer'])),
     closed: () => killTaskDirections.stop(), // the Kill tasks tab's route ends with the window, not with a tab change or a fold
+    playerOpened: (w) => guidesWindowOpened(w),
   });
   // A finished main quest leaves the Quests window five minutes after it is first seen complete (dreamweave/quests/finishedQuestLeave.ts).
   const finishedQuestLeave = createFinishedQuestLeave({
@@ -10552,13 +10554,14 @@ async function main() {
     // The market origin is the character catalog's; no icons when the config has none (or it is a same-origin path).
     const marketOrigin = (() => { try { const u = runtimeConfig.chargenCatalogUrl; return u && /^https:\/\//.test(u) ? new URL(u).origin : ''; } catch { return ''; } })();
     const openMarketPage = async (page: WebPage): Promise<void> => {
+      guidesWindowOpened(page);
       const r = await webLaunch.request();
       const fallbackUrl = pageUrl(marketOrigin, page);
       if (r.ok) { openWebPagePanelExclusive(document, document.body, { url: launchUrl(marketOrigin, r.code, page), fallbackUrl }); return; }
       if (r.why === 'busy') return; // a sign-in request is already in flight: the second click does nothing
       openWebPagePanelExclusive(document, document.body, { url: null, fallbackUrl, message: WEB_PAGE_FAILURE[r.why] });
     };
-    // Report Issue ("!", dreamweave/reportissue): a quiet @reportissue line, its [ISSUE] reply swallowed in onServerMessage.
+    // Report Issue (the Help menu, dreamweave/reportissue): a quiet @reportissue line, its [ISSUE] reply swallowed in onServerMessage.
     // Present whenever this HUD is, with or without a market origin; placed after Market.
     const openReportForm = (): void => {
       openReportIssueForm(document, document.body, {
@@ -10580,7 +10583,18 @@ async function main() {
         }),
       });
     };
-    const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm, openQuests: () => questsPinsPanel.reopen() });
+    const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openHelp: toggleHelpMenu, openQuests: () => questsPinsPanel.reopen() });
+    // Guides & news in the game: the clip offers and the Help menu (dreamweave/guides/inGame.ts).
+    if (isDreamWeave()) wireGuides({
+      combatStance: () => combatController.mode !== CombatMode.NonCombat,
+      characterLevel: () => (playerDescLevelKnown ? playerState.level : null),
+      landblock: () => {
+        const cell = ((playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) || movementSync?.lastSentFrame?.cellId || 0) >>> 0;
+        return cell ? cell >>> 16 : null;
+      },
+      openReport: openReportForm,
+      openGuides: () => undefined,
+    });
     questsIcon = extraIcons.find((e) => e.classList.contains('dwap-quests')) ?? null;
     questStamps.badge(); // the count may have arrived before the icon was built
     // The Loot switch's filter: the files are this browser's, the choice is the character's on this server (the launcher's
@@ -10595,6 +10609,7 @@ async function main() {
       problems: () => autoPlay?.problems() ?? { buff: [], loot: [] },
       picker: lootPicker,
       extraIcons,
+      onDetailsOpened: () => guidesWindowOpened('autoplay'),
     });
     autoPlayHud = hud;
     if (questsIcon) setWindowIconVisible(questsIcon, false); // shown by the window while it is closed

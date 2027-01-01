@@ -1,5 +1,5 @@
 /**
- * DreamWeave fork: the in-game "Report Issue" request behind the "!" HUD icon.
+ * DreamWeave fork: the in-game "Report Issue" request behind the Help menu's "Report an issue".
  *
  * The report goes to the server as one quiet `@reportissue` Talk line (never shown in chat); the server answers with
  * one System chat line starting `[ISSUE] `, which is swallowed while a report is pending and shown in the form instead.

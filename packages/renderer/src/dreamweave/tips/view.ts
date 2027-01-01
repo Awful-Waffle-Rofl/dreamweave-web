@@ -16,6 +16,8 @@ import { button, checkbox, h } from '../frontdoor/kit.js';
 export const TIPS_ROOT_ID = 'dreamweave-tips';
 export const TIPS_STYLE_ID = 'dreamweave-tips-style';
 export const CARD_MAX_WIDTH = 320;
+/** The card's "Show me" button (a clip, dreamweave/guides): while one is up, the guides offer nothing else. */
+export const TIP_SHOW_ME_SELECTOR = `#${TIPS_ROOT_ID} .dwtip-showme`;
 const MARGIN = 8;
 const ARROW = 10;
 const POINTER_GAP = 14;
@@ -84,6 +86,8 @@ function tipsCss(): string {
 #${TIPS_ROOT_ID} .dwtip-body{margin:0 0 12px;color:var(--dw-text-2)}
 #${TIPS_ROOT_ID} .dwtip-actions{display:flex;flex-direction:column;gap:10px;align-items:flex-start}
 #${TIPS_ROOT_ID} .dwtip-btn{font:inherit;font-weight:600;padding:6px 16px;border-radius:8px;border:1px solid var(--dw-gold);background:var(--dw-gold);color:var(--dw-on-gold)}
+#${TIPS_ROOT_ID} .dwtip-row{display:flex;flex-wrap:wrap;gap:10px}
+#${TIPS_ROOT_ID} .dwtip-showme{display:flex;align-items:center;gap:5px;font:inherit;font-weight:600;padding:6px 14px 6px 10px;border-radius:8px;border:1px solid var(--dw-gold);background:transparent;color:var(--dw-gold-light)}
 #${TIPS_ROOT_ID} .dwtip-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dw-text-4)}
 #${TIPS_ROOT_ID} .dwtip-check input{margin:0;accent-color:var(--dw-gold)}
 #${TIPS_ROOT_ID} .dwtip-arrow{position:absolute;width:${ARROW * 2}px;height:${ARROW * 2}px;box-sizing:border-box;background:var(--dw-surface);border:1px solid var(--dw-border-tip);transform:rotate(45deg)}
@@ -108,11 +112,22 @@ export interface ViewTimers {
   caf(handle: number): void;
 }
 
+export interface TipCard {
+  title: string;
+  body: string;
+  more?: string;
+  anchor: AnchorKey;
+  art?: string;
+  hideDisable?: boolean;
+  /** A second button beside "Got it" (a clip). */
+  showMe?: { label: string; onClick(): void };
+}
+
 export interface TipsView {
   /** The anchor's rect, or null when it is not on screen (absent, hidden or zero-sized). `none` is always on screen. */
   anchorRect(anchor: AnchorKey): Rect | null;
   /** `more`: a second body paragraph. */
-  show(o: { title: string; body: string; more?: string; anchor: AnchorKey; art?: string; hideDisable?: boolean }): void;
+  show(o: TipCard): void;
   hide(): void;
   isVisible(): boolean;
   destroy(): void;
@@ -196,7 +211,7 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     if (root) root.hidden = true;
   }
 
-  function show(o: { title: string; body: string; more?: string; anchor: AnchorKey; art?: string; hideDisable?: boolean }): void {
+  function show(o: TipCard): void {
     hide();
     const r = ensureRoot();
     const title = h(doc, 'h2', 'dwtip-title', o.title);
@@ -224,7 +239,20 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     // A press on the box that never becomes a change (released elsewhere) would leave focus on an INPUT, which the
     // game's keyboard handler treats as a text field: never keep focus there.
     box.input.addEventListener('focus', () => box.input.blur());
-    const actions = o.hideDisable ? h(doc, 'div', 'dwtip-actions', got) : h(doc, 'div', 'dwtip-actions', got, box.label);
+    let first: HTMLElement = got;
+    if (o.showMe) {
+      const { label, onClick } = o.showMe;
+      const clip = button(doc, label, { onClick: () => { clip.blur(); onClick(); } });
+      clip.className = 'dwtip-showme';
+      const play = h(doc, 'span');
+      play.setAttribute('aria-hidden', 'true');
+      play.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"></path></svg>';
+      clip.prepend(play);
+      // It opens a player over a running game: the press never moves the keyboard off it.
+      clip.addEventListener('mousedown', (e) => e.preventDefault());
+      first = h(doc, 'div', 'dwtip-row', got, clip);
+    }
+    const actions = o.hideDisable ? h(doc, 'div', 'dwtip-actions', first) : h(doc, 'div', 'dwtip-actions', first, box.label);
     arrow = h(doc, 'div', 'dwtip-arrow');
     card = h(doc, 'div', 'dwtip-card', arrow, title, art, body, more, actions);
     card.setAttribute('role', 'dialog');
