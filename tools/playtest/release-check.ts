@@ -17,6 +17,7 @@ import { REPO } from '../lib/game-session.ts';
 import { runLive } from '../lib/perf-preflight.ts';
 import { CASES } from './release/cases/index.ts';
 import { buildReport, EXIT_SETUP, exitCode, realDeadline, runCases, selectCases, summaryMarkdown, withNotRun, type CaseResult, type ReleaseCase, type ReportMeta } from './release/lib.ts';
+import { OpenFailed } from './release/open.ts';
 import { LiveProvider, redact } from './release/client.ts';
 import { prepareClients } from './release/prepare.ts';
 import { xpForLevel } from './release/dat.ts';
@@ -37,11 +38,18 @@ function write(out: string, meta: ReportMeta, results: CaseResult[]): void {
 }
 
 async function run(cases: ReleaseCase[], out: string, meta: ReportMeta): Promise<number> {
-  const provider = new LiveProvider((line) => console.log(redact(line)));
+  const provider = new LiveProvider((line) => console.log(redact(line)), join(out, 'open'));
   try {
     // A staff client that cannot open is a setup problem, not twelve blocked cases.
     if (cases.some((c) => (c.needs.clients ?? []).length > 0 || c.needs.market)) {
-      try { await provider.open({ role: 'staff', as: 'staff' }); } catch (e) { console.error(redact(`release check: ${(e as Error).message}`)); return EXIT_SETUP; }
+      try {
+        const staff = await provider.open({ role: 'staff', as: 'staff' });
+        meta.notes = staff.openNotes?.splice(0);
+      } catch (e) {
+        if (e instanceof OpenFailed) write(out, { ...meta, notes: e.notes }, withNotRun(cases, []));
+        console.error(redact(`release check: ${(e as Error).message}`));
+        return EXIT_SETUP;
+      }
     }
     const results = await runCases(cases, {
       provider,
