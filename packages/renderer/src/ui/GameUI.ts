@@ -22101,7 +22101,7 @@ export class GameUI {
     this.saveOptionsSettings();
     this.callbacks.onCharacterOptionToggle?.(code, on);
     this.characterSettingApplyHook(key)?.(on);
-    for (const paint of this.optionGemPainters.get(key) ?? []) paint();
+    for (const el of document.querySelectorAll(`[data-option-key="${key}"]`)) this.optionGemPainters.get(el)?.();
     if (this.optionsPanelVisible) this.renderOptionsPanel();
     if (this.socialPanelVisible) this.renderSocialPanel();
     return true;
@@ -22132,14 +22132,12 @@ export class GameUI {
     this.squareRadar?.applyGeometry();
   }
 
-  /** The checkbox gems showing each option (combat bar, social panes): repainted when a key flips it. */
-  private readonly optionGemPainters = new Map<string, Set<() => void>>();
-  private registerOptionGem(key: string, el: HTMLElement, paint: () => void): void {
-    let set = this.optionGemPainters.get(key);
-    if (!set) { set = new Set(); this.optionGemPainters.set(key, set); }
-    const guarded = (): void => { if (el.isConnected) paint(); else set!.delete(guarded); };
-    set.add(guarded);
-  }
+  /**
+   * How to repaint each checkbox showing an option (combat bar, social panes) when a key flips it; the ones on the page
+   * are found by their data-option-key. Held by the checkbox itself: a list of them kept every combat bar ever built
+   * alive, about 1 MB per fight (DreamWeave, 2027-01-01).
+   */
+  private readonly optionGemPainters = new WeakMap<Element, () => void>();
 
   setCharacterOptionLocal(optionKey: string, value: boolean): boolean {
     if (!(optionKey in this.optionsSettings)) return false;
@@ -32058,7 +32056,7 @@ export class GameUI {
       if (this.optionsPanelVisible) this.renderOptionsPanel();
     });
     paintGem();
-    this.registerOptionGem(key, chk, paintGem);
+    this.optionGemPainters.set(chk, paintGem);
   }
 
   /**
@@ -35200,7 +35198,7 @@ export class GameUI {
       if (this.optionsPanelVisible) this.renderOptionsPanel();
     });
     paintGem();
-    this.registerOptionGem(key, chk, paintGem);
+    this.optionGemPainters.set(chk, paintGem);
   }
 
   /** Get the current combat power level (0-1). */

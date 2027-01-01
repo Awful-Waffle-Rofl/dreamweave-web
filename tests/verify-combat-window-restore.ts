@@ -17,6 +17,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { existsSync } from 'node:fs';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { resolve } from 'node:path';
 import { parseMasterProperty, setMasterPropertyTypes, parseStringTable, registerStringTable } from '../packages/dat-parser/src/file-types/LayoutDesc.js';
 import { COMBAT_WINDOW, COMBAT_WINDOW_LIMITS, combatWindowPlacement, combatBarPageVisible } from '../packages/renderer/src/ui/CombatWindow.js';
@@ -24,12 +26,81 @@ import { serializeGameplayOptions, parseGameplayOptions, BinaryReader } from '@a
 import type { ChatWindowOptions } from '@ac/network';
 import { CombatMode } from '../packages/shared/src/index.js';
 import { openDat } from './_harness/dat.js';
+import { mountGameUI } from './_harness/gameui.js';
 
 const ROOT = resolve(__dirname, '..');
 const PORTAL_DAT = resolve(ROOT, 'dat/client_portal.dat');
 const LANG_DAT = resolve(ROOT, 'dat/client_local_English.dat');
 const hasDats = existsSync(PORTAL_DAT) && existsSync(LANG_DAT);
 const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'getComputedStyle'] as const;
+
+/** How many of `refs` are still held by something, after a full collection. */
+async function stillHeld(refs: WeakRef<object>[]): Promise<number> {
+  await new Promise((r) => setTimeout(r, 0)); // a WeakRef target stays alive until the creating job ends
+  v8.setFlagsFromString('--expose-gc'); // the runner is not started with it
+  (vm.runInNewContext('gc') as () => void)();
+  return refs.filter((r) => r.deref() !== undefined).length;
+}
+
+describe('the option checkboxes of a combat bar that was rebuilt (every fight rebuilds it)', () => {
+  const REPEAT = 0x10000055;
+  const REPEAT_CODE = 0x00;
+  /** A bar with one option row, put on the page the way renderCombatBar does; returns the bar and its row. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const build = (H: any): { bar: HTMLElement; row: HTMLElement } => {
+    const bar = H.win.document.createElement('div'), row = H.win.document.createElement('div');
+    bar.appendChild(row);
+    H.container.appendChild(bar);
+    H.ui.bindCombatBarCheckbox({ elements: new Map([[REPEAT, row]]) }, REPEAT, 'Repeat Attacks', 'repeatAttacks');
+    return { bar, row };
+  };
+
+  it('flipping the option by key repaints every row on the page that shows it', async () => {
+    const H = await mountGameUI();
+    try {
+      const old = build(H);
+      old.bar.remove();
+      const a = build(H), b = build(H);
+      const was = a.row.dataset.optionOn;
+      expect(H.ui.togglePlayerOption(REPEAT_CODE)).toBe(true);
+      const now = was === '1' ? '0' : '1';
+      expect([a.row.dataset.optionOn, b.row.dataset.optionOn]).toEqual([now, now]);
+    } finally { H.teardown(); }
+  });
+
+  it('a fellowship pane row is repainted too, an inverted one the other way round, and no row of another option', async () => {
+    const H = await mountGameUI();
+    try {
+      const attack = build(H);
+      const pane = H.win.document.createElement('div');
+      H.container.appendChild(pane);
+      const rowOf = (id: number, inverted: boolean): HTMLElement => {
+        const row = H.win.document.createElement('div');
+        row.dataset.elementId = `0x${id.toString(16)}`;
+        pane.appendChild(row);
+        H.ui.bindDatOptionCheckbox(pane, id, 'Share Fellowship Experience', 'shareFellowshipXP', inverted);
+        return row;
+      };
+      const plain = rowOf(0x10000270, false), inverted = rowOf(0x10000271, true);
+      const was = [plain, inverted, attack.row].map((r) => r.dataset.optionOn);
+      expect(was[0]).not.toBe(was[1]);
+      expect(H.ui.togglePlayerOption(H.mod.GameUI.OPTIONS_TO_CHARACTER_OPTION.shareFellowshipXP)).toBe(true);
+      expect([plain, inverted, attack.row].map((r) => r.dataset.optionOn)).toEqual([was[1], was[0], was[2]]);
+    } finally { H.teardown(); }
+  });
+
+  it('a removed bar is let go: nothing keeps its rows', async () => {
+    const H = await mountGameUI();
+    try {
+      const refs: WeakRef<object>[] = [];
+      for (let i = 0; i < 20; i++) { const { bar, row } = build(H); refs.push(new WeakRef(row)); bar.remove(); }
+      const live = build(H);
+      // (The DOM library itself may hold the last one or two it touched.)
+      expect(await stillHeld(refs)).toBeLessThanOrEqual(2);
+      expect(live.row.isConnected).toBe(true);
+    } finally { H.teardown(); }
+  });
+});
 
 describe('combatWindowPlacement (MoveTo @ 004d5190 / ResizeTo clamps)', () => {
   it('nothing persisted: the authored 610x90 slot stands', () => {
@@ -133,6 +204,16 @@ describe.skipIf(!hasDats)('the combat window restored from a veteran character (
     expect(top(bar)).toBe(LOGICAL_H - 90);
     // MoveTo writes the clamped position back into the module, so the next save carries it.
     expect(ui.buildChatWindowOptionsData().chatWindows.get(15)).toMatchObject({ x: 655, y: LOGICAL_H - 90 });
+  });
+
+  it('a bar replaced by the next one is let go, the whole window with it', async () => {
+    login({ x: 655, y: 1030, w: 610, h: 90 });
+    ui.hudState.combatMode = CombatMode.Melee;
+    const refs: WeakRef<object>[] = [];
+    for (let i = 0; i < 12; i++) { ui.renderCombatBar(); refs.push(new WeakRef(ui.combatBar)); }
+    expect(ui.combatBar.querySelectorAll('[data-option-key]').length).toBe(3);
+    // The last is on the page; the DOM library may hold another it touched last.
+    expect(await stillHeld(refs)).toBeLessThanOrEqual(3);
   });
 
   it('magic: the spell bar is on screen too', () => {

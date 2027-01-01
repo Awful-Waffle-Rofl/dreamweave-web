@@ -16,7 +16,7 @@
  * (0x26000000) names, and requires the shipped dispatcher to handle it, or a
  * held-movement key, or an entry on UNHANDLED_BINDABLE_ACTIONS with a reason.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatReader, ActionMap } from '@ac/dat-parser';
@@ -399,16 +399,19 @@ describe('GameUI page toggles (DoVisibilityToggleAction semantics)', () => {
 });
 
 describe('GameUI.togglePlayerOption — PlayerModule::Set<Option>(!<Option>)', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
   function fake(settings: Record<string, boolean>) {
     const sent: Array<[number, boolean]> = [];
     const painted: string[] = [];
+    const gem = {} as Element; // the one checkbox on the page, showing repeatAttacks
+    vi.stubGlobal('document', { querySelectorAll: (q: string) => (q === '[data-option-key="repeatAttacks"]' ? [gem] : []) });
     const ui = {
       optionsSettings: { ...settings },
       optionsPanelVisible: false, socialPanelVisible: false,
       saveOptionsSettings() {},
       callbacks: { onCharacterOptionToggle: (code: number, on: boolean) => { sent.push([code, on]); } },
       characterSettingApplyHook: (key: string) => (key === 'sideBySideVitals' ? () => painted.push('vitals') : undefined),
-      optionGemPainters: new Map([['repeatAttacks', new Set([() => painted.push('gem')])]]),
+      optionGemPainters: new WeakMap([[gem, () => painted.push('gem')]]),
       renderOptionsPanel() {}, renderSocialPanel() {},
     };
     return { ui, sent, painted };
