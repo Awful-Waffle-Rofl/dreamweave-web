@@ -31,6 +31,15 @@ export function nextInTurn(readAt: number, lastAliveAt: number): boolean {
   return ms >= -3000 && ms <= 10_000;
 }
 
+/**
+ * Whether an object is the remains of `champion`: "Corpse of X", or "Treasure of X" for a creature that leaves a treasure pile
+ * (PropertyBool.TreasureCorpse, such as the Pale Idol of Bak't; Creature_Death.cs:1238).
+ */
+export function remainsOf(objectName: string, champion: string): boolean {
+  const m = /^(?:Corpse|Treasure) of (.+)$/.exec(objectName);
+  return !!m && sameChampion(m[1]!, champion);
+}
+
 /** Three kinds of golem: three names seen, or two small ones and the elite's spawn in the server log. */
 export function threeGolemKinds(seen: ReadonlySet<string>, eliteSpawns: number): boolean {
   return seen.size >= 3 || (seen.size >= 2 && !seen.has('Giant Pancake Golem') && eliteSpawns > 0);

@@ -5,7 +5,7 @@ import { spotAt } from '../tools/playtest/release/cases/w9.ts';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import {
   championHealthFromLog, effigyCount, eliteEvidence, healthFromAppraisal, Listener, long, nextInTurn, ownHit, paidACrate, parseEventLine, parseFetched,
-  requireRoom, sameChampion, setSettings, startCommand, startEvent, threeGolemKinds, tymLogEvidence,
+  remainsOf, requireRoom, sameChampion, setSettings, startCommand, startEvent, threeGolemKinds, tymLogEvidence,
 } from '../tools/playtest/release/event.ts';
 import type { CaseClients, CaseContext, ReleaseClient } from '../tools/playtest/release/lib.ts';
 
@@ -21,6 +21,12 @@ describe('what counts as a pass', () => {
     expect(nextInTurn(118_000, 120_000)).toBe(true);
     expect(nextInTurn(125_000, 120_000)).toBe(true);
     expect(nextInTurn(131_000, 120_000)).toBe(false);
+  });
+  it('a champion that leaves a treasure pile left its remains', () => {
+    expect(remainsOf("Treasure of The Pale Idol of Bak't", "The Pale Idol of Bak't")).toBe(true);
+    expect(remainsOf('Corpse of Ghurrak Bonehide', 'Ghurrak Bonehide')).toBe(true);
+    expect(remainsOf('Corpse of Drudge Stalker', 'Ghurrak Bonehide')).toBe(false);
+    expect(remainsOf("The Pale Idol of Bak't", "The Pale Idol of Bak't")).toBe(false);
   });
   it('the elite spawn line does not make three kinds out of one', () => {
     expect(threeGolemKinds(new Set(['Giant Pancake Golem']), 1)).toBe(false);

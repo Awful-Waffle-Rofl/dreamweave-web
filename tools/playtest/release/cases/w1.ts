@@ -1,9 +1,11 @@
 /** W-1: Champion Rush from start to finish (ACE #2937). A new plain character fights with a staff-made weapon. Private server only. */
 import { readFileSync } from 'node:fs';
-import { arm, claimCache, claimText, findChampion, gather, healthFromAppraisal, appraiseText, championHealthFromLog, killChampion, Listener, nearby, nextInTurn, sameChampion, startEvent, waitState } from '../event.ts';
+import { arm, claimCache, claimText, findChampion, gather, healthFromAppraisal, appraiseText, championHealthFromLog, killChampion, Listener, nearby, nextInTurn, remainsOf, startEvent, waitState } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 
 const COUNT = 6;
+/** The final champion. The Pale Idol of Bak't leaves a treasure pile in place of a corpse, so every run meets that case. */
+const FINAL = 'pale_idol';
 
 export const w1: ReleaseCase = {
   id: 'W-1',
@@ -16,7 +18,7 @@ export const w1: ReleaseCase = {
     await arm(ctx, plain, 1_000_000);
     const listener = await Listener.start([staff, plain]);
     const t0 = Date.now();
-    ctx.log(await startEvent(ctx, { source: 'sky_rift', family: 'drudge', goal: 'champion_rush', boss: 'vhaleth' }));
+    ctx.log(await startEvent(ctx, { source: 'sky_rift', family: 'drudge', goal: 'champion_rush', boss: FINAL }));
     ctx.require(await waitState(ctx, 'Active', 180_000), 'the event never went Active');
     const activeAt = Date.now();
 
@@ -33,7 +35,7 @@ export const w1: ReleaseCase = {
     const lines: string[] = [];
     const health: Array<number | null> = [];
     const gaps: number[] = [];
-    let corpses = 0;
+    const remains: string[] = [];
     let smitten = 0;
     let lastAliveAt = 0;
     const early: string[] = [];
@@ -66,13 +68,13 @@ export const w1: ReleaseCase = {
       const corpse = await plain.waitFor(async () => {
         // The next champion's line is timed when it is read, so keep reading while the corpse is waited for.
         await listener.poll();
-        const all = (await nearby(plain, 150)).filter((s) => s.name.startsWith('Corpse of'));
+        const all = (await nearby(plain, 150)).filter((s) => /^(Corpse|Treasure) of /.test(s.name));
         seenLast = all.map((s) => s.name);
-        const seen = all.find((s) => sameChampion(s.name.replace(/^Corpse of /, ''), name));
+        const seen = all.find((s) => remainsOf(s.name, name));
         if (!seen) await ctx.sleep(500);
         return seen ?? null;
       }, 30_000);
-      if (corpse) corpses++; else ctx.log(`no corpse of ${name} in 30 s (finished by ${by}); corpses in sight: ${seenLast.join(', ') || 'none'}`);
+      if (corpse) remains.push(corpse.name); else ctx.log(`no corpse of ${name} in 30 s (finished by ${by}); corpses in sight: ${seenLast.join(', ') || 'none'}`);
     }
 
     ctx.check('six champions announced in turn, the next as soon as one dies', gaps.length === COUNT - 1 && early.length === 0,
@@ -85,13 +87,13 @@ export const w1: ReleaseCase = {
     } else {
       // A level 400 champion can refuse the appraisal; the private server's own log states each champion's health.
       const file = process.env.AC_REALM_LOG;
-      const logged = file ? championHealthFromLog(readFileSync(file, 'utf8'), COUNT, 'vhaleth') : null;
+      const logged = file ? championHealthFromLog(readFileSync(file, 'utf8'), COUNT, FINAL) : null;
       if (logged) {
         const ratios = logged.slice(0, -1).map((h) => h / logged[COUNT - 1]!);
         ctx.check('the first five have about a third of the final one\'s health', ratios.every((r) => r >= 0.25 && r <= 0.42), `max health in the server log: ${logged.join(', ')}`);
       } else ctx.skip('the first five have about a third of the final one\'s health', `neither the staff appraisal (${health.join(', ')}) nor the server log gave every champion's health: read it in game`);
     }
-    ctx.check('a corpse from each', corpses === COUNT, `${corpses} of ${COUNT} champion corpses seen`);
+    ctx.check('a corpse from each', remains.length === COUNT, `${remains.length} of ${COUNT} seen: ${remains.join(', ') || 'none'} ("Treasure of" is a creature that leaves a treasure pile)`);
     if (smitten > 0) ctx.log(`${smitten} champion(s) were finished by @smite after 75 s of attacks`);
 
     ctx.require(await waitState(ctx, 'Rewarding', 60_000), `no reward stage after the final champion: ${listener.tail()}`);
