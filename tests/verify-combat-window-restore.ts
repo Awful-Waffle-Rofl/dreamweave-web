@@ -68,6 +68,27 @@ describe('the option checkboxes of a combat bar that was rebuilt (every fight re
     } finally { H.teardown(); }
   });
 
+  it('a fellowship pane row is repainted too, an inverted one the other way round, and no row of another option', async () => {
+    const H = await mountGameUI();
+    try {
+      const attack = build(H);
+      const pane = H.win.document.createElement('div');
+      H.container.appendChild(pane);
+      const rowOf = (id: number, inverted: boolean): HTMLElement => {
+        const row = H.win.document.createElement('div');
+        row.dataset.elementId = `0x${id.toString(16)}`;
+        pane.appendChild(row);
+        H.ui.bindDatOptionCheckbox(pane, id, 'Share Fellowship Experience', 'shareFellowshipXP', inverted);
+        return row;
+      };
+      const plain = rowOf(0x10000270, false), inverted = rowOf(0x10000271, true);
+      const was = [plain, inverted, attack.row].map((r) => r.dataset.optionOn);
+      expect(was[0]).not.toBe(was[1]);
+      expect(H.ui.togglePlayerOption(H.mod.GameUI.OPTIONS_TO_CHARACTER_OPTION.shareFellowshipXP)).toBe(true);
+      expect([plain, inverted, attack.row].map((r) => r.dataset.optionOn)).toEqual([was[1], was[0], was[2]]);
+    } finally { H.teardown(); }
+  });
+
   it('a removed bar is let go: nothing keeps its rows', async () => {
     const H = await mountGameUI();
     try {
