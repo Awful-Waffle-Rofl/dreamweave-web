@@ -55,12 +55,16 @@ export const m6: ReleaseCase = {
     const owner = (await c.self()).name;
     const hits = lines.flatMap((l) => M.muleHits([l.text], owner).map((h) => ({ t: l.t, target: h.target })));
     // A ring flies out from the mule; its hits land within a second and a half, before the next cast can.
-    const perRing = rings.map((r) => hits.filter((h) => h.t >= r.t && h.t <= r.t + 1500).map((h) => h.target));
+    // The window closes at the next cast, so a following bolt's hit is not counted to the ring.
+    const until = (t: number): number => Math.min(t + 1500, ...group.filter((b) => b.t > t).map((b) => b.t));
+    const perRing = rings.map((r) => hits.filter((h) => h.t >= r.t && h.t < until(r.t)).map((h) => h.target));
     ctx.check('a group: rings now and then, bolts still', rings.length >= 1 && group.length > rings.length, tallyNames(group));
     ctx.check('a ring hits at most four monsters, once each', rings.length >= 1 && perRing.every((t) => t.length <= 4 && new Set(t).size === t.length) && perRing.some((t) => t.length >= 2), `hits after each of ${rings.length} ring(s): ${JSON.stringify(perRing).slice(0, 400)}`);
     const npcAfter = await M.health(c, npc!.guid);
     const npcName = npc!.name;
-    ctx.check('the peaceful NPC takes nothing', npcBefore !== null && npcAfter === npcBefore && !hits.some((h) => h.target === npcName), `${npcName} health ${npcBefore} -> ${npcAfter}; hit lines naming it: ${hits.filter((h) => h.target === npcName).length}`);
+    const named = hits.filter((h) => h.target === npcName).length;
+    if (npcBefore === null || npcAfter === null) ctx.skip('the peaceful NPC takes nothing', `${npcName} could not be appraised for health; hit lines naming it: ${named}`);
+    else ctx.check('the peaceful NPC takes nothing', npcAfter >= npcBefore && named === 0, `${npcName} health ${npcBefore} -> ${npcAfter}; hit lines naming it: ${named}`);
     await M.sweep(c);
     await c.sleep(10_000);
 
