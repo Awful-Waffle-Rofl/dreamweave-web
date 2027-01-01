@@ -1,7 +1,7 @@
 /**
  * M-9: the shield on the arm and a blade in each hand (ACE #2915). The script lists what the mule wears; a person judges the pictures.
- * The pictures are taken by a second character, so no body stands between the camera and the mule: the mule is made to stand, its owner
- * walks off, and the photographer stands 3.5 m from it on each of the four sides with the camera turned a little past it.
+ * The pictures are taken by a second character, so no body stands between the camera and the mule: the owner stands still and the
+ * photographer stands 3.5 m from the mule on each of the four sides with the camera turned a little past it.
  */
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -38,16 +38,15 @@ export const m9: ReleaseCase = M.watched({
       const shields = held.filter((t) => (t.itemType & 0x2) !== 0).length;
       ctx.check(`${look.name}: holds ${look.want}`, blades === look.blades && shields >= look.shields, `wielded by the mule: ${held.map((t) => `${t.name} (type 0x${t.itemType.toString(16)})`).join(', ') || 'nothing'}`);
 
-      // The mule stands; the owner walks off so that only the mule is in the picture.
-      await M.appraise(staff, mule.guid);
-      await M.say(staff, '@setproperty PropertyBool.AiImmobile true', 600);
-      const stood = (await M.findMule(staff))!;
-      await M.runTo(staff, stood.x - 9, stood.y - 9, 12_000, 1);
+      // The owner stands still, so the mule stays beside it; only the photographer walks.
       await plain.evaluate('(() => { window.acDebug.freezeTimeOfDay(0.5); return 1; })()');
       for (const [side, dx, dy] of [['north', 0, 1], ['east', 1, 0], ['south', 0, -1], ['west', -1, 0]] as const) {
-        await M.runTo(plain, stood.x + dx * AWAY_M, stood.y + dy * AWAY_M, 12_000, 0.4);
-        const seen = await plain.waitFor(async () => (await M.things(plain)).find((t) => t.guid === mule.guid), 5000);
-        ctx.require(seen, 'the second character does not see the mule');
+        const find = (): Promise<M.WorldThing | null> => plain.waitFor(async () => (await M.things(plain)).find((t) => t.guid === mule.guid), 5000);
+        const first = await find();
+        ctx.require(first, 'the second character does not see the mule');
+        await M.runTo(plain, first!.x + dx * AWAY_M, first!.y + dy * AWAY_M, 12_000, 0.4);
+        const seen = await find();
+        ctx.require(seen, 'the second character lost the mule');
         const here = await M.me(plain);
         const bearing = (Math.atan2(seen!.x - here.x, seen!.y - here.y) * 180) / Math.PI;
         const file = join(PICTURE_DIR, `m9-${look.name}-${side}.png`);
