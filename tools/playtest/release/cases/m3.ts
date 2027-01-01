@@ -52,6 +52,10 @@ export const m3: ReleaseCase = {
     const fought = `${M.hitText(hits)}; the owner stood still and never attacked`;
     ctx.check('the owner gains XP', xpAfter > xpBefore, `total XP ${xpBefore} -> ${xpAfter} (level ${owner.level}); ${fought}`);
     ctx.check('the owner gains Luminance', lumAfter > lumBefore, `banked Luminance ${lumBefore} -> ${lumAfter} (award ${AWARD})`);
+    // Paid once: the award itself, or twice it only while the character's offline experience bonus runs (offline_bonus_multiplier 1.0).
+    const boosted = (await plain.linesSince(mark)).some((l) => /offline experience bonus is now active/.test(l));
+    const gain = lumAfter - lumBefore;
+    ctx.check('the kill pays the owner once', gain === AWARD || (boosted && gain === 2 * AWARD), `Luminance gain ${gain} for an award of ${AWARD}; offline bonus ${boosted ? 'active' : 'not seen'}; total XP gain ${xpAfter - xpBefore}`);
     const nearer = after.level > before.level || (after.level === before.level && after.toNext !== null && after.toNext < before.toNext!);
     ctx.check('the mule needs less XP to its next level', nearer, `level ${before.level}, ${before.toNext} to go -> level ${after.level}, ${after.toNext} to go`);
   },
