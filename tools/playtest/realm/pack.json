@@ -1,0 +1,23 @@
+{
+ "aceCommit": "aa9d936ae",
+ "worldDump": "prod-ace_world-20261231.sql.gz",
+ "mysql": "mysql-8.0.46-linux-glibc2.17-x86_64-minimal.tar.xz",
+ "aceServer": "ace-server-aa9d936ae.tar.xz",
+ "files": [
+  {
+   "name": "mysql-8.0.46-linux-glibc2.17-x86_64-minimal.tar.xz",
+   "sha256": "e2777d490fcaadc5a4be06db89b6935c78909bd9c3382af859ab284af0c950b0",
+   "size": 61608108
+  },
+  {
+   "name": "ace-server-aa9d936ae.tar.xz",
+   "sha256": "3112e2c39ba8b5da6edefed5de60605dd5a45cd33218bea725634da4d1b10a3f",
+   "size": 219542712
+  },
+  {
+   "name": "prod-ace_world-20261231.sql.gz",
+   "sha256": "19c7232931cc1e80dd37af234a49ae395fb0e396be9dfde3032be3c685c64384",
+   "size": 24094206
+  }
+ ]
+}

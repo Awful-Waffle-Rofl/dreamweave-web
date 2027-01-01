@@ -75,3 +75,6 @@ verification/geo-replay/
 verification/rynthlink/
 # Release check output: screenshots and chat of a shared server (tools/playtest/release-check.ts)
 verification/release-check/
+
+# The release realm (tools/playtest/realm): server logs a run leaves behind
+out/realm/
