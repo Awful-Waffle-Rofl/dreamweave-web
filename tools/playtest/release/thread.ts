@@ -239,12 +239,22 @@ export function parseOpened(list: string): { portals: number; layers: number; li
   return m ? { portals: Number(m[1]), layers: Number(m[2]), line: m[0] } : null;
 }
 
-/** The places of a landblock's own objects, from the private server's world database; none off a private server. */
-export function landblockPoints(landblock: number): Spot[] {
+function placements(where: string): Spot[] {
   const mysql = process.env.AC_REALM_MYSQL;
   if (!mysql) return [];
-  const out = execFileSync(mysql, ['-N', '-B', '-e', `SELECT obj_Cell_Id, origin_X, origin_Y, origin_Z FROM ace_world.landblock_instance WHERE (obj_Cell_Id >> 16) = ${landblock}`], { encoding: 'utf8' });
+  const q = `SELECT li.obj_Cell_Id, li.origin_X, li.origin_Y, li.origin_Z FROM ace_world.landblock_instance li JOIN ace_world.weenie w ON w.class_Id = li.weenie_Class_Id WHERE ${where}`;
+  const out = execFileSync(mysql, ['-N', '-B', '-e', q], { encoding: 'utf8' });
   return out.split('\n').filter(Boolean).map((l) => { const [cell, x, y, z] = l.split('\t').map(Number); return { cell: cell!, x: x!, y: y!, z: z! }; });
+}
+
+/** The places of a landblock's own objects, from the private server's world database; none off a private server. */
+export function landblockPoints(landblock: number): Spot[] {
+  return placements(`(li.obj_Cell_Id >> 16) = ${landblock}`);
+}
+
+/** Where a landblock's own portals stand (weenie type 7): the places a dungeon Thread puts its exit portals. */
+export function portalPlacements(landblock: number): Spot[] {
+  return placements(`(li.obj_Cell_Id >> 16) = ${landblock} AND w.type = 7`);
 }
 
 /** The points a portal can be at: 6 to 30 m from the pillar, nearest first, one per 3 m. */
