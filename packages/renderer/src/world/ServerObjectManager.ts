@@ -3094,6 +3094,10 @@ export class ServerObjectManager {
         mover.moveTo?.cancelMoveTo();
         mover.physics?.sticky.unStick();
       }
+      // BUG.remote-stays-dead-after-respawn - a respawned player in view keeps their object, so this movement ends the death.
+      if (animated.motionManager?.isDead && (isServerMove || (parsed.movementType === 0 && forwardCmd !== MOTION_DEAD_WIRE_INDEX))) {
+        this.leaveDead(guid, animated.motionManager);
+      }
       if (isServerMove) {
         // DECOMP.remote-turnto-dropped / DECOMP.remote-moveto-walk-seed —
         // cases 6-9 on any object: the style first (DoMotion(style) when it
@@ -3185,10 +3189,8 @@ export class ServerObjectManager {
     // (ACE's "Stand back up" SetCombatMode after the death teleport is the
     // same signal.)
     if (isLocalPlayer && !parsed.autonomous && mm.isDead) {
-      mm.revive();
-      this.dyingObjects.delete(guid);
-      const standCmd = forwardCmd > 0 ? forwardCmd : MOTION_READY_WIRE_INDEX;
-      mm.setForwardMotion(MotionManager.compositeKey(mm.currentStyleId, standCmd), forwardCmd > 0 ? forwardSpeed : 1.0);
+      if (forwardCmd > 0) this.leaveDead(guid, mm, forwardCmd, forwardSpeed);
+      else this.leaveDead(guid, mm);
     }
 
     // Retail CPhysics::SetObjectMovement @ 00509690 applies a movement to the
@@ -3327,6 +3329,23 @@ export class ServerObjectManager {
       if (isLocalPlayer) this.onLocalPlayerStick?.(parsed.stickyObject);
       else this.stickObjectTo(guid, parsed.stickyObject);
     }
+  }
+
+  /**
+   * The object leaves the Dead substate for `motionWire`. Retail keeps no dead latch: Dead is a substate, replaced by the forward command of
+   * the next movement (CMotionInterp::move_to_interpreted_state @ 005289c0, an absent one being Ready). Without this a finished
+   * action returns to the Dead cycle (MotionManager.advanceFinishedNode), so a respawned player fought lying down between swings.
+   * The interpreted state goes back to Ready with it: an action-class forward leaves that state as it was, which was Dead.
+   */
+  private leaveDead(guid: number, mm: MotionManager, motionWire = MOTION_READY_WIRE_INDEX, speed = 1.0): void {
+    mm.revive();
+    this.dyingObjects.delete(guid);
+    const obj = this.objects.get(guid);
+    if (obj?.motionState) {
+      Object.assign(obj.motionState, readyMotion());
+      obj.seqTable = undefined;
+    }
+    mm.setForwardMotion(MotionManager.compositeKey(mm.currentStyleId, motionWire), speed);
   }
 
   /** CPhysicsObj::stick_to_object @ 005127e0 for a remote object: an unknown target is ignored, its radius is its own. */

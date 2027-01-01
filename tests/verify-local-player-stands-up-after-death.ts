@@ -88,11 +88,14 @@ describe.skipIf(!hasDat)('the server stands our own character back up after a de
     expect(mm.isDead).toBe(true);
   });
 
-  it('another creature that died stays a corpse (its corpse is a new object)', async () => {
+  it('another object stands up on its next movement too (a respawned player keeps its object: verify-remote-stands-up-after-death.ts)', async () => {
     const { som, mm, guid } = await setup(false);
     som.handleMovementEvent(motionEvent(guid, DEAD_WIRE) as never);
-    som.handleMovementEvent(motionEvent(guid, null) as never);
+    mm.removeAllLinkAnimations();
     expect(mm.isDead).toBe(true);
+    som.handleMovementEvent(motionEvent(guid, null) as never);
+    expect(mm.isDead).toBe(false);
+    expect(mm.targetSubstate & 0xffff).toBe(READY_WIRE);
   });
 });
 
