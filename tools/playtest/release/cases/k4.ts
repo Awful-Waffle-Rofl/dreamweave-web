@@ -4,7 +4,7 @@
  */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 import type { RealmControl } from '../market-realm.ts';
-import { buyAnswer, closedBySale, delistAnswer, MMD, raceDelayMs, raceGaps, raceOutcome, splitLines, type RaceOutcome, type RaceTry } from '../market.ts';
+import { buyAnswer, closedBySale, delistAnswer, MMD, nextRaceDelayMs, raceGaps, raceOutcome, splitLines, type RaceOutcome, type RaceTry } from '../market.ts';
 import { bank, checkNoLoss, create, deposit, fund, held, list, market, mmd, needRealm, openSite, rejoin, sitePlayer, TAPER, toMarketplace } from '../market-steps.ts';
 
 const NAME = 'Prismatic Taper';
@@ -47,22 +47,24 @@ export const k4: ReleaseCase = {
     const seen = splitLines(await market(staff, `/market search ${NAME}`, /\[MARKET\]/)).join(' | ');
     ctx.require(new RegExp(`#${first}\\b`).test(seen), `/market search ${NAME} does not find a listing that is up: ${seen}`);
 
+    let delay = 0;
     for (let i = 0; i < TRIES; i++) {
       const id = i === 0 ? first : await list(ctx, staff, NAME, 1, 2);
       ids.push(id);
       const press = await buyer.armBuy(id, 1);
       await staff.sleep(1100); // the market command cooldown
       const since = await staff.mark();
-      const delay = raceDelayMs(i);
+      const wait = delay;
       const pressed = () => press().catch((e: Error) => ({ success: null, error: `no answer: ${e.message.split('\n')[0]}` }));
-      const [flash] = await Promise.all([pressed(), (async () => { await new Promise((r) => setTimeout(r, delay)); await staff.raw.sendRaw(`/market delist ${id}`); })()]);
+      const [flash] = await Promise.all([pressed(), (async () => { await new Promise((r) => setTimeout(r, wait)); await staff.raw.sendRaw(`/market delist ${id}`); })()]);
       const answer = await staff.waitLine(/\[MARKET\]/, since, 8000);
       const bought = buyAnswer(flash);
       const delisted = delistAnswer(answer.line === null ? [] : [answer.line], id);
       tries.push({ id, bought, delisted });
       const outcome = raceOutcome(bought, delisted);
       counts[outcome]++;
-      samples.push(`#${id} +${delay}ms ${outcome}${flash.error ? ` (${flash.error})` : ''}`);
+      samples.push(`#${id} +${delay}ms ${outcome}${flash.error ? ` (${flash.error.slice(0, 40)})` : ''}`);
+      delay = nextRaceDelayMs(delay, outcome);
       await ctx.sleep(1500);
     }
     ctx.log(`race: ${samples.join('; ')}`);

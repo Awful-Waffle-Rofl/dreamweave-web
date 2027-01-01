@@ -23,11 +23,11 @@ export function readReady(path: string | undefined, read: (path: string) => stri
 
 /**
  * The ready character for a spec, out of those not yet handed out, or null (then one is made). A staff spec takes the next staff one. A
- * plain spec takes a mule exactly when it asks for one, and the lowest level that is at least what it asks for.
+ * plain spec takes a mule exactly when it asks for one, and the lowest level that is at least (and at most) what it asks for.
  */
 export function pickReady(pool: readonly ReadyCharacter[], spec: ResolvedSpec): ReadyCharacter | null {
   if (spec.role === 'staff') return pool.find((c) => c.access >= STAFF_ACCESS) ?? null;
   if (spec.fresh) return null;
-  const fit = pool.filter((c) => c.access < STAFF_ACCESS && !!c.mule === !!spec.mule && c.level >= (spec.level ?? 1));
+  const fit = pool.filter((c) => c.access < STAFF_ACCESS && !!c.mule === !!spec.mule && c.level >= (spec.level ?? 1) && c.level <= (spec.maxLevel ?? 275));
   return fit.sort((a, b) => a.level - b.level)[0] ?? null;
 }

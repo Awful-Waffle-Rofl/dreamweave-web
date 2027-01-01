@@ -107,7 +107,7 @@ async function trade(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient
 export const c1: ReleaseCase = {
   id: 'C-1',
   title: 'Mule characters are kept out of quest rewards',
-  needs: { clients: ['staff', { role: 'plain', as: 'mule' }, { role: 'plain', as: 'control' }] },
+  needs: { clients: ['staff', { role: 'plain', as: 'mule', maxLevel: 50 }, { role: 'plain', as: 'control' }] },
   timeLimitS: 600,
   async run(ctx: CaseContext) {
     const staff = ctx.staff;

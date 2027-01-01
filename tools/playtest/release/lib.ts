@@ -16,6 +16,8 @@ export interface ClientSpec {
   as?: string;
   /** At least this level (plain only, at most 275). */
   level?: number;
+  /** At most this level (plain only): a ready-made character above it is passed over, and a new one is made when none is left. */
+  maxLevel?: number;
   /** A mule (plain only, level 50 or below). */
   mule?: boolean;
   /** A character made for this case, never a ready-made one (plain only): for a check of what a new character starts with. */
@@ -36,6 +38,7 @@ export function resolveSpecs(needs: readonly ClientNeed[]): ResolvedSpec[] {
     if (out.some((s) => s.as === as)) throw new Blocked(`two clients of the case are named ${as}`);
     if (spec.role === 'staff' && (spec.level !== undefined || spec.mule)) throw new Blocked(`${as}: only a plain client takes a level or mule option`);
     if (spec.level !== undefined && (!Number.isInteger(spec.level) || spec.level < 1 || spec.level > 275)) throw new Blocked(`${as}: level ${spec.level} is not 1-275`);
+    if (spec.maxLevel !== undefined && (spec.role === 'staff' || spec.maxLevel < (spec.level ?? 1))) throw new Blocked(`${as}: maxLevel ${spec.maxLevel} fits no plain character`);
     if (spec.mule && (spec.level ?? 1) > 50) throw new Blocked(`${as}: a mule is made at level 50 or below`);
     if (spec.allegianceWith !== undefined && !out.some((s) => s.as === spec.allegianceWith)) throw new Blocked(`${as}: allegianceWith ${spec.allegianceWith} is not a client listed before it`);
     out.push({ ...spec, as });

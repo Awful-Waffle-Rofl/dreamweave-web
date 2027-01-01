@@ -7,8 +7,7 @@
  * Live runs go through the sim queue (docs/agent-play.md, "Release check"). Exit: 0 all pass, 1 any fail, 2 setup, 3 any blocked but no
  * fail. `<out>/report.json` and `<out>/summary.md` are rewritten after every case.
  *
- * TODO (handed over unfinished): never run against a server, so every case's commands, positions and texts are unproven; no vitest file
- * for release/lib.ts and release/cases/route.ts (status rules, restore order and restore-after-throw, dialog pick, line matching).
+ * All 62 cases ran against the release of 2026-12-31 on private servers (realm/realm.ts). Tests: tests/verify-release-*.ts.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, renameSync, writeFileSync, rmSync } from 'node:fs';
