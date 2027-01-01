@@ -11,7 +11,7 @@
  *    SAVE_MIN_INTERVAL_MS collapse into one send of the latest JSON when the interval has elapsed.
  */
 import {
-  UI_LAYOUT_UPDATE, buildUiLayoutRequestMessage, buildUiLayoutSaveMessage, parseUiLayoutUpdate,
+  UI_LAYOUT_OLD_WIRE_VERSION, UI_LAYOUT_UPDATE, buildUiLayoutRequestMessage, buildUiLayoutSaveMessage, parseUiLayoutUpdate,
 } from './uiLayoutWire.js';
 
 /**
@@ -27,7 +27,8 @@ export const REQUEST_MAX_ATTEMPTS = 5;
 export interface UiLayoutSessionDeps {
   send(bytes: Uint8Array): void;
   log(text: string): void;
-  onLoaded(json: string | null): void;
+  /** `version` is the server's wire version: saves are built with it. */
+  onLoaded(json: string | null, version: number): void;
   now(): number;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(h: unknown): void;
@@ -38,6 +39,8 @@ export interface UiLayoutSession {
   request(): boolean;
   onConnectionEvent(e: { type: string; data?: unknown }): boolean;
   save(json: string): void;
+  /** Sends the held save now; nothing held (or after teardown) sends nothing. */
+  flush(): void;
   teardown(): void;
 }
 
@@ -49,10 +52,11 @@ export function wireUiLayout(deps: UiLayoutSessionDeps): UiLayoutSession {
   let timer: unknown = null;
   let retryTimer: unknown = null;
   let attempts = 0;
+  let serverVersion = UI_LAYOUT_OLD_WIRE_VERSION;
 
   const sendSave = (json: string): void => {
     try {
-      deps.send(buildUiLayoutSaveMessage(json));
+      deps.send(buildUiLayoutSaveMessage(json, serverVersion));
       lastSentAt = deps.now();
     } catch (e) {
       deps.log(`ui layout: save failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -111,8 +115,16 @@ export function wireUiLayout(deps: UiLayoutSessionDeps): UiLayoutSession {
       if (!r.ok) { deps.log(`ui layout: update ignored (${r.reason})`); return true; }
       answered = true;
       clearRetry();
-      deps.onLoaded(r.msg.kind === 'layout' ? r.msg.json : null);
+      serverVersion = r.version;
+      deps.onLoaded(r.msg.kind === 'layout' ? r.msg.json : null, r.version);
       return true;
+    },
+    flush(): void {
+      if (pending === null) return;
+      if (timer !== null) { deps.clearTimer(timer); timer = null; }
+      const json = pending;
+      pending = null;
+      sendSave(json);
     },
     save(json: string): void {
       if (!answered) return;

@@ -369,7 +369,8 @@ describe('DreamWeave UI snap: GameUI hook sites', () => {
     H.ui.chatTabsFlag = true;
     H.ui.applySnapPositions(new Map([[8, { x: 0, y: 0 }]]));
     expect(chat.style.top).toBe(`${CHAT_TAB_STRIP_HEIGHT}px`);
-    expect(H.ui.storedWindowPosition(8)).toEqual({ x: 0, y: CHAT_TAB_STRIP_HEIGHT });
+    // DreamWeave: a docked window is placed by its dock; nothing is written to the stored geometry.
+    expect(H.ui.storedWindowPosition(8)).toBeNull();
     H.ui.chatTabsFlag = false;
     H.ui.applySnapPositions(new Map([[8, { x: 0, y: 0 }]]));
     expect(chat.style.top).toBe('0px');

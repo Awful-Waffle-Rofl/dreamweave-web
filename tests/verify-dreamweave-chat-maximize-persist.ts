@@ -95,21 +95,25 @@ describe('a maximized main chat window survives a logout', () => {
     expect(rect()).toEqual(NORMAL);
   });
 
-  it('a save of its position alone (window snapping, a move) keeps the flag', () => {
+  it('a save of its position alone (a move) keeps the flag', () => {
     login(NORMAL);
     clickBox();
-    H.ui.applySnapPositions(new Map([[MAIN_CHAT_WINDOW_ID, { x: 300, y: 100 }]]));
+    const grown = rect();
+    drag(MOVE_BAR, -50);
     login(saved());
-    expect(rect()).toEqual({ x: 300, y: 100, w: NORMAL.w, h: NORMAL.h + 450 });
+    expect(rect()).toEqual({ ...grown, y: grown.y - 50 });
+    expect(H.ui.isMainChatMaximized()).toBe(true);
     clickBox();
-    expect(rect()).toEqual({ ...NORMAL, x: 300 });
+    expect(rect()).toEqual(NORMAL);
   });
 
   it('a size set somewhere else since then counts as the normal size', () => {
     login(NORMAL);
     clickBox();
     const elsewhere = { x: 40, y: 500, w: 500, h: 300 };
-    login(elsewhere);
+    // Another browser's size arrives in the web layout record; the desktop layout's is no longer read.
+    H.ui.webRects.replaceAll(new Map([[MAIN_CHAT_WINDOW_ID, elsewhere]]));
+    login(NORMAL);
     expect([rect(), H.ui.isMainChatMaximized()]).toEqual([elsewhere, false]);
   });
 
@@ -137,9 +141,10 @@ describe('a maximized main chat window survives a logout', () => {
     clickBox();
     drag(TOP_LEFT_GRIP, 600); // down to the minimum height, which is the default one
     expect([rect().h, H.ui.isMainChatMaximized()]).toEqual([MAIN_CHAT_WINDOW.height, true]);
+    H.ui.webRects.replaceAll(new Map()); // as the reset does before it resets the sizes
     H.ui.resetSnapWindowSizes([MAIN_CHAT_WINDOW_ID]);
-    drag(MOVE_BAR, -50); // a move saves the size too
-    expect(saved().h).toBe(MAIN_CHAT_WINDOW.height);
+    // The same height is stored again (a later resize to it): only a kept record would maximize it.
+    H.ui.webRects.patch(MAIN_CHAT_WINDOW_ID, { w: rect().w, h: MAIN_CHAT_WINDOW.height });
     login(saved());
     expect([rect().h, H.ui.isMainChatMaximized()]).toEqual([MAIN_CHAT_WINDOW.height, false]);
   });

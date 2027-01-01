@@ -17,6 +17,7 @@ import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapModel.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
 import { capHeight } from '../ui/snap/snapHeight.js';
+import type { DragHold } from '../ui/snap/dragHold.js';
 import { hudDesignScale } from '../map/worldMapHost.js';
 import { RADAR_SIZE_DEFAULT } from '../../ui/radar/RadarView.js';
 import { WindowOpacity } from '../ui/windowOpacity.js';
@@ -35,6 +36,8 @@ const STYLE_ID = 'dw-pins-window-style';
 const LABEL_MAX = 32;
 /** The smallest height the window is capped to. */
 const HEIGHT_MIN = 120;
+/** The size the layout assumes for a Pins window that has never been open: a dock is judged by it. */
+export const PINS_WINDOW_DEFAULT_SIZE = { w: PINS_WINDOW_WIDTH, h: HEIGHT_MIN };
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** What main.ts builds for each redraw: the same input the Quests window gets (its pin rows and the tracked quest's pin line). */
@@ -57,6 +60,10 @@ export interface PinsWindowDeps {
   loadPosition(): { x: number; y: number } | null;
   savePosition(p: { x: number; y: number }): void;
   placeFor?(w: number, h: number): { x: number; y: number } | null;
+  /** After an open, close or drag: fit, docks and the screen clamp. */
+  settled?(): void;
+  /** A move drag begins: layout settles wait for it (dragHold.ts). */
+  holdDrag?(element: () => Element | null, abort: () => void): DragHold | null;
   snapHooks?(): WindowSnapHooks | null;
   /** Windows a window growing downward stops above and scrolls instead (the toolbar, the main chat, the panels). Asked at each redraw. */
   keepClear?(): ReadonlyArray<{ id?: number; x: number; y: number; w: number; h: number }>;
@@ -144,6 +151,22 @@ export class PinsWindow {
   /** The snap layout placed the window, moved or not: the next update() caps its height again. */
   markPlaced(): void { this.stale = true; }
 
+  /** The screen or the stored layout changed: an open window takes its stored place again. */
+  reloadGeometry(): void {
+    if (!this.root || this.deps.snapHooks?.()?.isDragging(PINS_WINDOW_ID)) return;
+    this.applyStoredPlace(this.root);
+    this.lastHeight = -1;
+    this.stale = true;
+  }
+
+  /** The saved place, or the right edge under a radar of the default size. */
+  private applyStoredPlace(root: HTMLElement): void {
+    const vp = this.viewport();
+    const saved = this.deps.loadPosition() ?? { x: vp.w - PINS_WINDOW_WIDTH, y: RADAR_SIZE_DEFAULT };
+    const c = clampWindowPosition(saved.x, saved.y, PINS_WINDOW_WIDTH, HEIGHT_MIN, vp.w, vp.h);
+    root.style.left = `${c.x}px`; root.style.top = `${c.y}px`;
+  }
+
   // ---- open / close
 
   open(): void {
@@ -161,11 +184,7 @@ export class PinsWindow {
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', PINS_WINDOW_TITLE);
     root.style.pointerEvents = 'auto'; // the HUD layer it sits in lets the world be clicked through
-    const vp = this.viewport();
-    // The saved place, or the right edge under a radar of the default size.
-    const saved = this.deps.loadPosition() ?? { x: vp.w - PINS_WINDOW_WIDTH, y: RADAR_SIZE_DEFAULT };
-    const c = clampWindowPosition(saved.x, saved.y, PINS_WINDOW_WIDTH, HEIGHT_MIN, vp.w, vp.h);
-    root.style.left = `${c.x}px`; root.style.top = `${c.y}px`;
+    this.applyStoredPlace(root);
     // Keys typed in the rename field must not reach the game's key handlers.
     root.addEventListener('keydown', (e) => { if (isKeyboardField(e.target as Element | null)) e.stopPropagation(); });
     this.host.appendChild(root);
@@ -178,6 +197,7 @@ export class PinsWindow {
     this.lastHeight = -1;
     if (this.lastInput) this.render(this.lastInput);
     this.deps.onOpenChanged?.(true);
+    this.deps.settled?.();
   }
 
   /** The screen in the HUD's design px, which everything here is in (below 800x600 the HUD is drawn scaled down). */
@@ -197,7 +217,7 @@ export class PinsWindow {
     this.renameInput = null;
     this.cancelRename = null;
     this.confirmClearAll = false;
-    if (was) this.deps.onOpenChanged?.(false);
+    if (was) { this.deps.onOpenChanged?.(false); this.deps.settled?.(); }
   }
 
   /** The world session ended: the window goes; the next character's saved choice is read when it next updates. */
@@ -369,7 +389,8 @@ export class PinsWindow {
       doc: this.doc, handle: title, root: () => this.root, windowId: PINS_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
       scale: () => hudDesignScale(this.host),
       ignore: (t) => t.classList.contains('dwqp-x'),
-      moved: (r) => this.deps.savePosition({ x: r.x, y: r.y }),
+      hold: (element, abort) => this.deps.holdDrag?.(element, abort) ?? null,
+      moved: (r) => { this.deps.savePosition({ x: r.x, y: r.y }); this.deps.settled?.(); },
     });
     return title;
   }

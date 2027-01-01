@@ -3,6 +3,7 @@
  * keep clear and scrolls instead (the Quests window's tabs, Pins). Everything is in the px of the panel's own layer.
  */
 import type { WindowSnapHooks } from './snapController.js';
+import { maxWindowHeight } from './fitWindow.js';
 
 /** A window a panel may have to keep clear; `id` is its WindowID. */
 export interface HeightRect { id?: number; x: number; y: number; w: number; h: number }
@@ -14,7 +15,7 @@ export interface HeightCapOpts {
   w: number;
   /** The smallest height the cap goes to. */
   minH: number;
-  /** The height of the screen. Read only when the panel is not held by its bottom edge. */
+  /** The height of the screen. */
   screenH(): number;
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   /** The snap hooks: which edge the layout holds, and which windows hang from this one. */
@@ -61,5 +62,5 @@ export function capHeight(o: HeightCapOpts): void {
     const spot = o.placeFor?.(o.w, o.minH);
     room = roomBelow(o, spot?.x ?? (parseInt(o.root.style.left, 10) || 0), anchor?.top ?? spot?.y ?? (parseInt(o.root.style.top, 10) || 0));
   }
-  o.root.style.maxHeight = `${Math.max(o.minH, room)}px`;
+  o.root.style.maxHeight = `${Math.max(o.minH, Math.min(room, maxWindowHeight(o.screenH())))}px`;
 }

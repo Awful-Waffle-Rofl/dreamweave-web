@@ -32,6 +32,7 @@ import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/ed
 import { ChatMessageType } from '../packages/shared/src/enums/ChatMessageType.js';
 import { serializeGameplayOptions, parseGameplayOptions, BinaryReader } from '@ac/network';
 import type { GameplayOptionsData } from '@ac/network';
+import { wireWindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/wireWindowSnap.js';
 
 const DOM_GLOBALS = [
   'window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event',
@@ -315,6 +316,44 @@ describe('chat tabs pop-out - tabs 1-4', () => {
     expect(r.ui.commandFromMainEntry).toBe(true);
   });
 
+  it("Main's pop-out record keeps the size chosen, not the one a small screen draws", async () => {
+    const first = await buildRig();
+    first.ui.popOutChatTab('main');
+    const main = first.inst('main');
+    main.w = 400; main.h = 900; // chosen on a bigger screen; this one draws less of it
+    main.panelEl.style.height = '700px';
+    first.ui.chatContainer.appendChild(first.ui.chatTabMainLog); // as a re-rendered main window holds it
+    first.ui.mountChatTabs();
+    first.ui.persistChatTabsRecord();
+    expect(JSON.parse(domWindow.localStorage.getItem(chatTabsStorageKey(SCOPE))!).mainRect).toMatchObject({ h: 900 });
+  });
+
+  it("Main's pop-out keeps the size chosen through a move and a close on a small screen", async () => {
+    const { ui } = await buildRig();
+    expect(ui.popOutChatTab('main')).toBe(true);
+    const main = ui.chatTabMainFloaty;
+    main.w = 400; main.h = 900; // chosen on a larger screen; this one draws it 700 high
+    main.panelEl.style.height = '700px';
+    const saved = (): any => JSON.parse(domWindow.localStorage.getItem(chatTabsStorageKey(SCOPE))!).mainRect;
+    ui.persistFloatyChatState(main.def.index, 'move'); // what the title bar drag does on release
+    expect(saved()).toMatchObject({ w: 400, h: 900 });
+    ui.dockChatTab('main'); // the close box
+    expect(saved()).toMatchObject({ w: 400, h: 900 });
+  });
+
+  it('a tab popped out after the layout arrived is at its dock', async () => {
+    const { ui } = await buildRig();
+    const wiring = wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: () => {}, log: () => {} });
+    wiring.onPlayerDescription();
+    wiring.controller.onLayoutLoaded('{"v":1,"windows":{"2":{"h":"right","v":"bottom","dx":0,"dy":0}}}');
+    expect(ui.popOutChatTab(1)).toBe(true);
+    const el = ui.floatyChatInstances.find((i: any) => i.def.index === 1).panelEl as HTMLElement;
+    const px = (v: string): number => parseInt(v, 10);
+    expect([px(el.style.left) + px(el.style.width), px(el.style.top) + px(el.style.height)])
+      .toEqual([ui.hudScreen().w, ui.hudScreen().h]);
+    wiring.teardown();
+  });
+
   it('options round trip through the real codec: visible, x/y/w/h and title of a popped-out tab', async () => {
     const r = await buildRig();
     r.ui.popOutChatTab(2);
@@ -326,11 +365,19 @@ describe('chat tabs pop-out - tabs 1-4', () => {
     inst.w = 333;
     inst.h = 150;
     inst.setTitle('Bargains');
+    r.ui.persistFloatyChatState(2, 'move');
+    r.ui.persistFloatyChatState(2, 'resize', { x: 140, y: 222, w: 300, h: 120 }); // as a drag from 300x120
     const data = r.ui.buildChatWindowOptionsData() as GameplayOptionsData;
-    expect(data.chatWindows.get(3)).toMatchObject({ visible: true, x: 140, y: 222, w: 333, h: 150, title: 'Bargains' });
-    expect(data.chatWindows.get(2)).toMatchObject({ visible: false }); // tab 1 stayed docked
+    // DreamWeave: the title is a setting and goes to the PlayerModule; place, size and open go to the web layout.
+    expect(data.chatWindows.get(3)).toMatchObject({ title: 'Bargains' });
+    for (const k of ['visible', 'x', 'y', 'w', 'h'] as const) expect(data.chatWindows.get(3)![k]).toBeUndefined();
+    const record = new Map(r.ui.webRects.entries());
+    expect(record.get(3)).toEqual({ x: 140, y: 222, w: 333, h: 150, open: true });
+    expect((record.get(2) as { open?: boolean } | undefined)?.open).not.toBe(true); // tab 1 stayed docked
 
     const r2 = await buildRig({ server: viaCodec(data) });
+    r2.ui.webRects.replaceAll(record);
+    r2.ui.applyWebLayout();
     expect(r2.ui.isChatTabPoppedOut(2)).toBe(true);
     expect(r2.ui.isChatTabPoppedOut(1)).toBe(false);
     expect(r2.ui.chatTabName(2)).toBe('Bargains');

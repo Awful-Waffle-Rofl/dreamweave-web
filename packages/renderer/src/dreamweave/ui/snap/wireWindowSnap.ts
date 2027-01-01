@@ -9,12 +9,14 @@
  * hooks at onPlayerDescription (or onLoginComplete) and asks for its own character's layout.
  */
 import type { GameUI } from '../../../ui/GameUI.ts';
+import { isDreamWeave } from '../../edition.ts';
 import { SnapController, type WindowSnapHooks } from './snapController.ts';
 import { createSnapGuides } from './snapGuides.ts';
 import { wireUiLayout, type UiLayoutSession } from './uiLayoutSession.ts';
 
 export interface WireWindowSnapDeps {
   gameUI: Pick<GameUI, 'snapWindowRects' | 'applySnapPositions' | 'resetSnapWindowGeometry' | 'resetSnapWindowSizes' | 'hudScreen' | 'storedWindowPosition' | 'adoptRadarDefaultSize'>
+    & Partial<Pick<GameUI, 'fitWebLayout' | 'webRects' | 'desktopWindowRects' | 'applyWebLayout' | 'clampWindowsOnScreen' | 'snapWindowSize' | 'abortWindowDrags'>>
     & { windowSnap: WindowSnapHooks | null };
   /** The HUD layer the guide bars are drawn in (GameUI keeps it private; main.ts passes `gameUI['hudContainer']`). */
   hudContainer: HTMLElement;
@@ -47,6 +49,8 @@ export interface WindowSnapWiring {
   onPlayerDescription(): void;
   /** The same request again (the session retries on its own, a repeat does not stack a timer). */
   onLoginComplete(): void;
+  /** Sends a save the throttle is holding (logout, page hidden). Sends nothing otherwise. */
+  flush(): void;
   /** Every connection event, in session order. */
   onConnectionEvent(e: { type: string; data?: unknown }): void;
   /** The session ended: nothing from it may be sent afterwards. Idempotent. */
@@ -61,7 +65,7 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
   const session = wireUiLayout({
     send: deps.send,
     log: deps.log,
-    onLoaded: (json) => { controller?.onLayoutLoaded(json); },
+    onLoaded: (json, version) => { controller?.onLayoutLoaded(json, version); },
     now: () => Date.now(),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
@@ -73,6 +77,12 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
     applyPositions: (p) => gameUI.applySnapPositions(p),
     clearGeometry: (ids) => gameUI.resetSnapWindowGeometry(ids),
     resetSizes: (ids) => gameUI.resetSnapWindowSizes(ids),
+    refit: () => gameUI.fitWebLayout?.(),
+    clamp: () => gameUI.clampWindowsOnScreen?.() ?? false,
+    sizeOf: (id) => gameUI.snapWindowSize?.(id) ?? null,
+    rectStore: isDreamWeave() ? gameUI.webRects : undefined,
+    desktopRects: () => gameUI.desktopWindowRects?.() ?? new Map(),
+    applyWebLayout: () => gameUI.applyWebLayout?.(),
     showGuides: (g) => guides.show(g),
     save: (json) => session.save(json),
     docksRev: deps.docksRev,
@@ -84,6 +94,7 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
 
   const attach = (): void => { ctl.begin(); if (gameUI.windowSnap !== ctl) gameUI.windowSnap = ctl; };
   const teardown = (): void => {
+    gameUI.abortWindowDrags?.(); // first: a drag under way is undone while the layout is still there
     session.teardown();
     ctl.teardown();
     guides.clear();
@@ -95,6 +106,7 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
     controller: ctl,
     onPlayerDescription: () => { attach(); session.request(); },
     onLoginComplete: () => { attach(); session.request(); },
+    flush: () => { session.flush(); },
     onConnectionEvent: (e) => {
       session.onConnectionEvent(e);
       if (e.type === 'disconnected') teardown();
