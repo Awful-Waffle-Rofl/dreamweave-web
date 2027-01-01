@@ -4,14 +4,30 @@
  */
 import { BLESSING, buy, found, GAUNTLET, openShop, prepare, QUIET_EVENT, said, type Allegiance } from '../avatar.ts';
 import { arm, attack, Listener, long, nearby, peace, stopEvent, waitState } from '../event.ts';
-import { Blocked, type CaseContext, type ReleaseCase } from '../lib.ts';
+import { Blocked, type CaseContext, type ReleaseCase, type ReleaseClient } from '../lib.ts';
 
-const EVENT_LEFT = /can call another in (19h \d{1,2}m)/;
-const BLESSING_LEFT = /already received the Avatar's Blessing\. It can be called again in (.+?)\./;
+// A wait of 20 hours, read within two minutes of its start.
+const EVENT_LEFT = /can call another in (19h 5[89]m|20h 0m)/;
+const BLESSING_LEFT = /already received the Avatar's Blessing\. It can be called again in (19h 5[89]m|20h 0m)/;
+// A cache that is used hands the crate over like any giver: "Gauntlet Cache gives you Gauntlet Crate (...)".
+const CRATE_GIVEN = /Gauntlet Cache gives you Gauntlet Crate|yields a Gauntlet crate/;
 const CRATE_TAKEN = /already taken a crate from a Gauntlet run that began within 20 hours of this one\./;
+
+/** Abort every Gauntlet run the server lists: twice, since the first abort leaves a run in its reward stage. */
+async function closeRuns(staff: ReleaseClient): Promise<void> {
+  for (let pass = 0; pass < 2; pass++) {
+    const lines = await staff.send('@gauntlet list', { until: /Avatar \d+|No Allegiance Gauntlet/, timeoutMs: 6000 });
+    for (const l of lines) {
+      const m = /\(id \d+\): Avatar (\d+),/.exec(l);
+      if (m) await staff.send(`@gauntlet abort ${m[1]}`, { timeoutMs: 4000, quietMs: 800 });
+    }
+  }
+}
 
 /** Buy a run, go in, land a hit in wave 1, end it, use the cache. Gives the claim's lines and what came into the pack. */
 async function gauntletRun(ctx: CaseContext, listener: Listener, { monarch }: Allegiance): Promise<{ lines: string; gained: string[] }> {
+  // Before the purchase: a run that is bought and then not found must still be closed.
+  ctx.restore('no Gauntlet run left open', async (c) => closeRuns(c.staff));
   await openShop(ctx, monarch);
   const bought = await buy(ctx, listener, monarch, GAUNTLET);
   if (!bought.some((l) => /being prepared/.test(l.text))) throw new Blocked(`no Gauntlet run was started: ${said(bought)}`);
@@ -24,7 +40,6 @@ async function gauntletRun(ctx: CaseContext, listener: Listener, { monarch }: Al
   }, 90_000);
   ctx.require(run, 'the run never reached its staging stage (@gauntlet list)');
   const abort = (): Promise<string[]> => ctx.staff.send(`@gauntlet abort ${run}`, { until: /Run |not/, timeoutMs: 8000 });
-  ctx.restore(`Gauntlet run of Avatar ${run} closed`, async (c) => { await c.staff.send(`@gauntlet abort ${run}`, { timeoutMs: 4000 }); await c.staff.send(`@gauntlet abort ${run}`, { timeoutMs: 4000 }); });
 
   const entered = await monarch.send('/avatar gauntlet enter', { timeoutMs: 15_000, quietMs: 4000 });
   await ctx.sleep(8000);
@@ -51,7 +66,7 @@ async function gauntletRun(ctx: CaseContext, listener: Listener, { monarch }: Al
   const claimFrom = listener.lines.length;
   await monarch.agent.walkTo(`#${cache!.guid.toString(16)}`, { within: 2, timeoutS: 30, clear: false });
   await monarch.evaluate(`(async () => { await window.__acAgent.use(${cache!.guid}); return true; })()`);
-  await listener.until(ctx, () => listener.find(/yields a Gauntlet crate|already taken a crate|not yours|spent|nothing you can take/, claimFrom, monarch.name), 15_000);
+  await listener.until(ctx, () => listener.find(/gives you Gauntlet Crate|yields a Gauntlet crate|already taken a crate|not yours|nothing you can take|could not be opened/, claimFrom, monarch.name), 15_000);
   await ctx.sleep(2000);
   await listener.poll();
   const lines = said(listener.lines.slice(claimFrom).filter((l) => l.who === monarch.name));
@@ -72,6 +87,8 @@ export const w8: ReleaseCase = {
       long('allegiance_avatar_event_daily_limit', 1),
       long('allegiance_gauntlet_price', 0), long('allegiance_gauntlet_price_per_account', 0), long('allegiance_gauntlet_min_avatar_level', 0),
       long('allegiance_gauntlet_cooldown_hours', 0), long('allegiance_gauntlet_min_contact_waves', 1), long('allegiance_gauntlet_staging_seconds', 30),
+      // A new Avatar holds no Favor, and the Blessing costs 250 plus 100 for each member online.
+      long('allegiance_avatar_blessing_price_base', 0), long('allegiance_avatar_blessing_price_per_member', 0),
     ]);
     const { monarch } = a;
     await arm(ctx, monarch, 2000);
@@ -101,9 +118,12 @@ export const w8: ReleaseCase = {
     ctx.check('/avatar shows when the next event can be called', /Private World Events: 1 of 1 used\. The next can be called in /.test(status), status);
 
     const run1 = await gauntletRun(ctx, listener, a);
-    ctx.require(/yields a Gauntlet crate/.test(run1.lines), `the first Gauntlet crate was not given: ${run1.lines}`);
+    ctx.require(CRATE_GIVEN.test(run1.lines) && run1.gained.some((i) => /Gauntlet Crate/.test(i)), `the first Gauntlet crate was not given: ${run1.lines}; new in pack: ${run1.gained.join(', ') || 'nothing'}`);
     const run2 = await gauntletRun(ctx, listener, a);
-    ctx.check('the second run\'s crate is refused for 20 hours', CRATE_TAKEN.test(run2.lines) && run2.gained.length === 0,
+    const secondCrate = CRATE_GIVEN.test(run2.lines) || run2.gained.some((i) => /Gauntlet Crate/.test(i));
+    // No crate and no line about it is not a verdict.
+    ctx.require(secondCrate || CRATE_TAKEN.test(run2.lines), `the second run's cache said nothing about the crate: ${run2.lines}`);
+    ctx.check('the second run\'s crate is refused for 20 hours', CRATE_TAKEN.test(run2.lines) && !secondCrate,
       `first run: ${run1.gained.join(', ')} (${run1.lines}); second run: ${run2.lines}; new in pack: ${run2.gained.join(', ') || 'nothing'}`);
   },
 };

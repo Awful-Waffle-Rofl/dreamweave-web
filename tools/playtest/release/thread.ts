@@ -126,15 +126,9 @@ export async function objects(c: ReleaseClient, radius = 100): Promise<Obj[]> {
   return got.seen.map((s) => placeOf(me, s));
 }
 
-/** Settings change the whole server, which other jobs share on the owner's: only a private server (the release realm) may be changed. */
-export async function serverSettings(ctx: CaseContext, list: readonly Setting[]): Promise<void> {
-  ctx.require(process.env.AC_REALM_INFO, 'changes the whole server: private server only (AC_REALM_INFO unset)');
-  await setSettings(ctx, list);
-}
-
 /** Threads (and the press) switched on, plus `more`; every value is put back after the case. Private server only. */
 export async function ensureThreads(ctx: CaseContext, more: readonly Setting[] = []): Promise<void> {
-  await serverSettings(ctx, [bool('dynamic_dungeons_enabled', true), bool('dynamic_dungeons_press_enabled', true), ...more]);
+  await setSettings(ctx, [bool('dynamic_dungeons_enabled', true), bool('dynamic_dungeons_press_enabled', true), ...more]);
 }
 
 /** One new item of `wcid` in `c`'s pack that was not among `before`. */

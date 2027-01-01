@@ -6,7 +6,7 @@
  * can therefore wait ten minutes for its Avatar, whatever the settings say.
  */
 import { Blocked, type CaseContext, type ReleaseClient } from './lib.ts';
-import { gather, long, Listener, nearby, setSettings, type Line, type Seen, type Setting } from './event.ts';
+import { gather, long, Listener, nearby, requireRoom, setSettings, type Line, type Seen, type Setting } from './event.ts';
 
 /** Setup 6 of the plan. */
 export const SETUP_6: readonly Setting[] = [
@@ -28,9 +28,14 @@ export interface Allegiance { monarch: ReleaseClient; vassal: ReleaseClient }
 /** Every shop line that ends a purchase, good or bad. */
 export const PURCHASE_ANSWER = /private World Event is (being arranged|called)|can call another|A scheduled World Event|already running|not have enough Favor|must reach level|outdoors|Blessing adds|called down|already received the Avatar's Blessing|cannot be called|being prepared|rest before another|No arena|already under way|No Favor was spent|may not spend|not active|not available|switched off/i;
 
-/** Settings of Setup 6 (and `more`), saved and put back; then the two plain characters on the field, unable to die. */
+/**
+ * Settings of Setup 6 (and `more`), saved and put back; no contest left over from an earlier event (the Avatar calls nothing
+ * while one runs); then the two plain characters on the field, unable to die.
+ */
 export async function prepare(ctx: CaseContext, more: readonly Setting[] = []): Promise<Allegiance> {
+  await requireRoom(ctx, ctx.staff);
   await setSettings(ctx, [...SETUP_6, ...more]);
+  await ctx.staff.send('@testyourmight stop', { timeoutMs: 4000, quietMs: 800 });
   const plains = ctx.all.filter((c) => c.role === 'plain');
   ctx.require(plains.length >= 2, 'the case needs two plain characters');
   const [monarch, vassal] = plains as [ReleaseClient, ReleaseClient];
@@ -91,13 +96,17 @@ export async function openShop(ctx: CaseContext, monarch: ReleaseClient): Promis
   return view.message;
 }
 
-/** Buy one row of the open shop and give the lines that answer it. */
+/**
+ * Buy one row of the open shop and give the lines that answer it. The server's own line and its effect judge a purchase, never
+ * the page's return value: an event purchase adds nothing to the pack, so the page says "has not answered" or "was not bought"
+ * for a purchase the server took. Blocked only when the server said nothing known and the page did not press the row either.
+ */
 export async function buy(ctx: CaseContext, listener: Listener, monarch: ReleaseClient, row: string, answer: RegExp = PURCHASE_ANSWER): Promise<Line[]> {
   await listener.poll();
   const from = listener.lines.length;
-  const pressed = await monarch.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.buy(${JSON.stringify(row)})`);
-  if (!pressed.ok) throw new Blocked(`could not buy "${row}": ${pressed.message}`);
-  await listener.until(ctx, () => listener.find(answer, from, monarch.name), 20_000);
+  const pressed = await monarch.evaluate<{ ok: boolean; message: string }>(`(async () => await window.__acAgent.buy(${JSON.stringify(row)}))()`);
+  const hit = await listener.until(ctx, () => listener.find(answer, from, monarch.name), 20_000);
+  if (!hit && !pressed.ok) throw new Blocked(`could not buy "${row}": ${pressed.message}`);
   await ctx.sleep(2000);
   await listener.poll();
   return listener.lines.slice(from).filter((l) => l.who === monarch.name);

@@ -3,11 +3,14 @@
  * Defense starts beside buildings. Nobody climbs: staff stands on each summit and brings the plain characters up, so the climbing
  * itself is not checked. Started without --rewards, so one address may hold several contestants. Private server only.
  */
-import { Listener, nearby } from '../event.ts';
+import { readFileSync } from 'node:fs';
+import { Listener, nearby, protect, requirePrivate, tymLogEvidence } from '../event.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { recall, summon, teleloc, type Spot } from './common.ts';
 
 const LOST = /could not be set up|called off/;
+/** Defense's enemies (test-your-might/tuning.json, defense.enemyWcids); its ring wisps are another wcid. */
+const DEFENSE_ENEMIES = [1000307, 1000308];
 
 /** A spot (cell and landblock-local position) `dist` metres at compass `bearing` from a global position. */
 export function spotAt(from: { x: number; y: number; z: number }, dist: number, bearing: number, dz: number): Spot {
@@ -40,7 +43,10 @@ export const w9: ReleaseCase = {
   needs: { clients: ['staff', 'plain', 'plain', 'plain'] },
   timeLimitS: 900,
   async run(ctx: CaseContext) {
+    requirePrivate(ctx);
     const { staff } = ctx;
+    const logFile = process.env.AC_REALM_LOG;
+    const logStart = logFile ? readFileSync(logFile, 'utf8').length : 0;
     const plains = ctx.all.filter((c) => c.role === 'plain');
     const home = async (): Promise<void> => {
       await recall(ctx, staff, '/mp', 0x01f5);
@@ -66,28 +72,46 @@ export const w9: ReleaseCase = {
       // Staff first: it stands on the summit, then brings the others onto it, so they all crowd the spot the next course grows from.
       await teleloc(ctx, staff, up.spot);
       for (const p of plains) await summon(ctx, staff, p);
+      // A summon that moved nobody leaves no crowd up there, and then the next round proves nothing.
+      for (const p of plains) {
+        const top = new RegExp(`You reached the top of round ${round}\\.`);
+        ctx.require(await listener.until(ctx, () => listener.find(top, 0, p.name) ?? null, 30_000), `${p.name} did not reach the top of round ${round}: ${listener.tail()}`);
+      }
       const next = await heard(new RegExp(`Jump round ${round + 1}: climb|could not be set up|called off|Test Your Might \\(Jump\\)|no winner`), 60_000);
       if (!next || !next.text.includes(`Jump round ${round + 1}: climb`)) break;
       reached = round + 1;
     }
-    ctx.check('the Jump reaches round 2 and later with a crowd on the spot', reached >= 3,
-      `rounds announced up to ${reached}: ${listener.lines.filter((l) => /Jump round \d|You reached the top/.test(l.text)).slice(-8).map((l) => `${l.who}: ${l.text}`).join(' | ')}`);
+    const rounds = `rounds announced up to ${reached}: ${listener.lines.filter((l) => /Jump round \d|You reached the top/.test(l.text)).slice(-8).map((l) => `${l.who}: ${l.text}`).join(' | ')}`;
+    ctx.check('the Jump reaches round 2 with a crowd standing where its platforms form', reached >= 2, rounds);
+    ctx.check('and the round after that forms too', reached >= 3, rounds);
     ctx.check('the Jump never says "could not be set up"', !listener.find(/could not be set up/), listener.find(/could not be set up/)?.text ?? `${listener.lines.length} lines read from ${plains.length + 1} characters, none says it`);
 
     await staff.send('@testyourmight stop', { timeoutMs: 6000, quietMs: 1500 });
     await ctx.sleep(3000);
     await home();
+    // Nobody may die: a character with a new one's health is down in seconds, and the enemies go with the contest.
+    for (const c of [...plains, staff]) await protect(ctx, c);
     await listener.poll();
     const from = listener.lines.length;
     await staff.send('@testyourmight start defense', { until: /starting a defense contest|not started/, timeoutMs: 8000 });
     const begun = await heard(/Test Your Might begins now|cannot be placed|could not be set up|too few qualified/, 90_000, from);
     ctx.require(begun, `Defense said nothing: ${listener.tail()}`);
+    const foes = await staff.waitFor(async () => {
+      await listener.poll();
+      const seen = (await nearby(staff, 60)).filter((s) => s.kind === 'monster' && DEFENSE_ENEMIES.includes(s.wcid ?? 0)).map((s) => s.name);
+      if (seen.length === 0) await ctx.sleep(1000);
+      return seen.length > 0 ? seen : null;
+    }, 90_000);
     await ctx.sleep(30_000);
     await listener.poll();
     const bad = listener.lines.slice(from).find((l) => LOST.test(l.text) || /cannot be placed/.test(l.text));
-    const foes = (await nearby(plains[0]!, 60)).filter((s) => s.kind === 'monster').map((s) => s.name);
-    ctx.check('Defense starts beside the buildings and is not called off', !bad && /begins now/.test(begun!.text),
-      bad ? bad.text : `"${begun!.text}"; 30 s later no "called off"; monsters in sight: ${[...new Set(foes)].join(', ') || 'none'}`);
-    ctx.skip('the server log agrees (no "[TYM]" warning)', 'for a person: the server log is not readable from a case');
+    ctx.check('Defense starts beside the buildings and is not called off', !bad && !!foes && /begins now/.test(begun!.text),
+      bad ? bad.text : `"${begun!.text}"; monsters: ${foes ? `${foes.length} (${[...new Set(foes)].join(', ')})` : 'none in 90 s'}; 30 s later no "called off"`);
+    if (logFile) {
+      const log = tymLogEvidence(readFileSync(logFile, 'utf8').slice(logStart));
+      ctx.check('the server log agrees (no "[TYM]" warning)', log.bad.length === 0 && !!log.defense,
+        log.bad.length > 0 ? log.bad.slice(0, 4).join(' || ') : log.defense?.line ?? 'no "Defense running" line in the server log');
+    } else ctx.person('the server log agrees (no "[TYM]" warning): no server log is readable here');
+    ctx.person('the climbing itself: here staff brings the characters up to each summit');
   },
 };

@@ -7,9 +7,9 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { long, nearby } from '../event.ts';
+import { long, nearby, setSettings } from '../event.ts';
 import { Blocked, type CaseContext, type ReleaseCase, type ReleaseClient } from '../lib.ts';
-import { create, newItem, pack, serverSettings } from '../thread.ts';
+import { create, newItem, pack } from '../thread.ts';
 import { recall } from './common.ts';
 
 const ROSE = 1007451;
@@ -104,7 +104,7 @@ export const c4: ReleaseCase = {
   timeLimitS: 1140,
   async run(ctx: CaseContext) {
     const { staff } = ctx;
-    await serverSettings(ctx, [long('account_vault_summon_rot_seconds', 60)]);
+    await setSettings(ctx, [long('account_vault_summon_rot_seconds', 60)]);
     await recall(ctx, staff, '/mp', 0x01f5);
     await staff.dismissPopups();
 
