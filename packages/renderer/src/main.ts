@@ -157,6 +157,7 @@ import { readXpTable } from './dreamweave/levelChart.js';
 import { installPageArtPolicy } from './dreamweave/ui/art/artRendering.js';
 import { StatRefresh } from './dreamweave/ui/statRefresh.js';
 import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
+import { carriedBy, makeRoomForAppraisal } from './dreamweave/appraisalStore.js';
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
@@ -13987,7 +13988,7 @@ async function main() {
         itemPopover?.onAppraisal(data); // the item hover popover's cache: every reply, quiet or not
         metaIdentifyAnswers.set(data.guid >>> 0, { success: data.success !== false, at: performance.now() });
         if (metaIdentifyAnswers.size > 500) metaIdentifyAnswers.delete(metaIdentifyAnswers.keys().next().value!);
-        if (agentAppraisals.size > 500) agentAppraisals.delete(agentAppraisals.keys().next().value!);
+        makeRoomForAppraisal(agentAppraisals, data.guid >>> 0, carriedBy(playerState)); // DreamWeave: 500 kept, carried items' always
         // ACE sends a weapon's damage / variance / offense / damage mod and armor's resistances only in the
         // Weapon / Armor profiles; Decal-keyed readers (Mag-Tools' item line, loot rules, the macro's ammo pick)
         // look them up as properties (Damage 44, DamageVariance 22, ArmorModVs* 13–19 …), so they are written in.
