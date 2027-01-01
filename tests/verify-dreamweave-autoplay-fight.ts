@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PropertyFloat, PropertyInt, SkillId } from '../packages/shared/src/index.ts';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { NAV_IDLE_MS } from '../packages/renderer/src/agent/RoutineEngine.ts';
+import { VtMacro } from '../packages/renderer/src/agent/macro/vtMacro.ts';
 import { generateLoadout, type LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { MOVEMENT_EVENT_SOURCES, type MovementEventSource } from '../packages/renderer/src/scene/CameraController.ts';
 import { getMaxMissileRange } from '../packages/shared/src/combat/MissileRange.ts';
@@ -194,6 +195,24 @@ describe('isPlayerTakeover', () => {
   });
 });
 
+describe('a dispel item with no record (Use Dispel Items) is examined again', () => {
+  it('asked for at most once every 30 s, for as long as the vulnerability stays on you', () => {
+    let t = 0;
+    const asks: number[] = [];
+    const levels = [1, 2, 3, 4, 5, 6, 7];
+    const vt = new VtMacro({
+      spellTableData: () => ({ spells: new Map(levels.map((l) => [l, { power: l }])) }),
+      activeSpellsNow: () => [{ name: 'Fire Vulnerability Other VII', category: 5, power: 7 }],
+      inventory: () => [{ guid: 0x50000a40, name: 'Dispel Gem', type: 'Gem', where: 'main pack' }],
+      itemData: () => null,
+      appraise: async () => { asks.push(t); return { ok: true, message: '' }; },
+    } as unknown as AgentApi, () => t);
+    const dispel = vt as unknown as { dispelStep(fam: unknown, settings: Record<string, boolean>, spells: unknown[], skills: unknown[]): unknown };
+    for (; t <= 90_000; t += 100) dispel.dispelStep({ combat: { vuln: { fire: { category: 5, ids: new Set(levels) } } } }, { UseDispelItems: true }, [], []);
+    expect(asks).toEqual([0, 30_000, 60_000, 90_000]);
+  });
+});
+
 describe('Auto Fight on the real engine', () => {
   let host: FakeHost;
   let api: AgentApi;
@@ -267,6 +286,47 @@ describe('Auto Fight on the real engine', () => {
     api.routine.start(buildAutoProfile({ items: [], consumables: ['Healing Kit'], unexamined: [] }));
     await step(3000);
     expect(host.sent.filter((x) => x.startsWith('use'))).toEqual([]);
+  });
+
+  describe('a carried item with no record is examined again', () => {
+    const KIT = 0x50000a32;
+    const RECORD = {
+      int: { [PropertyInt.BoosterEnum]: 2, [PropertyInt.BoostValue]: 100, [PropertyInt.ItemUseable]: 2228232, [PropertyInt.Structure]: 50 },
+      float: { [PropertyFloat.HealkitMod]: 1.6 }, string: {}, bool: {}, did: {}, spells: [],
+    };
+    /** A run with a Healing Kit in the pack that has no record yet. `asks`: when each examination of it was sent. */
+    const start = () => {
+      melee();
+      host.inv = [...host.inv, { guid: KIT, name: 'Healing Kit', where: 'main pack', stack: 3 }] as never;
+      (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(HEAVY, 'Heavy Weapons'), { ...skill(SkillId.Healing, 'Healing'), base: 400, buffed: 400 }];
+      const asks: number[] = [];
+      const appraise = host.appraise;
+      host.appraise = (g: number, quiet?: boolean) => { if (g === KIT) asks.push(host.t); appraise(g, quiet); };
+      api.routine.start(buildAutoProfile({ items: [], consumables: ['Healing Kit'], unexamined: [] }));
+      return asks;
+    };
+    const kitUsed = () => host.sent.some((x) => x.startsWith(`usewith ${KIT.toString(16)} `) || x === `use ${KIT.toString(16)}`);
+
+    it('a kit whose record goes missing in the middle of a run is asked for again, and used when health is low', async () => {
+      host.appraisalDatas.set(KIT, RECORD);
+      const asks = start();
+      await step(60_000);
+      expect(asks).toHaveLength(1);
+      // The client no longer holds the record.
+      host.appraised = host.appraised.filter((g) => g !== KIT);
+      host.me.health = { current: 37, max: 50 }; // 74 %
+      await step(5000);
+      expect(asks.length, api.routine.history().join('\n')).toBe(2);
+      expect(kitUsed(), api.routine.history().join('\n')).toBe(true);
+    });
+
+    it('a kit the server never answers for is asked for again, at most once every 30 s', async () => {
+      const asks = start();
+      await step(300_000);
+      expect(asks.length, asks.join(' ')).toBeGreaterThanOrEqual(9);
+      expect(asks.length, asks.join(' ')).toBeLessThanOrEqual(11);
+      expect(Math.min(...asks.slice(1).map((at, i) => at - asks[i])), asks.join(' ')).toBeGreaterThanOrEqual(30_000);
+    });
   });
 
   describe('health under the mark and no stamina for the kits (a kit costs 1 stamina per 5 restored)', () => {
