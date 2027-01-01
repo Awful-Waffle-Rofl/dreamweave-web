@@ -110,7 +110,6 @@ export const q6: ReleaseCase = {
     // Holtburg (realm 0) decides. The Marketplace half is reported apart: a route from realm 1 to a realm 0 place is a known server fault,
     // whose fix is being made in ACE and is not in this build; once it is, make its `decides` true.
     const stamped = new Set<string>();
-    const unreached = new Map<string, string>();
     const killTasks = new Set<string>();
     for (const place of PLACES) {
       await place.go(ctx);
@@ -127,15 +126,14 @@ export const q6: ReleaseCase = {
           if (place.decides) ctx.person(`${q.label}: a kill task. Open the Quests window's Kill Tasks tab in a town in realm 0, press Directions and check the route ends at Mhoire Castle.`);
           continue;
         }
-        const before = unreached.get(q.guide);
-        if (before !== undefined) { miss(before); continue; }
         const got = await ask(ctx, q, !stamped.has(q.guide));
         if ('killTask' in got) {
           killTasks.add(q.guide);
           if (place.decides) ctx.person(`${q.label}: a kill task. Open the Quests window's Kill Tasks tab in a town in realm 0, press Directions and check the route ends at Mhoire Castle.`);
           continue;
         }
-        if ('unreached' in got) { unreached.set(q.guide, got.unreached); miss(got.unreached); continue; }
+        // Not carried to the other place: a setup that went wrong in one half must not skip the half that decides.
+        if ('unreached' in got) { miss(got.unreached); continue; }
         stamped.add(q.guide);
         if (got.steps) {
           const result = checkRoute(got.steps, q.expect, isDungeonLandblock);
