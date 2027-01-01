@@ -1,10 +1,18 @@
-/** W-7: leaving a Thread on the World Event's teaser line costs no entry (ACE #2906). The control: the same walk out without an event does cost one. */
-import { FIELD, Listener, protect, stopAfter, stopEvent } from '../event.ts';
+/**
+ * W-7: leaving a Thread on the World Event's teaser line costs no entry (ACE #2906). The control: the same walk out without an event does cost one.
+ * It needs a server on which no event ended in the last 15 minutes: give it a group without W-1 to W-6 (cases run in id order).
+ */
+import { readFileSync } from 'node:fs';
+import { FIELD, Listener, protect, shelterOpen, stopAfter, stopEvent } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 import { allowRecalls, endAfter, enter, ensureThreads, entries, giveGem, leave, REENTER_LINE, runOf, SHELTER_RETURN_LINE } from '../thread.ts';
 import { summon, teleloc } from './common.ts';
 
 const SAFE = /\[World Event\] A World Event is starting( at .+?)?\. Your Thread is safe: go and join in\./;
+
+/** The control's verdict. A free return is no answer while an earlier event's shelter is open, and a fault when none is. */
+export const judgeControl = (line: string, spent: number, sheltered: boolean): 'pass' | 'fail' | 'blocked' =>
+  REENTER_LINE.test(line) && spent === 1 ? 'pass' : sheltered && SHELTER_RETURN_LINE.test(line) ? 'blocked' : 'fail';
 
 export const w7: ReleaseCase = {
   id: 'W-7',
@@ -23,10 +31,14 @@ export const w7: ReleaseCase = {
     const gem = await giveGem(ctx, plain, { level: 185, tier: 1, mods: 0 });
     await enter(ctx, plain, gem);
     const opened = await entries(plain, gem);
+    const log = process.env.AC_REALM_LOG;
+    const sheltered = !!log && shelterOpen(readFileSync(log, 'utf8'));
     await leave(ctx, plain);
     const control = await enter(ctx, plain, gem);
     const afterControl = await entries(plain, gem);
-    ctx.check('control: without an event, coming back costs an entry', REENTER_LINE.test(control.line) && afterControl === opened - 1, `entries ${opened} -> ${afterControl}; "${control.line}"`);
+    const verdict = judgeControl(control.line, opened - afterControl, sheltered);
+    ctx.require(verdict !== 'blocked', 'an earlier World Event on this server still has its return window open, and the control used up its one free return: give W-7 a server without W-1 to W-6');
+    ctx.check('control: without an event, coming back costs an entry', verdict === 'pass', `entries ${opened} -> ${afterControl}; "${control.line}"`);
 
     const instance = (await runOf(staff, plain.name))?.instance;
     ctx.require(instance, `@dd list shows no run for ${plain.name}`);
