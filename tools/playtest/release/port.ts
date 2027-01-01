@@ -1,4 +1,10 @@
-/** Release check: the Vite port of a job. Pure. */
+/** Release check: the Vite port of a job. */
+import { vitePortFor } from '../session.ts';
+
+/** Throws when something already listens there: a leftover server would answer for this worktree's build, and the run would test another client. */
+export async function refuseBusyPort(port: number, free?: (port: number) => Promise<boolean>): Promise<void> {
+  await vitePortFor(port, true, free);
+}
 /**
  * The port Vite serves this job's page on. Two jobs can run on one PC at once (one per browser slot), and the slot's browser profile keeps the
  * 1.8 GB of game files per origin, so the port is the slot's own: AC_ATTACH names the slot (edge port 9401 + i, 9501 + i through a relay,

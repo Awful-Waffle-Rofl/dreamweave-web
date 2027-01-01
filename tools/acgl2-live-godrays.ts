@@ -64,8 +64,16 @@ export const TRIPLE_JS = (look: { az: number; alt: number; hfov: number }): stri
   ${AIM_CAMERA_JS}
   const ac = window.__ac, sm = ac.sceneManager, gl = sm.renderer.getContext(), g = ac.gfx;
   const unaim = aimCamera(${JSON.stringify(look)}, gl.drawingBufferWidth, gl.drawingBufferHeight, sm);
+  // The picture as the screen shows it: the canvas over black. Its own PNG divides the colour by the canvas alpha, which the sky leaves below 1 on a frame without rays and at 1 on one with them.
+  const flat = document.createElement('canvas'), shot = () => {
+    const c = sm.renderer.domElement;
+    flat.width = c.width; flat.height = c.height;
+    const x = flat.getContext('2d', { alpha: false });
+    x.drawImage(c, 0, 0);
+    return flat.toDataURL('image/png');
+  };
   try {
-    const grab = (on) => { g.setEffects({ godRays: on }, { persist: false }); if (g.get().effects.godRays !== on) throw new Error('the godRays switch did not take'); sm.render(); return sm.renderer.domElement.toDataURL('image/png'); };
+    const grab = (on) => { g.setEffects({ godRays: on }, { persist: false }); if (g.get().effects.godRays !== on) throw new Error('the godRays switch did not take'); sm.render(); return shot(); };
     const off1 = grab(false);
     // The picture under the rays: the god rays stage runs (the chain is on, the three passes draw) but adds nothing (debug switch godRaysTintOff). Against OFF (the inline-graded canvas frame) it is the chain's own change
     // to the picture, which must be at the noise floor; ON minus this is the rays alone.
@@ -74,7 +82,7 @@ export const TRIPLE_JS = (look: { az: number; alt: number; hfov: number }): stri
       ac.gfxDebug.set('godRaysTintOff', true);
       g.setEffects({ godRays: true }, { persist: false });
       sm.render();
-      ctl = sm.renderer.domElement.toDataURL('image/png');
+      ctl = shot();
       try { const p = ac.acgl2.debugInstance().post.info(); ctlPost = { stages: p.stages, active: p.active, format: p.format, lastPasses: p.lastPasses }; } catch (e) { ctlPost = { error: String(e) }; }
     } finally { try { ac.gfxDebug.set('godRaysTintOff', false); } catch (e) {} }
     const on = grab(true);
