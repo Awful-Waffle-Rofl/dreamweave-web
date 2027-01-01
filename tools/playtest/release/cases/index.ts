@@ -47,6 +47,14 @@ import { q6 } from './q6.ts';
 import { q7 } from './q7.ts';
 import { q8 } from './q8.ts';
 import { q9 } from './q9.ts';
+import { w1 } from './w1.ts';
+import { w2 } from './w2.ts';
+import { w3 } from './w3.ts';
+import { w4 } from './w4.ts';
+import { w5 } from './w5.ts';
+import { w8 } from './w8.ts';
+import { w9 } from './w9.ts';
+import { w10 } from './w10.ts';
 
 export const CASES: readonly ReleaseCase[] = [
   b1,
@@ -93,4 +101,12 @@ export const CASES: readonly ReleaseCase[] = [
   q7,
   q8,
   q9,
+  w1,
+  w2,
+  w3,
+  w4,
+  w5,
+  w8,
+  w9,
+  w10,
 ];
