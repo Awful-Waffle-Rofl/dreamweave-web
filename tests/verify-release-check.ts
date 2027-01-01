@@ -1,6 +1,7 @@
 // The release check's pure logic (tools/playtest/release/lib.ts, cases/route.ts): status rules, restores, dialog pick, line matching.
 // Fakes only: the clock advances itself, so nothing waits.
 import { describe, expect, it } from 'vitest';
+import { recall } from '../tools/playtest/release/cases/common.ts';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import { hasRealmFix, places, record, runQ6, serverCommit, type Q6Game } from '../tools/playtest/release/cases/q6.ts';
 import { judgeLevelLimit } from '../tools/playtest/release/cases/q7.ts';
@@ -163,6 +164,32 @@ describe('release check cases', () => {
   });
 });
 
+describe('a recall', () => {
+  const ctx = { require: (ok: unknown, why: string) => { if (!ok) throw new Blocked(why); } } as unknown as CaseContext;
+  /** A client at `cell`; each `/mp` takes the next answer, and a portal line follows the one that is not refused. */
+  const client = (cell: number, answers: string[][], portal = true) => {
+    const log: string[] = [];
+    const sent: string[] = [];
+    const c = {
+      self: async () => ({ cell }), mark: async () => log.length, sleep: async () => undefined,
+      send: async (command: string) => { sent.push(command); const a = answers.shift() ?? []; log.push(...a); if (portal && !a.some((l) => /too busy/.test(l))) { log.push('In Portal Space - Please Wait...'); cell = 0x01f50224; } return a; },
+      waitLine: async (re: RegExp, since: number) => { const lines = log.slice(since); return { line: lines.find((l) => re.test(l)) ?? null, lines }; },
+      waitFor: async (probe: () => Promise<unknown>) => (await probe()) || null,
+    } as unknown as ReleaseClient;
+    return { c, sent };
+  };
+
+  it('is asked again while the character is too busy', async () => {
+    const { c, sent } = client(0xa9b40019, [["You're too busy!"], ["You're too busy!"], []]);
+    await expect(recall(ctx, c, '/mp', 0x01f5)).resolves.toBeUndefined();
+    expect(sent).toHaveLength(3);
+  });
+  it('from inside the same landblock waits for the portal space, not for the landblock it is already in', async () => {
+    await expect(recall(ctx, client(0x01f5015d, [[]]).c, '/mp', 0x01f5)).resolves.toBeUndefined();
+    await expect(recall(ctx, client(0x01f5015d, [[]], false).c, '/mp', 0x01f5)).rejects.toThrow('did not start');
+  });
+});
+
 describe('release check client options', () => {
   const ready = (key: string, access: number, level: number, mule = false): ReadyCharacter => ({ key, account: key, password: key, name: key, access, level, mule });
 
@@ -172,6 +199,7 @@ describe('release check client options', () => {
     expect(() => resolveSpecs([{ role: 'plain', level: 50 }])).toThrow('staff client');
     expect(() => resolveSpecs(['staff', { role: 'plain', mule: true, level: 80 }])).toThrow('50 or below');
     expect(() => resolveSpecs(['staff', { role: 'plain', allegianceWith: 'boss' }])).toThrow('boss');
+    expect(() => resolveSpecs(['staff', { role: 'plain', level: 80, maxLevel: 50 }])).toThrow('maxLevel 50');
   });
 
   it('hands out a ready character: mule only when asked, the lowest level that is high enough, staff by access', () => {
@@ -181,6 +209,8 @@ describe('release check client options', () => {
     expect(pickReady(pool, { role: 'plain', as: 'plain', level: 50 })?.key).toBe('p80');
     expect(pickReady(pool, { role: 'plain', as: 'plain', mule: true })?.key).toBe('mule');
     expect(pickReady(pool, { role: 'plain', as: 'plain', level: 200 })).toBeNull();
+    expect(pickReady(pool, { role: 'plain', as: 'plain', maxLevel: 50 })?.key).toBe('p10');
+    expect(pickReady(pool.filter((c) => c.key !== 'p10'), { role: 'plain', as: 'plain', maxLevel: 50 })).toBeNull(); // p80 cannot become a mule
     expect(readReady(undefined, () => { throw new Error('not read'); })).toEqual([]);
     expect(readReady('f', () => JSON.stringify({ characters: [ready('a', 0, 1), { key: 'broken' }] })).map((c) => c.key)).toEqual(['a']);
     expect(() => readReady('f', () => '{}')).toThrow('characters');

@@ -17,9 +17,21 @@ export async function teleloc(ctx: CaseContext, c: ReleaseClient, to: Spot): Pro
   await c.sleep(2500);
 }
 
-/** A recall (`/mp`, `/dn`): it takes several seconds, and it also sets the realm a later `@teleloc` stays in. */
+/**
+ * A recall (`/mp`, `/dn`): it takes several seconds, and it also sets the realm a later `@teleloc` stays in. Asked again while the server says
+ * the character is too busy. From inside the same landblock only the portal space shows that it happened: a `@teleloc` sent before that would
+ * be undone by the recall.
+ */
 export async function recall(ctx: CaseContext, c: ReleaseClient, command: string, landblock: number): Promise<void> {
-  const lines = await c.send(command, { timeoutMs: 3000, quietMs: 1000 });
+  const there = landblockOf((await c.self()).cell) === landblock;
+  let since = await c.mark();
+  let lines = await c.send(command, { timeoutMs: 3000, quietMs: 1000 });
+  for (let tries = 0; tries < 6 && lines.some((l) => /You're too busy!/.test(l)); tries++) {
+    await c.sleep(3000);
+    since = await c.mark();
+    lines = await c.send(command, { timeoutMs: 3000, quietMs: 1000 });
+  }
+  if (there) ctx.require((await c.waitLine(/In Portal Space/, since, 35_000)).line, `${command} from inside landblock ${hex(landblock, 4)} did not start: ${lines.join(' | ') || 'no answer'}`);
   ctx.require(await waitLandblock(c, landblock, 35_000), `${command} did not arrive in landblock ${hex(landblock, 4)}: ${lines.join(' | ') || 'no answer'}`);
   await c.sleep(2500);
 }
