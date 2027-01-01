@@ -1,6 +1,6 @@
 /**
  * W-7: leaving a Thread on the World Event's teaser line costs no entry (ACE #2906). The control: the same walk out without an event does cost one.
- * It needs a server on which no event ended in the last 15 minutes: give it a group without W-1 to W-5 (cases run in id order).
+ * It needs a server on which no event ended in the last 15 minutes: give it a group without W-1 to W-6 (cases run in id order).
  */
 import { readFileSync } from 'node:fs';
 import { FIELD, Listener, protect, shelterOpen, stopAfter, stopEvent } from '../event.ts';
@@ -37,7 +37,7 @@ export const w7: ReleaseCase = {
     const control = await enter(ctx, plain, gem);
     const afterControl = await entries(plain, gem);
     const verdict = judgeControl(control.line, opened - afterControl, sheltered);
-    ctx.require(verdict !== 'blocked', 'an earlier World Event on this server still has its return window open, and the control used up its one free return: give W-7 a server without W-1 to W-5');
+    ctx.require(verdict !== 'blocked', 'an earlier World Event on this server still has its return window open, and the control used up its one free return: give W-7 a server without W-1 to W-6');
     ctx.check('control: without an event, coming back costs an entry', verdict === 'pass', `entries ${opened} -> ${afterControl}; "${control.line}"`);
 
     const instance = (await runOf(staff, plain.name))?.instance;
