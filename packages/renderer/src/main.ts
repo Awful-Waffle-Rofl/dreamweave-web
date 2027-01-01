@@ -315,7 +315,7 @@ import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
-import { isAutomationTarget } from './dreamweave/combat/friendlyFighter.js';
+import { autoTargetPick, isAutomationTarget } from './dreamweave/combat/friendlyFighter.js';
 import { healthFeedCovers } from './dreamweave/combat/healthBars.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
 import { applyMatrix4Point, worldToNdcInto, worldToViewInto, type CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
@@ -487,7 +487,7 @@ import { headingForYaw, yawForHeading } from './world/Heading.js';
 import { LocalPlayerSticky, applyStickStep } from './player/LocalSticky.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
 import {
-  selectNextCompassItem, selectCycle, fellowIterationOrder, selectNextFellow, selectPreviousFellow,
+  selectCycle, fellowIterationOrder, selectNextFellow, selectPreviousFellow,
   SelectionType, type SelectCycle, type SelectNextCandidate, type SelectNextContext, type SelectNextReference, selectNextReference} from './controllers/SelectNext.js';
 import { CombatController, shouldClearMeleeChainOnModeChange, clearAutoAttackChain, resetMeleeChain, getMeleeCylinderDistance, serializeTargetedMissileAttack } from './controllers/CombatController.js';
 import {
@@ -16225,7 +16225,7 @@ async function main() {
       selectNextCompassItem: () => {
         const inputs = selectNextInputs();
         if (!inputs) return;
-        const guid = selectNextCompassItem(inputs.candidates, inputs.ctx);
+        const guid = autoTargetPick(inputs.candidates, inputs.ctx, (g) => serverObjectManager?.getObject(g)?.weenieClassId);
         if (guid) rynthSelection.host(guid);
       },
       // GAP.client-busy-cursor-count — HandleCommenceAttackEvent / HandleAttackDoneEvent.
