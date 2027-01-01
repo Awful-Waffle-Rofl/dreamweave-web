@@ -40,7 +40,7 @@ async function portrait(ctx: CaseContext, c: ReleaseClient, dir: string): Promis
     await clear();
     const now = await boss();
     if (!now) break;
-    await c.evaluate(`(async () => { window.__acAgent.closeWindow('all'); window.__acAgent.turn(${now.bearing}); return true; })()`);
+    await c.evaluate(`(async () => { window.__acAgent.close('all'); window.__acAgent.turn(${now.bearing}); return true; })()`);
     for (let i = 0; i < 6; i++) { await draw(); await ctx.sleep(400); }
     for (let i = 1; i <= 8; i++) {
       await draw();
