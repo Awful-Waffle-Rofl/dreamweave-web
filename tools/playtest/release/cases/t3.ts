@@ -9,9 +9,9 @@ import { endAfter, enter, ensureThreads, leave, pack, parseBankedNotes, pressGem
 const LURE = 1008703;
 /** A Blank Augmentation Gem takes one slot each. */
 const FILLER = 29295;
-/** Deletes per restore: each restore has 60 s, and a pack with side packs holds under 300. */
-const BATCH = 25;
-const BATCHES = 12;
+const FILLER_NAME = 'Blank Augmentation Gem';
+/** One restore deletes them all: 110 took 149 s live, and a pack with side packs holds under 300. */
+const DELETE_LIMIT_MS = 600_000;
 const RETURNED = /The Skyward Trial could not find room in this thread\. Your Lure is returned to you\./;
 const REFUNDED = /The Skyward Trial could not find room in this thread\. (\d+) Promissory Notes are returned to your bank for the Lure\./;
 
@@ -21,35 +21,36 @@ const banked = async (c: ReleaseClient): Promise<number | null> => parseBankedNo
 const fillers = async (c: ReleaseClient, held: ReadonlySet<number>): Promise<number[]> =>
   (await c.inventory()).filter((i) => i.wcid === FILLER && !held.has(i.guid)).map((i) => i.guid);
 
-/**
- * Take up to one batch of the filler gems this case made out of the pack. `@delete` acts on what the server holds as the target, so each
- * is appraised and selected first and must be gone after. Where that leaves it there, it and the rest of the batch are dropped on the
- * ground instead (this case runs on a private server only); one that survives both stops the batch.
- */
-async function deleteFillers(c: ReleaseClient, held: ReadonlySet<number>): Promise<void> {
-  let drop = false;
-  let said = '';
-  for (const guid of (await fillers(c, held)).slice(0, BATCH)) {
-    const gone = async (ms: number): Promise<boolean> => (await c.waitFor(async () => (!(await c.inventory()).some((i) => i.guid === guid) ? true : null), ms)) !== null;
-    if (!drop) {
-      await c.evaluate(`(async () => { await window.__acAgent.appraise(${guid}); window.__acAgent.select(${guid}); return true; })()`);
-      await c.sleep(300);
-      said = (await c.send('@delete', { timeoutMs: 2000, quietMs: 500 })).slice(-2).join(' | ');
-      if (await gone(2000)) continue;
-      drop = true;
-    }
-    const dropped = await c.evaluate<string>(`(async () => String((await window.__acAgent.drop(${guid})).message ?? ''))()`);
-    if (!(await gone(5000))) throw new Error(`filler ${guid} is still in the pack after @delete (${said || 'no reply'}) and a drop (${dropped.slice(0, 160)}); stopped`);
+/** The name in the server's "has deleted 0x...:Name" line when it is not the filler: `@delete` took something else. */
+export function deletedOther(lines: readonly string[]): string | null {
+  for (const line of lines) {
+    const name = /has deleted 0x[0-9A-F]+:([^"]+?)"?\s*$/i.exec(line)?.[1];
+    if (name !== undefined && name !== FILLER_NAME) return name;
   }
+  return null;
 }
 
-/** Registered before the first filler is made. Restores run last first, so the check is registered first and runs after the deletes. */
-function removeFillersAfter(ctx: CaseContext, held: ReadonlySet<number>): void {
-  ctx.restore('no filler gem left in the staff pack', async (c) => {
-    const left = await fillers(c.staff, held);
-    if (left.length) throw new Error(`${left.length} filler gem(s) are still in the staff pack`);
-  });
-  for (let n = 1; n <= BATCHES; n++) ctx.restore(`delete the filler gems (${n} of ${BATCHES})`, async (c) => deleteFillers(c.staff, held));
+/**
+ * Delete the filler gems this case made. `@delete` acts on what the server holds as the target (a creature or mana target comes before the
+ * appraised item), so each gem is appraised and selected first and must be gone after. The first answer that names anything else, or a gem
+ * that stays, stops the deletes. The gem is attuned, so there is no dropping it instead.
+ */
+async function deleteFillers(ctx: CaseContext, c: ReleaseClient, held: ReadonlySet<number>): Promise<void> {
+  const mine = await fillers(c, held);
+  let said = '';
+  for (const guid of mine) {
+    await c.evaluate(`(async () => { await window.__acAgent.appraise(${guid}); window.__acAgent.select(${guid}); return true; })()`);
+    await c.sleep(300);
+    const lines = await c.send('@delete', { timeoutMs: 2000, quietMs: 500 });
+    said = lines.slice(-2).join(' | ');
+    const other = deletedOther(lines);
+    if (other !== null) throw new Error(`@delete removed "${other}" instead of filler ${guid}; stopped`);
+    const gone = await c.waitFor(async () => (!(await c.inventory()).some((i) => i.guid === guid) ? true : null), 5000);
+    if (gone === null) throw new Error(`filler ${guid} is still in the pack after @delete (${said || 'no reply'}); stopped`);
+  }
+  const left = await fillers(c, held);
+  if (left.length) throw new Error(`${left.length} filler gem(s) are still in the staff pack`);
+  ctx.log(`filler gems deleted: ${mine.length}; last answer: ${said || 'none'}`);
 }
 
 export const t3: ReleaseCase = {
@@ -78,7 +79,8 @@ export const t3: ReleaseCase = {
 
     press = await toPress(ctx);
     const second = await pressGem(ctx, press, LURE);
-    removeFillersAfter(ctx, await pack(staff));
+    const held = await pack(staff);
+    ctx.restore('no filler gem left in the staff pack', async (c) => deleteFillers(ctx, c.staff, held), DELETE_LIMIT_MS);
     for (let i = 0; i < 300 && (await freeSlots(staff)) > 0; i++) { await staff.raw.sendRaw(`@ci ${FILLER}`); await ctx.sleep(200); }
     await ctx.sleep(1500);
     const free = await freeSlots(staff);

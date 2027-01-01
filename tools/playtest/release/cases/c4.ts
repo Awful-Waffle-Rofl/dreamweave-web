@@ -54,9 +54,9 @@ function shardSchema(): string | null {
   return realm.servers.find((s) => s.console === process.env.AC_REALM_CONSOLE)?.shardSchema ?? null;
 }
 
-/** The read of the account's vault index (ShardDatabase.GetAccountVaults): not the stack ledger, the classes or the barrel. */
+/** The read of one account's vault index (ShardDatabase.GetAccountVaults): not the all-account lists, the stack ledger, the classes or the barrel. */
 export function isVaultIndexRead(statement: string): boolean {
-  return /FROM\s+`account_vault`(?!\w)/i.test(statement); // no \b: a batch-mode newline arrives as the letters \n before FROM
+  return /FROM\s+`account_vault`(?!\w)[\s\S]*WHERE[\s\S]*`account_id`\s*=/i.test(statement); // no \b: a batch-mode newline arrives as the letters \n before FROM
 }
 
 /** The store was retired and loaded again: the immediate reopen read no vault index, the reopen after the wait did. */

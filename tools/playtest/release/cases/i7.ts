@@ -19,9 +19,10 @@ export const i7: ReleaseCase = {
     const recruit = ctx.client('recruit');
     ctx.require(!recruit.raw.ready, 'I-7 needs a character made for this run, not a ready-made one');
     /** A setup step the page refuses leaves the starting point unreached. */
-    const must = async (c: ReleaseClient, action: string, arg?: string): Promise<void> => {
+    const must = async (c: ReleaseClient, action: string, arg?: string): Promise<string> => {
       const a = await act(c, action, arg);
       ctx.require(a.ok, `${c.name}: fellowship ${action} did not go through: ${a.message.slice(0, 200)}`);
+      return a.message;
     };
     await recall(ctx, staff, '/mp', 0x01f5);
     await summon(ctx, staff, leader);
@@ -31,7 +32,7 @@ export const i7: ReleaseCase = {
     ctx.restore('fellowship disbanded', async (c) => { await act(c.client('leader'), 'disband'); });
     await must(leader, 'create', 'Relcheck');
     let asked: string[] = [];
-    const answer = (await act(leader, 'recruit', recruit.name)).message;
+    await act(leader, 'recruit', recruit.name);
     const joined = await recruit.waitFor(async () => { asked = [...asked, ...await requests(recruit)]; return (await pane(recruit)).includes(leader.name) ? true : null; }, 10_000);
     const mine = await pane(leader);
     ctx.check('the new character joins at once', joined !== null && asked.length === 0 && mine.includes(recruit.name),
@@ -43,9 +44,9 @@ export const i7: ReleaseCase = {
     ctx.restore('fellowship requests accepted again', async (c) => { await act(c.client('recruit'), 'auto', 'on'); });
     await must(recruit, 'auto', 'off');
     await ctx.sleep(1500);
-    await act(leader, 'recruit', recruit.name);
+    const answer = await must(leader, 'recruit', recruit.name);
     const dialog = await recruit.waitFor(async () => (await requests(recruit))[0], 10_000);
-    ctx.check('control: with auto accept off the character is asked first', dialog !== null, dialog ? `dialog: "${dialog}"` : `no dialog; recruit's pane: ${(await pane(recruit)).replace(/\s+/g, ' ').slice(0, 220)}; recruit answer: ${answer.slice(0, 120)}`);
+    ctx.check('control: with auto accept off the character is asked first', dialog !== null, dialog ? `dialog: "${dialog}"` : `no dialog; recruit's pane: ${(await pane(recruit)).replace(/\s+/g, ' ').slice(0, 220)}; the leader's invite answer: ${answer.slice(0, 120)}`);
     if (dialog) await recruit.answerDialog('No');
     ctx.log(`characters: ${leader.name} (${leader.raw.ready ? 'ready-made' : 'new'}), ${recruit.name} (${recruit.raw.ready ? 'ready-made on this server' : 'new'})`);
   },

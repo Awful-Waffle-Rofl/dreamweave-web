@@ -1,6 +1,7 @@
 /** Release check: the pure parts of the Thread helper (tools/playtest/release/thread.ts) and of the Speed claim helper (speed.ts). */
 import { describe, expect, it } from 'vitest';
 import { isVaultIndexRead, ownIndexReads, parseLogged, storeReloaded } from '../tools/playtest/release/cases/c4.ts';
+import { deletedOther } from '../tools/playtest/release/cases/t3.ts';
 import { pickReady, type ReadyCharacter } from '../tools/playtest/release/ready.ts';
 import { paidMarks, paidOutAnswer, seasonIsNow } from '../tools/playtest/release/speed.ts';
 import {
@@ -133,12 +134,15 @@ describe('Vault reload rule (C-4)', () => {
   it('counts only the read of the vault index', () => {
     expect(isVaultIndexRead('SELECT `a`.`id` FROM `account_vault` AS `a` WHERE `a`.`account_Id` = 3')).toBe(true);
     // As `mysql -B` prints a statement of several lines.
-    expect(isVaultIndexRead('SELECT `a`.`id`\\nFROM `account_vault` AS `a`')).toBe(true);
+    expect(isVaultIndexRead('SELECT `a`.`id`\\nFROM `account_vault` AS `a`\\nWHERE `a`.`account_Id` = 3')).toBe(true);
+    // The all-account lists name account_Id too, but not as a condition.
+    expect(isVaultIndexRead('SELECT DISTINCT `a`.`account_Id` FROM `account_vault` AS `a` ORDER BY `a`.`account_Id`')).toBe(false);
+    expect(isVaultIndexRead('SELECT `a`.`container_Guid` FROM `account_vault` AS `a`')).toBe(false);
     for (const other of ['account_vault_stack', 'account_vault_class', 'account_vault_barrel']) expect(isVaultIndexRead(`SELECT 1 FROM \`${other}\` AS \`a\``)).toBe(false);
   });
 
   it('counts only this server\'s index reads', () => {
-    const rows = parseLogged('7\tace_shard_2\tSELECT 1 FROM `account_vault` AS `a`\n9\tace_shard\tSELECT 1 FROM `account_vault` AS `a`\n9\tNULL\tSELECT 1 FROM `account_vault` AS `a`\n7\tace_shard_2\tSELECT 1 FROM `account_vault_stack` AS `a`');
+    const rows = parseLogged('7\tace_shard_2\tSELECT 1 FROM `account_vault` AS `a` WHERE `a`.`account_Id` = 3\n9\tace_shard\tSELECT 1 FROM `account_vault` AS `a` WHERE `a`.`account_Id` = 3\n9\tNULL\tSELECT 1 FROM `account_vault` AS `a` WHERE `a`.`account_Id` = 3\n7\tace_shard_2\tSELECT 1 FROM `account_vault_stack` AS `a`');
     expect(ownIndexReads(rows, 'ace_shard_2').count).toBe(1);
     expect(ownIndexReads(rows.slice(1), 'ace_shard_2').count).toBe(0);
   });
@@ -163,5 +167,15 @@ describe('Walk and client rules', () => {
     const pool: ReadyCharacter[] = [{ key: 'plain10', account: 'a', password: 'REDACTED', name: 'Tenfold', access: 0, level: 10, mule: false }];
     expect(pickReady(pool, { role: 'plain', as: 'recruit' })?.name).toBe('Tenfold');
     expect(pickReady(pool, { role: 'plain', as: 'recruit', fresh: true })).toBeNull();
+  });
+});
+
+describe('T-3 filler delete', () => {
+  it('stops on an answer that names anything but the filler', () => {
+    expect(deletedOther(['Tenfold has deleted 0x80000522:Drudge Prowler'])).toBe('Drudge Prowler');
+    expect(deletedOther(['You say on the Audit channel, "Tenfold has deleted 0x80000522:Round Shield"'])).toBe('Round Shield');
+    expect(deletedOther(['Tenfold has deleted 0x80000523:Blank Augmentation Gem', 'You say, "Tenfold has deleted 0x80000524:Blank Augmentation Gem"'])).toBeNull();
+    expect(deletedOther(['Delete failed. Object not found.'])).toBeNull();
+    expect(deletedOther([])).toBeNull();
   });
 });
