@@ -87,6 +87,23 @@ describe('no stage enabled: the frame is the canvas frame it was', () => {
     expect(r.fake.created('texture')).toEqual([]);
   });
 
+  it('a stage that reads the alpha as coverage: the scene target is cleared to alpha 0 and every world pass is told so; any other frame clears opaque and says nothing (the scene object is reused)', () => {
+    const r = rig();
+    const told: unknown[] = [];
+    const seen = (t: { coverage?: boolean }): void => { told.push(t.coverage === true); };
+    const draw = (needs: boolean, on: boolean): { clear: unknown; told: unknown[] } => {
+      (r.stage as { needsCoverage?: boolean }).needsCoverage = needs;
+      r.stage.on = on;
+      told.length = 0;
+      const from = r.fake.log.length;
+      r.draw({ acgl2: { invalidateGlState() {}, beginFrame() {}, drawSky: (t) => { seen(t); return 0; }, drawOpaque: seen, drawAlpha: seen } });
+      return { clear: r.fake.log.slice(from).find((c) => c.name === 'clearColor')!.args[3], told: [...told] };
+    };
+    expect(draw(true, true)).toEqual({ clear: 0, told: [true, true, true, true] });
+    expect(draw(false, true)).toEqual({ clear: 1, told: [false, false, false, false] }); // the chain with another stage
+    expect(draw(true, false)).toEqual({ clear: 1, told: [false, false, false, false] }); // the canvas frame
+  });
+
   it('the log is identical with no post dependency at all, over many frames (the chain being there costs nothing while no stage is enabled)', () => {
     const a = rig(), b = rig();
     for (let i = 0; i < 30; i++) { a.draw(); b.draw({ post: undefined }); }

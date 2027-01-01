@@ -176,6 +176,9 @@ export class Executor {
    */
   programHook: ((prog: LinkedProgram) => void) | null = null;
 
+  /** While true every pipeline leaves the target's alpha channel as it is (`DrawTarget.coverage`: the sky and the alpha list). */
+  holdAlpha = false;
+
   private apply(pl: ExecPipeline, prog: LinkedProgram): void {
     const c = this.cache;
     const gl = c.gl;
@@ -201,7 +204,7 @@ export class Executor {
     } else c.setStencilTest(false);
     c.setCull(pl.cullBack);
     if (pl.cullBack) c.cullFace(gl.BACK);
-    c.colorMask(pl.colorWrite, pl.colorWrite, pl.colorWrite, pl.colorWrite);
+    c.colorMask(pl.colorWrite, pl.colorWrite, pl.colorWrite, pl.colorWrite && !this.holdAlpha);
     if (pl.polygonOffset) c.setPolygonOffset(true, pl.polygonOffset.factor, pl.polygonOffset.units);
     else c.setPolygonOffset(false);
     if (prog.uPass || prog.uSoft) {

@@ -5,12 +5,12 @@
  * The per-object STATE (what is drawn, Emissive, rotation, position) is pinned against the three.js renderer in tests/verify-acgl2-sky-frame.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { Acgl2, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE, SkyPass, particleHostOf, ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
+import { Acgl2, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, SkyPass, particleHostOf, ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { SKY_EDGE_FADE_INNER, fitSkyPlanarUv, skyCloudScroll, skyEdgeWindow, skyWrapUnit } from '@ac/world-geom';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
-import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
+import { addChain, addMesh, blockId, frame, makeRec, matrix, rig } from './_harness/acgl2WorldRig.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const GFX = [0x01000a00, 0x01000a01, 0x01000a02, 0x01000a03, 0x01000a04];
@@ -481,6 +481,36 @@ describe('Acgl2 wiring: FrameInput.sky -> beginFrame -> drawSky -> SkyPass', () 
     expect(t.sky.stats.drawn[0]).toBe(3);
     expect(t.r.a.drawSky(target, 1)).toBe(2);
     expect(t.sky.stats.drawn[1]).toBe(1);
+  });
+
+  it('a target whose alpha is read as coverage (DrawTarget.coverage, the god rays): the sky and the alpha list leave the alpha alone, the opaque list and its leaves write it; any other target gets it from every pass', () => {
+    const masks = (rays: boolean) => {
+      const t = wired(), a = t.r.a, log = t.r.fake.log;
+      const s0 = t.r.w.addBlock(blockId(0, 0)), m = matrix(100, 48, 140); // in front of `frame`'s camera, which looks along +z
+      t.r.w.addPart(s0, addChain(t.r, [addMesh(t.r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA], { radius: 2 })]), m, m[12], m[13], m[14]);
+      const tgt = { framebuffer: null, width: 800, height: 600, coverage: rays };
+      a.beginFrame({ ...frame([100, 50, 100]), sky: t.input, multiPassAlpha: true } as never);
+      /** The colour mask at every colour draw of a step: 'rgb' or 'rgba' (a depth-only draw writes neither and is left out). */
+      const step = (run: () => void): string[] => {
+        const from = log.length, out: string[] = [];
+        let mask: unknown[] = [true, true, true, true];
+        for (let i = from - 1; i >= 0; i--) if (log[i]!.name === 'colorMask') { mask = log[i]!.args; break; }
+        run();
+        for (const c of log.slice(from)) { if (c.name === 'colorMask') mask = c.args; else if (/^drawElements/.test(c.name) && mask[0] === true) out.push(mask[3] === true ? 'rgba' : 'rgb'); }
+        return out;
+      };
+      const res = { sky0: step(() => a.drawSky(tgt, 0)), opaque: step(() => a.drawOpaque(tgt)), sky1: step(() => a.drawSky(tgt, 1)), alpha: step(() => a.drawAlpha(tgt)) };
+      const lastMask = log.filter((c) => c.name === 'colorMask').pop()!.args;
+      expect(lastMask).toEqual([true, true, true, true]); // nothing after the world inherits a held alpha
+      return res;
+    };
+    const canvas = masks(false), rays = masks(true);
+    expect(canvas.sky0.length * canvas.opaque.length * canvas.sky1.length * canvas.alpha.length).toBeGreaterThan(0); // control: every step draws something
+    for (const k of ['sky0', 'opaque', 'sky1', 'alpha'] as const) {
+      expect(new Set(canvas[k]), `canvas ${k}`).toEqual(new Set(['rgba']));
+      expect(rays[k].length, `rays ${k}`).toBe(canvas[k].length);
+      expect(new Set(rays[k]), `rays ${k}`).toEqual(new Set([k === 'opaque' ? 'rgba' : 'rgb']));
+    }
   });
 
   it('a SEALED cell frame (mode 2, no landscape) draws no sky in either pass and issues no GL work; an indoor view WITH the landscape (mode 1) draws pass 0 (retail GameSky::Draw runs only inside LScape::draw)', () => {

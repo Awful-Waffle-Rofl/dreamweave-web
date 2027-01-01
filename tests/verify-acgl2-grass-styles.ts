@@ -242,7 +242,7 @@ describe('GrassPass with a style: what the GL receives', () => {
       ms.p.stage(inputOf(style), [0, 0, 0], src);
       expect(ms.p.wantsSamples).toBe(true);
       ms.p.draw(4);
-      expect(ms.applied[0]).toMatchObject({ alphaToCoverage: true, blend: { src: 1, dst: 0, srcA: 0, dstA: 1 } });
+      expect(ms.applied[0]).toMatchObject({ alphaToCoverage: true, blend: { src: 1, dst: 0, srcA: 1, dstA: 0x303 } });
       expect((ms.log.filter((r) => r.name === 'uniform4fv')[0]!.args[1] as number[])[GRASS_S.alphaMode]).toBe(1);
       expect(ms.a2c).toEqual([false]); // restored after the draw
       expect(ms.p.stats).toMatchObject({ edge: 'a2c', samples: 4 });

@@ -47,7 +47,10 @@
     /* Only the 3D game canvas fills the viewport. The blanket `canvas{width:100%}`
        rule used to stretch every JS-created canvas (bitmap-font labels, icons,
        meters) to its container — smearing the loading-screen status text. */
-    #game-canvas { width: 100%; height: 100%; }
+    /* Near black, not the page's #111: the sky leaves the canvas a little transparent, except on a frame with sun rays, so
+       a grey behind it would make the clouds change brightness as the rays come and go. Not #000: isBlankWorld
+       (tools/screen-regression-lib.ts) tells a world that never drew from a black dungeon by this colour. */
+    #game-canvas { width: 100%; height: 100%; background: #010101; }
   </style>
 </head>
 <body>

@@ -121,9 +121,9 @@ export function largestChangedCluster(mask: Uint8Array, w: number, h: number, ce
 /**
  * HARNESS.scene-capture-blank-world: a scene whose WebGL world never drew
  * (a lost or evicted context; 2026-09-27 'Too many active WebGL contexts')
- * shows the page background through the canvas behind an intact HUD: white
- * then, the body's flat #111 now (a forced loseContext() live, 2026-10-11:
- * 87.5% of each half). Blank on BOTH sides, it diffs as unchanged and hides
+ * shows the background behind the canvas and an intact HUD: white then, the
+ * body's flat #111 later (a forced loseContext() live, 2026-10-11: 87.5% of
+ * each half), #game-canvas's own #010101 since 2026-12-31. Blank on BOTH sides, it diffs as unchanged and hides
  * any world regression in that scene.
  *
  * The test: one exact colour dominates both the top and the bottom half. A

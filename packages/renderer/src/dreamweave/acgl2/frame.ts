@@ -132,13 +132,13 @@ function clearColour(fog: SkyFogRecord, bg: FrameBackground | null, out: Float32
 }
 
 /**
- * Colour, depth and stencil clear of `framebuffer` with raw GL. The host owns the clear (README, host contract: "the host clears the target first"); acgl2 forgets its GL state right after
+ * Colour (alpha 1 unless the caller says otherwise), depth and stencil clear of `framebuffer` with raw GL. The host owns the clear (README, host contract: "the host clears the target first"); acgl2 forgets its GL state right after
  * (`invalidateGlState`), so nothing here has to be put back.
  */
 /** WebGL2 RASTERIZER_DISCARD (the constant is absent from the WebGL1 context type). */
 const RASTERIZER_DISCARD = 0x8c89;
 
-function clearTarget(gl: WebGL2RenderingContext | WebGLRenderingContext, framebuffer: WebGLFramebuffer | null, width: number, height: number, rgb: Float32Array): void {
+function clearTarget(gl: WebGL2RenderingContext | WebGLRenderingContext, framebuffer: WebGLFramebuffer | null, width: number, height: number, rgb: Float32Array, alpha = 1): void {
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
   gl.viewport(0, 0, width, height);
   gl.disable(gl.SCISSOR_TEST);
@@ -148,7 +148,7 @@ function clearTarget(gl: WebGL2RenderingContext | WebGLRenderingContext, framebu
   gl.stencilMask(0xff);
   gl.clearDepth(1);
   gl.clearStencil(0);
-  gl.clearColor(rgb[0], rgb[1], rgb[2], 1);
+  gl.clearColor(rgb[0], rgb[1], rgb[2], alpha);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 }
 
@@ -208,6 +208,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
       phase = 'post';
       deferMarkers = acgl2 !== null && typeof acgl2.drawMarkers === 'function';
       SCENE.framebuffer = null; SCENE.width = width; SCENE.height = height; SCENE.samples = undefined;
+      SCENE.coverage = post.coverage?.() === true;
       try {
         SCENE.framebuffer = post.begin(width, height, deferMarkers && acgl2!.markersActive?.() === true);
         // The chain knows how many samples it built (fewer than the canvas when its formats cap them); acgl2's foliage alpha-to-coverage reads it from the target instead of asking GL.
@@ -237,7 +238,8 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     if (input) { input.gradeInline = gradeInline; input.gradeWidth = gradeInline ? width : 0; input.gradeHeight = gradeInline ? height : 0; }
     if (input && input.hdrCeiling !== undefined && input.hdrCeiling > 1 && !gradeInline && !(post !== null && post.hdrTarget?.() === true)) input.hdrCeiling = 1;
     acgl2?.gpuFrameBegin?.();
-    clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));
+    // A target whose alpha is read as coverage (the god rays) starts at 0, "nothing solid here"; every other one is cleared opaque.
+    clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true), scene.coverage === true ? 0 : 1);
     if (input) input.skyProbeClear = CLEAR_RGB; // the colour this frame was cleared to: a sky probe's faces clear to it where no sky draw covers them (read during the frame only)
     phase = null;
     if (!acgl2 || !input) { finished = true; return { frameMs }; }
