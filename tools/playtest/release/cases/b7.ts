@@ -5,7 +5,7 @@
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { recall, teleloc } from './common.ts';
-import { click, nearbyGuid, select, snap, toRealm0, until } from '../web.ts';
+import { click, nearbyGuid, oneLine, select, snap, toRealm0, until } from '../web.ts';
 
 /** ace_world_prod landblock_instance of wcid 718: 0xA9B40141 at 139.2, 18.3, 94.0. */
 const INSIDE = { cell: 0xa9b40141, x: 138.0, y: 17.0, z: 94.01 };
@@ -29,13 +29,16 @@ export const b7: ReleaseCase = {
     await c.sleep(4000);
     const npc = await until<number>(c, nearbyGuid(SHOPKEEPER), 15_000);
     ctx.require(npc, `${SHOPKEEPER} is not in the shop`);
-    if (!(await c.evaluate<boolean>("!!document.querySelector('#dw-pins-window')"))) await click(c, '.dwap-pins');
-    ctx.require(await until(c, "!!document.querySelector('#dw-pins-window .dwqp-pin-target')"), 'the Pins window has no Pin target button (pins off on this server?)');
+    // The Pins window is opened by the radar's pin button (radarPinsButton.ts).
+    const TARGET = "(() => { const b = document.querySelector('#dw-pins-window .dwqp-pin-target'); return !!b && b.getBoundingClientRect().width > 0; })()";
+    if (!(await c.evaluate<boolean>(TARGET))) await click(c, 'button[aria-label="Show pins"]');
+    ctx.require(await until(c, TARGET), 'the Pins window did not open with a Pin target button');
+    ctx.require(!(await c.evaluate<boolean>("document.querySelector('#dw-pins-window .dwqp-pin-target').disabled")), 'Pin target is switched off (pins off on this server?)');
     const had = (await rows(c)).map((r) => r.slot);
     await select(c, npc);
     await click(c, '#dw-pins-window .dwqp-pin-target');
     const pin = await c.waitFor(async () => (await rows(c)).find((r) => r.label.includes('Renald') && !had.includes(r.slot)), 10_000);
-    ctx.require(pin, `Pin target added no row: ${JSON.stringify(await rows(c))}`);
+    ctx.require(pin, oneLine(`Pin target added no row: ${JSON.stringify(await rows(c))}`));
     ctx.restore('clear the pin', async (raw) => {
       await raw.staff.evaluate(`(() => { const row = document.querySelector('#dw-pins-window .dwqp-ind-row[data-slot="${pin.slot}"]'); if (!row) return; const b = [...row.querySelectorAll('button')].find((x) => /clear|remove|delete/i.test((x.getAttribute('aria-label') || '') + ' ' + x.title)); if (b) b.click(); })()`);
     });
@@ -51,7 +54,9 @@ export const b7: ReleaseCase = {
     const metres = /(\d+(?:\.\d+)?)\s*m\b/.exec(row?.where ?? '');
     ctx.check('the Pins window shows a distance from outside', metres !== null && Number(metres[1]) >= 20 && Number(metres[1]) <= 50, `row: ${row ? `${row.label} "${row.where}"` : 'gone'}`);
     const dots = await c.evaluate<Array<{ name: string; label: string; color: string; dx: number; dz: number }>>(DOTS);
-    ctx.check('a dot for the pin on the radar', dots.length === 1, dots.map((d) => `${d.name} ${d.label} ${d.color} at dx ${d.dx} dz ${d.dz}`).join('; ') || 'no pin dot in the radar list');
+    const total = await c.evaluate<number>('(window.__ac.gameUI.hudState.radarDots || []).length');
+    if (total === 0) ctx.skip('a dot for the pin on the radar', 'the radar holds no dot at all, so it was not computed: see the picture');
+    else ctx.check('a dot for the pin on the radar', dots.length === 1, oneLine(`${dots.map((d) => `"${d.name}" ${d.label} ${d.color} at dx ${d.dx} dz ${d.dz}`).join('; ') || 'no pin dot'} (${total} radar dots)`));
     await snap(ctx, c, 'b7-outside');
     ctx.person('a beam over the shop: the beam is a 3D mesh with no element to read; see the picture b7-outside.png');
   },

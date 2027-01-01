@@ -6,7 +6,7 @@
 import { MATERIAL_NAMES } from '../../../../packages/shared/src/loot/MaterialTypes.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { handOver, recall, summon, teleloc } from './common.ts';
-import { ASSESS_TEXTS, countOf, createMonster, FAR_SPOT, hookText, hoverItem, immortal, materialName, materialNameProblem, nearbyGuid, press, realmLine, select, snap, staffTargets, toRealm0, until, visibleTexts } from '../web.ts';
+import { ASSESS_TEXTS, countOf, createMonster, FAR_SPOT, hookText, hoverItem, immortal, materialName, materialNameProblem, nearbyGuid, oneLine, press, realmLine, select, snap, staffTargets, toRealm0, until, visibleTexts } from '../web.ts';
 
 const LINEN_WCID = 20987;
 /** A low-level monster first; the Monouga's larger loot only if no material item turned up. */
@@ -17,15 +17,11 @@ const MATERIALS = Object.values(MATERIAL_NAMES).filter((m) => m !== 'Unknown');
 
 interface Held { guid: number; name: string; wcid?: number; where: string }
 const held = (c: ReleaseClient): Promise<Held[]> => c.evaluate<Held[]>('window.__acAgent.inventory().map((i) => ({ guid: i.guid, name: i.name, wcid: i.wcid, where: i.where }))');
-/** Every tooltip text on the page (what each cell shows on hover). */
-const tooltips = (c: ReleaseClient, needle: string): Promise<string[]> =>
-  c.evaluate<string[]>(`[...document.querySelectorAll('[data-ac-tooltip-text]')].filter((e) => e.getBoundingClientRect().width > 0 && e.dataset.acTooltipText.includes(${JSON.stringify(needle)})).map((e) => e.dataset.acTooltipText)`);
-
 /** The names drawn for one item right now, each judged. */
 function judge(ctx: CaseContext, place: string, texts: string[], raw: string, material: string): void {
   const problems = texts.map((t) => ({ t, p: materialNameProblem(t, raw, material) })).filter((x) => x.p !== null);
   ctx.check(`${place}: "${materialName(raw, material)}"`, texts.length > 0 && problems.length === 0,
-    texts.length === 0 ? `no name drawn holding "${raw}" or "${materialName(raw, material)}"` : problems.length > 0 ? problems.map((x) => `"${x.t}" ${x.p}`).join('; ') : texts.map((t) => `"${t}"`).join(', '));
+    oneLine(texts.length === 0 ? `no name drawn holding "${raw}" or "${materialName(raw, material)}"` : problems.length > 0 ? problems.map((x) => `"${x.t}" ${x.p}`).join('; ') : texts.map((t) => `"${t}"`).join(', ')));
 }
 
 /** What the page shows that names this item: visible drawn text holding its core word, the hover tooltip left out. */
@@ -75,7 +71,7 @@ function doubled(texts: string[]): string[] {
 }
 
 /** The item cells on screen, by object id. */
-const CELLS = "[...document.querySelectorAll('[data-ac-tooltip-text][data-ac-item-guid]')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => ({ guid: Number(e.dataset.acItemGuid), text: e.dataset.acTooltipText }))";
+const CELLS = "[...document.querySelectorAll('[data-ac-tooltip-text][data-ac-item-guid]')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => ({ guid: Number(e.dataset.acItemGuid), text: e.dataset.acTooltipText.split(String.fromCharCode(10))[0] }))";
 interface Cell { guid: number; text: string }
 const prefixedBy = (t: string): boolean => MATERIALS.some((m) => t.replace(/^\d+ /, '').startsWith(`${m} `));
 
@@ -112,6 +108,17 @@ async function corpse(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
     `${tried.join('; ')} || ${shown.join('; ')} || with a material in front: ${prefixed.length} || doubled: ${doubled(shown).join('; ') || 'none'}`);
 }
 
+/** Each ware's hover text (first line) in the category on show. */
+const WARES = "[...document.querySelectorAll('[data-item-cell]')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => (e.dataset.acTooltipText || '').split(String.fromCharCode(10))[0])";
+/** Opens the vendor's category menu (element 0x100000bf) and gives its rows. */
+async function menuRows(c: ReleaseClient): Promise<string[]> {
+  if (!(await c.evaluate<boolean>("!!document.querySelector('[data-vendor-filter-list]')"))) {
+    await c.evaluate(`(() => { const e = [...document.querySelectorAll('[data-element-id="0x100000bf"]')].find((x) => x.getBoundingClientRect().width > 0); if (e) e.click(); })()`);
+    await c.sleep(800);
+  }
+  return c.evaluate<string[]>("[...((document.querySelector('[data-vendor-filter-list]') || {}).children || [])].map((r) => { const t = r.querySelector('[data-rc-text]'); return (t && t.dataset.rcText) || r.textContent || ''; })");
+}
+
 async function vendor(ctx: CaseContext, staff: ReleaseClient, c: ReleaseClient): Promise<void> {
   await recall(ctx, staff, '/mp', 0x01f5);
   await toRealm0(ctx, staff, VENDOR);
@@ -122,15 +129,34 @@ async function vendor(ctx: CaseContext, staff: ReleaseClient, c: ReleaseClient):
   if (!/\[REALM\] id=0\b/.test(realm)) return ctx.skip('at a vendor', `the plain character is not in realm 0: ${realm}`);
   if (!(await until(c, nearbyGuid(VENDOR.name), 15_000))) return ctx.skip('at a vendor', `the ${VENDOR.name} is not there for the plain character`);
   const r = await c.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.vendorAt(${JSON.stringify(VENDOR.name)})`);
-  await c.sleep(4000);
-  const texts = [...new Set([...(await tooltips(c, 'Foolproof')), ...(await visibleTexts(c, 'Foolproof')).map((s) => s.text)])];
+  await until(c, `${WARES}.length > 0`, 10_000);
+  await c.sleep(1500);
+  const seen = new Set<string>();
+  const categories = await menuRows(c);
+  let shownIn = '';
+  let cells = 0;
+  for (let row = 0; row < categories.length && !shownIn; row++) {
+    await menuRows(c);
+    await c.evaluate(`document.querySelector('[data-vendor-filter-list]').children[${row}].click()`);
+    await c.sleep(1200);
+    const tips = await c.evaluate<string[]>(WARES);
+    // Each ware is selected in turn: the name over the list is then that ware's.
+    for (let i = 0; i < tips.length; i++) {
+      await c.evaluate(`(() => { const e = [...document.querySelectorAll('[data-item-cell]')].filter((x) => x.getBoundingClientRect().width > 0)[${i}]; if (e) e.click(); })()`);
+      await c.sleep(400);
+      for (const t of await visibleTexts(c, 'Foolproof')) seen.add(oneLine(t.text));
+      if (i === 0 && seen.size === 0 && !tips.some((t) => t.includes('Foolproof'))) break;
+    }
+    for (const t of tips) if (t.includes('Foolproof')) seen.add(t);
+    if (seen.size > 0) { shownIn = categories[row]!; cells = tips.length; }
+  }
   await snap(ctx, c, 'b3-vendor');
-  if (texts.length === 0) return ctx.skip('at a vendor', `no "Foolproof" name on screen (${r.message.slice(0, 200)})`);
-  const bad = texts.filter((t) => {
-    const m = MATERIALS.filter((x) => t.includes(x));
-    return !(m.length >= 1 && t.indexOf(m[0]!) < t.indexOf('Foolproof') && m.every((x) => countOf(t, x) === 1));
-  });
-  ctx.check('at a vendor: the material in front, never twice', bad.length === 0, `${texts.length} names: ${texts.slice(0, 6).join('; ')}${bad.length ? ` || wrong: ${bad.slice(0, 4).join('; ')}` : ''}`);
+  if (seen.size === 0) return ctx.skip('at a vendor', oneLine(`no "Foolproof" name in any category (${categories.join(', ') || 'the category menu did not open'}); ${r.message.slice(0, 160)}`));
+  const texts = [...seen];
+  const right = (t: string): boolean => MATERIALS.some((m) => new RegExp(`^(\\d+ )?${m} Foolproof\\b`).test(t) && countOf(t, m) === 1);
+  const bad = texts.filter((t) => !right(t));
+  ctx.check('at a vendor: the material in front, never twice', bad.length === 0,
+    `category "${shownIn}", ${cells} wares, ${texts.length} Foolproof names: ${texts.join('; ')}${bad.length ? ` || wrong: ${bad.join('; ')}` : ''}`);
 }
 
 export const b3: ReleaseCase = {

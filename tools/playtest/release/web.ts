@@ -297,3 +297,6 @@ export const ASSESS_TEXTS = `(() => {
   if (!w || w.getBoundingClientRect().width === 0) return null;
   return [...new Set([...w.querySelectorAll('canvas[data-rc-text]')].filter((e) => e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== 'hidden').map((e) => e.dataset.rcText))];
 })()`;
+
+/** An evidence string on one line: tooltips and server messages carry line breaks. */
+export const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, ' / ');
