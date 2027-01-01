@@ -344,6 +344,7 @@ import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { registerResetUiCommand } from './dreamweave/ui/snap/resetUiCommand.js';
 import { TellPartners } from './dreamweave/chat/tellPartners.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
+import { withWorkerTimers } from './dreamweave/autoplay/hiddenPace.js';
 import { agentYawHost } from './dreamweave/autoplay/agentYawHost.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
@@ -19527,7 +19528,7 @@ async function main() {
     // DreamWeave fork: the auto-play runtime (Auto Fight / Patrol): the same agent runtime, started headless (no
     // window.__acAgent) and only under autoPlayAllowed(). Lazy: the auto-play toggle calls it on first use, so a player
     // who never turns auto-play on pays nothing per frame. The plugin surfaces below stay unbuilt (pluginSurfacesAllowed).
-    const startAutoPlayRuntime = guardStartAutoPlay(() => startAgentImplCore(false));
+    const startAutoPlayRuntime = guardStartAutoPlay(withWorkerTimers(() => startAgentImplCore(false))); // a hidden tab keeps auto-play's pace (autoplay/hiddenPace.ts)
     // DreamWeave fork: the AgentHost, apart from the AgentApi, routine engine and plugin surfaces that
     // startAgentImplCore builds on it, for a driver that must not start those. Call ensureAgentHost(), not this:
     // building twice would wrap gameUI.showExaminationWindow twice. The body keeps the indentation it had there.

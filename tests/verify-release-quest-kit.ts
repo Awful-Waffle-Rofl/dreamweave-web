@@ -129,7 +129,7 @@ describe('the restore of @attackable', () => {
 describe('the quest cases', () => {
   it('are in the registry with the clients they drive', () => {
     const needs = Object.fromEntries(CASES.map((c) => [c.id, c.needs.clients]));
-    expect(needs['C-1']).toEqual(['staff', { role: 'plain', as: 'mule' }, { role: 'plain', as: 'control' }]);
+    expect(needs['C-1']).toEqual(['staff', { role: 'plain', as: 'mule', maxLevel: 50 }, { role: 'plain', as: 'control' }]);
     expect(needs['Q-1']).toEqual(['staff', { role: 'plain', level: 150 }]);
     expect(needs['Q-3']).toEqual(['staff', 'plain']);
     expect(needs['I-6']).toEqual(['staff', { role: 'staff', as: 'mage' }]);

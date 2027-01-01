@@ -55,7 +55,7 @@ async function relog(ctx: CaseContext, c: ReleaseClient): Promise<void> {
 export const c3: ReleaseCase = {
   id: 'C-3',
   title: 'Extra pack slot for mule characters',
-  needs: { clients: ['staff', 'plain'] },
+  needs: { clients: ['staff', { role: 'plain', maxLevel: 50 }] },
   timeLimitS: 300,
   async run(ctx: CaseContext) {
     const { staff, plain: mule } = ctx;
