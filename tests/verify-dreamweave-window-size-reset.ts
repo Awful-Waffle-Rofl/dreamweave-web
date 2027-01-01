@@ -25,6 +25,8 @@ import { PANELS_WINDOW } from '../packages/renderer/src/ui/PanelsWindow.js';
 const SCOPE = 'acct:A';
 /** Window ids: floaty chat 2, main chat 8, panels 9, toolbar 10, stacked vitals 11, side vitals 17, power bar 13, radar 14, Quests 21, Quest List 22. (24 is the retired Kill Tasks window.) */
 const SIZED = [2, 3, 8, 9, 10, 11, 17, 13, 14, 15, 21, 22];
+/** The sizes the rig's PlayerModule options carry. */
+const DESKTOP_SIZES: Record<number, [number, number]> = { 2: [500, 300], 8: [600, 300], 9: [310, 700], 10: [310, 132], 14: [200, 200] };
 
 describe('window layout reset restores default sizes', () => {
   let H: GameUIFixture;
@@ -132,9 +134,11 @@ describe('window layout reset restores default sizes', () => {
   const noStoredSize = () => {
     for (const id of SIZED) {
       expect([id, local()[id]?.w, local()[id]?.h]).toEqual([id, undefined, undefined]);
+      // The desktop client's saved layout stays as received; the web client's own layout holds no size.
       const live = H.ui.serverChatOptions?.chatWindows.get(id);
-      expect([id, live?.w, live?.h]).toEqual([id, undefined, undefined]);
-      expect([id, H.ui.floatyWindowGeometry.get(id)?.w, H.ui.floatyWindowGeometry.get(id)?.h]).toEqual([id, undefined, undefined]);
+      expect([id, live?.w, live?.h]).toEqual([id, ...(DESKTOP_SIZES[id] ?? [undefined, undefined])]);
+      const stored = H.ui.storedFloatyWindowGeometry(id);
+      expect([id, stored.w, stored.h]).toEqual([id, undefined, undefined]);
     }
     for (const i of [1, 2]) expect([chatStored()[i]?.w, chatStored()[i]?.h]).toEqual([undefined, undefined]);
   };
@@ -237,12 +241,13 @@ describe('window layout reset restores default sizes', () => {
 
   it('a save carries no DreamWeave-only window, moved here or already stored, and keeps their local places', () => {
     const r = rig();
-    r.ui.applySnapPositions(new Map([[21, { x: 40, y: 50 }]]));
+    r.ui.savePageWindowGeometry(21, { x: 40, y: 50 });
     r.ui.serverChatOptions.chatWindows.set(23, { x: 5, y: 6 });
     // What an older client left for the retired Kill Tasks window (24): held in memory, in the options and in storage.
     r.ui.floatyWindowGeometry.set(24, { x: 60, y: 300 });
     r.ui.serverChatOptions.chatWindows.set(24, { x: 60, y: 300 });
-    expect([...r.ui.floatyWindowGeometry.keys()]).toEqual(expect.arrayContaining([21, 24]));
+    // 21 is held in the web layout, 24 in memory: neither may reach the save.
+    expect([r.ui.storedWindowPosition(21), r.ui.floatyWindowGeometry.has(24)]).toEqual([{ x: 40, y: 50 }, true]);
     const windows = r.ui.buildChatWindowOptionsData().chatWindows;
     expect([...windows.keys()].filter((id) => id >= 21 && id <= 24)).toEqual([]);
     expect([windows.get(8)?.x, windows.get(10)?.h, windows.get(14)?.w, windows.get(2)?.w]).toEqual([0, 132, 200, 500]);
