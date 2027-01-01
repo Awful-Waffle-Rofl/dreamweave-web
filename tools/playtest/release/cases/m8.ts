@@ -3,11 +3,11 @@ import { unprefixed, type CaseContext, type ReleaseCase } from '../lib.ts';
 import * as M from '../mule.ts';
 
 const AIM = 7; // Harm Other I: a few points, no projectile
-const FIRST = { wcid: M.TOUGH, name: 'Monstrous Mite' };
-const SECOND = { wcid: 27409, name: 'Burning Pillar' }; // 4955 health, casts nothing
+const FIRST = { wcid: M.TOUGH, name: 'Alpha' };
+const SECOND = { wcid: M.TOUGH, name: 'Bravo' };
 const RING = 1785;
 /** Your own spell damage line on `name` ("You scorch Bravo for 45 points with Flame Bolt I."). */
-const yours = (line: string, name: string, spell = ''): boolean => /^(Critical hit!\s+)?(You |With )/.test(unprefixed(line)) && line.includes(name) && line.includes(spell);
+const yours = (line: string, name: string, spell = ''): boolean => /^((Critical hit|Sneak Attack|Recklessness)!\s+)*(You |With )/.test(unprefixed(line)) && line.includes(name) && line.includes(spell);
 
 export const m8: ReleaseCase = M.watched({
   id: 'M-8',
@@ -31,8 +31,8 @@ export const m8: ReleaseCase = M.watched({
     await M.say(c, '/mule role fighter');
     const [a] = await M.create(ctx, c, FIRST.wcid);
     const [b] = await M.create(ctx, c, SECOND.wcid);
-    await M.dress(c, a!.guid, { resist: 0.02, harmless: true });
-    await M.dress(c, b!.guid, { resist: 0.02, harmless: true });
+    await M.dress(c, a!.guid, { name: FIRST.name, resist: 0.02, harmless: true });
+    await M.dress(c, b!.guid, { name: SECOND.name, resist: 0.02, harmless: true });
     await M.summon(ctx, c);
     const owner = (await c.self()).name;
     for (const [name, guid] of [[FIRST.name, a!.guid], [SECOND.name, b!.guid], [FIRST.name, a!.guid]] as const) {
