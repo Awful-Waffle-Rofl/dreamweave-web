@@ -7,7 +7,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO } from '../../lib/game-session.ts';
-import { Blocked, type CaseContext, type ReleaseClient } from './lib.ts';
+import { Blocked, type CaseClients, type CaseContext, type ReleaseClient } from './lib.ts';
 import { teleloc } from './cases/common.ts';
 
 // ── pure rules ──
@@ -55,6 +55,55 @@ export const SECTION_ORDER = ['progress', 'readyAgain', 'onCooldown', 'complete'
 export function inSectionOrder(seen: readonly string[]): boolean {
   const at = seen.map((s) => (SECTION_ORDER as readonly string[]).indexOf(s));
   return at.every((v, i) => v >= 0 && (i === 0 || v > at[i - 1]!));
+}
+
+/** The unit each "Order by" choice must put on its rows. */
+export const ORDER_UNITS: Readonly<Record<string, RegExp>> = { xp: /\bXP\b/, luminance: /\bluminance\b/, stamps: /\bstamps?\b/, mmds: /\bMMDs?\b/ };
+
+/** Why the sections (cooldowns left out) are not ordered by `order`: no number, another unit, or a row out of order. Null when they are. */
+export function orderByProblem(order: string, sections: ReadonlyArray<{ label: string; amounts: ReadonlyArray<string | null> }>): string | null {
+  const unit = ORDER_UNITS[order];
+  if (!unit) return `no unit known for "${order}"`;
+  const numbered = sections.flatMap((s) => s.amounts).filter((a): a is string => amountValue(a) !== null);
+  if (numbered.length === 0) return 'no row shows a number';
+  const other = numbered.filter((a) => !unit.test(a));
+  if (other.length > 0) return `${other.length} of ${numbered.length} numbered rows show another unit, e.g. "${other[0]}"`;
+  for (const s of sections) { const p = orderProblem(s.amounts.map(amountValue)); if (p) return `${s.label}: ${p}`; }
+  return null;
+}
+
+/** Why the Quests window is not showing its kill tasks: the tab body itself must hold a row or the empty line. Null when it does. */
+export function killTabProblem(tab: { pressed: string | null; body: string; rows: number }): string | null {
+  if (tab.pressed !== 'killTasks') return `the pressed tab is ${tab.pressed ?? 'none'}`;
+  return tab.rows > 0 || tab.body.includes('No kill tasks yet.') ? null : `the tab body holds no kill task row and no "No kill tasks yet.": "${tab.body.slice(0, 80)}"`;
+}
+
+/** Corpse cells judged by the client's own item list: each item with a material must read with that material in front, once. */
+export function corpseNames(
+  cells: ReadonlyArray<{ guid: number; text: string }>,
+  items: ReadonlyArray<{ guid: number; name: string; materialType?: number }>,
+  materials: Readonly<Record<number, string>>,
+): { checked: string[]; problems: string[] } {
+  const checked: string[] = [], problems: string[] = [];
+  for (const cell of cells) {
+    const item = items.find((i) => i.guid === cell.guid);
+    const material = item?.materialType ? materials[item.materialType] : undefined;
+    if (!item || !material || material === 'Unknown') continue;
+    checked.push(cell.text);
+    const p = materialNameProblem(cell.text, item.name, material);
+    if (p) problems.push(`"${cell.text}" ${p}`);
+  }
+  return { checked, problems };
+}
+
+/** The box under a Pins row after Directions: route rows, a note (planning, or why there is none), or nothing. */
+export interface RouteBox { note: boolean; text: string; rows: number }
+const NO_ROUTE = /No known route|another world|not available here|Target is gone|planner unavailable|You have arrived/;
+export function routeVerdict(box: RouteBox | null): { state: 'pass' | 'fail' | 'blocked'; evidence: string } {
+  if (!box) return { state: 'blocked', evidence: 'no route box' };
+  if (!box.note && box.rows > 0) return { state: 'pass', evidence: `${box.rows} route row(s): ${box.text}` };
+  if (box.note && NO_ROUTE.test(box.text)) return { state: 'fail', evidence: `no route: "${box.text}"` };
+  return { state: 'blocked', evidence: `no route yet: "${box.text}"` };
 }
 
 // ── the page ──
@@ -118,7 +167,11 @@ export interface Seen { text: string; x: number; y: number; w: number; h: number
 /** Every visible drawn or DOM text holding `needle`, the hover tooltip included. */
 export const visibleTexts = (c: ReleaseClient, needle: string): Promise<Seen[]> => c.evaluate<Seen[]>(`(() => {
   const out = [];
+  const ui = window.__ac && window.__ac.gameUI;
+  // The chat repeats item names ("... gives you ..."): the chat windows and the on-screen message box are never the label under test.
+  const chats = ui ? [ui.chatContainer, ...(ui.floatyChatInstances || []).map((i) => i.panelEl), document.querySelector('[data-element-id="0x10000048"]')].filter(Boolean) : [];
   for (const e of document.querySelectorAll('canvas[data-rc-text], [data-ac-text], span')) {
+    if (chats.some((box) => box.contains(e))) continue;
     const text = e.dataset.rcText || e.dataset.acText || (e.tagName === 'SPAN' && e.childElementCount === 0 ? e.textContent : '') || '';
     if (!text.includes(${q(needle)})) continue;
     const r = e.getBoundingClientRect();
@@ -301,15 +354,35 @@ export const ASSESS_TEXTS = `(() => {
 /** An evidence string on one line: tooltips and server messages carry line breaks. */
 export const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, ' / ');
 
+const IN_WORLD = "!!(window.__acAgent && window.__acAgent.self() && window.__acAgent.status().screen === 'world')";
+
+/** Load the address kept or built in the page itself (it may carry the login, so it never leaves the page) and wait for the world. */
+async function loadPage(c: ReleaseClient, urlExpression: string): Promise<boolean> {
+  await c.evaluate(`(() => { const to = ${urlExpression}; setTimeout(() => location.assign(to), 100); })()`);
+  await c.sleep(5000);
+  return (await c.waitFor(async () => c.evaluate<boolean>(IN_WORLD).catch(() => false), 180_000)) !== null;
+}
+
 /**
- * The page again with drawing on (the runner's pages do not draw, and a picture of such a page is one frame): for pictures of things only
- * the graphics card draws. The page hooks (`hookText`) are gone afterwards.
+ * The page again with `params` in its address, and back as it was when the case ends. The restore is registered first, so it is there when
+ * the load fails and runs after every other undo. `of` names the same client among the restore's own.
  */
-export async function drawPage(ctx: CaseContext, c: ReleaseClient): Promise<void> {
-  await c.evaluate("(() => { const u = new URL(location.href); u.searchParams.set('norender', '0'); setTimeout(() => location.assign(u.href), 100); })()");
+export async function forcedPage(ctx: CaseContext, c: ReleaseClient, params: Record<string, string>, of: (raw: CaseClients) => ReleaseClient): Promise<void> {
+  await c.evaluate("sessionStorage.setItem('rcBack', location.href)");
+  ctx.restore('the page as it was', async (raw) => {
+    const back = of(raw);
+    if (!(await loadPage(back, "sessionStorage.getItem('rcBack') || location.href"))) throw new Error('the page did not come back into the world');
+  });
+  const set = Object.entries(params).map(([k, v]) => `u.searchParams.set(${q(k)}, ${q(v)});`).join(' ');
+  ctx.require(await loadPage(c, `(() => { const u = new URL(location.href); ${set} return u.href; })()`), `the page with ${JSON.stringify(params)} did not get back into the world`);
   await c.sleep(5000);
-  const inWorld = await c.waitFor(async () => c.evaluate<boolean>("!!(window.__acAgent && window.__acAgent.self() && window.__acAgent.status().screen === 'world')").catch(() => false), 180_000);
-  ctx.require(inWorld, 'the drawing page did not get back into the world');
-  await c.sleep(5000);
+}
+
+/**
+ * The page with drawing on (the runner's pages do not draw, and a picture of such a page is one frame): for pictures of things only the
+ * graphics card draws. The page hooks (`hookText`) are gone afterwards.
+ */
+export async function drawPage(ctx: CaseContext, c: ReleaseClient, of: (raw: CaseClients) => ReleaseClient): Promise<void> {
+  await forcedPage(ctx, c, { norender: '0' }, of);
   ctx.log(`  drawing page; saved graphics settings: ${await c.evaluate<string>("localStorage.getItem('dw.gfx.v1') || 'none (the default)'")}`);
 }

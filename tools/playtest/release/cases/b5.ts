@@ -1,7 +1,6 @@
 /**
  * B-5: text stays put on resize (web #1045). The vitals window is widened by dragging its right edge (the window's own mouse handlers), its
- * numbers are measured against the window's centre, the character logs out and in, and it is narrowed again. The title half measures the
- * inventory panel's title against its close box; which other titled window a player would resize is left to a person.
+ * numbers are measured against the window's centre, the character logs out and in, and it is narrowed again.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { hookText, relog, snap } from '../web.ts';

@@ -6,7 +6,7 @@
 import { MATERIAL_NAMES } from '../../../../packages/shared/src/loot/MaterialTypes.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { handOver, recall, summon, teleloc } from './common.ts';
-import { ASSESS_TEXTS, countOf, createMonster, FAR_SPOT, hookText, hoverItem, immortal, materialName, materialNameProblem, nearbyGuid, oneLine, press, realmLine, select, snap, staffTargets, toRealm0, until, visibleTexts } from '../web.ts';
+import { ASSESS_TEXTS, corpseNames, countOf, createMonster, FAR_SPOT, hookText, hoverItem, immortal, materialName, materialNameProblem, nearbyGuid, oneLine, press, realmLine, select, snap, staffTargets, toRealm0, until, visibleTexts } from '../web.ts';
 
 const LINEN_WCID = 20987;
 /** A low-level monster first; the Monouga's larger loot only if no material item turned up. */
@@ -73,7 +73,8 @@ function doubled(texts: string[]): string[] {
 /** The item cells on screen, by object id. */
 const CELLS = "[...document.querySelectorAll('[data-ac-tooltip-text][data-ac-item-guid]')].filter((e) => e.getBoundingClientRect().width > 0).map((e) => ({ guid: Number(e.dataset.acItemGuid), text: e.dataset.acTooltipText.split(String.fromCharCode(10))[0] }))";
 interface Cell { guid: number; text: string }
-const prefixedBy = (t: string): boolean => MATERIALS.some((m) => t.replace(/^\d+ /, '').startsWith(`${m} `));
+/** The open corpse's items as the client holds them, with their material. */
+const CONTENTS = '(window.__ac.gameUI.containerItems || []).map((i) => ({ guid: i.guid, name: i.name, materialType: i.materialType }))';
 
 async function corpse(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
   // A far spot of the staff's own, so nobody else stands by the monster.
@@ -81,7 +82,7 @@ async function corpse(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
   await teleloc(ctx, staff, FAR_SPOT);
   await hookText(staff);
   await immortal(ctx, staff);
-  const shown: string[] = [];
+  const checked: string[] = [], problems: string[] = [], shown: string[] = [];
   const tried: string[] = [];
   const old = new Set<number>();
   for (const [wcid, name] of MONSTERS) {
@@ -96,16 +97,18 @@ async function corpse(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
     const before = new Set((await staff.evaluate<Cell[]>(CELLS)).map((x) => x.guid));
     const used = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.use(${body})`);
     await staff.sleep(5000);
-    const inside = (await staff.evaluate<Cell[]>(CELLS)).filter((x) => !before.has(x.guid)).map((x) => x.text);
-    tried.push(`${name}: ${inside.length} items${inside.length ? '' : ` (${used.message})`}`);
-    shown.push(...inside);
+    const inside = (await staff.evaluate<Cell[]>(CELLS)).filter((x) => !before.has(x.guid));
+    const judged = corpseNames(inside, await staff.evaluate<Array<{ guid: number; name: string; materialType?: number }>>(CONTENTS), MATERIAL_NAMES);
+    tried.push(`${name}: ${inside.length} items, ${judged.checked.length} with a material${inside.length ? '' : ` (${oneLine(used.message)})`}`);
+    shown.push(...inside.map((x) => x.text));
+    checked.push(...judged.checked);
+    problems.push(...judged.problems);
     await snap(ctx, staff, 'b3-corpse');
-    if (inside.some(prefixedBy)) break;
+    if (judged.checked.length > 0) break;
   }
-  const prefixed = shown.filter(prefixedBy);
-  if (prefixed.length === 0) return ctx.skip('on a corpse', `no item with a material in front was seen: ${tried.join('; ')}; items: ${shown.join('; ') || 'none'}`);
-  ctx.check('on a corpse: the material in front, never twice', doubled(shown).length === 0,
-    `${tried.join('; ')} || ${shown.join('; ')} || with a material in front: ${prefixed.length} || doubled: ${doubled(shown).join('; ') || 'none'}`);
+  if (checked.length === 0) return ctx.skip('on a corpse', `no item with a material was read: ${tried.join('; ')}; items: ${shown.join('; ') || 'none'}`);
+  ctx.check('on a corpse: every item with a material reads with it in front, once', problems.length === 0 && doubled(shown).length === 0,
+    oneLine(`${tried.join('; ')} || with a material: ${checked.join('; ')} || all: ${shown.join('; ')}${problems.length ? ` || wrong: ${problems.join('; ')}` : ''}${doubled(shown).length ? ` || doubled: ${doubled(shown).join('; ')}` : ''}`));
 }
 
 /** Each ware's hover text (first line) in the category on show. */
@@ -165,6 +168,7 @@ export const b3: ReleaseCase = {
   timeLimitS: 900,
   async run(ctx: CaseContext) {
     const staff = ctx.staff, c = ctx.plain;
+    ctx.restore('staff back to the Marketplace', (raw) => raw.staff.send('/mp', { timeoutMs: 3000, quietMs: 800 }));
     await recall(ctx, staff, '/mp', 0x01f5);
     await summon(ctx, staff, c);
     await staffTargets(ctx, staff, c);
@@ -197,8 +201,7 @@ export const b3: ReleaseCase = {
     ctx.log(`  GPU of this PC's browser: ${await c.evaluate<string>("(() => { const g = document.createElement('canvas').getContext('webgl2'); const e = g && g.getExtension('WEBGL_debug_renderer_info'); return e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'not readable'; })()")}`);
     await corpse(ctx, staff);
     await vendor(ctx, staff, c);
-    ctx.restore('staff back to the Marketplace', (raw) => raw.staff.send('/mp', { timeoutMs: 3000, quietMs: 800 }));
-    ctx.person('a loot filter with a name rule picks the same items as before: the panel picks the .utl file through an input that is never put in the page, and the case runner hands a case no Playwright page; only the stored names the rules match on were read');
+      ctx.person('a loot filter with a name rule picks the same items as before: the panel picks the .utl file through an input that is never put in the page, and the case runner hands a case no Playwright page; only the stored names the rules match on were read');
     await until(c, 'true', 100);
   },
 };

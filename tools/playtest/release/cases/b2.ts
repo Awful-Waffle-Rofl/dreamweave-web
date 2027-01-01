@@ -3,7 +3,7 @@
  * `@qst stamp`: the guide stamps and the tracker's own step rows of Content/quest-guides at ACE aa9d936ae.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { amountValue, click, inSectionOrder, openQuests, orderProblem, relog, snap, stampOn, staffTargets, targetPlain, until } from '../web.ts';
+import { amountValue, click, inSectionOrder, openQuests, orderByProblem, ORDER_UNITS, relog, snap, stampOn, staffTargets, targetPlain, until } from '../web.ts';
 
 /** Title, the section it must land in, the rows that put it there. */
 const QUESTS: Array<[string, string, string[]]> = [
@@ -14,6 +14,10 @@ const QUESTS: Array<[string, string, string[]]> = [
   ['Gear Knight Construction', 'complete', ['GearKnightConstructionCompletedTakahume']],
 ];
 const LABELS: Record<string, string> = { progress: 'In progress', readyAgain: 'Ready again', onCooldown: 'On cooldown', complete: 'Complete', unavailable: 'Not available yet', notStarted: 'Not started' };
+
+/** Content/quest-guides/AerbaxsProdigalLugian.json at ACE aa9d936ae: level 150 and requiresGuides BurRecall, so locked AND above a lower level. */
+const LOCKED_QUEST = "Aerbax's Prodigal Lugian";
+const LOCKED_LEVEL = 150;
 
 interface Row { title: string; sub: string; amount: string | null; time: string | null; red: string | null }
 interface Section { id: string; label: string; count: number; folded: boolean; rows: Row[] }
@@ -66,6 +70,8 @@ export const b2: ReleaseCase = {
   async run(ctx: CaseContext) {
     const staff = ctx.staff, c = ctx.plain;
     await staffTargets(ctx, staff, c);
+    const level = (await c.self()).level;
+    ctx.require(level < LOCKED_LEVEL, `the plain character is level ${level}: nothing here is both locked and above it`);
     ctx.restore('erase the plain character quest flags', async (raw) => {
       await targetPlain(ctx, raw.staff, raw.plain);
       await raw.staff.send('@qst erase *', { until: /erased/i, timeoutMs: 5000 });
@@ -106,8 +112,10 @@ export const b2: ReleaseCase = {
     ctx.check('filter Level too high: a pill, and only quests above the level', pills.join() === 'Level too high x' && view.length === 1 && view[0]!.id === 'unavailable' && gated.length > 0 && gated.every((r) => /^Lv \d+/.test(r.red ?? '')),
       `pills ${pills.join(', ')}; ${brief(view)}; rows without a red level mark: ${gated.filter((r) => !r.red).slice(0, 3).map((r) => `${r.title} (${r.sub})`).join('; ') || 'none'}; first: ${gated[0]?.title} ${gated[0]?.red}`);
     const locked = gated.filter((r) => r.sub.startsWith('Requires:'));
-    if (locked.length === 0) ctx.skip('locked and above the level: "Requires: X" with the red "Lv N+" mark', 'no quest here is both');
-    else ctx.check('locked and above the level: "Requires: X" with the red "Lv N+" mark', locked.every((r) => /^Lv \d+\+/.test(r.red ?? '')), `${locked.length} rows; first: ${locked[0]!.title}: "${locked[0]!.sub}" ${locked[0]!.red}`);
+    const known = gated.find((r) => r.title === LOCKED_QUEST);
+    ctx.check('locked and above the level: "Requires: X" with the red "Lv N+" mark',
+      locked.length > 0 && locked.every((r) => /^Lv \d+\+/.test(r.red ?? '')) && !!known && known.sub.startsWith('Requires: ') && known.red === `Lv ${LOCKED_LEVEL}+`,
+      `${locked.length} rows read "Requires: ..."; ${LOCKED_QUEST}: ${known ? `"${known.sub}" ${known.red}` : 'not in the filtered list'}`);
     await click(c, '#dw-quest-log .dwql-active .dwql-clear');
     view = await read(c);
     ctx.check('Clear removes the pills', (await c.evaluate<string[]>(PILLS)).length === 0 && view.length === all.length, brief(view));
@@ -116,16 +124,20 @@ export const b2: ReleaseCase = {
     for (const order of ['xp', 'luminance', 'stamps', 'mmds']) {
       const set = await c.evaluate<string>(`(() => { const s = document.querySelector('#dw-quest-log .dwql-order select'); if (![...s.options].some((o) => o.value === '${order}')) return [...s.options].map((o) => o.value).join(); s.value = '${order}'; s.dispatchEvent(new Event('change')); return 'ok'; })()`);
       if (set !== 'ok') { ctx.check(`Order by ${order}`, false, `the list does not offer it: ${set}`); continue; }
-      await until(c, "!!document.querySelector('#dw-quest-log .dwql-amount')", 20_000);
+      // Wait for this order's own unit: an amount of the previous order is already on screen.
+      const unit = ORDER_UNITS[order]!;
+      await until(c, `[...document.querySelectorAll('#dw-quest-log .dwql-row')].some((r) => !!r.querySelector('.dwql-amount') && !r.querySelector('.dwql-time') && ${unit}.test(r.querySelector('.dwql-amount').textContent))`, 20_000);
       await c.sleep(1500);
       await unfoldAll(c);
-      const sorted = await read(c);
-      const problems = sorted.filter((s) => s.id !== 'onCooldown').map((s) => { const p = orderProblem(s.rows.map((r) => amountValue(r.amount))); return p ? `${s.label}: ${p}` : null; }).filter((p) => p !== null);
+      const sorted = (await read(c)).filter((s) => s.id !== 'onCooldown');
+      const problem = orderByProblem(order, sorted.map((s) => ({ label: s.label, amounts: s.rows.map((r) => r.amount) })));
       const numbered = sorted.flatMap((s) => s.rows).filter((r) => amountValue(r.amount) !== null);
       const top = sorted.map((s) => `${s.label}: ${s.rows.slice(0, 2).map((r) => r.amount ?? '-').join(', ')}`).join('; ');
-      ctx.check(`Order by ${order}: numbers shown, highest first in each section`, numbered.length > 0 && problems.length === 0, `${numbered.length} numbered rows; ${problems.slice(0, 3).join('; ') || 'no row out of order'}; top: ${top}`);
+      ctx.check(`Order by ${order}: its own numbers, highest first in each section`, problem === null, `${numbered.length} numbered rows; ${problem ?? 'none out of order, none in another unit'}; top: ${top}`);
       if (order === 'xp') await snap(ctx, c, 'b2-order-xp');
     }
+
+    ctx.person('Order by Suggested and by Rec level: what order they show is not judged by script');
 
     // Fold, log out and in.
     await click(c, '#dw-quest-log .dwql-bar[data-fold="notStarted"]');

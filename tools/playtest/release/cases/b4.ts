@@ -69,7 +69,7 @@ export const b4: ReleaseCase = {
   timeLimitS: 480,
   async run(ctx: CaseContext) {
     const c = ctx.staff;
-    await drawPage(ctx, c);
+    await drawPage(ctx, c, (raw) => raw.staff);
     // A far outdoor spot of the case's own, so nobody else stands by the monster.
     await recall(ctx, c, '/mp', 0x01f5);
     await teleloc(ctx, c, FAR_SPOT);
@@ -103,7 +103,9 @@ export const b4: ReleaseCase = {
     ctx.check(`every digit of the health: ${HEALTH_MAX}/${HEALTH_MAX}`, lines.length === 1 && line.text.replace(/,/g, '').startsWith(`${HEALTH_MAX}/${HEALTH_MAX} `), `read "${lines.map((l) => l.text).join('", "')}" (control Drudge Prowler "${small}")`);
     ctx.check('the number lies inside the assess window', line.within, `ink of the number ${line.box}, window ${line.window}`);
     const other = line.over.filter((o) => o !== 'text');
-    ctx.check('the number is not cut and nothing painted lies on top of it', other.length === 0, `${line.over.length - other.length} of ${line.over.length} points over its ink are the number${other.length ? `; other: ${[...new Set(other)].join(', ')}` : ''}; the model\'s canvas ${line.model ? 'reaches' : 'does not reach'} under it`);
+    // Without the model under the number the check would pass with the fault present (digits painted over by the model).
+    if (!line.model) ctx.skip('the number is not cut and nothing painted lies on top of it', 'the model canvas does not reach under the number, so nothing was tried');
+    else ctx.check('the number is not cut and nothing painted lies on top of it', other.length === 0, `${line.over.length - other.length} of ${line.over.length} points over its ink are the number${other.length ? `; other: ${[...new Set(other)].join(', ')}` : ''}; the model\'s canvas ${line.model ? 'reaches' : 'does not reach'} under it`);
     ctx.person('the number is seen in front of the creature model, the Monouga standing behind the window: look at b4-health.png');
   },
 };

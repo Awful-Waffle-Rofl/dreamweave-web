@@ -3,7 +3,7 @@
  * order, and the order of its sections.
  */
 import { describe, expect, it } from 'vitest';
-import { amountValue, inSectionOrder, materialName, materialNameProblem, orderProblem } from '../tools/playtest/release/web.ts';
+import { amountValue, inSectionOrder, materialName, materialNameProblem, orderProblem, corpseNames, killTabProblem, orderByProblem, routeVerdict } from '../tools/playtest/release/web.ts';
 
 describe('material names', () => {
   it('puts the material in front of a name without it', () => {
@@ -48,5 +48,56 @@ describe('Quest List sections', () => {
     expect(inSectionOrder(['progress', 'onCooldown', 'notStarted'])).toBe(true);
     expect(inSectionOrder(['onCooldown', 'progress'])).toBe(false);
     expect(inSectionOrder(['progress', 'other'])).toBe(false);
+  });
+});
+
+// Each of these is the broken input a code review of 2026-12-31 named: the rule must say no to it.
+describe('Order by judges the order that was chosen', () => {
+  const xp = [{ label: 'Not started', amounts: ['up to 1.2M XP', 'up to 3K XP', null] }];
+  it('fails when the list stays in XP order after another choice', () => {
+    for (const order of ['luminance', 'stamps', 'mmds']) expect(orderByProblem(order, xp)).toContain('another unit');
+  });
+  it('passes the chosen unit and fails it out of order, or with no number at all', () => {
+    expect(orderByProblem('xp', xp)).toBeNull();
+    expect(orderByProblem('stamps', [{ label: 'Complete', amounts: ['3 stamps', '1 stamp'] }])).toBeNull();
+    expect(orderByProblem('xp', [{ label: 'Complete', amounts: ['up to 3K XP', 'up to 1.2M XP'] }])).toContain('Complete');
+    expect(orderByProblem('mmds', [{ label: 'Complete', amounts: [null] }])).toBe('no row shows a number');
+  });
+});
+
+describe('the Kill tasks tab holds kill tasks', () => {
+  it('fails on an empty tab body, whatever the tab row says', () => {
+    expect(killTabProblem({ pressed: 'killTasks', body: '', rows: 0 })).not.toBeNull();
+    expect(killTabProblem({ pressed: 'quest', body: 'No kill tasks yet.', rows: 0 })).toContain('pressed tab is quest');
+  });
+  it('takes the empty line or a row', () => {
+    expect(killTabProblem({ pressed: 'killTasks', body: 'No kill tasks yet.', rows: 0 })).toBeNull();
+    expect(killTabProblem({ pressed: 'killTasks', body: 'Drudge Prowler 0 / 10', rows: 1 })).toBeNull();
+  });
+});
+
+describe('corpse names are judged by the item material', () => {
+  const materials = { 1: 'Brass', 2: 'Leather' };
+  const items = [{ guid: 7, name: 'Helm', materialType: 2 }, { guid: 8, name: 'Leather Helm' }, { guid: 9, name: 'Mace', materialType: 1 }];
+  it('fails a cell that reads only the stored name', () => {
+    expect(corpseNames([{ guid: 9, text: 'Mace' }], items, materials).problems).toEqual(['"Mace" does not read "Brass Mace"']);
+  });
+  it('does not count a stored name that merely starts with a material, and sees one lost material beside a kept one', () => {
+    expect(corpseNames([{ guid: 8, text: 'Leather Helm' }], items, materials).checked).toEqual([]);
+    const both = corpseNames([{ guid: 7, text: 'Leather Helm' }, { guid: 9, text: 'Mace' }], items, materials);
+    expect(both.checked).toHaveLength(2);
+    expect(both.problems).toHaveLength(1);
+  });
+});
+
+describe('Directions is judged by its route box, not by the button', () => {
+  it('is not passed without route rows', () => {
+    expect(routeVerdict(null).state).toBe('blocked');
+    expect(routeVerdict({ note: true, text: 'Planning route...', rows: 0 }).state).toBe('blocked');
+    expect(routeVerdict({ note: false, text: '', rows: 0 }).state).toBe('blocked');
+    expect(routeVerdict({ note: true, text: 'No known route by portal.', rows: 0 }).state).toBe('fail');
+  });
+  it('passes a route', () => {
+    expect(routeVerdict({ note: false, text: 'Walk to Shopkeeper Renald the Elder32 m', rows: 1 }).state).toBe('pass');
   });
 });
