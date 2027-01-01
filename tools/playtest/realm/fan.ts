@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { chromium, type Browser } from 'playwright';
 import { adminCommand } from '../../lib/game-session.ts';
 import { login, type Player } from './chars.ts';
-import { groupCommand, mergeReports, worstExit, type GroupResult } from './fan-lib.ts';
+import { groupCommand, mergeReports, type GroupResult } from './fan-lib.ts';
 import type { ReadyCharacter } from './lib.ts';
 import { sleep, type Ace } from './stack.ts';
 
@@ -74,8 +74,8 @@ export interface FanOptions {
   onChild: (c: ChildProcess) => void;
 }
 
-/** Writes the merged report from what the groups have written so far. */
-export function writeMerged(out: string, groups: readonly GroupResult[]): void {
+/** Writes the merged report from what the groups have written so far, and returns its exit code. */
+export function writeMerged(out: string, groups: readonly GroupResult[]): number {
   for (const g of groups) {
     const dir = join(out, `g${g.n}`);
     try { g.report = JSON.parse(readFileSync(join(dir, 'report.json'), 'utf8')); } catch { g.report = null; }
@@ -84,6 +84,7 @@ export function writeMerged(out: string, groups: readonly GroupResult[]): void {
   const merged = mergeReports(groups);
   writeFileSync(join(out, 'report.json'), `${JSON.stringify(merged.report, null, 1)}\n`);
   writeFileSync(join(out, 'summary.md'), merged.summary);
+  return merged.exitCode;
 }
 
 export async function fan(o: FanOptions): Promise<number> {
@@ -175,7 +176,7 @@ export async function fan(o: FanOptions): Promise<number> {
     }
   }));
 
-  const codes = await Promise.all(o.servers.map(async (s, i) => {
+  await Promise.all(o.servers.map(async (s, i) => {
     const n = i + 1;
     const dir = join(o.out, `g${n}`);
     mkdirSync(dir, { recursive: true });
@@ -213,7 +214,6 @@ export async function fan(o: FanOptions): Promise<number> {
     groups[i].seconds = Math.round((Date.now() - t0) / 1000);
     writeMerged(o.out, groups);
     console.log(`[fan] g${n} finished with exit ${code} after ${groups[i].seconds} s`);
-    return code;
   }));
   done = true;
   await Promise.all([linux, windows, pinging]);
@@ -221,6 +221,7 @@ export async function fan(o: FanOptions): Promise<number> {
   for (const p of probes) await p.player.close();
   writeFileSync(join(o.out, 'measure.json'), `${JSON.stringify(m, null, 1)}\n`);
   console.log(`[fan] measured (${o.servers.length} servers): ${JSON.stringify(m)}`);
+  const exitCode = writeMerged(o.out, groups);
   console.log(readFileSync(join(o.out, 'summary.md'), 'utf8'));
-  return worstExit(codes);
+  return exitCode;
 }
