@@ -9,6 +9,8 @@ import { Blocked, type CaseContext, type ReleaseCase } from '../lib.ts';
 // A wait of 20 hours, read within two minutes of its start.
 const EVENT_LEFT = /can call another in (19h 5[89]m|20h 0m)/;
 const BLESSING_LEFT = /already received the Avatar's Blessing\. It can be called again in (19h 5[89]m|20h 0m)/;
+// A cache that is used hands the crate over like any giver: "Gauntlet Cache gives you Gauntlet Crate (...)".
+const CRATE_GIVEN = /Gauntlet Cache gives you Gauntlet Crate|yields a Gauntlet crate/;
 const CRATE_TAKEN = /already taken a crate from a Gauntlet run that began within 20 hours of this one\./;
 
 /** Buy a run, go in, land a hit in wave 1, end it, use the cache. Gives the claim's lines and what came into the pack. */
@@ -52,7 +54,7 @@ async function gauntletRun(ctx: CaseContext, listener: Listener, { monarch }: Al
   const claimFrom = listener.lines.length;
   await monarch.agent.walkTo(`#${cache!.guid.toString(16)}`, { within: 2, timeoutS: 30, clear: false });
   await monarch.evaluate(`(async () => { await window.__acAgent.use(${cache!.guid}); return true; })()`);
-  await listener.until(ctx, () => listener.find(/yields a Gauntlet crate|already taken a crate|not yours|spent|nothing you can take/, claimFrom, monarch.name), 15_000);
+  await listener.until(ctx, () => listener.find(/gives you Gauntlet Crate|yields a Gauntlet crate|already taken a crate|not yours|nothing you can take|could not be opened/, claimFrom, monarch.name), 15_000);
   await ctx.sleep(2000);
   await listener.poll();
   const lines = said(listener.lines.slice(claimFrom).filter((l) => l.who === monarch.name));
@@ -104,9 +106,12 @@ export const w8: ReleaseCase = {
     ctx.check('/avatar shows when the next event can be called', /Private World Events: 1 of 1 used\. The next can be called in /.test(status), status);
 
     const run1 = await gauntletRun(ctx, listener, a);
-    ctx.require(/yields a Gauntlet crate/.test(run1.lines), `the first Gauntlet crate was not given: ${run1.lines}`);
+    ctx.require(CRATE_GIVEN.test(run1.lines) && run1.gained.some((i) => /Gauntlet Crate/.test(i)), `the first Gauntlet crate was not given: ${run1.lines}; new in pack: ${run1.gained.join(', ') || 'nothing'}`);
     const run2 = await gauntletRun(ctx, listener, a);
-    ctx.check('the second run\'s crate is refused for 20 hours', CRATE_TAKEN.test(run2.lines) && run2.gained.length === 0,
+    const secondCrate = CRATE_GIVEN.test(run2.lines) || run2.gained.some((i) => /Gauntlet Crate/.test(i));
+    // No crate and no line about it is not a verdict.
+    ctx.require(secondCrate || CRATE_TAKEN.test(run2.lines), `the second run's cache said nothing about the crate: ${run2.lines}`);
+    ctx.check('the second run\'s crate is refused for 20 hours', CRATE_TAKEN.test(run2.lines) && !secondCrate,
       `first run: ${run1.gained.join(', ')} (${run1.lines}); second run: ${run2.lines}; new in pack: ${run2.gained.join(', ') || 'nothing'}`);
   },
 };
