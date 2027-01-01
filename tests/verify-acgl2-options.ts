@@ -38,7 +38,9 @@ interface HostRig {
   prefs: TextureSamplerPrefs;
   degrade: DegradeLod;
   detail: DetailTexturing;
-  state: { multiPassAlpha: boolean; farLodScheme: 'retail' | 'medium' | 'high'; farSceneryRow: boolean };
+  state: { multiPassAlpha: boolean; farLodScheme: 'retail' | 'medium' | 'high'; farSceneryRow: boolean; rainDrops: boolean };
+  /** The option rows as the install reads them. */
+  sources: ReturnType<typeof acgl2FrameSources>;
   build: () => FrameInput;
 }
 
@@ -51,19 +53,17 @@ function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
   prefs.setMaxAnisotropy(16);
   const degrade = new DegradeLod(null);
   const detail = new DetailTexturing();
-  const state = { multiPassAlpha: false, farLodScheme: 'retail' as 'retail' | 'medium' | 'high', farSceneryRow: false };
+  const state = { multiPassAlpha: false, farLodScheme: 'retail' as 'retail' | 'medium' | 'high', farSceneryRow: false, rainDrops: false };
   const camera = new TestCamera(60, 1.5, 0.5, 2000);
   camera.updateMatrixWorld();
   const sun = new TestLight();
   // The host's own source set, built from the real classes: what main.ts passes (acgl2FrameSources) is what is tested.
-  const builder = new FrameInputBuilder({
-    camera: recordOfCamera(camera),
-    ...acgl2FrameSources({
-      degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
-      farLodScheme: () => state.farLodScheme, farSceneryRow: () => state.farSceneryRow, rainDrops: () => false, multiPassAlpha: () => state.multiPassAlpha, highResDb: () => null,
-    }),
+  const sources = acgl2FrameSources({
+    degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
+    farLodScheme: () => state.farLodScheme, farSceneryRow: () => state.farSceneryRow, rainDrops: () => state.rainDrops, multiPassAlpha: () => state.multiPassAlpha, highResDb: () => null,
   });
-  return { fake, a, prefs, degrade, detail, state, build: () => builder.build(true) };
+  const builder = new FrameInputBuilder({ camera: recordOfCamera(camera), ...sources });
+  return { fake, a, prefs, degrade, detail, state, sources, build: () => builder.build(true) };
 }
 
 const frameFloats = (r: HostRig): Float32Array => {
@@ -72,6 +72,15 @@ const frameFloats = (r: HostRig): Float32Array => {
 };
 
 const img = (w: number, h: number): Uint8Array => new Uint8Array(w * h * 4).fill(100);
+
+describe('the rows the install joins with a knob', () => {
+  it('Distant Trees and the preset\'s rain drops are passed through, read live', () => {
+    const r = hostRig(), seen = () => [r.sources.farSceneryRow?.(), r.sources.rainDrops?.()];
+    expect(seen()).toEqual([false, false]);
+    r.state.rainDrops = true; expect(seen()).toEqual([false, true]);
+    r.state.rainDrops = false; r.state.farSceneryRow = true; expect(seen()).toEqual([true, false]);
+  });
+});
 
 // ------------------------------------------------------------------------------------------------------------------ TextureArrays
 

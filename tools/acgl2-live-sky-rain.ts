@@ -8,7 +8,8 @@
  * What a rain scene holds (DAT RegionDesc, every Rainy day group): the always-on drifter Setup 0x2000714 (3 emitters, layer 0 = before the world) and the weather Setups
  * (properties 0xd, layer 1 = after the world, drawn only outdoors with weather on): thunder + lightning 0x2000ba6 (script 0x33000453, emitter 0x320002c2) in the windows
  * 0.03-0.19, 0.91-0.98 and 0.40-0.50 (strictly inside: begin < t < end), re-run every 30 s. The lightning emitter makes two particles of 10 ms life, so its INSTANCES are
- * nearly never on screen at a sampled frame; its EMITTER is. The rain streaks themselves are sky dome meshes (not particles), so a screenshot is the only check of those.
+ * nearly never on screen at a sampled frame; its EMITTER is. The rain itself is not particles: falling drops with
+ * every preset but Classic (`acgl2Info().rain` counts them), sky dome sheets under Classic or `?acgl2rain=0`, where a screenshot is the only check.
  *
  * Output: `<runs-dir>/<label>/sky-rain.json`, `sky-rain-peak.png`, `sky-rain-last.png`. Exit 0 when ok, 4 when not, 3 when the page did not load or has no acgl2 contract.
  * The peak PNG is best effort: a WebGL canvas read outside the frame that drew it (the buffer is not preserved) can come back blank. It showed the full-screen lightning flash on the

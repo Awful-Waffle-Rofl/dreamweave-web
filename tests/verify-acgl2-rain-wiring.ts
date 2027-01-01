@@ -198,7 +198,7 @@ describe('when the drops are on', () => {
     expect([plan(true, false).rain, plan(null, true).rain]).toEqual([true, true]);
     for (const p of [plan(null, false), plan(false, true)]) expect(p).not.toHaveProperty('rain');
   });
-  it('on for Low, Medium and High, never Classic, and it follows a preset change (a shed one too) without asking the controller again', () => {
+  it('on for Low, Medium and High, never Classic, and it follows a preset change without asking the controller again', () => {
     expect((['classic', 'low', 'medium', 'high'] as const).map(rainDropsOn)).toEqual([false, true, true, true]);
     const real = createGfxSettings({ isSoftware: () => false, storage: null, url: '' });
     real.setPreset('classic', { persist: false });
