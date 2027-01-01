@@ -144,13 +144,15 @@ export const m7: ReleaseCase = M.watched({
     const [near] = await M.create(ctx, c, M.TOUGH);
     await M.dress(c, near!.guid, { name: 'Closeby', harmless: true });
     await named(near!.guid, 'Closeby');
+    // Only a hit from here on counts: the cast that found the open line came before the near monster was there.
+    const aimed = await c.mark();
     for (let i = 0; i < 3; i++) { await c.sleep(5000); casts.push(await shoot()); }
     await c.sleep(5000);
     const shot = await c.linesSince(mark);
     const hits = M.muleHits(shot, owner);
     const second = (await M.readSampler(c)).track.filter((s) => s.mule !== null).map((s) => M.groundDistance(s.mule!, s.me));
     const away = M.groundDistance(await farAt(), await M.me(c));
-    const landed = shot.some((l) => /^(\([a-z]+\) )?(With |You )/.test(l) && /Leftbehind/.test(l) && /Flame Arc/.test(l));
+    const landed = (await c.linesSince(aimed)).some((l) => /^(\([a-z]+\) )?(With |You )/.test(l) && /Leftbehind/.test(l) && /Flame Arc/.test(l));
     const where = `spot at bearing ${spot} (${tried.length} tried)`;
     if (!(away > 50) || !landed) ctx.skip(LABEL, `the shot did not start right: ${where}, far monster ${away.toFixed(1)} m away, your spell reached it: ${landed} (${casts.join('; ').slice(0, 200)})`);
     else ctx.check(LABEL, hits.some((h) => h.target === 'Closeby') && !hits.some((h) => h.target === 'Leftbehind') && Math.max(...second) <= 46, `${where}: you hit Leftbehind ${away.toFixed(1)} m away; ${M.hitText(hits)}; mule at most ${Math.max(...second).toFixed(1)} m from you`);
