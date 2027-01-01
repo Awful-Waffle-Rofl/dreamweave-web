@@ -16,7 +16,7 @@ const status = async (c: ReleaseClient): Promise<{ text: string; level: number; 
 export const m3: ReleaseCase = {
   id: 'M-3',
   title: 'Owner earns XP and Luminance from the mule',
-  needs: { clients: ['staff', 'plain'] },
+  needs: { clients: ['staff', { role: 'plain', level: 50 }] },
   timeLimitS: 300,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;

@@ -160,8 +160,8 @@ export async function ci(ctx: CaseContext, c: ReleaseClient, wcid: number, fresh
   return got!;
 }
 
-/** Setup 2: give the account's mule the look of creature `wcid` with a Beast Effigy. Gives the chat of the last use. */
-export async function setLook(ctx: CaseContext, c: ReleaseClient, wcid: number): Promise<string[]> {
+/** Setup 2: give the account's mule the look of creature `wcid` with a Beast Effigy. Gives the creature's name and the chat of the last use. */
+export async function setLook(ctx: CaseContext, c: ReleaseClient, wcid: number): Promise<{ donor: string; said: string[] }> {
   const effigy = await ci(ctx, c, EFFIGY_WCID, true);
   const [donor] = await create(ctx, c, wcid);
   let mark = await c.mark();
@@ -175,7 +175,7 @@ export async function setLook(ctx: CaseContext, c: ReleaseClient, wcid: number):
   mark = await c.mark();
   await useItem(c, effigy);
   await c.sleep(2000);
-  return c.linesSince(mark);
+  return { donor: donor!.name, said: await c.linesSince(mark) };
 }
 
 /** Summon the fighting mule (`/mule`, outdoors away from the peaceful areas), waiting out the combat lockouts. */
@@ -251,15 +251,19 @@ export async function readSampler(c: ReleaseClient): Promise<{ seen: Seen[]; tra
 }
 
 /** Qinxikit Island (portal 29785's destination): no placement and no generator in the landblock or the ones beside it (ace_world_prod). */
-/** A second spot (MULE_ARENA=2), so two of these jobs do not clear each other's monsters: portal 0x1FC2's exit, no generator there. */
-export const ARENA_2 = { cell: 0x1fc20023, x: 105, y: 56, z: 80 };
 export const ARENA = { cell: 0x1048001d, x: 85.25, y: 108.1, z: 6.1 };
 
 /** To the empty spot, with the safety that goes with it. */
 export async function goToArena(ctx: CaseContext, c: ReleaseClient): Promise<void> {
-  const to = process.env.MULE_ARENA === '2' ? ARENA_2 : ARENA;
-  const lines = await c.send(`@teleloc 0x${to.cell.toString(16)} ${to.x} ${to.y} ${to.z}`, { timeoutMs: 3000, quietMs: 500 });
-  const there = await c.waitFor(async () => ((await c.self()).cell >>> 16) === (to.cell >>> 16), 25_000);
+  const to = ARENA;
+  let lines: string[] = [];
+  let there: boolean | null = null;
+  // A new character can stand in the Training Academy, whose instance @teleloc stays in: the Marketplace recall gets it out.
+  for (let tries = 0; tries < 2 && !there; tries++) {
+    if (tries > 0) { await c.send('/mp', { timeoutMs: 3000, quietMs: 1000 }); await c.waitFor(async () => ((await c.self()).cell >>> 16) === 0x01f5, 35_000); await c.sleep(2500); }
+    lines = await c.send(`@teleloc 0x${to.cell.toString(16)} ${to.x} ${to.y} ${to.z}`, { timeoutMs: 3000, quietMs: 500 });
+    there = await c.waitFor(async () => ((await c.self()).cell >>> 16) === (to.cell >>> 16), 20_000);
+  }
   ctx.require(there, `@teleloc to the arena did not arrive: ${lines.join(' | ') || 'no answer'}`);
   await c.sleep(4000);
 }
@@ -297,17 +301,29 @@ export async function prepare(ctx: CaseContext, o: { changesLook?: boolean } = {
   await dismiss(staff);
   await say(staff, '@smite all', 600);
   if (o.changesLook) ctx.restore('the stock mule look', (r) => stockLook(ctx, r.staff));
+  // The monsters go for you as much as for the mule: immortal for the case (nothing about a mule depends on it).
+  await say(staff, '@neversaydie on', 600);
+  ctx.restore('mortal again', (r) => say(r.staff, '@neversaydie off', 600));
   ctx.restore('clear the arena', async (r) => { await sweep(r.staff); await damageFeed(r.staff, false); });
   await damageFeed(staff, true);
 }
 
+/** A staff character that can cast war, life and creature spells: `@god` unless it already has such stats, undone afterwards. */
+export async function ensureCaster(ctx: CaseContext): Promise<void> {
+  if ((await me(ctx.staff)).health.max >= 50_000) return;
+  await say(ctx.staff, '@god', 2000);
+  ctx.restore('@ungod', (r) => say(r.staff, '@ungod', 2000));
+  ctx.require(await ctx.staff.waitFor(async () => (await me(ctx.staff)).health.max >= 50_000, 8000), '@god did not take');
+  await ctx.staff.sleep(2000);
+}
+
 /** Change the look and end with no mule out, at the mule level asked for (put back afterwards). */
 export async function takeLook(ctx: CaseContext, c: ReleaseClient, wcid: number, level?: number): Promise<string> {
-  const said = await setLook(ctx, c, wcid);
+  const { donor, said } = await setLook(ctx, c, wcid);
   await c.sleep(1000);
   await dismiss(c);
   const status = await say(c, '/mule status', 1500);
-  ctx.require(!/your (form 1003150|Mule Vendor|Lugian) mule/i.test(status), `the look ${wcid} did not take: ${[...said, status].join(' | ').slice(0, 300)}`);
+  ctx.require(status.includes(`Your ${donor} mule`), `the look ${wcid} (${donor}) did not take: ${[...said, status].join(' | ').slice(0, 300)}`);
   if (level !== undefined) {
     const before = parseStatus([status])?.level;
     const reply = await setMuleLevel(c, wcid, level);

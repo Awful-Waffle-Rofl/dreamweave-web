@@ -12,6 +12,7 @@ export const m7: ReleaseCase = {
   timeLimitS: 420,
   async run(ctx: CaseContext) {
     const c = ctx.staff;
+    await M.ensureCaster(ctx);
     await M.prepare(ctx);
     const owner = (await c.self()).name;
 

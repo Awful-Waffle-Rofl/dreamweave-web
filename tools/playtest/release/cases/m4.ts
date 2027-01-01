@@ -1,4 +1,5 @@
-/** M-4: a mule with a non-human look takes melee and arrow hits (ACE #2898). The server log half is read outside the case. */
+import { readFileSync } from 'node:fs';
+/** M-4: a mule with a non-human look takes melee and arrow hits (ACE #2898). The log half needs a private server. */
 import type { ReleaseCase, ReleaseClient, CaseContext } from '../lib.ts';
 import * as M from '../mule.ts';
 
@@ -37,6 +38,13 @@ export const m4: ReleaseCase = {
         await M.sweep(c);
         await c.sleep(10_000);
       }
+    }
+    const log = process.env.AC_REALM_LOG;
+    if (!log) ctx.skip('no exception in the server log', 'the log can be read only on a private server (AC_REALM_LOG)');
+    else {
+      const text = readFileSync(log, 'utf8');
+      const bad = text.split('\n').filter((l) => /GetEffectiveArmorVsType|Exception/.test(l));
+      ctx.check('no exception in the server log', text.length > 0 && !bad.some((l) => /GetEffectiveArmorVsType/.test(l)), `${text.split('\n').length} log lines; GetEffectiveArmorVsType: ${bad.filter((l) => /GetEffectiveArmorVsType/.test(l)).length}; other lines naming an Exception: ${bad.filter((l) => !/GetEffectiveArmorVsType/.test(l)).length} ${bad.slice(0, 2).join(' | ').slice(0, 300)}`);
     }
   },
 };

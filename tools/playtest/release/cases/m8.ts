@@ -12,6 +12,7 @@ export const m8: ReleaseCase = {
   timeLimitS: 360,
   async run(ctx: CaseContext) {
     const c = ctx.staff;
+    await M.ensureCaster(ctx);
     await M.prepare(ctx);
     await M.say(c, '/summonattackontarget on');
     await M.say(c, `@addspell ${BOLT}`);
