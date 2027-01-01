@@ -291,6 +291,7 @@ import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
 import type { WindowSnapHooks } from '../dreamweave/ui/snap/snapController.js';
 import type { Rect } from '../dreamweave/ui/snap/snapModel.js';
 import { beginSnapDrag, isSnappableWindow, watchDragAbort } from '../dreamweave/ui/snap/snapDrag.js';
+import { createDragHolds, type DragHold } from '../dreamweave/ui/snap/dragHold.js';
 import { UI_LAYOUT_RESET_LABEL } from '../dreamweave/ui/snap/snapLabels.js';
 import { fitSize, playerGeometry, type PlayerGeometry } from '../dreamweave/ui/snap/fitWindow.js';
 import { fitWindows, placeAt, type LayoutSize, type LayoutWindow } from '../dreamweave/ui/snap/webLayoutApply.js';
@@ -4189,22 +4190,7 @@ export class GameUI {
       dockReflowQueued = true;
       requestAnimationFrame(() => {
         dockReflowQueued = false;
-        if (this.inventoryVisible) this.renderInventoryPanel();
-        if (this.magicVisible) this.renderMagicPanel();
-        if (this.charPanelVisible) this.renderCharPanel();
-        if (this.socialPanelVisible) this.renderSocialPanel();
-        if (this.optionsPanelVisible) this.renderOptionsPanel();
-        // CORE.17.o.c — the external-container strip's root carries R1: its
-        // right edge follows the display's (the item row and the
-        // nested-container list stretch, the close box rides the edge).
-        if (this.containerPanel) this.renderContainerPanel();
-        // CORE.17.a — the vitals cluster window carries L3/R3 edges, so
-        // the same cascade re-centers it on the new display width.
-        this.reanchorVitalsCluster();
-        this.reclampFloatyWindowsToScreen();
-        // Window snapping: stuck windows follow the new screen edges (the one under drag is skipped).
-        this.windowSnap?.screenResized();
-        this.resizeViewportFrame();
+        this.relayoutForScreen();
       });
     });
 
@@ -12094,13 +12080,53 @@ export class GameUI {
 
   private settling = false;
 
+  /** Window drags under way (DreamWeave): settles wait for them. */
+  private readonly dragHolds = createDragHolds((screen) => { if (screen) this.relayoutForScreen(); else this.settleLayout(); });
+
+  /**
+   * DreamWeave: a window move or resize begins; call `end` on the result after its persist. Null in other editions,
+   * whose handlers are unchanged. See dreamweave/ui/snap/dragHold.ts.
+   */
+  holdWindowDrag(element: () => Element | null, abort: () => void): DragHold | null {
+    return isDreamWeave() ? this.dragHolds.begin(document, element, abort) : null;
+  }
+
+  /**
+   * The browser changed size: panels redraw, floating windows are re-placed and docked again. Each puts stored places
+   * and sizes back, so like a settle it waits for a drag under way.
+   */
+  relayoutForScreen(): void {
+    if (this.dragHolds.defer(true)) { this.resizeViewportFrame(); return; }
+    if (this.inventoryVisible) this.renderInventoryPanel();
+    if (this.magicVisible) this.renderMagicPanel();
+    if (this.charPanelVisible) this.renderCharPanel();
+    if (this.socialPanelVisible) this.renderSocialPanel();
+    if (this.optionsPanelVisible) this.renderOptionsPanel();
+    // CORE.17.o.c - the external-container strip's root carries R1: its
+    // right edge follows the display's (the item row and the
+    // nested-container list stretch, the close box rides the edge).
+    if (this.containerPanel) this.renderContainerPanel();
+    // CORE.17.a - the vitals cluster window carries L3/R3 edges, so
+    // the same cascade re-centers it on the new display width.
+    this.reanchorVitalsCluster();
+    this.reclampFloatyWindowsToScreen();
+    // Window snapping: stuck windows follow the new screen edges (the one under drag is skipped).
+    this.windowSnap?.screenResized();
+    this.resizeViewportFrame();
+  }
+
+  /** Teardown: drags still held are aborted and forgotten. */
+  abortWindowDrags(): void {
+    this.dragHolds.reset();
+  }
+
   /**
    * After every player drop, resize, maximize, open or close, and after a browser resize: fit, then docks, then every
    * window not being dragged fully on screen (the snap controller runs the three; without one there are no docks).
    * Saves nothing. DreamWeave only.
    */
   settleLayout(): void {
-    if (!isDreamWeave() || this.settling) return;
+    if (!isDreamWeave() || this.settling || this.dragHolds.defer()) return;
     this.settling = true;
     try {
       if (this.windowSnap) this.windowSnap.screenResized();
@@ -12524,7 +12550,6 @@ export class GameUI {
           container.style.top = `${Math.round(ny)}px`;
           snap?.move({ x: Math.round(nx), y: Math.round(ny), w: start.w, h: start.h }, me.altKey);
         };
-        const stopWatching = snap ? watchDragAbort(document, () => abort()) : null;
         const finish = () => {
           document.removeEventListener('mousemove', onMove);
           document.removeEventListener('mouseup', onUp);
@@ -12537,10 +12562,13 @@ export class GameUI {
           Object.assign(container.style, { left: l0, top: t0, right: r0, bottom: b0, marginLeft: m0 });
           this.replaceAfterAbortedDrag();
         };
+        const hold = this.holdWindowDrag(() => container, abort);
+        // With a hold, the hold watches for the abort.
+        const stopWatching = !hold && snap ? watchDragAbort(document, () => abort()) : null;
         const onUp = (ue: MouseEvent) => {
           finish();
           // The window was taken out of the HUD mid-drag: nothing to drop or save.
-          if (snap && !container.isConnected) { snap.cancel(); return; }
+          if (snap && !container.isConnected) { snap.cancel(); hold?.end(); return; }
           // A press that never moved the window is no MoveTo: nothing is
           // saved, so an unmoved window keeps following its HUD edges.
           const end = currentRect();
@@ -12550,10 +12578,9 @@ export class GameUI {
             container.style.left = `${Math.round(dropped.x)}px`;
             container.style.top = `${Math.round(dropped.y)}px`;
           }
-          if (moved) {
-            persist('move', start);
-            this.settleLayout();
-          }
+          if (moved) persist('move', start);
+          hold?.end(moved);
+          if (moved) this.settleLayout();
         };
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
@@ -12590,6 +12617,20 @@ export class GameUI {
           limit = this.resizeLimits(windowId, { w: minW, h: minH }, { w: maxW, h: maxH });
           // Window snapping: a snapped window keeps its edge or its leader while the size changes.
           const snapHooks = isSnappableWindow(windowId) ? this.windowSnap : null;
+          const { left: l0, top: t0, width: w0, height: h0, right: r0, bottom: b0, marginLeft: m0 } = container.style;
+          const finish = () => {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+          };
+          // DreamWeave: a resize cut off (blur, pointer cancel, teardown) is undone, followers too.
+          const hold = this.holdWindowDrag(() => container, () => {
+            finish();
+            Object.assign(container.style, { left: l0, top: t0, width: w0, height: h0, right: r0, bottom: b0, marginLeft: m0 });
+            handle.resizeSubtree?.(start.w, start.h);
+            onResize?.(start.w, start.h);
+            snapHooks?.adjustResize(windowId, start);
+            this.settleLayout();
+          });
           const onMove = (me: MouseEvent) => {
             const { sx, sy } = designScale();
             const dx = (me.clientX - startMX) / (sx || 1);
@@ -12628,8 +12669,7 @@ export class GameUI {
             onResize?.(nw, nh);
           };
           const onUp = () => {
-            document.removeEventListener('mousemove', onMove);
-            document.removeEventListener('mouseup', onUp);
+            finish();
             if (snapHooks) {
               const cur = currentRect();
               const adj = snapHooks.adjustResize(windowId, cur);
@@ -12643,7 +12683,10 @@ export class GameUI {
             }
             persist('resize', start);
             const r = currentRect();
-            if (r.w !== start.w || r.h !== start.h) { onResizeEnd?.(r.w, r.h); this.settleLayout(); }
+            const resized = r.w !== start.w || r.h !== start.h;
+            // Ended before the redraw below replaces the window's element.
+            hold?.end(resized);
+            if (resized) { onResizeEnd?.(r.w, r.h); this.settleLayout(); }
           };
           document.addEventListener('mousemove', onMove);
           document.addEventListener('mouseup', onUp);
@@ -13416,6 +13459,7 @@ export class GameUI {
       },
       renderCoords: (canvas, text) => this.renderACTextToCanvas(canvas, text, AC_COLORS.white, 'center'),
       snapDrag: () => beginSnapDrag(this.windowSnap, RADAR_WINDOW_ID),
+      holdDrag: (element, abort) => this.holdWindowDrag(element, abort),
       onResize: (r) => this.windowSnap?.adjustResize(RADAR_WINDOW_ID, r) ?? null,
       onDragAborted: () => this.replaceAfterAbortedDrag(),
     });
@@ -17266,7 +17310,6 @@ export class GameUI {
             panelEl.style.top = `${at.y}px`;
             snap?.move({ x: at.x, y: at.y, w: pw, h: ph }, me.altKey);
           };
-          const stopWatching = snap ? watchDragAbort(document, () => abort()) : null;
           const finish = () => {
             document.removeEventListener('mousemove', onMove);
             document.removeEventListener('mouseup', onUp);
@@ -17280,10 +17323,12 @@ export class GameUI {
             panelEl.style.top = `${panelStartY}px`;
             this.replaceAfterAbortedDrag();
           };
+          const hold = this.holdWindowDrag(() => panelEl, abort);
+          const stopWatching = !hold && snap ? watchDragAbort(document, () => abort()) : null;
           const onUp = (ue: MouseEvent) => {
             finish();
             // The window left the HUD mid-drag (closed, re-rendered): nothing to drop or save.
-            if (snap && !panelEl.isConnected) { snap.cancel(); return; }
+            if (snap && !panelEl.isConnected) { snap.cancel(); hold?.end(); return; }
             const moved = (parseInt(panelEl.style.left) || 0) !== panelStartX || (parseInt(panelEl.style.top) || 0) !== panelStartY;
             const dropped = snap?.end({
               x: parseInt(panelEl.style.left) || 0, y: parseInt(panelEl.style.top) || 0,
@@ -17296,6 +17341,7 @@ export class GameUI {
             // Persist final position (retail gmFloatyChatUI::MoveTo →
             // chat-window options 0x10000086/87).
             this.persistFloatyChatState(def.index, moved ? 'move' : 'none');
+            hold?.end(moved);
             if (moved) this.settleLayout();
           };
           document.addEventListener('mousemove', onMove);
@@ -17392,9 +17438,19 @@ export class GameUI {
             handle.resizeSubtree?.(nw, nh);
             syncAfterResize();
           };
-          const onUp = () => {
+          const finish = () => {
             document.removeEventListener('mousemove', onMove);
             document.removeEventListener('mouseup', onUp);
+          };
+          // DreamWeave: a resize cut off (blur, pointer cancel, teardown) is undone.
+          const hold = this.holdWindowDrag(() => panelEl, () => {
+            finish();
+            Object.assign(panelEl.style, { left: `${startX}px`, top: `${startY}px`, width: `${startW}px`, height: `${startH}px` });
+            handle.resizeSubtree?.(startW, startH);
+            syncAfterResize();
+          });
+          const onUp = () => {
+            finish();
             // Persist size + position (gmFloatyChatUI::ResizeTo → options
             // 0x10000088/89; MoveTo → 0x10000086/87).
             const inst = this.floatyInstanceByIndex(def.index);
@@ -17405,6 +17461,7 @@ export class GameUI {
               if (nh !== startH || inst.h === undefined) inst.h = nh;
             }
             this.persistFloatyChatState(def.index, 'resize', { x: startX, y: startY, w: startW, h: startH });
+            hold?.end(true);
             this.settleLayout();
           };
           document.addEventListener('mousemove', onMove);

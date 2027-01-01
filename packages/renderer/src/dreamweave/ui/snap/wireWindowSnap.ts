@@ -16,7 +16,7 @@ import { wireUiLayout, type UiLayoutSession } from './uiLayoutSession.ts';
 
 export interface WireWindowSnapDeps {
   gameUI: Pick<GameUI, 'snapWindowRects' | 'applySnapPositions' | 'resetSnapWindowGeometry' | 'resetSnapWindowSizes' | 'hudScreen' | 'storedWindowPosition' | 'adoptRadarDefaultSize'>
-    & Partial<Pick<GameUI, 'fitWebLayout' | 'webRects' | 'desktopWindowRects' | 'applyWebLayout' | 'clampWindowsOnScreen' | 'snapWindowSize'>>
+    & Partial<Pick<GameUI, 'fitWebLayout' | 'webRects' | 'desktopWindowRects' | 'applyWebLayout' | 'clampWindowsOnScreen' | 'snapWindowSize' | 'abortWindowDrags'>>
     & { windowSnap: WindowSnapHooks | null };
   /** The HUD layer the guide bars are drawn in (GameUI keeps it private; main.ts passes `gameUI['hudContainer']`). */
   hudContainer: HTMLElement;
@@ -94,6 +94,7 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
 
   const attach = (): void => { ctl.begin(); if (gameUI.windowSnap !== ctl) gameUI.windowSnap = ctl; };
   const teardown = (): void => {
+    gameUI.abortWindowDrags?.(); // first: a drag under way is undone while the layout is still there
     session.teardown();
     ctl.teardown();
     guides.clear();

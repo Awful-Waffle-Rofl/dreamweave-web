@@ -8,6 +8,7 @@
 import { clampWindowPosition } from '../../../ui/FloatyWindowModel.js';
 import type { WindowSnapHooks } from './snapController.js';
 import { beginSnapDrag, watchDragAbort } from './snapDrag.js';
+import type { DragHold } from './dragHold.js';
 
 export interface SnapPanelDragOpts {
   doc: Document;
@@ -23,6 +24,8 @@ export interface SnapPanelDragOpts {
   ignore(target: HTMLElement): boolean;
   /** The drag ended with the window moved: persist its position. */
   moved(rect: { x: number; y: number; w: number; h: number }): void;
+  /** The drag begins: layout settles wait for it (dragHold.ts). Null where nothing is held. */
+  hold?(element: () => Element | null, abort: () => void): DragHold | null;
 }
 
 /** Puts the panel at `x`,`y` with left/top only (drops the right/bottom anchors and the centring margin a default placement may use). */
@@ -54,7 +57,6 @@ export function wireSnapPanelDrag(o: SnapPanelDragOpts): void {
       placePanel(root, c.x, c.y);
       snap?.move({ x: c.x, y: c.y, w: start.w, h: start.h }, m.altKey);
     };
-    const stopWatching = snap ? watchDragAbort(o.doc, () => abort()) : null;
     const finish = (): void => {
       w.removeEventListener('mousemove', move);
       w.removeEventListener('mouseup', up);
@@ -66,13 +68,17 @@ export function wireSnapPanelDrag(o: SnapPanelDragOpts): void {
       snap?.cancel();
       Object.assign(root.style, before);
     };
+    const hold = o.hold?.(() => root, abort) ?? null;
+    // With a hold, the hold watches for the abort.
+    const stopWatching = !hold && snap ? watchDragAbort(o.doc, () => abort()) : null;
     const up = (ue: MouseEvent): void => {
       finish();
-      if (snap && !root.isConnected) { snap.cancel(); return; }
+      if (snap && !root.isConnected) { snap.cancel(); hold?.end(); return; }
       const moved = at.x !== start.x || at.y !== start.y;
       const dropped = snap?.end({ x: at.x, y: at.y, w: start.w, h: start.h }, ue.altKey, moved);
       if (dropped) { placePanel(root, dropped.x, dropped.y); at = { x: dropped.x, y: dropped.y }; }
       if (moved) o.moved({ x: Math.round(at.x), y: Math.round(at.y), w: start.w, h: start.h });
+      hold?.end();
     };
     w.addEventListener('mousemove', move);
     w.addEventListener('mouseup', up);

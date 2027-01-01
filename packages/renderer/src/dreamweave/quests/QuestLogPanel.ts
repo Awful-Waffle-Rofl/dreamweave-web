@@ -9,6 +9,7 @@ import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
 import { fitSize, maxWindowHeight } from '../ui/snap/fitWindow.js';
+import type { DragHold } from '../ui/snap/dragHold.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
@@ -27,6 +28,8 @@ export const QUEST_LOG_REFRESH_MS = 1000;
 const WIDTH = 340;
 const MIN_W = 300;
 const MIN_H = 220;
+/** The size the layout assumes for a Quest List that has never been open: a dock is judged by it. */
+export const QUEST_LOG_DEFAULT_SIZE = { w: WIDTH, h: MIN_H };
 /** How long the whole-log request may stay unanswered before the paged page (if one arrived) is shown instead. */
 export const QUEST_LIST_WAIT_MS = 2500;
 /** The Quest List draws its first this many rows and appends another page each time the scroll comes near the end (a catalog is 1,000+ guides). */
@@ -81,6 +84,8 @@ export interface QuestLogPanelDeps {
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   /** After an open, close, drag or resize: fit, docks and the screen clamp. */
   settled?(): void;
+  /** A move or resize drag begins: layout settles wait for it (dragHold.ts). */
+  holdDrag?(element: () => Element | null, abort: () => void): DragHold | null;
   /** The window opened or a redraw changed its height: whatever is docked to it has to follow. */
   resized?(): void;
   /** The shared window-opacity options (the two chat opacity options, present once set). Absent: fully opaque. */
@@ -1040,17 +1045,29 @@ export class QuestLogPanel {
         root.style.height = `${last.h}px`;
         root.classList.add('dwql-sized');
       };
-      const up = (): void => {
+      const finish = (): void => {
         w.removeEventListener('mousemove', move);
         w.removeEventListener('mouseup', up);
+      };
+      const before = { left: root.style.left, top: root.style.top, width: root.style.width, height: root.style.height, marginLeft: root.style.marginLeft };
+      const wasSized = root.classList.contains('dwql-sized');
+      // A resize cut off (blur, pointer cancel, teardown) is undone.
+      const hold = this.deps.holdDrag?.(() => root, () => {
+        finish();
+        Object.assign(root.style, before);
+        root.classList.toggle('dwql-sized', wasSized);
+      }) ?? null;
+      const up = (): void => {
+        finish();
         // A press that never moved is no resize (the size drawn may be fitted to this screen).
-        if (!moved) return;
+        if (!moved) { hold?.end(); return; }
         // A drag that left the height alone keeps the stored one.
         const stored = this.deps.loadSize?.();
         this.deps.saveSize?.({ w: last.w, h: last.h === Math.round(r.height) && stored ? stored.h : last.h });
         const b = root.getBoundingClientRect();
         this.deps.savePosition({ x: Math.round(b.left), y: Math.round(b.top) });
         this.deps.settled?.();
+        hold?.end();
       };
       w.addEventListener('mousemove', move);
       w.addEventListener('mouseup', up);
@@ -1064,6 +1081,7 @@ export class QuestLogPanel {
       doc: this.doc, handle, root: () => this.root, windowId: 22, hooks: () => this.deps.snapHooks?.() ?? null,
       ignore: (t) => t.classList.contains('dwql-x'),
       moved: (r) => { this.deps.savePosition({ x: r.x, y: r.y }); this.deps.settled?.(); },
+      hold: (element, abort) => this.deps.holdDrag?.(element, abort) ?? null,
     });
   }
 }

@@ -149,9 +149,7 @@ export async function mountLayout(size: { w: number; h: number }): Promise<Layou
     wire: () => wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: (b) => { sent.push(b); }, log: () => {} }),
     resizeScreen: (w, h) => {
       H.win.happyDOM.setWindowSize({ width: w, height: h });
-      ui.reanchorVitalsCluster(); // the game's resize handler: vitals, then the floaty reclamp, then the docks
-      ui.reclampFloatyWindowsToScreen();
-      ui.windowSnap?.screenResized();
+      ui.relayoutForScreen(); // what the game's resize handler runs
     },
     drag: (el, dx, dy) => {
       el.dispatchEvent(mouse('mousedown', 500, 500));

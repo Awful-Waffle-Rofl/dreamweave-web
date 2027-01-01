@@ -21,6 +21,7 @@ import { wheelNotches } from '../wheelScroll.js';
 import { ART_PIXEL } from '../../dreamweave/ui/art/artRendering.js';
 import { RadarSprites } from './RadarSprites.js';
 import { watchDragAbort, type SnapDrag } from '../../dreamweave/ui/snap/snapDrag.js';
+import type { DragHold } from '../../dreamweave/ui/snap/dragHold.js';
 import type { Rect } from '../../dreamweave/ui/snap/snapModel.js';
 import type { DungeonRadarLayer, DungeonRadarView } from './DungeonRadarLayer.js';
 import {
@@ -114,6 +115,8 @@ export interface SquareRadarDeps {
    * `cancel` (blur, pointer cancel, the radar disposed), which gives the radar its snapped rect or puts it back.
    */
   snapDrag?: () => SnapDrag | null;
+  /** A move or resize drag begins: layout settles wait for it (dragHold.ts). Call `end` after the persist. */
+  holdDrag?: (element: () => Element | null, abort: () => void) => DragHold | null;
   /** Window snapping: a resize placed the radar at `r` (design px); returns the rect to use (the snapped position), or null when snapping is off. */
   onResize?: (r: Rect) => Rect | null;
   /** Window snapping: a move drag was abandoned and the radar put back; the owner re-places it on the current screen. */
@@ -527,8 +530,8 @@ export class SquareRadar {
       }
       // A click that never moved leaves the right-anchored default: nothing to save.
       if (moved) this.persist();
+      hold?.end();
     };
-    const stopWatching = snap ? watchDragAbort(document, () => abort()) : null;
     const cleanup = (): void => {
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
@@ -546,7 +549,10 @@ export class SquareRadar {
       this.layout();
       this.deps.onDragAborted?.();
     };
-    this.dragCleanup = snap ? abort : cleanup;
+    const hold = this.deps.holdDrag?.(() => this.root, abort) ?? null;
+    // With a hold, the hold watches for the abort.
+    const stopWatching = !hold && snap ? watchDragAbort(document, () => abort()) : null;
+    this.dragCleanup = hold ? () => { abort(); hold.end(); } : snap ? abort : cleanup;
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
   }
@@ -559,6 +565,7 @@ export class SquareRadar {
     const startX = e.clientX, startY = e.clientY;
     const s0 = this.screen();
     const start = { left: this.left ?? Math.max(0, s0.w - this.size), top: this.top, size: this.size };
+    const anchored = this.left;
     let moved = false;
     // Window snapping: a snapped radar keeps its edge or its leader as the size changes.
     const snapTo = (): void => {
@@ -582,13 +589,25 @@ export class SquareRadar {
     const onUp = (): void => {
       cleanup();
       if (moved) { snapTo(); this.persist(); }
+      hold?.end();
     };
     const cleanup = (): void => {
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
       this.dragCleanup = null;
     };
-    this.dragCleanup = cleanup;
+    // A resize cut off (blur, pointer cancel, the radar going away) is undone. Only with a hold (DreamWeave).
+    const abort = (): void => {
+      cleanup();
+      if (this.disposed) return;
+      this.size = start.size;
+      this.left = anchored;
+      this.top = start.top;
+      this.layout();
+      snapTo();
+    };
+    const hold = this.deps.holdDrag?.(() => this.root, abort) ?? null;
+    this.dragCleanup = hold ? () => { abort(); hold.end(); } : cleanup;
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
   }

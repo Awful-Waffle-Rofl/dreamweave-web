@@ -17,6 +17,7 @@ import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapModel.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
 import { capHeight } from '../ui/snap/snapHeight.js';
+import type { DragHold } from '../ui/snap/dragHold.js';
 import { hudDesignScale } from '../map/worldMapHost.js';
 import { RADAR_SIZE_DEFAULT } from '../../ui/radar/RadarView.js';
 import { WindowOpacity } from '../ui/windowOpacity.js';
@@ -35,6 +36,8 @@ const STYLE_ID = 'dw-pins-window-style';
 const LABEL_MAX = 32;
 /** The smallest height the window is capped to. */
 const HEIGHT_MIN = 120;
+/** The size the layout assumes for a Pins window that has never been open: a dock is judged by it. */
+export const PINS_WINDOW_DEFAULT_SIZE = { w: PINS_WINDOW_WIDTH, h: HEIGHT_MIN };
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** What main.ts builds for each redraw: the same input the Quests window gets (its pin rows and the tracked quest's pin line). */
@@ -59,6 +62,8 @@ export interface PinsWindowDeps {
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   /** After an open, close or drag: fit, docks and the screen clamp. */
   settled?(): void;
+  /** A move drag begins: layout settles wait for it (dragHold.ts). */
+  holdDrag?(element: () => Element | null, abort: () => void): DragHold | null;
   snapHooks?(): WindowSnapHooks | null;
   /** Windows a window growing downward stops above and scrolls instead (the toolbar, the main chat, the panels). Asked at each redraw. */
   keepClear?(): ReadonlyArray<{ id?: number; x: number; y: number; w: number; h: number }>;
@@ -384,6 +389,7 @@ export class PinsWindow {
       doc: this.doc, handle: title, root: () => this.root, windowId: PINS_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
       scale: () => hudDesignScale(this.host),
       ignore: (t) => t.classList.contains('dwqp-x'),
+      hold: (element, abort) => this.deps.holdDrag?.(element, abort) ?? null,
       moved: (r) => { this.deps.savePosition({ x: r.x, y: r.y }); this.deps.settled?.(); },
     });
     return title;

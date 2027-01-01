@@ -20,6 +20,7 @@ import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { QUESTS_PINS_DEFAULT_DX, QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapModel.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
 import { capHeight, type HeightRect } from '../ui/snap/snapHeight.js';
+import type { DragHold } from '../ui/snap/dragHold.js';
 import { fitSize, maxWindowHeight } from '../ui/snap/fitWindow.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { WindowOpacity } from '../ui/windowOpacity.js';
@@ -48,6 +49,8 @@ type ButtonDef = [string, () => void, boolean?, string?] | HTMLButtonElement;
 
 const PENDING_SLOT_MS = 5000;
 export const QUESTS_PINS_ROOT_ID = 'dw-quests-pins';
+/** The size the layout assumes for a Quests window that has never been open: a dock is judged by it. */
+export const QP_DEFAULT_SIZE = { w: QP_WIDTH_DEFAULT, h: QP_HEIGHT_MIN };
 export const QUEST_TOAST_ROOT_ID = 'dw-quest-started-toast';
 const TRACK_BUSY_TEXT = 'Busy - try again';
 const TRACK_BUSY_MS = 2500;
@@ -112,6 +115,8 @@ export interface QuestsPinsDeps {
   dropStoredHeight?(): void;
   /** After an open, close, drag or resize: fit, docks and the screen clamp. */
   settled?(): void;
+  /** A move or resize drag begins: layout settles wait for it (dragHold.ts). */
+  holdDrag?(element: () => Element | null, abort: () => void): DragHold | null;
   /** The snap framework's say on a resize; the window takes the rect it returns. */
   adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
   /** The snap hooks for a title-bar drag. */
@@ -857,6 +862,7 @@ export class QuestsPinsPanel {
     wireSnapPanelDrag({
       doc: this.doc, handle: title, root: () => this.root, windowId: QUEST_TRACKER_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
       ignore: (t) => t.classList.contains('dwqp-x') || t.classList.contains('dwqp-fold'),
+      hold: (element, abort) => this.deps.holdDrag?.(element, abort) ?? null,
       // The drop placed the followers for the height at the press; the content may have changed under the drag.
       moved: (r) => { this.deps.saveGeometry({ ...this.deps.loadGeometry(), x: r.x, y: r.y, w: r.w }); this.lastHeight = -1; this.place(); this.deps.settled?.(); },
     });
@@ -919,18 +925,30 @@ export class QuestsPinsPanel {
         root.style.maxHeight = '';
         root.classList.add('dwqp-sized');
       };
-      const up = (): void => {
+      const finish = (): void => {
         w.removeEventListener('mousemove', move);
         w.removeEventListener('mouseup', up);
+      };
+      const before = { left: root.style.left, top: root.style.top, width: root.style.width, height: root.style.height, maxHeight: root.style.maxHeight, marginLeft: root.style.marginLeft };
+      const wasSized = root.classList.contains('dwqp-sized');
+      // A resize cut off (blur, pointer cancel, teardown) is undone.
+      const hold = this.deps.holdDrag?.(() => root, () => {
+        finish();
+        Object.assign(root.style, before);
+        root.classList.toggle('dwqp-sized', wasSized);
+      }) ?? null;
+      const up = (): void => {
+        finish();
         this.lastHeight = root.offsetHeight;
         // A press that never moved is no resize: the window must not become sized by it.
-        if (!moved || this.ui.collapsed) return;
+        if (!moved || this.ui.collapsed) { hold?.end(); return; }
         // A drag that left the height alone keeps the stored one: the one drawn may be fitted to this screen.
         const stored = this.deps.loadGeometry()?.h;
         const h = last.h === Math.round(r.height) && typeof stored === 'number' ? stored : last.h;
         this.savedH = h;
         this.deps.saveGeometry({ x: last.x, y: last.y, w: last.w, h });
         this.deps.settled?.();
+        hold?.end();
       };
       w.addEventListener('mousemove', move);
       w.addEventListener('mouseup', up);
