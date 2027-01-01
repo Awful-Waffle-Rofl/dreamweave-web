@@ -150,7 +150,7 @@ async function vendor(ctx: CaseContext, staff: ReleaseClient, c: ReleaseClient):
     if (seen.size > 0) { shownIn = categories[row]!; cells = tips.length; } // "Foolproof" gems sit behind the other gems in one category
   }
   await snap(ctx, c, 'b3-vendor');
-  if (seen.size === 0) return ctx.skip('at a vendor', oneLine(`no "Foolproof" name in any category (${categories.join(', ') || 'the category menu did not open'}); ${r.message.slice(0, 160)}`));
+  if (seen.size === 0) return ctx.skip('at a vendor', oneLine(`no "Foolproof" name in any category (${categories.join(', ') || 'the category menu did not open'}); the server's list names "Foolproof" ${countOf(r.message, 'Foolproof')} times: ${r.message.slice(0, 160)}`));
   const texts = [...seen];
   const right = (t: string): boolean => MATERIALS.some((m) => new RegExp(`^(\\d+ )?${m} Foolproof\\b`).test(t) && countOf(t, m) === 1);
   const bad = texts.filter((t) => !right(t));

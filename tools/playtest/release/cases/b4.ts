@@ -37,21 +37,20 @@ const HEALTH = `(() => {
   const box = (r) => Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.right - r.left) + 'x' + Math.round(r.bottom - r.top);
   const out = !win ? [] : [...win.querySelectorAll('canvas[data-rc-text]')].filter((e) => /\\d[\\d,]{6,}/.test(e.dataset.rcText) && e.getBoundingClientRect().width > 0).map((e) => {
     const r = ink(e) || e.getBoundingClientRect();
-    const over = [0.01, 0.25, 0.5, 0.75, 0.99].map((f) => { const t = document.elementFromPoint(r.left + (r.right - r.left) * f, (r.top + r.bottom) / 2); return t === e || (t && (t.contains(e) || !paints(t))) ? 'text' : t ? (t.tagName + ' ' + (t.id || t.className || '') + ' ' + ((t.dataset && t.dataset.rcText) || '')).slice(0, 60) : 'nothing'; });
-    let clip = '';
-    for (let p = e.parentElement; p; p = p.parentElement) {
-      if (getComputedStyle(p).overflow === 'visible') continue;
-      const c = p.getBoundingClientRect();
-      if (r.left < c.left - 1 || r.right > c.right + 1 || r.top < c.top - 1 || r.bottom > c.bottom + 1) clip = 'cut by ' + (p.id || p.className || (p.dataset && p.dataset.elementId) || p.tagName) + ' at ' + box(c);
+    // 15 points across the ink: where the number is cut off or covered, the hit is something else that paints.
+    const over = [];
+    for (const fy of [0.15, 0.5, 0.85]) for (const f of [0.01, 0.25, 0.5, 0.75, 0.99]) {
+      const t = document.elementFromPoint(r.left + (r.right - r.left) * f, r.top + (r.bottom - r.top) * fy);
+      over.push(t === e || (t && (t.contains(e) || !paints(t))) ? 'text' : t ? (t.tagName + ' ' + (t.id || t.className || '') + ' ' + ((t.dataset && t.dataset.rcText) || '')).slice(0, 60) : 'nothing');
     }
     const within = r.left >= wr.left - 1 && r.right <= wr.right + 1 && r.top >= wr.top - 1 && r.bottom <= wr.bottom + 1;
     const model = [...win.querySelectorAll('canvas.ac-examine-preview')].filter((m) => { const b = m.getBoundingClientRect(); return b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top; }).length;
-    return { within, model, window: box(wr), text: e.dataset.rcText, box: box(r), over, clip };
+    return { within, model, window: box(wr), text: e.dataset.rcText, box: box(r), over };
   });
   style.remove();
   return out;
 })()`;
-interface Line { text: string; box: string; over: string[]; clip: string; within: boolean; window: string; model: number }
+interface Line { text: string; box: string; over: string[]; within: boolean; window: string; model: number }
 
 /** The page again with drawing on: the assess window's creature model is only drawn by a drawing page. */
 async function drawPage(ctx: CaseContext, c: ReleaseClient): Promise<void> {
@@ -106,8 +105,9 @@ export const b4: ReleaseCase = {
     ctx.require(lines.length > 0, oneLine(`no health of a million or more was read in the assess window; its texts: ${inside.join(' | ')}`));
     const line = lines[0]!;
     ctx.check(`every digit of the health: ${HEALTH_MAX}/${HEALTH_MAX}`, lines.length === 1 && line.text.replace(/,/g, '').startsWith(`${HEALTH_MAX}/${HEALTH_MAX} `), `read "${lines.map((l) => l.text).join('", "')}" (control Drudge Prowler "${small}")`);
-    ctx.check('the number lies inside the assess window and is not cut', line.within && line.clip === '', `ink of the number ${line.box}, window ${line.window}${line.clip ? `, ${line.clip}` : ''}`);
-    ctx.check('nothing painted lies on top of the number', line.over.every((o) => o === 'text'), `on top at 1/25/50/75/99 % of its width: ${line.over.join(', ')}; ${line.model ? 'the model\'s canvas reaches under the number' : 'the model\'s canvas does not reach the number'}`);
+    ctx.check('the number lies inside the assess window', line.within, `ink of the number ${line.box}, window ${line.window}`);
+    const other = line.over.filter((o) => o !== 'text');
+    ctx.check('the number is not cut and nothing painted lies on top of it', other.length === 0, `${line.over.length - other.length} of ${line.over.length} points over its ink are the number${other.length ? `; other: ${[...new Set(other)].join(', ')}` : ''}; the model\'s canvas ${line.model ? 'reaches' : 'does not reach'} under it`);
     ctx.person('the number is seen in front of the creature model: look at b4-health.png');
   },
 };
