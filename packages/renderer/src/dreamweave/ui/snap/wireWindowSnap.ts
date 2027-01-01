@@ -62,7 +62,7 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
   const session = wireUiLayout({
     send: deps.send,
     log: deps.log,
-    onLoaded: (json) => { controller?.onLayoutLoaded(json); },
+    onLoaded: (json, version) => { controller?.onLayoutLoaded(json, version); },
     now: () => Date.now(),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),

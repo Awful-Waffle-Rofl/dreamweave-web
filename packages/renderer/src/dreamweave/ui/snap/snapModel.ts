@@ -5,10 +5,13 @@
  * No DOM, no network; all positions go through clampWindowPosition.
  */
 import { PINS_WINDOW_ID, RETIRED_KILL_TASKS_WINDOW_ID, clampWindowPosition } from '../../../ui/FloatyWindowModel.ts';
+import { parseWebRects, serializeWebRects, type WebRect } from './webRects.ts';
 
 export const SNAP_THRESHOLD_PX = 12;
 export const GUIDE_PX = 3;
 export const LAYOUT_VERSION = 1;
+/** The record that also carries the web client's own window rects. */
+export const LAYOUT_VERSION_WITH_RECTS = 2;
 export const LAYOUT_MAX_BYTES = 8192;
 /** The Quests window: pinned to the screen's top-left, just under the HUD button row, by default. */
 export const QUESTS_PINS_WINDOW_ID = 21;
@@ -45,7 +48,11 @@ export interface ScreenSnap { h?: HEdge; v?: VEdge; dx?: number; dy?: number }
 export interface FollowSnap { to: number; edge: Side; align?: Side; o?: number }
 export type WindowSnap = ScreenSnap | FollowSnap;
 export const isFollow = (s: WindowSnap): s is FollowSnap => 'to' in s;
-export interface UiLayout { windows: Map<number, WindowSnap> }
+export interface UiLayout {
+  windows: Map<number, WindowSnap>;
+  /** The record's window rects (v2); null or absent: the record has none. */
+  rects?: Map<number, WebRect> | null;
+}
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Screen { w: number; h: number }
 export interface SnapResult { snap: WindowSnap | null; rect: Rect; guides: Rect[] }
@@ -104,13 +111,17 @@ function parseSnap(id: number, raw: unknown): WindowSnap | null {
   return out;
 }
 
-/** null on bad JSON, a version other than 1, or a non-object; drops only invalid window entries. Never throws. */
+/** null on bad JSON, a version other than 1 or 2, a v2 without `rects`, or a non-object; drops only invalid entries. Never throws. */
 export function parseUiLayout(json: string): UiLayout | null {
   let doc: unknown;
   try { doc = JSON.parse(json); } catch { return null; }
   if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return null;
   const d = doc as Record<string, unknown>;
-  if (d.v !== LAYOUT_VERSION) return null;
+  let rects: Map<number, WebRect> | null = null;
+  if (d.v === LAYOUT_VERSION_WITH_RECTS) {
+    if (typeof d.rects !== 'object' || d.rects === null || Array.isArray(d.rects)) return null;
+    rects = parseWebRects(d.rects as Record<string, unknown>);
+  } else if (d.v !== LAYOUT_VERSION) return null;
   const ws = d.windows;
   const windows = new Map<number, WindowSnap>();
   if (typeof ws === 'object' && ws !== null && !Array.isArray(ws)) {
@@ -121,7 +132,7 @@ export function parseUiLayout(json: string): UiLayout | null {
       if (snap) windows.set(id, snap);
     }
   }
-  return { windows };
+  return { windows, rects };
 }
 
 export function serializeUiLayout(layout: UiLayout): string {
@@ -143,7 +154,9 @@ export function serializeUiLayout(layout: UiLayout): string {
       windows[String(id)] = o;
     }
   }
-  return JSON.stringify({ v: LAYOUT_VERSION, windows });
+  return JSON.stringify(layout.rects
+    ? { v: LAYOUT_VERSION_WITH_RECTS, windows, rects: serializeWebRects(layout.rects) }
+    : { v: LAYOUT_VERSION, windows });
 }
 
 export function defaultLayout(): UiLayout {
