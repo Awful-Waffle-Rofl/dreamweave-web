@@ -220,6 +220,18 @@ async function popOut(ctx: CaseContext, page: Page, tab: number, windowId: numbe
   return box;
 }
 
+/** Rename a chat the player's way: right click its tab, type the name in its settings, Enter. */
+async function renameTab(ctx: CaseContext, page: Page, tab: number, name: string): Promise<void> {
+  const selector = `[data-chat-tab="${tab}"]`;
+  const onTop = await js<boolean>(page, `(() => { const e = document.querySelector(${q(selector)}); if (!e) return false; const b = e.getBoundingClientRect(); const t = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); return !!t && e.contains(t); })()`);
+  ctx.require(onTop, `the chat tab ${tab} is covered or not there`);
+  await clickOn(ctx, page, selector, 'right');
+  must(ctx, await until(page, "!!document.querySelector('[data-chat-popup-name]')", 5000), `a right click on chat tab ${tab} opens its settings`, 'no name field 5 s after the click');
+  await page.fill('[data-chat-popup-name]', name, { timeout: 10_000 });
+  await page.keyboard.press('Enter');
+  await rest(page);
+}
+
 /**
  * Where a floaty chat is grabbed: its title bar, under the resize edge and left of the title's controls. Further right when the
  * HUD buttons cover the left end (a chat at its default place).
@@ -318,6 +330,9 @@ export const b16: ReleaseCase = {
     ctx.require(Number.isInteger(id) && id > 0, `no character ${plain.name} in the database`);
     const second = idOf(staff.name.replace(/^\+/, '')) || idOf(staff.name);
     ctx.require(Number.isInteger(second) && second > 0, `no character ${staff.name} in the database`);
+    // A restart saves what the server still holds of characters that have logged out, over whatever the database says. So it is
+    // restarted before the originals are read here, and again before they are written back.
+    await realm.restart();
     // Both characters are put back as they were. Registered first, so it runs after the pages are closed.
     const original = [id, second].map((who) => ({ who, blob: blobHex(who), web: record(who) }));
     const write = (who: number, blob: string, web: string | null): void => {
@@ -326,10 +341,17 @@ export const b16: ReleaseCase = {
       if (web !== null) realm.sql(`INSERT INTO biota_properties_string (object_Id, type, value) VALUES (${who}, ${LAYOUT_PROPERTY}, ${lit(web)})`);
     };
     ctx.restore('both characters as they were', async () => {
+      await realm.restart();
       for (const o of original) write(o.who, o.blob, o.web);
       await realm.restart();
-      const wrong = original.filter((o) => blobHex(o.who) !== o.blob || record(o.who) !== o.web).map((o) => o.who);
-      if (wrong.length > 0) throw new Error(`character(s) ${wrong.join(', ')} not as they were`);
+      const wrong = original.flatMap((o) => {
+        const blob = blobHex(o.who), web = record(o.who);
+        return [
+          ...(blob === o.blob ? [] : [`character ${o.who} gameplay_Options (${o.blob.length / 2} bytes, now ${blob.length / 2})`]),
+          ...(web === o.web ? [] : [`character ${o.who} property ${LAYOUT_PROPERTY} (${o.web?.length ?? 0} characters, now ${web?.length ?? 0})`]),
+        ];
+      });
+      if (wrong.length > 0) throw new Error(`not as they were: ${wrong.join('; ')}`);
       ctx.log(`  both characters are as they were before the case: columns and property ${LAYOUT_PROPERTY} equal`);
     }, 360_000);
     for (const who of [id, second]) write(who, toHex(desktopBlob()), null);
@@ -347,10 +369,12 @@ export const b16: ReleaseCase = {
     ctx.restore('close the pages', async () => {
       for (const s of opened) {
         await s.page.evaluate('window.__acAgent.logout()').catch(() => undefined);
+        // The character must be out of the world before the restore restarts the server and writes.
+        await until(s.page, "window.__acAgent.status().screen === 'character-select'", 30_000);
         await s.page.close().catch(() => undefined);
         await s.browser.close().catch(() => undefined);
       }
-    });
+    }, 150_000);
 
     // A first login that opens nothing: the panels window, closed all along, must still be docked by the first copy.
     const otherUrl = urlFor(staff);
@@ -450,6 +474,9 @@ export const b16: ReleaseCase = {
     await resize(ctx, page, 'step 3, the floaty chat sized', 2, [corner((b) => ({ x: 400 - b.w, y: 200 - b.h }))]);
     m = await measure(page);
     checkBox(ctx, 'step 3: the floaty chat is dragged to a free spot and sized', m.win[2], { x: 480, y: 180, w: 400, h: 200 });
+    // One shared setting changed the player's way, after the drags above, so that the save at logout is made with all of them in
+    // effect. It is done before a chat is docked onto the main chat, which covers the tabs.
+    await renameTab(ctx, page, 4, RENAMED);
     // The closed chat is opened and docked to the bottom edge; another is docked onto the main chat.
     const three = await popOut(ctx, page, 2, 3);
     await drag(ctx, page, 3, await titleOf(page, 3, three), { x: 760 - three.x, y: 800 - three.h - 4 - three.y });
@@ -461,11 +488,6 @@ export const b16: ReleaseCase = {
     m = await measure(page);
     checkBox(ctx, 'step 3: a second chat snaps onto the main chat', m.win[4], { x: main.x, y: main.y - four.h });
     await picture(ctx, page, 'b16-1500x800-after-drags');
-    // One shared setting changed the player's way, after the drags, so that the options are saved with all of them in effect.
-    await clickOn(ctx, page, '[data-chat-tab="4"]', 'right');
-    await page.fill('[data-chat-popup-name]', RENAMED);
-    await page.keyboard.press('Enter');
-    await rest(page);
     m = await measure(page);
     const sizes = { two: m.win[2]!, three: m.win[3]!, four: m.win[4]! };
 
