@@ -1,5 +1,5 @@
 /**
- * DreamWeave UI layout v1: wire codec and session feed.
+ * DreamWeave UI layout: wire codec and session feed (the request asks for version 2; the v1 golden bytes still hold).
  * Golden bytes come from tests/fixtures/dreamweave-ui-layout-v1-golden.hex (the ACE encoder's pinned constants).
  */
 import { readFileSync } from 'node:fs';
@@ -22,14 +22,19 @@ const op = (b: Uint8Array): number => new DataView(b.buffer, b.byteOffset).getUi
 
 describe('ui layout v1 wire', () => {
   it('constants and request', () => {
-    expect([UI_LAYOUT_REQUEST, UI_LAYOUT_UPDATE, UI_LAYOUT_SAVE, UI_LAYOUT_WIRE_VERSION]).toEqual([0x4457000f, 0x44570010, 0x44570011, 1]);
-    expect(Array.from(buildUiLayoutRequestMessage())).toEqual([0x0f, 0, 0x57, 0x44, 1, 0, 0, 0]);
+    expect([UI_LAYOUT_REQUEST, UI_LAYOUT_UPDATE, UI_LAYOUT_SAVE, UI_LAYOUT_WIRE_VERSION]).toEqual([0x4457000f, 0x44570010, 0x44570011, 2]);
+    expect(Array.from(buildUiLayoutRequestMessage())).toEqual([0x0f, 0, 0x57, 0x44, 2, 0, 0, 0]);
   });
-  it('golden update parses to the layout json', () => {
-    expect(parseUiLayoutUpdate(GOLDEN.update)).toEqual({ ok: true, msg: { kind: 'layout', json: GOLDEN_JSON } });
+  it('golden update parses to the layout json, with the server version', () => {
+    expect(parseUiLayoutUpdate(GOLDEN.update)).toEqual({ ok: true, msg: { kind: 'layout', json: GOLDEN_JSON }, version: 1 });
   });
   it('golden none parses', () => {
-    expect(parseUiLayoutUpdate(GOLDEN.none)).toEqual({ ok: true, msg: { kind: 'none' } });
+    expect(parseUiLayoutUpdate(GOLDEN.none)).toEqual({ ok: true, msg: { kind: 'none' }, version: 1 });
+  });
+  it('a version 2 reply parses, and a save can be built as version 2', () => {
+    const v2 = GOLDEN.update.slice(); v2[0] = 2;
+    expect(parseUiLayoutUpdate(v2)).toMatchObject({ ok: true, version: 2 });
+    expect(new DataView(buildUiLayoutSaveMessage('{}', 2).buffer).getUint32(4, true)).toBe(2);
   });
   it('golden save is built byte for byte', () => {
     const m = buildUiLayoutSaveMessage(GOLDEN_JSON);
@@ -39,8 +44,8 @@ describe('ui layout v1 wire', () => {
   it('rejects bad payloads without throwing', () => {
     expect(parseUiLayoutUpdate(GOLDEN.update.slice(0, 50)).ok).toBe(false);
     expect(parseUiLayoutUpdate(new Uint8Array(3)).ok).toBe(false);
-    const v2 = GOLDEN.update.slice(); v2[0] = 2;
-    expect(parseUiLayoutUpdate(v2).ok).toBe(false);
+    const v3 = GOLDEN.update.slice(); v3[0] = 3;
+    expect(parseUiLayoutUpdate(v3).ok).toBe(false);
     const k9 = GOLDEN.update.slice(); k9[4] = 9;
     expect(parseUiLayoutUpdate(k9).ok).toBe(false);
     const badUtf8 = GOLDEN.update.slice(); badUtf8[12] = 0xff;

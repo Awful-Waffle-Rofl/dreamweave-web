@@ -56,7 +56,7 @@ import { APPRAISAL_COLOR_ARGB, type ItemAppraisalText } from './examine/ItemAppr
 import { CREATURE_EXAMINE_ELEMENTS, STAT_VALUE_COLORS, MISC_INFO_COLORS, type CreaturePageModel, type CharacterPageModel } from './examine/CreatureAppraisalText.js';
 import { wheelScrollPixels } from './wheelScroll.js';
 import { pageStorage } from '../utils/pageStorage.js';
-import { COMBAT_WINDOW, combatWindowPlacement, combatBarPageVisible } from './CombatWindow.js';
+import { COMBAT_WINDOW, COMBAT_WINDOW_LIMITS, combatWindowPlacement, combatBarPageVisible } from './CombatWindow.js';
 import { skillFooterTitleRuns, vitalFooterTitleRuns, skillRowTone, statLineRuns1999, skillPanelCensusIds, FOOTER_TITLE_COLORS, argbToCss, type TextRun } from './SkillDisplay.js';
 import { AutomationPanel, hudStripText, type AutomationKit, type RoutineEditor } from './automation/AutomationPanel.js';
 import { VTankWindow, type VTankKit, type VTankSource } from './automation/VTankWindow.js';
@@ -292,6 +292,9 @@ import type { WindowSnapHooks } from '../dreamweave/ui/snap/snapController.js';
 import type { Rect } from '../dreamweave/ui/snap/snapModel.js';
 import { beginSnapDrag, isSnappableWindow, watchDragAbort } from '../dreamweave/ui/snap/snapDrag.js';
 import { UI_LAYOUT_RESET_LABEL } from '../dreamweave/ui/snap/snapLabels.js';
+import { fitSize, playerGeometry, type PlayerGeometry } from '../dreamweave/ui/snap/fitWindow.js';
+import { fitWindows, placeAt, type LayoutWindow } from '../dreamweave/ui/snap/webLayoutApply.js';
+import { WebRects, WEB_LAYOUT_WINDOW_IDS, geometryOf, type WebRect } from '../dreamweave/ui/snap/webRects.js';
 
 /**
  * The nine body-region armour slots of the paperdoll's "Slots" view
@@ -1648,6 +1651,8 @@ interface FloatyChatInstance {
   title?: string;
   /** Back to the template size, on screen and in `w`/`h` (the window layout reset). */
   resetSize: () => void;
+  /** Draws the window at this size (w / h above stay the stored size). */
+  applySize: (w: number, h: number) => void;
   setTitle: (title: string | undefined) => void;
   /** Removes listeners this instance put on a log that outlives it (Main's pop-out). */
   dispose?: () => void;
@@ -1675,6 +1680,8 @@ export interface SnapPagePanelHooks {
   forgotten?(): void;
   /** Its stored size was forgotten (the window layout reset): an open panel takes its default size. */
   resetSize?(): void;
+  /** The screen or the stored layout changed: an open panel takes its stored size and place, fitted. */
+  reload?(): void;
 }
 
 export class GameUI {
@@ -2160,6 +2167,11 @@ export class GameUI {
   private floatyWindowGeometry = new Map<number, FloatyWindowState>();
   /** DreamWeave window snapping (main.ts attaches it); null leaves every window placement exactly as upstream has it. */
   windowSnap: WindowSnapHooks | null = null;
+  /**
+   * DreamWeave: this client's own window places, sizes and open floaty chats, stored on the server beside the docks.
+   * The desktop client's (the PlayerModule copy's x, y, w, h and visible) are only read.
+   */
+  readonly webRects = new WebRects();
   private healthFillEl: HTMLElement | null = null;
   private staminaFillEl: HTMLElement | null = null;
   private manaFillEl: HTMLElement | null = null;
@@ -2343,6 +2355,7 @@ export class GameUI {
     // CORE.3.c — floaty chat window open/position persistence shares the
     // same per-character scoping (retail stored these in the PlayerModule
     // chat-window options, saved per character server-side).
+    if (this.floatyChatScope !== `${accountName}:${characterName}`) this.webRects.clear();
     this.floatyChatScope = `${accountName}:${characterName}`;
     // Each character has its own PlayerModule: the previous character's
     // window options must neither show for this one nor ride along in its
@@ -11837,7 +11850,9 @@ export class GameUI {
    */
   private getFloatyWindowGeometry(windowId: number): FloatyWindowState {
     const out = this.storedFloatyWindowGeometry(windowId);
-    // Window snapping: the layout's resolved position replaces the stored x/y (size stays the stored one).
+    // DreamWeave: drawn no larger than the screen and the room at a docked edge allow (the stored size is kept).
+    if (isDreamWeave()) Object.assign(out, fitSize(out, this.hudScreen(), this.windowSnap?.heightAnchor(windowId) ?? null));
+    // Window snapping: the layout's resolved position replaces the stored x/y (size stays the drawn one).
     const snapped = this.windowSnap?.placeFor(windowId, out.w, out.h);
     if (snapped) { out.x = snapped.x; out.y = snapped.y; }
     return out;
@@ -11845,7 +11860,19 @@ export class GameUI {
 
   /** The persisted geometry as stored, without the window-snap overlay (the snap controller's own fallback reads this). */
   private storedFloatyWindowGeometry(windowId: number): FloatyWindowState {
-    const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId] ?? {};
+    if (!isDreamWeave()) return this.desktopWindowGeometry(windowId);
+    // DreamWeave: the web layout once loaded; before that the desktop's, under whatever the player has moved since.
+    const web = geometryOf(this.webRects.get(windowId));
+    return this.webRects.loaded ? web : { ...this.desktopWindowGeometry(windowId), ...web };
+  }
+
+  /** The desktop layout as this browser has it: the PlayerModule's values, else its own storage. */
+  private desktopWindowGeometry(windowId: number): FloatyWindowState {
+    // The floaty chats keep their own local records.
+    const chat = isDreamWeave() ? FLOATY_CHAT_WINDOWS.find((d) => d.windowId === windowId) : undefined;
+    const local: FloatyWindowState = (chat
+      ? loadFloatyChatStates(pageStorage('local'), this.floatyChatScope)[chat.index]
+      : loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId]) ?? {};
     const server = isClientLocalWindowId(windowId) ? undefined : this.serverChatOptions?.chatWindows.get(windowId);
     const out: FloatyWindowState = {};
     const x = server?.x ?? local.x;
@@ -11867,6 +11894,13 @@ export class GameUI {
    * (CPlayerModule::UseTime debounce, shared with the chat windows).
    */
   private persistFloatyWindowGeometry(windowId: number, state: FloatyWindowState): void {
+    if (isDreamWeave()) {
+      // The web layout only; the live PlayerModule copy stays as received. Callers name what the player changed.
+      const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId] ?? {};
+      saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, windowId, { ...local, ...state });
+      this.webRects.patch(windowId, state);
+      return;
+    }
     this.floatyWindowGeometry.set(windowId, state);
     saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, windowId, state);
     if (isClientLocalWindowId(windowId)) return; // DreamWeave-only ids never enter the server's PlayerModule blob
@@ -11875,6 +11909,167 @@ export class GameUI {
     // login-time copy) and the next save carries it.
     this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, windowId, state) as GameplayOptionsData;
     this.markChatOptionsDirty();
+  }
+
+  // DreamWeave window fit (dreamweave/ui/snap): sizes follow the screen; nothing here is stored
+
+  /** Every built window takes the size this screen and its dock allow, and grows back to the stored one. */
+  fitWebLayout(): void {
+    if (!isDreamWeave()) return;
+    fitWindows(this.webLayoutWindows(), (id) => this.windowSnap?.isDragging(id) ?? false);
+    for (const hooks of this.snapPageHooks.values()) hooks.reload?.();
+  }
+
+  /** The desktop layout's places and sizes, and the floaty chats' open flags: what the first web copy is made from. */
+  desktopWindowRects(): Map<number, WebRect> {
+    const out = new Map<number, WebRect>();
+    for (const id of WEB_LAYOUT_WINDOW_IDS) {
+      const r: WebRect = this.desktopWindowGeometry(id);
+      const chat = FLOATY_CHAT_WINDOWS.find((d) => d.windowId === id);
+      const open = chat ? this.serverChatOptions?.chatWindows.get(id)?.visible
+        ?? loadFloatyChatStates(pageStorage('local'), this.floatyChatScope)[chat.index]?.open : undefined;
+      if (open !== undefined) r.open = open;
+      if (Object.keys(r).length > 0) out.set(id, r);
+    }
+    return out;
+  }
+
+  /** The web layout was loaded or reset: every window takes its size and place from it; one with nothing stored goes home. */
+  applyWebLayout(): void {
+    if (!isDreamWeave()) return;
+    const screen = this.hudScreen();
+    const geo = (id: number): FloatyWindowState => this.getFloatyWindowGeometry(id);
+    for (const inst of this.floatyChatInstances) {
+      const stored = this.storedFloatyWindowGeometry(inst.def.windowId);
+      inst.w = stored.w === undefined ? undefined : Math.max(FLOATY_MIN_WIDTH, Math.min(FLOATY_MAX_WIDTH, stored.w));
+      inst.h = stored.h === undefined ? undefined : Math.max(FLOATY_MIN_HEIGHT, Math.min(FLOATY_MAX_HEIGHT, stored.h));
+    }
+    this.fitWebLayout();
+    for (const inst of this.floatyChatInstances) {
+      const r = inst.def.defaultRect, g = geo(inst.def.windowId);
+      placeAt(inst.panelEl, { x: g.x ?? r.x, y: g.y ?? r.y }, screen);
+      const open = this.webRects.get(inst.def.windowId)?.open ?? false;
+      if (open !== inst.open) this.toggleFloatyChatWindow(inst.def.index, open);
+    }
+    if (this.chatContainer) {
+      this.restoreMainChatGeometry();
+      const stored = this.storedFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID);
+      if (stored.x === undefined && stored.y === undefined) {
+        const cur = this.mainChatRect();
+        this.applyMainChatGeometry({ ...cur, x: 0, y: screen.h - cur.h });
+      }
+    }
+    if (this.panelsWindowFrameHandle) this.redrawPanelsWindow();
+    const toolbar = this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window');
+    if (toolbar) placeAt(toolbar, geo(TOOLBAR_WINDOW_ID), screen, TOOLBAR_DEFAULT_ANCHOR);
+    this.reanchorVitalsCluster();
+    if (this.indicatorsContainer) placeAt(this.indicatorsContainer, geo(INDICATORS_WINDOW_ID), screen, { left: '0px', top: '0px' });
+    if (this.powerBarContainer) {
+      placeAt(this.powerBarContainer, geo(POWERBAR_WINDOW_ID), screen, { left: `${POWERBAR_DEFAULT_POS.x}px`, top: `${POWERBAR_DEFAULT_POS.y}px` });
+    }
+    if (this.squareRadar) {
+      if (geo(RADAR_WINDOW_ID).w === undefined) this.squareRadar.resetSize();
+      this.squareRadar.applyGeometry();
+    } else if (this.radarContainer) {
+      placeAt(this.radarContainer, geo(RADAR_WINDOW_ID), screen, { top: '0px', right: '0px' });
+    }
+    if (this.layoutRenderer && (this.combatBar || this.spellBarPanelEl)) this.rerenderCombatWindowPage();
+    if (this.examinePanel) {
+      const at = examinationWindowPlacement(geo(EXAMINATION_WINDOW.windowId), screen.w, screen.h);
+      placeAt(this.examinePanel, at, screen);
+    }
+    for (const host of this.hudContainer.querySelectorAll<HTMLElement>('[data-dock-panel]')) {
+      const w = parseInt(host.style.width) || TRANSACTION_DOCK.width;
+      placeAt(host, geo(TRANSACTION_DOCK.windowId), screen, { left: '50%', marginLeft: `${-Math.floor(w / 2)}px`, bottom: `${TRANSACTION_DOCK.bottom}px` });
+    }
+  }
+
+  /** A standalone page panel's stored place and size (Quests, Quest List, Pins). */
+  pageWindowGeometry(windowId: number): FloatyWindowState {
+    return this.storedFloatyWindowGeometry(windowId);
+  }
+
+  /** The player moved or resized a page panel; a value given as undefined is forgotten. */
+  savePageWindowGeometry(windowId: number, g: FloatyWindowState): void {
+    const set: FloatyWindowState = {};
+    const gone: Array<keyof FloatyWindowState> = [];
+    for (const k of ['x', 'y', 'w', 'h'] as const) {
+      if (!(k in g)) continue;
+      if (g[k] === undefined) gone.push(k);
+      else set[k] = g[k];
+    }
+    this.persistFloatyWindowGeometry(windowId, set);
+    if (gone.length === 0) return;
+    const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId] ?? {};
+    for (const k of gone) delete local[k];
+    saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, windowId, local);
+    this.webRects.forget(windowId, gone);
+  }
+
+  /** After a drop or a finished resize: docked sizes follow the room their edge now has, and the docks are placed again. */
+  private settleDocks(): void {
+    if (isDreamWeave()) this.windowSnap?.screenResized();
+  }
+
+  /** How far a resize drag may go: what fits the screen and the room at a docked edge, never under the minimum. */
+  private resizeLimits(windowId: number, min: { w: number; h: number }, max: { w: number; h: number }): { w: number; h: number } {
+    if (!isDreamWeave()) return max;
+    const fit = fitSize(max, this.hudScreen(), this.windowSnap?.heightAnchor(windowId) ?? null);
+    return { w: Math.max(min.w, fit.w!), h: Math.max(min.h, fit.h!) };
+  }
+
+  /** The resizable windows that are built, each with its limits and how it draws a size. */
+  private webLayoutWindows(): LayoutWindow[] {
+    const out: LayoutWindow[] = [];
+    type WH = [number, number];
+    const size = ([w, h]: WH) => ({ w, h });
+    const add = (
+      id: number, el: HTMLElement | null | undefined, def: WH, min: WH, max: WH, apply: (w: number, h: number) => void,
+      want: () => { w?: number; h?: number } = () => this.getFloatyWindowGeometry(id),
+    ): void => { if (el) out.push({ id, el, size: { def: size(def), min: size(min), max: size(max), want, apply } }); };
+
+    for (const inst of [...this.floatyChatInstances, ...(this.chatTabMainFloaty ? [this.chatTabMainFloaty] : [])]) {
+      // Main's pop-out has no window id of its own (window 8 is the docked chat), so no dock either.
+      const id = inst.def.index === 0 ? -1 : inst.def.windowId;
+      add(id, inst.panelEl, [inst.def.defaultRect.w, inst.def.defaultRect.h], [FLOATY_MIN_WIDTH, FLOATY_MIN_HEIGHT], [FLOATY_MAX_WIDTH, FLOATY_MAX_HEIGHT],
+        (w, h) => inst.applySize(w, h),
+        () => fitSize({ w: inst.w, h: inst.h }, this.hudScreen(), this.windowSnap?.heightAnchor(id) ?? null));
+    }
+    const M = MAIN_CHAT_WINDOW;
+    add(MAIN_CHAT_WINDOW_ID, this.chatContainer, [M.width, M.height], [M.minWidth, M.minHeight], [M.maxWidth, M.maxHeight], (w, h) => {
+      const cur = this.mainChatRect();
+      // Not yet moved, it sits on the screen's bottom.
+      this.applyMainChatGeometry({ x: cur.x, y: this.chatContainer!.style.top !== '' ? cur.y : this.hudLogicalHeight() - h, w, h });
+    });
+    const P = PANELS_WINDOW;
+    const panels = this.panelsWindowFrameHandle ? this.snapWindowElements().get(P.windowId) : undefined;
+    add(P.windowId, panels, [P.width, P.height], [P.width, P.minHeight], [P.width, P.maxHeight], () => this.redrawPanelsWindow());
+    const toolbar = this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window');
+    add(TOOLBAR_WINDOW_ID, toolbar, [TOOLBAR_WIDTH, 100], [TOOLBAR_WIDTH, 100], [TOOLBAR_WIDTH, this.toolbarMaxHeight()],
+      (_w, h) => this.applyToolbarHeight(toolbar!, h));
+    const side = this.optionOn('sideBySideVitals');
+    const vw = side ? 460 : 160, vh = side ? 26 : 58;
+    add(side ? VITALS_SIDE_BY_SIDE_WINDOW_ID : VITALS_STACKED_WINDOW_ID, this.vitalsContainer, [vw, vh], [vw, vh], [side ? 3000 : 610, vh],
+      () => this.refreshVitalsCluster());
+    const pw = this.powerBarDefaultWidth();
+    add(POWERBAR_WINDOW_ID, this.powerBarContainer, [pw, 25], [50, 25], [810, 25], (w) => this.applyPowerBarWidth(this.powerBarContainer!, w));
+    const C = COMBAT_WINDOW, CL = COMBAT_WINDOW_LIMITS;
+    add(C.windowId, this.layoutRenderer ? this.combatBar ?? this.spellBarPanelEl : null, [C.width, C.height], [CL.minW, CL.minH], [CL.maxW, CL.maxH],
+      () => this.rerenderCombatWindowPage());
+    const E = EXAMINATION_WINDOW;
+    add(E.windowId, this.examinePanel, [E.design.w, E.design.h], [E.minW, E.minH], [E.maxW, E.maxH], (w, h) => {
+      Object.assign(this.examinePanel!.style, { width: `${w}px`, height: `${h}px` });
+      this.examinePanelHandle?.resizeSubtree?.(w, h);
+    });
+    const D = TRANSACTION_DOCK;
+    for (const host of this.hudContainer.querySelectorAll<HTMLElement>('[data-dock-panel]')) {
+      add(D.windowId, host, [D.width, D.height], [D.minWidth, D.height], [D.maxWidth, D.height], (w) => {
+        host.style.width = `${w}px`;
+        if (host.style.marginLeft !== '') host.style.marginLeft = `${-Math.floor(w / 2)}px`;
+        if (this.transactionDock.panel === host.dataset.dockPanel) this.redrawTransactionDockPanel(this.transactionDock.panel!);
+      });
+    }
+    return out;
   }
 
   // DreamWeave window snapping: what the snap controller reads and writes
@@ -11952,8 +12147,8 @@ export class GameUI {
   }
 
   /**
-   * Put shown windows at the snap layout's positions. Each window whose stored position differs is also written
-   * back to its stored geometry (the same options a drag writes), so the desktop client sees where the web put it.
+   * Put shown windows at the snap layout's positions. Outside the DreamWeave edition each window whose stored position
+   * differs is also written back to its stored geometry. In it a docked window is placed by its dock and nothing is saved.
    */
   applySnapPositions(positions: ReadonlyMap<number, { x: number; y: number }>): void {
     const elements = this.snapWindowElements();
@@ -11964,7 +12159,7 @@ export class GameUI {
       // The main chat keeps its tab strip on screen, as reclampFloatyWindowsToScreen does (a top-snapped chat resolves to y 0).
       const p = id === MAIN_CHAT_WINDOW_ID ? { x: pos.x, y: Math.max(pos.y, this.mainChatMinTop()) } : pos;
       const stored = this.storedFloatyWindowGeometry(id);
-      const differs = stored.x !== p.x || stored.y !== p.y;
+      const differs = !isDreamWeave() && (stored.x !== p.x || stored.y !== p.y);
       const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
       if (chat) {
         el.style.left = `${p.x}px`;
@@ -11988,6 +12183,7 @@ export class GameUI {
    * that is closed or not built opens at its default size later. Runs before the positions are applied.
    */
   resetSnapWindowSizes(windowIds: readonly number[]): void {
+    const web = isDreamWeave(); // the web layout is forgotten by its store; the desktop's stays
     const local = pageStorage('local');
     const scope = this.floatyChatScope;
     for (const id of windowIds) {
@@ -11995,12 +12191,12 @@ export class GameUI {
       if (cached) { delete cached.w; delete cached.h; }
       const stored = loadFloatyWindowStates(local, scope)[id];
       if (stored) saveFloatyWindowState(local, scope, id, { ...stored, w: undefined, h: undefined });
-      const live = this.serverChatOptions?.chatWindows.get(id);
+      const live = web ? undefined : this.serverChatOptions?.chatWindows.get(id);
       if (live) { delete live.w; delete live.h; }
       const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
       if (chat) {
         chat.resetSize();
-        this.persistFloatyChatState(chat.def.index);
+        this.persistFloatyChatState(chat.def.index, chat.open ? 'open' : 'none');
       } else {
         const def = FLOATY_CHAT_WINDOWS.find((d) => d.windowId === id);
         const state = def ? loadFloatyChatStates(local, scope)[def.index] : undefined;
@@ -12008,7 +12204,7 @@ export class GameUI {
       }
       this.snapPageHooks.get(id)?.resetSize?.();
     }
-    this.markChatOptionsDirty();
+    if (!web) this.markChatOptionsDirty();
     if (windowIds.includes(MAIN_CHAT_WINDOW_ID)) {
       this.resetMainChatSize();
       this.resetMainPopout();
@@ -12059,14 +12255,17 @@ export class GameUI {
 
   private resetToolbarSize(): void {
     const el = this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window');
-    if (!el || parseInt(el.style.height) === 100) return;
-    el.style.height = '100px';
+    if (el && parseInt(el.style.height) !== 100) this.applyToolbarHeight(el, 100);
+  }
+
+  private applyToolbarHeight(el: HTMLElement, h: number): void {
+    el.style.height = `${h}px`;
     if (this.toolbarHandle) {
-      this.toolbarHandle.root.style.height = '100px';
-      this.toolbarHandle.resizeSubtree?.(TOOLBAR_WIDTH, 100);
+      this.toolbarHandle.root.style.height = `${h}px`;
+      this.toolbarHandle.resizeSubtree?.(TOOLBAR_WIDTH, h);
     }
     const viewport = el.querySelector<HTMLElement>('#hud-toolbar-viewport');
-    if (viewport) viewport.style.height = '90px';
+    if (viewport) viewport.style.height = `${h - 10}px`;
   }
 
   /** Authored default: L1/R1 edges stretch the 610-wide power bar to the screen width minus the 95px margins. */
@@ -12077,7 +12276,10 @@ export class GameUI {
   private resetPowerBarSize(): void {
     const el = this.powerBarContainer;
     const w = this.powerBarDefaultWidth();
-    if (!el || parseInt(el.style.width) === w) return;
+    if (el && parseInt(el.style.width) !== w) this.applyPowerBarWidth(el, w);
+  }
+
+  private applyPowerBarWidth(el: HTMLElement, w: number): void {
     el.style.width = `${w}px`;
     if (this.powerBarHandle) {
       this.powerBarHandle.root.style.width = `${w}px`;
@@ -12097,9 +12299,11 @@ export class GameUI {
       if (cached) { delete cached.x; delete cached.y; }
       const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[id];
       if (local) saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, id, { ...local, x: undefined, y: undefined });
-      const live = this.serverChatOptions?.chatWindows.get(id);
-      if (live) { delete live.x; delete live.y; }
-      this.markChatOptionsDirty();
+      if (!isDreamWeave()) {
+        const live = this.serverChatOptions?.chatWindows.get(id);
+        if (live) { delete live.x; delete live.y; }
+        this.markChatOptionsDirty();
+      }
       this.snapPageHooks.get(id)?.forgotten?.();
       const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
       if (chat) {
@@ -12167,8 +12371,10 @@ export class GameUI {
     const minW = propInt(63, defaultW), maxW = propInt(61, defaultW);
     const minH = propInt(62, defaultH);
     const maxH = Math.max(minH, Math.min(propInt(60, defaultH), opts.maxH ?? Number.POSITIVE_INFINITY));
-    const clampW = (v: number) => Math.max(minW, Math.min(maxW, v));
-    const clampH = (v: number) => Math.max(minH, Math.min(maxH, v));
+    // The limits of the drag under way (DreamWeave narrows them to what fits).
+    let limit = { w: maxW, h: maxH };
+    const clampW = (v: number) => Math.max(minW, Math.min(limit.w, v));
+    const clampH = (v: number) => Math.max(minH, Math.min(limit.h, v));
 
     // CORE.5.b.d — windows authored right/bottom-flush (the toolbar) carry
     // no style.left/top until first moved; offsetLeft/offsetTop give the
@@ -12182,13 +12388,15 @@ export class GameUI {
       w: parseInt(container.style.width) || defaultW,
       h: parseInt(container.style.height) || defaultH,
     });
-    const persist = () => {
+    const persist = (kind: 'move' | 'resize', before: ReturnType<typeof currentRect>) => {
       const r = currentRect();
-      const state: FloatyWindowState = { x: r.x, y: r.y };
+      let state: FloatyWindowState = { x: r.x, y: r.y };
       // Only resizable windows persist w/h (retail ResizeTo is never
       // invoked on fixed-size windows like the indicator strip).
       if (maxW !== minW || maxH !== minH) { state.w = r.w; state.h = r.h; }
-      this.persistFloatyWindowGeometry(windowId, state);
+      // DreamWeave: a move writes the place alone, a resize what it changed (the drawn size may be a fitted one).
+      if (isDreamWeave()) state = playerGeometry(kind, before, state, this.storedFloatyWindowGeometry(windowId));
+      if (Object.keys(state).length > 0) this.persistFloatyWindowGeometry(windowId, state);
     };
     // Screen px → HUD design px (the HUD scales uniformly below 800x600).
     const designScale = () => {
@@ -12256,7 +12464,10 @@ export class GameUI {
             container.style.left = `${Math.round(dropped.x)}px`;
             container.style.top = `${Math.round(dropped.y)}px`;
           }
-          if (moved) persist();
+          if (moved) {
+            persist('move', start);
+            this.settleDocks();
+          }
         };
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
@@ -12290,6 +12501,7 @@ export class GameUI {
           onResizeStart?.();
           const startMX = e.clientX, startMY = e.clientY;
           const start = currentRect();
+          limit = this.resizeLimits(windowId, { w: minW, h: minH }, { w: maxW, h: maxH });
           // Window snapping: a snapped window keeps its edge or its leader while the size changes.
           const snapHooks = isSnappableWindow(windowId) ? this.windowSnap : null;
           const onMove = (me: MouseEvent) => {
@@ -12343,9 +12555,9 @@ export class GameUI {
                 container.style.top = `${Math.round(adj.y)}px`;
               }
             }
-            persist();
+            persist('resize', start);
             const r = currentRect();
-            if (r.w !== start.w || r.h !== start.h) onResizeEnd?.(r.w, r.h);
+            if (r.w !== start.w || r.h !== start.h) { onResizeEnd?.(r.w, r.h); this.settleDocks(); }
           };
           document.addEventListener('mousemove', onMove);
           document.addEventListener('mouseup', onUp);
@@ -12475,14 +12687,23 @@ export class GameUI {
   handleMainChatMaximize(): void {
     if (!this.chatContainer || !this.chatHandle) return;
     const screenH = this.hudLogicalHeight();
-    const r = toggleMainChatMaximize(this.mainChatRect(), screenH, this.mainChatMaximize);
+    const before = this.mainChatRect();
+    const r = toggleMainChatMaximize(before, screenH, this.mainChatMaximize);
+    // DreamWeave: a maximized window fits the screen too, its bottom edge staying.
+    if (isDreamWeave() && r.state.maximized) {
+      const h = fitSize({ h: r.rect.h }, this.hudScreen(), this.windowSnap?.heightAnchor(MAIN_CHAT_WINDOW_ID) ?? null).h!;
+      const held = Math.max(MAIN_CHAT_WINDOW.minHeight, h);
+      r.rect = { ...r.rect, y: r.rect.y + r.rect.h - held, h: held };
+    }
     // Chat tabs: the window's top edge stays below the tab strip (the bottom edge stays where it was).
     const minTop = this.mainChatMinTop();
     if (r.rect.y < minTop) { r.rect = { ...r.rect, h: r.rect.h - (minTop - r.rect.y), y: minTop }; }
     this.mainChatMaximize = r.state;
     this.chatHandle.setState(MAIN_CHAT_WINDOW.maximizeButtonId, r.buttonState);
     this.applyMainChatGeometry(r.rect);
-    this.persistFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID, { x: r.rect.x, y: r.rect.y, w: r.rect.w, h: r.rect.h });
+    const grown = { x: r.rect.x, y: r.rect.y, w: r.rect.w, h: r.rect.h };
+    this.persistFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID, isDreamWeave()
+      ? playerGeometry('resize', before, grown, this.storedFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID)) : grown);
     this.keepMainChatMaximize();
     // Window snapping: windows stuck to main chat follow its new size. Only the followers move and are saved here;
     // the hook's answer for main chat itself is not used (maximized is not part of the saved layout).
@@ -12523,7 +12744,9 @@ export class GameUI {
     // is not part of the PlayerModule, so it always comes back un-maximized.
     // DreamWeave: still maximized when this browser saved it so at this
     // height; the place it goes back to is clamped to the screen like y above.
-    const max = hasSize && isDreamWeave() ? loadMainChatMaximize(pageStorage('local'), this.floatyChatScope, g.h!) : null;
+    // The record names the stored height, which a smaller screen draws less of.
+    const max = hasSize && isDreamWeave()
+      ? loadMainChatMaximize(pageStorage('local'), this.floatyChatScope, this.storedFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID).h ?? g.h!) : null;
     this.mainChatMaximize = max
       ? { ...max, oldY: Math.max(this.mainChatMinTop(), Math.min(max.oldY, this.hudLogicalHeight() - max.oldHeight)) }
       : { maximized: false, oldY: 0, oldHeight: 0 };
@@ -12888,7 +13111,8 @@ export class GameUI {
     const h = parseInt(el.style.height) || 0;
     const windowId = this.optionOn('sideBySideVitals') ? VITALS_SIDE_BY_SIDE_WINDOW_ID : VITALS_STACKED_WINDOW_ID;
     if (this.windowSnap?.isDragging(windowId)) return;
-    const geo = this.windowSnap?.placeFor(windowId, w, h) ?? this.floatyWindowGeometry.get(windowId) ?? this.getFloatyWindowGeometry(windowId);
+    const seeded = isDreamWeave() ? undefined : this.floatyWindowGeometry.get(windowId);
+    const geo = this.windowSnap?.placeFor(windowId, w, h) ?? seeded ?? this.getFloatyWindowGeometry(windowId);
     if (typeof geo.x === 'number' && typeof geo.y === 'number') {
       const x = Math.max(0, Math.min(Math.round(geo.x), this.hudLogicalWidth() - w));
       const y = Math.max(0, Math.min(Math.round(geo.y), this.hudLogicalHeight() - h));
@@ -13081,7 +13305,9 @@ export class GameUI {
       storage: pageStorage('local'),
       scope: this.floatyChatScope,
       loadGeometry: () => this.getFloatyWindowGeometry(RADAR_WINDOW_ID),
-      saveGeometry: (state) => this.persistFloatyWindowGeometry(RADAR_WINDOW_ID, state),
+      // The radar hands over its size with every move: in DreamWeave a move keeps the stored one.
+      saveGeometry: (state) => this.persistFloatyWindowGeometry(RADAR_WINDOW_ID,
+        isDreamWeave() && state.w === (this.storedFloatyWindowGeometry(RADAR_WINDOW_ID).w ?? RADAR_SIZE_DEFAULT) ? { x: state.x, y: state.y } : state),
       isLocked: () => LayoutRenderer.isUILocked(),
       toggleLock: () => { this.toggleLockUI(); },
       onSelect: (guid) => this.callbacks.onRadarObjectClick?.(guid),
@@ -16814,23 +17040,33 @@ export class GameUI {
       // `visible` there belongs to retail - see chatTabs/popout.ts); its own state is the localStorage record.
       const server = isMain ? undefined : this.serverChatOptions?.chatWindows.get(def.windowId);
       const mainRect = isMain ? mainRec?.mainRect ?? undefined : undefined;
-      const storedX = server?.x ?? state?.x ?? mainRect?.x ?? def.defaultRect.x;
-      const storedY = server?.y ?? state?.y ?? mainRect?.y ?? def.defaultRect.y;
+      // DreamWeave: place, size and open flag come from the web layout (the desktop's until it is loaded).
+      const web = !isMain && isDreamWeave() ? this.storedFloatyWindowGeometry(def.windowId) : undefined;
+      const storedX = web ? web.x ?? def.defaultRect.x : server?.x ?? state?.x ?? mainRect?.x ?? def.defaultRect.x;
+      const storedY = web ? web.y ?? def.defaultRect.y : server?.y ?? state?.y ?? mainRect?.y ?? def.defaultRect.y;
       const open = isMain
         ? mainRec?.mainPoppedOut ?? false
-        : server?.visible ?? state?.open ?? false; // retail: off by default (p59)
+        : web
+          ? this.webRects.get(def.windowId)?.open ?? (!this.webRects.loaded && (server?.visible ?? state?.open ?? false))
+          : server?.visible ?? state?.open ?? false; // retail: off by default (p59)
       // CORE.3.d — persisted size (retail chat-window options 0x10000088/89),
       // clamped to the template's min (p63/p62 = 150x76) and max
       // (p61/p60 = 1024x928) like UIElement::ResizeTo re-clamps on restore.
       const clampW = (v: number) => Math.max(FLOATY_MIN_WIDTH, Math.min(FLOATY_MAX_WIDTH, v));
       const clampH = (v: number) => Math.max(FLOATY_MIN_HEIGHT, Math.min(FLOATY_MAX_HEIGHT, v));
-      const persistedW = server?.w ?? state?.w ?? mainRect?.w;
-      const persistedH = server?.h ?? state?.h ?? mainRect?.h;
-      const w = typeof persistedW === 'number' ? clampW(persistedW) : def.defaultRect.w;
-      const h = typeof persistedH === 'number' ? clampH(persistedH) : def.defaultRect.h;
+      const persistedW = web ? web.w : server?.w ?? state?.w ?? mainRect?.w;
+      const persistedH = web ? web.h : server?.h ?? state?.h ?? mainRect?.h;
+      const keptW = typeof persistedW === 'number' ? clampW(persistedW) : def.defaultRect.w;
+      const keptH = typeof persistedH === 'number' ? clampH(persistedH) : def.defaultRect.h;
+      // DreamWeave: drawn fitted to the screen (the instance keeps the stored size).
+      const fit = isDreamWeave()
+        ? fitSize({ w: keptW, h: keptH }, this.hudScreen(), this.windowSnap?.heightAnchor(def.windowId) ?? null)
+        : { w: keptW, h: keptH };
+      const w = clampW(fit.w!), h = clampH(fit.h!);
       // A stored position lands on screen at this window size (the HUD
       // resizes with the browser window; MoveTo-style clamp).
-      const { x, y } = clampWindowPosition(storedX, storedY, w, h, this.hudLogicalWidth(), this.hudLogicalHeight());
+      const docked = web ? this.windowSnap?.placeFor(def.windowId, w, h) : undefined;
+      const { x, y } = clampWindowPosition(docked?.x ?? storedX, docked?.y ?? storedY, w, h, this.hudLogicalWidth(), this.hudLogicalHeight());
       const serverTitle = typeof server?.title === 'string' && server.title.length > 0 ? server.title : undefined;
       const storedTitle = isMain
         ? (mainName || undefined)
@@ -16962,7 +17198,8 @@ export class GameUI {
             }
             // Persist final position (retail gmFloatyChatUI::MoveTo →
             // chat-window options 0x10000086/87).
-            this.persistFloatyChatState(def.index);
+            this.persistFloatyChatState(def.index, moved ? 'move' : 'none');
+            if (moved) this.settleDocks();
           };
           document.addEventListener('mousemove', onMove);
           document.addEventListener('mouseup', onUp);
@@ -17025,6 +17262,7 @@ export class GameUI {
           const startH = parseInt(panelEl.style.height) || def.defaultRect.h;
           logWasAtEnd = !logEl || this.chatWasAtBottom(logEl);
           const parent = this.hudContainer!;
+          const limit = this.resizeLimits(def.windowId, { w: FLOATY_MIN_WIDTH, h: FLOATY_MIN_HEIGHT }, { w: FLOATY_MAX_WIDTH, h: FLOATY_MAX_HEIGHT });
           const onMove = (me: MouseEvent) => {
             // Screen px → HUD design space (the HUD scales uniformly).
             const rect = parent.getBoundingClientRect();
@@ -17034,20 +17272,20 @@ export class GameUI {
             const dy = (me.clientY - startMY) / (sy || 1);
             let nx = startX, ny = startY, nw = startW, nh = startH;
             if (rLeft) {
-              nw = clampW(startW - dx);
+              nw = Math.min(clampW(startW - dx), limit.w);
               nx = startX + startW - nw;
               if (nx < 0) { nx = 0; nw = startX + startW; }
             } else if (rRight) {
-              nw = clampW(startW + dx);
+              nw = Math.min(clampW(startW + dx), limit.w);
               // Retail clamps the far edge to the screen region.
               nw = Math.min(nw, parent.offsetWidth - startX);
             }
             if (rTop) {
-              nh = clampH(startH - dy);
+              nh = Math.min(clampH(startH - dy), limit.h);
               ny = startY + startH - nh;
               if (ny < 0) { ny = 0; nh = startY + startH; }
             } else if (rBottom) {
-              nh = clampH(startH + dy);
+              nh = Math.min(clampH(startH + dy), limit.h);
               nh = Math.min(nh, parent.offsetHeight - startY);
             }
             panelEl.style.left = `${nx}px`;
@@ -17064,10 +17302,13 @@ export class GameUI {
             // 0x10000088/89; MoveTo → 0x10000086/87).
             const inst = this.floatyInstanceByIndex(def.index);
             if (inst) {
-              inst.w = parseInt(panelEl.style.width) || startW;
-              inst.h = parseInt(panelEl.style.height) || startH;
+              // Only a side the drag changed (or one nothing was stored for): the other keeps the stored size, not the fitted one.
+              const nw = parseInt(panelEl.style.width) || startW, nh = parseInt(panelEl.style.height) || startH;
+              if (nw !== startW || inst.w === undefined) inst.w = nw;
+              if (nh !== startH || inst.h === undefined) inst.h = nh;
             }
-            this.persistFloatyChatState(def.index);
+            this.persistFloatyChatState(def.index, 'resize', { x: startX, y: startY, w: startW, h: startH });
+            this.settleDocks();
           };
           document.addEventListener('mousemove', onMove);
           document.addEventListener('mouseup', onUp);
@@ -17271,18 +17512,20 @@ export class GameUI {
         // persistFloatyChatState read inst.w/h, so leaving them undefined
         // after a restore made the NEXT save silently revert the size to
         // the template default (caught by the live round-trip probe).
-        w: typeof persistedW === 'number' ? w : undefined,
-        h: typeof persistedH === 'number' ? h : undefined,
+        w: typeof persistedW === 'number' ? keptW : undefined,
+        h: typeof persistedH === 'number' ? keptH : undefined,
         title: storedTitle,
+        applySize: (nw: number, nh: number) => {
+          if (parseInt(panelEl.style.width) === nw && parseInt(panelEl.style.height) === nh) return;
+          logWasAtEnd = !logEl || this.chatWasAtBottom(logEl);
+          panelEl.style.width = `${nw}px`;
+          panelEl.style.height = `${nh}px`;
+          handle.resizeSubtree?.(nw, nh);
+          syncAfterResize();
+        },
         resetSize: () => {
           instance.w = instance.h = undefined;
-          const { w: dw, h: dh } = def.defaultRect;
-          if (parseInt(panelEl.style.width) === dw && parseInt(panelEl.style.height) === dh) return;
-          logWasAtEnd = !logEl || this.chatWasAtBottom(logEl);
-          panelEl.style.width = `${dw}px`;
-          panelEl.style.height = `${dh}px`;
-          handle.resizeSubtree?.(dw, dh);
-          syncAfterResize();
+          instance.applySize(def.defaultRect.w, def.defaultRect.h);
         },
         get historyState(): ChatHistoryState { return history(); },
         historyIndex: -1,
@@ -17661,7 +17904,7 @@ export class GameUI {
     this.applyChatTabVisibility();
     if (activeChanged) this.activeChatTabChanged();
     if (id !== 'main') this.chatHandle?.setState?.(inst.def.buttonElementId, inst.open ? 6 : 1);
-    this.persistFloatyChatState(inst.def.index);
+    this.persistFloatyChatState(inst.def.index, 'open');
     this.persistChatTabsRecord();
     this.chatTabStrip?.flushNow();
     this.chatTabPopup?.refresh(); // a pop-out / dock from the keys or the window's own controls
@@ -17790,7 +18033,7 @@ export class GameUI {
     inst.open = next;
     inst.panelEl.style.display = next ? '' : 'none';
     this.chatHandle?.setState(inst.def.buttonElementId, next ? 6 : 1);
-    this.persistFloatyChatState(index);
+    this.persistFloatyChatState(index, 'open');
   }
 
   /**
@@ -17800,7 +18043,7 @@ export class GameUI {
    * localStorage stand-in. Index 0 is Main's pop-out (chat tabs): its rect and name go to the
    * localStorage record, its name also to option 0x1000008d on window 8, and NEVER `visible`.
    */
-  private persistFloatyChatState(index: number): void {
+  private persistFloatyChatState(index: number, change: 'none' | 'open' | 'move' | 'resize' = 'none', before?: Required<PlayerGeometry>): void {
     const inst = this.floatyInstanceByIndex(index);
     if (!inst) return;
     if (inst.def.index === 0) { this.persistMainChatWindow(inst); return; }
@@ -17816,25 +18059,48 @@ export class GameUI {
     // here: write it into the live PlayerModule copy (SetChatWindowOption)
     // and mark the module dirty so the server copy follows. `title` is always passed: undefined CLEARS it
     // (a merge that only skipped the key kept the old title alive in the live module).
-    this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, inst.def.windowId, {
-      x: parseInt(inst.panelEl.style.left) || 0,
-      y: parseInt(inst.panelEl.style.top) || 0,
-      ...(inst.w !== undefined ? { w: inst.w } : {}),
-      ...(inst.h !== undefined ? { h: inst.h } : {}),
-      visible: inst.open,
-      title: inst.title,
-    }) as GameplayOptionsData;
-    this.markChatOptionsDirty();
+    if (isDreamWeave()) this.patchWebChat(inst, change, before);
+    else {
+      this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, inst.def.windowId, {
+        x: parseInt(inst.panelEl.style.left) || 0,
+        y: parseInt(inst.panelEl.style.top) || 0,
+        ...(inst.w !== undefined ? { w: inst.w } : {}),
+        ...(inst.h !== undefined ? { h: inst.h } : {}),
+        visible: inst.open,
+        title: inst.title,
+      }) as GameplayOptionsData;
+      this.markChatOptionsDirty();
+    }
     if (this.chatTabsHosted) {
       const rect = rectFromPanel(inst.panelEl.style.left, inst.panelEl.style.top, inst.panelEl.style.width, inst.panelEl.style.height);
       if (rect) this.chatTabsState = chatTabSetRect(this.chatTabsState, tabIdForFloatyIndex(inst.def.index), rect);
     }
   }
 
+  /**
+   * DreamWeave: a floaty chat's change goes to the web layout. Its title is a setting shared with the desktop, so it
+   * still goes to the PlayerModule, without the geometry.
+   */
+  private patchWebChat(inst: FloatyChatInstance, change: 'none' | 'open' | 'move' | 'resize', before?: Required<PlayerGeometry>): void {
+    const id = inst.def.windowId;
+    if (change === 'open') this.webRects.patch(id, { open: inst.open });
+    else if (change !== 'none') {
+      const s = inst.panelEl.style;
+      const drawn = { x: parseInt(s.left) || 0, y: parseInt(s.top) || 0, w: parseInt(s.width) || 0, h: parseInt(s.height) || 0 };
+      this.webRects.patch(id, playerGeometry(change, before ?? drawn, drawn, this.storedFloatyWindowGeometry(id)));
+    }
+    // A move, resize, open or close never saves the options.
+    if (change !== 'none' || this.serverChatOptions?.chatWindows.get(id)?.title === inst.title) return;
+    this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, id, { title: inst.title }) as GameplayOptionsData;
+    this.markChatOptionsDirty();
+  }
+
   /** Main's pop-out window moved, resized, renamed, opened or closed (see persistFloatyChatState). */
   private persistMainChatWindow(inst: FloatyChatInstance): void {
     if (!this.chatTabsHosted) return;
-    const rect: ChatTabRect | null = rectFromPanel(inst.panelEl.style.left, inst.panelEl.style.top, inst.panelEl.style.width, inst.panelEl.style.height);
+    const drawn: ChatTabRect | null = rectFromPanel(inst.panelEl.style.left, inst.panelEl.style.top, inst.panelEl.style.width, inst.panelEl.style.height);
+    // DreamWeave: the record keeps the size the player chose, not the one this screen draws.
+    const rect = drawn && isDreamWeave() ? { ...drawn, w: inst.w ?? drawn.w, h: inst.h ?? drawn.h } : drawn;
     if (rect) this.chatTabsState = chatTabSetRect(this.chatTabsState, 'main', rect);
     this.persistChatTabsRecord();
     // Main's name rides the character as window 8's title option (no `visible`, no geometry: those are the docked window's).
@@ -17954,11 +18220,14 @@ export class GameUI {
       const def = inst.def;
       windows.set(def.windowId, {
         ...(windows.get(def.windowId) ?? {}),
-        x: parseInt(inst.panelEl.style.left) || 0,
-        y: parseInt(inst.panelEl.style.top) || 0,
-        w: inst.w ?? def.defaultRect.w,
-        h: inst.h ?? def.defaultRect.h,
-        visible: inst.open,
+        // DreamWeave: the desktop's x, y, w, h and visible go back exactly as received.
+        ...(isDreamWeave() ? {} : {
+          x: parseInt(inst.panelEl.style.left) || 0,
+          y: parseInt(inst.panelEl.style.top) || 0,
+          w: inst.w ?? def.defaultRect.w,
+          h: inst.h ?? def.defaultRect.h,
+          visible: inst.open,
+        }),
         filter: computeChatWindowFilter(getSetting, def.index as 1 | 2 | 3 | 4),
         ...(inst.title !== undefined ? { title: inst.title } : {}),
       });
@@ -17984,7 +18253,7 @@ export class GameUI {
     // CORE.17.g.a — the main chat (WindowID 8) joins them once moved,
     // resized or maximized (gmFloatyMainChatUI::MoveTo/ResizeTo); its
     // geometry merges INTO the entry that already carries its filter.
-    for (const [windowId, st] of this.floatyWindowGeometry) {
+    for (const [windowId, st] of isDreamWeave() ? [] : this.floatyWindowGeometry) {
       const opts: ChatWindowOptions = {};
       if (typeof st.x === 'number') opts.x = Math.max(0, Math.round(st.x));
       if (typeof st.y === 'number') opts.y = Math.max(0, Math.round(st.y));
@@ -22492,6 +22761,7 @@ export class GameUI {
    * re-anchor (reanchorVitalsCluster).
    */
   private reclampFloatyWindowsToScreen(): void {
+    this.fitWebLayout();
     const sw = this.hudLogicalWidth(), sh = this.hudLogicalHeight();
     const place = (el: HTMLElement | null | undefined, windowId: number | null, minTop = 0): void => {
       if (!el || !el.style.left.endsWith('px') || !el.style.top.endsWith('px')) return;
@@ -22500,7 +22770,8 @@ export class GameUI {
       const w = parseInt(el.style.width, 10) || el.offsetWidth || 0;
       const h = parseInt(el.style.height, 10) || el.offsetHeight || 0;
       const geo = windowId === null ? {}
-        : (this.windowSnap?.placeFor(windowId, w, h) ?? this.floatyWindowGeometry.get(windowId) ?? this.getFloatyWindowGeometry(windowId));
+        : (this.windowSnap?.placeFor(windowId, w, h)
+          ?? (isDreamWeave() ? undefined : this.floatyWindowGeometry.get(windowId)) ?? this.getFloatyWindowGeometry(windowId));
       const x0 = typeof geo.x === 'number' ? geo.x : parseInt(el.style.left, 10);
       const y0 = typeof geo.y === 'number' ? geo.y : parseInt(el.style.top, 10);
       if (!Number.isFinite(x0) || !Number.isFinite(y0)) return;
@@ -39372,6 +39643,8 @@ export class GameUI {
     const wrapper = handle.root.parentElement as HTMLDivElement | null;
     this.examinePanel = wrapper;
     if (wrapper) {
+      // The wrapper carries the window's size: the border drags read it (LayoutRenderer sizes only the root).
+      Object.assign(wrapper.style, { width: `${at.w}px`, height: `${at.h}px` });
       this.wireFloatyWindowBorders({
         handle, container: wrapper, windowId: E.windowId, rootElId: E.root,
         defaultW: E.design.w, defaultH: E.design.h,

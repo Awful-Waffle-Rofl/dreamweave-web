@@ -144,6 +144,22 @@ export class PinsWindow {
   /** The snap layout placed the window, moved or not: the next update() caps its height again. */
   markPlaced(): void { this.stale = true; }
 
+  /** The screen or the stored layout changed: an open window takes its stored place again. */
+  reloadGeometry(): void {
+    if (!this.root || this.deps.snapHooks?.()?.isDragging(PINS_WINDOW_ID)) return;
+    this.applyStoredPlace(this.root);
+    this.lastHeight = -1;
+    this.stale = true;
+  }
+
+  /** The saved place, or the right edge under a radar of the default size. */
+  private applyStoredPlace(root: HTMLElement): void {
+    const vp = this.viewport();
+    const saved = this.deps.loadPosition() ?? { x: vp.w - PINS_WINDOW_WIDTH, y: RADAR_SIZE_DEFAULT };
+    const c = clampWindowPosition(saved.x, saved.y, PINS_WINDOW_WIDTH, HEIGHT_MIN, vp.w, vp.h);
+    root.style.left = `${c.x}px`; root.style.top = `${c.y}px`;
+  }
+
   // ---- open / close
 
   open(): void {
@@ -161,11 +177,7 @@ export class PinsWindow {
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', PINS_WINDOW_TITLE);
     root.style.pointerEvents = 'auto'; // the HUD layer it sits in lets the world be clicked through
-    const vp = this.viewport();
-    // The saved place, or the right edge under a radar of the default size.
-    const saved = this.deps.loadPosition() ?? { x: vp.w - PINS_WINDOW_WIDTH, y: RADAR_SIZE_DEFAULT };
-    const c = clampWindowPosition(saved.x, saved.y, PINS_WINDOW_WIDTH, HEIGHT_MIN, vp.w, vp.h);
-    root.style.left = `${c.x}px`; root.style.top = `${c.y}px`;
+    this.applyStoredPlace(root);
     // Keys typed in the rename field must not reach the game's key handlers.
     root.addEventListener('keydown', (e) => { if (isKeyboardField(e.target as Element | null)) e.stopPropagation(); });
     this.host.appendChild(root);

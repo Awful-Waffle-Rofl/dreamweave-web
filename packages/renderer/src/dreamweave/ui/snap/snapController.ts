@@ -8,6 +8,7 @@ import {
   heightAnchor, parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
   type FollowSnap, type HeightAnchor, type Rect, type Screen, type UiLayout, type WindowSnap,
 } from './snapModel.ts';
+import { seedRects, type WebRect, type WebRects } from './webRects.ts';
 import { PINS_WINDOW_ID } from '../../../ui/FloatyWindowModel.ts';
 
 type Pos = { x: number; y: number };
@@ -53,7 +54,21 @@ export interface SnapControllerDeps {
   adoptRadarDefaultSize?(): void;
   /** The window layout reset: forget these windows' stored sizes and give the shown ones their default size. */
   resetSizes?(ids: readonly number[]): void;
+  /** Redraws the sizes that depend on the screen or on a docked edge (the docks have just been placed). */
+  refit?(): void;
+  /**
+   * The web client's own window rects, carried with the docks as record v2. Absent: docks only, as record v1, and
+   * the three members below are not used.
+   */
+  rectStore?: WebRects;
+  /** The desktop layout's places and sizes (and the floaty chats' open flags), for the first copy. */
+  desktopRects?(): ReadonlyMap<number, WebRect>;
+  /** Draws every window from the rect store (it has just been loaded or reset). */
+  applyWebLayout?(): void;
 }
+
+/** The transaction dock (6) and the assess window (7): the reset covers them though they never snap. */
+const RESET_ONLY_WINDOW_IDS: readonly number[] = [6, 7];
 
 export class SnapController implements WindowSnapHooks {
   private layout: UiLayout = { windows: new Map() };
@@ -65,14 +80,30 @@ export class SnapController implements WindowSnapHooks {
   private dragging = new Set<number>();
   /** False between a teardown and the next begin(): a drag that spans the session end must not touch the next one. */
   private active = true;
+  /** The server's wire version: window rects are saved from 2 on; an older server keeps them for the session only. */
+  private wireVersion = 1;
+  private resetBeforeLoad = false;
+  private resetting = false;
+  /**
+   * The size each window was last drawn at this session. A followed window's place is not written to storage, so a
+   * closed one is placed by its dock at this size when it opens again.
+   */
+  private lastSizes = new Map<number, Size>();
 
-  constructor(private readonly deps: SnapControllerDeps) {}
+  constructor(private readonly deps: SnapControllerDeps) {
+    if (!deps.rectStore) return;
+    // A player's move, resize, open or close. Before the layout is loaded nothing is saved.
+    deps.rectStore.onChange = () => { if (this.active && this.isLoaded && !this.resetting && this.wireVersion >= 2) this.save(); };
+  }
 
   get loaded(): boolean { return this.isLoaded; }
 
   private sizes(over?: Map<number, Size>): Map<number, Size> {
     const out = new Map<number, Size>();
-    for (const [id, r] of this.deps.rects()) out.set(id, { w: r.w, h: r.h });
+    for (const [id, r] of this.deps.rects()) {
+      out.set(id, { w: r.w, h: r.h });
+      if (r.w > 0 && r.h > 0) this.lastSizes.set(id, { w: r.w, h: r.h });
+    }
     if (over) for (const [id, s] of over) out.set(id, s);
     return out;
   }
@@ -103,14 +134,39 @@ export class SnapController implements WindowSnapHooks {
     return m;
   }
 
-  private save(): void { this.deps.save(serializeUiLayout(this.layout)); }
+  private save(): void {
+    const store = this.deps.rectStore;
+    const rects = store && this.wireVersion >= 2 ? new Map(store.entries()) : null;
+    this.deps.save(serializeUiLayout({ windows: this.layout.windows, rects }));
+  }
+
+  /**
+   * Fills the rect store: the record's rects, else a first copy of the desktop layout; what the player moved before
+   * the reply wins. Draws the windows from it. Returns whether the player had moved anything.
+   */
+  private loadRects(record: ReadonlyMap<number, WebRect> | null): boolean {
+    const store = this.deps.rectStore;
+    if (!store) return false;
+    const base = this.resetBeforeLoad ? new Map<number, WebRect>()
+      : record ?? seedRects(this.deps.desktopRects?.() ?? new Map(), this.deps.screen());
+    const merged = new Map(base);
+    const mine = [...store.entries()];
+    for (const [id, p] of mine) merged.set(id, { ...merged.get(id), ...p });
+    store.replaceAll(merged);
+    this.deps.applyWebLayout?.();
+    return mine.length > 0;
+  }
 
   placeFor(windowId: number, w?: number, h?: number): Pos | null {
     if (!this.isLoaded && !this.touched.has(windowId)) return null;
     if (!this.layout.windows.has(windowId)) return null;
     let over: Map<number, Size> | undefined;
     if (w !== undefined && h !== undefined) over = new Map([[windowId, { w, h }]]);
-    else if (!this.deps.rects().has(windowId)) return null;
+    else if (!this.deps.rects().has(windowId)) {
+      const last = this.deps.rectStore ? this.lastSizes.get(windowId) : undefined;
+      if (!last) return null;
+      over = new Map([[windowId, last]]);
+    }
     return this.resolve(over).get(windowId) ?? null;
   }
 
@@ -120,12 +176,18 @@ export class SnapController implements WindowSnapHooks {
     return s ? heightAnchor(s, isFollow(s) ? this.deps.rects().get(s.to) : undefined, this.deps.screen()) : null;
   }
 
-  onLayoutLoaded(json: string | null): void {
+  onLayoutLoaded(json: string | null, version = 1): void {
     const rev = this.docksRev();
-    if (rev < 2) this.deps.adoptRadarDefaultSize?.();
     const parsed = json === null ? null : parseUiLayout(json);
+    this.wireVersion = version;
+    // No rects in the record: the desktop layout has never been copied.
+    const uncopied = !parsed?.rects;
+    const moved = this.loadRects(parsed?.rects ?? null);
+    // A record with rects was written after these migrations: its sizes and docks are the player's own.
+    if (rev < 2 && uncopied) this.deps.adoptRadarDefaultSize?.();
     let base: UiLayout;
     let mustSave = false;
+    if (this.deps.rectStore && version >= 2 && ((uncopied && parsed !== null) || moved)) mustSave = true;
     if (parsed) {
       base = { windows: new Map(parsed.windows) };
       // A layout saved before a window joined the snap set: that window docks where the default layout puts it, unless the
@@ -143,7 +205,7 @@ export class SnapController implements WindowSnapHooks {
         [2, PINS_WINDOW_ID, PINS_OLD_DEFAULT_DOCKS],
       ];
       for (const [step, id, old] of steps) {
-        if (rev >= step || this.touched.has(id) || !old.some((o) => isExactDock(base.windows.get(id), o))) continue;
+        if (rev >= step || !uncopied || this.touched.has(id) || !old.some((o) => isExactDock(base.windows.get(id), o))) continue;
         const d = defaults.windows.get(id)!;
         if (isFollow(d) && wouldLoop(base, id, d.to)) continue; // the player's own docks hang from this window: theirs stay
         base.windows.set(id, d); mustSave = true;
@@ -174,14 +236,16 @@ export class SnapController implements WindowSnapHooks {
       if (wouldLoop(base, id, s.to)) base.windows.delete(id);
     }
     const before = serializeUiLayout(base);
-    this.layout = convertOrphans(base, this.deps.rects(), this.deps.screen());
+    // With web rects a dock stays when its leader is closed or not drawn yet (the follower uses its stored place
+    // meanwhile): logging in changes nothing.
+    this.layout = this.deps.rectStore ? base : convertOrphans(base, this.deps.rects(), this.deps.screen());
     if (serializeUiLayout(this.layout) !== before) mustSave = true;
     if (this.droppedBeforeLoad) mustSave = true;
     this.isLoaded = true;
     this.droppedBeforeLoad = false;
     this.memRev = DOCKS_REV; // in memory too: a host whose storage throws still migrates once per session
     this.deps.markDocksRev?.(DOCKS_REV);
-    this.deps.applyPositions(this.visibleOnly(this.resolve()));
+    this.placeDocks();
     if (mustSave) this.save();
   }
 
@@ -193,7 +257,10 @@ export class SnapController implements WindowSnapHooks {
   }
 
   /** A new session starts: the hooks act again (teardown made them inert). */
-  begin(): void { this.active = true; }
+  begin(): void {
+    if (!this.active) this.deps.rectStore?.clear(); // nothing of the session that ended reaches this one
+    this.active = true;
+  }
 
   dragMove(windowId: number, rect: Rect, altKey: boolean): void {
     if (!this.active) return;
@@ -279,7 +346,16 @@ export class SnapController implements WindowSnapHooks {
   }
 
   screenResized(): void {
-    this.deps.applyPositions(this.visibleOnly(this.resolve(), (id) => this.dragging.has(id)));
+    this.placeDocks();
+  }
+
+  /** Places every dock; then sizes follow the room at each docked edge, and the docks are placed at those sizes. */
+  private placeDocks(): void {
+    const place = (): void => this.deps.applyPositions(this.visibleOnly(this.resolve(), (id) => this.dragging.has(id)));
+    place();
+    if (!this.deps.refit) return;
+    this.deps.refit();
+    place();
   }
 
   resetLayout(): void {
@@ -288,9 +364,19 @@ export class SnapController implements WindowSnapHooks {
     this.layout = { windows: new Map(defaults.windows) };
     this.touched = new Set(SNAPPABLE_WINDOW_IDS);
     if (!this.isLoaded) this.droppedBeforeLoad = true;
-    this.deps.resetSizes?.(SNAPPABLE_WINDOW_IDS); // first: the positions below resolve against the new sizes
-    this.deps.clearGeometry(SNAPPABLE_WINDOW_IDS.filter((id) => !defaults.windows.has(id)));
-    this.deps.applyPositions(this.visibleOnly(this.resolve()));
+    const store = this.deps.rectStore;
+    if (store) {
+      this.resetting = true;
+      store.replaceAll(new Map()); // from here the desktop layout is not read again
+      if (!this.isLoaded) this.resetBeforeLoad = true;
+    }
+    // With the web layout the transaction dock and the assess window go back too; neither snaps.
+    const reset = store ? [...SNAPPABLE_WINDOW_IDS, ...RESET_ONLY_WINDOW_IDS] : SNAPPABLE_WINDOW_IDS;
+    this.deps.resetSizes?.(reset); // first: the positions below resolve against the new sizes
+    this.deps.clearGeometry(reset.filter((id) => !defaults.windows.has(id)));
+    if (store) this.deps.applyWebLayout?.();
+    this.resetting = false;
+    this.placeDocks();
     this.save();
   }
 
@@ -304,5 +390,9 @@ export class SnapController implements WindowSnapHooks {
     this.droppedBeforeLoad = false;
     this.dragging.clear();
     this.memRev = 0; // the next session may be another character's
+    this.lastSizes.clear();
+    this.deps.rectStore?.clear();
+    this.wireVersion = 1;
+    this.resetBeforeLoad = false;
   }
 }

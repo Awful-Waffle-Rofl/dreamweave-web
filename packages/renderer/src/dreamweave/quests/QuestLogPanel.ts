@@ -8,6 +8,7 @@ import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
+import { fitSize, maxWindowHeight } from '../ui/snap/fitWindow.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
@@ -213,23 +214,7 @@ export class QuestLogPanel {
     root.style.zIndex = zLayer(ZLayer.PANEL_BASE);
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', 'Quest List');
-    const w = this.doc.defaultView;
-    const vw = w?.innerWidth ?? 1024;
-    const vh = w?.innerHeight ?? 768;
-    const size = this.deps.loadSize?.() ?? null;
-    let width = WIDTH;
-    if (size && Number.isFinite(size.w) && Number.isFinite(size.h)) {
-      width = Math.min(Math.max(MIN_W, size.w), vw);
-      root.style.width = `${width}px`;
-      root.style.height = `${Math.min(Math.max(MIN_H, size.h), vh)}px`;
-      root.classList.add('dwql-sized');
-      root.style.marginLeft = `-${Math.round(width / 2)}px`;
-    }
-    const pos = this.deps.loadPosition();
-    if (pos) {
-      const c = clampWindowPosition(pos.x, pos.y, width, 200, vw, vh);
-      root.style.left = `${c.x}px`; root.style.top = `${c.y}px`; root.style.marginLeft = '0';
-    }
+    const width = this.applyStoredGeometry(root);
     this.prefs = { ...DEFAULT_LIST_PREFS, ...this.deps.loadPrefs?.() };
     this.foldedWhileHeld.clear();
     this.search = '';
@@ -307,6 +292,39 @@ export class QuestLogPanel {
   forgetPosition(): void {
     if (!this.root) return;
     this.root.style.left = this.root.style.top = this.root.style.marginLeft = '';
+  }
+
+  /** The stored size and place (the stylesheet's with none), fitted to the screen. Returns the width drawn. */
+  private applyStoredGeometry(root: HTMLElement): number {
+    const w = this.doc.defaultView;
+    const vw = w?.innerWidth ?? 1024;
+    const vh = w?.innerHeight ?? 768;
+    const size = this.deps.loadSize?.() ?? null;
+    let width = WIDTH;
+    root.style.width = root.style.height = root.style.left = root.style.top = root.style.marginLeft = '';
+    root.classList.remove('dwql-sized');
+    if (size && Number.isFinite(size.w) && Number.isFinite(size.h)) {
+      width = Math.min(Math.max(MIN_W, size.w), vw);
+      const h = fitSize({ h: size.h }, { w: vw, h: vh }, this.deps.snapHooks?.()?.heightAnchor(22)).h!;
+      root.style.width = `${width}px`;
+      root.style.height = `${Math.max(MIN_H, h)}px`;
+      root.classList.add('dwql-sized');
+      root.style.marginLeft = `-${Math.round(width / 2)}px`;
+    }
+    const pos = this.deps.loadPosition();
+    if (pos) {
+      const c = clampWindowPosition(pos.x, pos.y, width, 200, vw, vh);
+      root.style.left = `${c.x}px`; root.style.top = `${c.y}px`; root.style.marginLeft = '0';
+    }
+    return width;
+  }
+
+  /** The screen or the stored layout changed: an open window takes its stored size and place again. */
+  reloadGeometry(): void {
+    const root = this.root;
+    if (!root || this.deps.snapHooks?.()?.isDragging(22)) return;
+    this.applyStoredGeometry(root);
+    this.lastHeight = -1;
   }
 
   /** The stored size was forgotten: an open window takes the default width and sizes to its content. */
@@ -1002,9 +1020,13 @@ export class QuestLogPanel {
       const startX = ev.clientX;
       const startY = ev.clientY;
       let last = { w: Math.round(r.width), h: Math.round(r.height) };
+      let moved = false;
       const move = (m: MouseEvent): void => {
+        if (!moved && m.clientX === startX && m.clientY === startY) return;
+        moved = true;
         const nw = Math.min(Math.max(MIN_W, r.width + m.clientX - startX), Math.max(MIN_W, w.innerWidth - r.left));
-        const nh = Math.min(Math.max(MIN_H, r.height + m.clientY - startY), Math.max(MIN_H, w.innerHeight - r.top));
+        const nh = Math.min(Math.max(MIN_H, r.height + m.clientY - startY),
+          Math.max(MIN_H, Math.min(w.innerHeight - r.top, maxWindowHeight(w.innerHeight))));
         const at = this.deps.adjustResize?.({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(nw), h: Math.round(nh) })
           ?? { x: r.left, y: r.top, w: nw, h: nh };
         last = { w: Math.round(at.w), h: Math.round(at.h) };
@@ -1016,7 +1038,11 @@ export class QuestLogPanel {
       const up = (): void => {
         w.removeEventListener('mousemove', move);
         w.removeEventListener('mouseup', up);
-        this.deps.saveSize?.(last);
+        // A press that never moved is no resize (the size drawn may be fitted to this screen).
+        if (!moved) return;
+        // A drag that left the height alone keeps the stored one.
+        const stored = this.deps.loadSize?.();
+        this.deps.saveSize?.({ w: last.w, h: last.h === Math.round(r.height) && stored ? stored.h : last.h });
         const b = root.getBoundingClientRect();
         this.deps.savePosition({ x: Math.round(b.left), y: Math.round(b.top) });
       };
