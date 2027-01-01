@@ -3,6 +3,7 @@
  * Lure, place and list encounters, and measure where a Defense pillar's portals opened. Pure parsers first; commands and texts are from
  * ACE `aa9d936ae` (ThreadDungeonCommands.cs, ThreadDungeonGemHandler.cs, RawFragment.cs, FragmentPressStation.cs).
  */
+import { execFileSync } from 'node:child_process';
 import { Blocked, type CaseContext, type CaseClients, type ReleaseClient } from './lib.ts';
 import { recall, teleloc, type Spot } from './cases/common.ts';
 import { appraiseText, bool, setSettings, useOn, type Setting } from './event.ts';
@@ -230,6 +231,30 @@ export async function encounterPlace(staff: ReleaseClient, kind: string): Promis
 export async function encounterList(staff: ReleaseClient): Promise<string> {
   const lines = await staff.send('@dd encounter list', { until: /Placed:|Stand inside/, timeoutMs: 10_000 });
   return lines.join('\n');
+}
+
+/** The server's own line about a pillar's portals, out of `@dd encounter list` (DefenseEncounterType.OpenPortals). */
+export function parseOpened(list: string): { portals: number; layers: number; line: string } | null {
+  const m = /(\d+) portal\(s\) opened \((\d+) layer\(s\)[^)\n]*\)/.exec(list);
+  return m ? { portals: Number(m[1]), layers: Number(m[2]), line: m[0] } : null;
+}
+
+/** The places of a landblock's own objects, from the private server's world database; none off a private server. */
+export function landblockPoints(landblock: number): Spot[] {
+  const mysql = process.env.AC_REALM_MYSQL;
+  if (!mysql) return [];
+  const out = execFileSync(mysql, ['-N', '-B', '-e', `SELECT obj_Cell_Id, origin_X, origin_Y, origin_Z FROM ace_world.landblock_instance WHERE (obj_Cell_Id >> 16) = ${landblock}`], { encoding: 'utf8' });
+  return out.split('\n').filter(Boolean).map((l) => { const [cell, x, y, z] = l.split('\t').map(Number); return { cell: cell!, x: x!, y: y!, z: z! }; });
+}
+
+/** The points a portal can be at: 6 to 30 m from the pillar, nearest first, one per 3 m. */
+export function aroundPillar(points: readonly Spot[], pillar: { x: number; y: number; z: number }): Spot[] {
+  const far = (p: Spot): number => Math.hypot(p.x - pillar.x, p.y - pillar.y, p.z - pillar.z);
+  const out: Spot[] = [];
+  for (const p of [...points].filter((q) => far(q) >= 6 && far(q) <= 30).sort((a, b) => far(a) - far(b))) {
+    if (!out.some((o) => Math.hypot(o.x - p.x, o.y - p.y, o.z - p.z) < 3)) out.push(p);
+  }
+  return out;
 }
 
 /** Staff goes to the Fragment Press in the Drift Network. */

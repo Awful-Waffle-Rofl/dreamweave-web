@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { paidMarks } from '../tools/playtest/release/speed.ts';
 import {
-  ENTER_LINE, GEM_ANSWER, groupPortals, localOf, measurePortals, parseBankedNotes, parseEntries, parsePointAt, parseRuns, placeOf, REENTER_LINE,
+  aroundPillar, ENTER_LINE, GEM_ANSWER, groupPortals, localOf, measurePortals, parseBankedNotes, parseEntries, parseOpened, parsePointAt, parseRuns, placeOf, REENTER_LINE,
   SHELTER_RETURN_LINE, type Obj,
 } from '../tools/playtest/release/thread.ts';
 
@@ -87,5 +87,17 @@ describe('Positions', () => {
     expect(at(0)).toEqual([10, -15, -4.5]);
     expect(at(90)).toEqual([15, -20, -4.5]);
     expect(at(180)).toEqual([10, -25, -4.5]);
+  });
+});
+
+describe('Looking for portals', () => {
+  it('reads how many portals the server says it opened', () => {
+    expect(parseOpened('  log: 12:00 E#1 defense: 3 portal(s) opened (15 layer(s), scale 0.3)')).toMatchObject({ portals: 3, layers: 15 });
+    expect(parseOpened('Placed: 1')).toBeNull();
+  });
+
+  it('visits points 6 to 30 m from the pillar, nearest first, one per 3 m', () => {
+    const at = (x: number, z = 0) => ({ cell: 0x01970101, x, y: 0, z });
+    expect(aroundPillar([at(40), at(20), at(2), at(9), at(10), at(15, 6)], { x: 0, y: 0, z: 0 }).map((p) => p.x)).toEqual([9, 15, 20]);
   });
 });

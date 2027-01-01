@@ -1,7 +1,7 @@
 /** T-1: an Elemental Pillar's portals open on the pillar's floor, reachable and clear of the exit (ACE #2932). Three Threads. */
 import { protect } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { endAfter, enter, ensureThreads, giveGem, encounterPlace, groupPortals, leave, measurePortals, objects, parsePointAt, PILLARS, where, WCID, type Obj, type Where } from '../thread.ts';
+import { aroundPillar, encounterList, endAfter, enter, ensureThreads, giveGem, encounterPlace, landblockPoints, parseOpened, PORTAL_LAYERS, groupPortals, leave, measurePortals, objects, parsePointAt, PILLARS, where, WCID, type Obj, type Where } from '../thread.ts';
 import { recall, teleloc } from './common.ts';
 
 const THREADS = 3;
@@ -11,7 +11,7 @@ export const t1: ReleaseCase = {
   id: 'T-1',
   title: 'Pillar portals on the right floor',
   needs: { clients: ['staff'] },
-  timeLimitS: 600,
+  timeLimitS: 900,
   async run(ctx: CaseContext) {
     const { staff } = ctx;
     await ensureThreads(ctx);
@@ -22,9 +22,11 @@ export const t1: ReleaseCase = {
       const gem = await giveGem(ctx, staff, { level: 220, tier: 3, mods: 0, dungeon: 'marauders_lair' });
       await enter(ctx, staff, gem);
       const seen = new Map<number, Obj>();
+      const layers = new Map<number, Obj>();
       const note = async (): Promise<Obj[]> => {
         const now = await objects(staff, 300);
         for (const o of now.filter((x) => x.wcid === WCID.exitPortal)) seen.set(o.guid, o);
+        for (const o of now.filter((x) => x.wcid !== undefined && PORTAL_LAYERS.includes(x.wcid))) layers.set(o.guid, o);
         return now;
       };
       await note();
@@ -42,8 +44,23 @@ export const t1: ReleaseCase = {
       const started = await staff.waitLine(START_LINE, since, 15_000);
       ctx.require(started.line, `Thread ${n}: using the pillar did not start it: ${started.lines.slice(-4).join(' | ') || 'no line'}`);
       await ctx.sleep(3000);
-      const portals = groupPortals(await note());
-      ctx.require(portals.length > 0, `Thread ${n}: the pillar started but no portal layer is in sight`);
+      // How many portals the server opened; a client in a dungeon is only sent the ones in the cells it can see, so staff go and look.
+      const opened = parseOpened(await encounterList(staff));
+      ctx.require(opened, `Thread ${n}: @dd encounter list has no "portal(s) opened" line`);
+      ctx.check(`Thread ${n}: the server opened its portals`, opened!.portals > 0 && opened!.layers === opened!.portals * 5, opened!.line);
+      await note();
+      const found = (): number => groupPortals([...layers.values()]).length;
+      let visited = 0;
+      for (const at2 of aroundPillar(landblockPoints(beside.cell >>> 16), pillar!)) {
+        if (found() >= opened!.portals) break;
+        await teleloc(ctx, staff, at2);
+        await ctx.sleep(800);
+        await note();
+        visited++;
+      }
+      const portals = groupPortals([...layers.values()]);
+      ctx.require(portals.length === opened!.portals, `Thread ${n}: ${portals.length} of ${opened!.portals} portals found after looking from ${visited} points around the pillar`);
+      ctx.log(`Thread ${n}: ${portals.length} portal(s) found, looking from ${visited} point(s) beside the pillar's own`);
       const rows = measurePortals(pillar!, portals, [...seen.values()]);
       const exits = seen.size === 0 ? 'no exit portal in view' : `${seen.size} exit portal(s) seen`;
       for (const [i, m] of rows.entries()) {
