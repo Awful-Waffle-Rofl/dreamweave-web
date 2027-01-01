@@ -238,7 +238,7 @@ describe('the shader and the CPU twin', () => {
     ]) expect(v).toContain(text);
   });
   it('the light is the approved look: a Rainy afternoon and night land by the demo values', () => {
-    const light = glslFunction(GLSL_RAIN_LIGHT, 'rainLight');
+    const light = glslFunction(GLSL_RAIN_LIGHT);
     const near = (got: unknown, want: number[]) => (got as number[]).forEach((v, k) => expect(Math.abs(v - want[k]!)).toBeLessThan(0.16));
     near(light([0.23, 0.21, 0.26], [0.70, 0.64, 0.49]), [0.96, 0.93, 0.90]); // day group 3 at t = 0.65
     near(light([0.31, 0.16, 0.40], [0.22, 0.22, 0.22]), [0.50, 0.44, 0.62]); // and at t = 0
@@ -246,7 +246,7 @@ describe('the shader and the CPU twin', () => {
     expect(light([1, 1, 1], [1, 1, 1])).toEqual([1, 1, 1]);
   });
   it('colour times alpha is light times k, and the colour never leaves 0..1', () => {
-    const out = glslFunction(GLSL_RAIN_OUT, 'rainOut');
+    const out = glslFunction(GLSL_RAIN_OUT);
     for (const light of [[0.3, 0.3, 0.3], [0.5, 0.44, 0.62], [0.96, 0.93, 0.9], [2.1, 1.4, 0.7]]) for (const k of [0, 0.2, 0.8]) {
       const c = out(light, k) as number[];
       for (let i = 0; i < 3; i++) { expect(c[i]! * c[3]!).toBeCloseTo(Math.min(light[i]!, 1) * k, 6); expect(c[i]!).toBeLessThanOrEqual(1); }
