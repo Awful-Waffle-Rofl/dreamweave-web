@@ -17,7 +17,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Animation, MotionData, MotionTable } from '@ac/dat-parser';
 import type { CreateObjectData } from '@ac/network';
-import { PhysicsState } from '@ac/shared';
+import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { makeSom } from './_harness/somFixture.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
@@ -84,21 +84,23 @@ function turnToHeading(heading: number, flags: number): Uint8Array {
   return b;
 }
 
-function createData(initialMotion?: unknown): CreateObjectData {
+const PLAYER_FLAGS = ObjectDescriptionFlag.Player | ObjectDescriptionFlag.Attackable;
+
+function createData(initialMotion?: unknown, objectDescFlags: number = PLAYER_FLAGS): CreateObjectData {
   return {
     guid: GUID, name: 'Another Player', weenieClassId: 1, itemType: 0x10, setupId: 0x02000001, motionTableId: 0,
     position: { landblock: LB, x: 100, y: 100, z: 10, rw: 1, rx: 0, ry: 0, rz: 0 },
-    physicsState: PhysicsState.Gravity, objectDescFlags: 0x8, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
+    physicsState: PhysicsState.Gravity, objectDescFlags, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
     subPalettes: [], textureChanges: [], animPartChanges: [], objScale: 1, useRadius: 0.6, initialMotion,
   } as unknown as CreateObjectData;
 }
 
-function rig() {
+function rig(objectDescFlags: number = PLAYER_FLAGS) {
   const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(0x50000001);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   som.localPlayerPosition = () => ({ x: 0xa9 * 192 + 100, z: 0xb4 * 192 + 110, y: 10, radius: 0.45, height: 1.8 });
-  som.createObject(createData());
+  som.createObject(createData(undefined, objectDescFlags));
   const entity = new AnimatedEntity({ getFileData: () => null } as never);
   const mm = entity.motionManager;
   mm.setMotionTable(table());
@@ -215,6 +217,7 @@ describe('BUG.remote-stays-dead-after-respawn: another object leaves Dead on its
     die();
     send(motion());
     play(0.5);
+    expect(som.isDying(GUID)).toBe(false);
     die();
     expect(play(3)).toEqual([A.DEAD]);
     expect(som.isDying(GUID)).toBe(true);
@@ -226,5 +229,25 @@ describe('BUG.remote-stays-dead-after-respawn: another object leaves Dead on its
     send(motion({ fwd: DEAD }));
     expect(play(2)).toEqual([A.DEAD]);
     expect(som.isDying(GUID)).toBe(true);
+  });
+
+  it('a killed monster stays down: an archer shot while aiming still gets its queued Reload and Ready', () => {
+    const { som, mm, send, play, die } = rig(ObjectDescriptionFlag.Attackable);
+    die();
+    send(motion({ fwd: READY }));
+    expect(play(1)).not.toContain(A.READY_TO_RUN);
+    send(motion({ action: WAVE }));
+    send(motion({ fwd: READY }));
+    expect(play(2).at(-1)).toBe(A.DEAD);
+    expect(mm.isDead).toBe(true);
+    expect(som.isDying(GUID)).toBe(true);
+  });
+
+  it('an NPC that plays dead (not attackable) gets up on the Ready that follows', () => {
+    const { mm, send, play, die } = rig(0);
+    die();
+    send(motion({ fwd: READY }));
+    expect(play(1)).toEqual([A.READY]);
+    expect(mm.isDead).toBe(false);
   });
 });
