@@ -29,13 +29,35 @@ export const m8: ReleaseCase = M.watched({
     // A fighter: a caster mule's own ring would name the other monster by design.
     ctx.restore('role auto', (r) => M.say(r.staff, '/mule role auto'));
     await M.say(c, '/mule role fighter');
-    const [a] = await M.create(ctx, c, FIRST.wcid);
-    const [b] = await M.create(ctx, c, SECOND.wcid);
-    await M.dress(c, a!.guid, { name: FIRST.name, resist: 0.02, harmless: true });
-    await M.dress(c, b!.guid, { name: SECOND.name, resist: 0.02, harmless: true });
+    const still = async (wcid: number, name: string): Promise<number> => {
+      await c.evaluate('Promise.resolve(window.__acAgent.turn(90)).then(() => 1)'); // it appears east of you
+      const [m] = await M.create(ctx, c, wcid);
+      await M.appraise(c, m!.guid);
+      await M.say(c, '@setproperty PropertyBool.AiImmobile true', 300);
+      await M.dress(c, m!.guid, { name, resist: 0.02, harmless: true });
+      return m!.guid;
+    };
+    const where = async (guid: number): Promise<M.WorldThing> => {
+      const t = (await M.things(c)).find((x) => x.guid === guid);
+      ctx.require(t, 'a target is gone');
+      return t!;
+    };
+    const from = await M.me(c);
+    const first = await still(FIRST.wcid, FIRST.name);
+    const one = await where(first);
+    // The second appears as far ahead of you as the first did, so stand that much further west of where it belongs.
+    await M.standAt(c, one.x - 3 - (one.x - from.x), one.y);
+    const second = await still(SECOND.wcid, SECOND.name);
+    const other = await where(second);
+    await M.standAt(c, (one.x + other.x) / 2, (one.y + other.y) / 2);
+    const here = await M.me(c);
+    const apart = [M.groundDistance(await where(first), here), M.groundDistance(await where(second), here)];
+    ctx.require(apart.every((d) => d <= 2.2), `the targets stand ${apart.map((d) => d.toFixed(1)).join(' and ')} m from you`);
+    ctx.log(`targets ${apart.map((d) => d.toFixed(1)).join(' and ')} m from you`);
+    const a = { guid: first }, b = { guid: second };
     await M.summon(ctx, c);
     const owner = (await c.self()).name;
-    for (const [name, guid] of [[FIRST.name, a!.guid], [SECOND.name, b!.guid], [FIRST.name, a!.guid]] as const) {
+    for (const [name, guid] of [[FIRST.name, a.guid], [SECOND.name, b.guid], [FIRST.name, a.guid]] as const) {
       const mark = await c.mark();
       const said: string[] = [];
       let landed: number | null = null;
@@ -48,12 +70,14 @@ export const m8: ReleaseCase = M.watched({
       for (let i = 0; i < 2; i++) {
         await c.sleep(1800);
         ringed.push(await c.evaluate<string>(`window.__acAgent.cast(${RING}, null).then((r) => r.message)`));
-        if ((await c.waitFor(async () => { const l = await M.timedLines(c, mark); return [FIRST.name, SECOND.name].every((n) => l.some((x) => x.t >= landed! + 1500 && yours(x.text, n))); }, 2500)) !== null) break;
+        if ((await c.waitFor(async () => { const l = await M.timedLines(c, mark); return [FIRST.name, SECOND.name].every((n) => l.some((x) => x.t >= landed! + 1500 && (yours(x.text, n, 'Ring') || x.text.includes(`${n} resists`)))); }, 2500)) !== null) break;
       }
       await c.sleep(4000);
       const held = (await M.timedLines(c, mark)).filter((l) => l.t >= landed! + 1500 && l.t <= landed! + 9000);
       const hits = held.flatMap((l) => M.muleHits([l.text], owner));
-      const ringHit = [FIRST.name, SECOND.name].filter((n) => held.some((l) => yours(l.text, n)));
+      // A resisted or evaded ring reached it too.
+      const reached = (x: string, n: string): boolean => yours(x, n, 'Ring') || new RegExp(`${n} (resists|evade)`).test(x);
+      const ringHit = [FIRST.name, SECOND.name].filter((n) => held.some((l) => reached(l.text, n)));
       if (ringHit.length < 2) ctx.skip(`aimed at ${name}: the ring hits both`, `your ring's lines within 9 s of the bolt name only ${ringHit.join(', ') || 'none'}; the ring's answer: ${ringed.join(' / ').replace(/\n/g, ' ').slice(0, 300)}`);
       else if (hits.length < 2) ctx.skip(`aimed at ${name}: every mule hit is on it`, `only ${hits.length} mule hit line(s) from 1.5 s to 9 s after the aimed spell landed`);
       else ctx.check(`aimed at ${name}: every mule hit is on it`, hits.every((h) => h.target === name), `${M.hitText(hits)} from 1.5 s to 9 s after your aimed spell landed; your ring hit both`);

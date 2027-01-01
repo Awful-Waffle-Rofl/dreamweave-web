@@ -406,6 +406,15 @@ export interface Line { t: number; text: string }
 export const timedLines = (c: ReleaseClient, since: number): Promise<Line[]> =>
   c.evaluate<Line[]>(`window.__acAgent.events(${Number(since)}).filter((e) => e.type === 'chat').map((e) => ({ t: Math.round(e.t ?? e.at ?? 0), text: e.text }))`);
 
+/** Stand on an exact global point of the arena's landblock. */
+export async function standAt(c: ReleaseClient, x: number, y: number): Promise<void> {
+  const lx = x - ((ARENA.cell >>> 24) & 255) * 192, ly = y - ((ARENA.cell >>> 16) & 255) * 192;
+  const cell = (((ARENA.cell >>> 16) << 16) | (Math.floor(lx / 24) * 8 + Math.floor(ly / 24) + 1)) >>> 0;
+  await c.send(`@teleloc 0x${cell.toString(16)} ${lx.toFixed(2)} ${ly.toFixed(2)} ${ARENA.z}`, { timeoutMs: 3000, quietMs: 500 });
+  await c.waitFor(async () => { const m = await me(c); return Math.hypot(m.x - x, m.y - y) < 1; }, 8000);
+  await c.sleep(1500);
+}
+
 // ---- the server log ------------------------------------------------------------------------------------------------------------------
 
 /** Lines that name a mule and read like a fault but are known to be harmless. */
