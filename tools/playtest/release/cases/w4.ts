@@ -15,6 +15,7 @@ export const w4: ReleaseCase = {
     await gather(ctx, [a, b]);
     // The guid of the effigy made here: a reused character can still hold an older, already charged one.
     const effigies = new Map<ReleaseClient, number>();
+    for (const c of [a, b]) ctx.require(!(await c.inventory()).some((i) => i.wcid === BLANK_EFFIGY), `${c.name} already holds a Beast Effigy from an earlier run, and a champion kill charges only one: run on a fresh server`);
     for (const c of [a, b]) effigies.set(c, await createFor(ctx, c, BLANK_EFFIGY));
     // Weak blades to take part, and a second strong one for the character that kills.
     const killer = await arm(ctx, b, 1_000_000);
