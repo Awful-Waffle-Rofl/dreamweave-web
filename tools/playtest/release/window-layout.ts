@@ -3,6 +3,7 @@
  * database holds against it, the stored web record and the rules a measured window must meet. No DOM, no server
  * (tests/verify-release-window-layout.ts).
  */
+import { basename, dirname } from 'node:path';
 import { BinaryReader } from '../../../packages/network/src/MessageSerializer.ts';
 import { parseGameplayOptions, serializeGameplayOptions, type ChatWindowOptions } from '../../../packages/network/src/PlayerModuleOptions.ts';
 
@@ -13,7 +14,7 @@ export const UNDRAWN_ID = 16;
 export const DESKTOP: Readonly<Record<number, Required<Pick<ChatWindowOptions, 'x' | 'y' | 'w' | 'h' | 'visible'>>>> = {
   2: { x: 60, y: 300, w: 350, h: 160, visible: true }, // floaty chat 1, open, free
   3: { x: 500, y: 500, w: 320, h: 140, visible: false }, // floaty chat 2, closed
-  7: { x: 850, y: 100, w: 600, h: 900, visible: false }, // assess
+  7: { x: 850, y: 100, w: 1800, h: 900, visible: false }, // assess, wider and taller than any page the case opens
   8: { x: 0, y: 780, w: 700, h: 300, visible: true }, // main chat, bottom left
   9: { x: 1610, y: 0, w: 310, h: 1000, visible: false }, // panels, right edge, above the toolbar
   10: { x: 1610, y: 980, w: 310, h: 100, visible: true }, // toolbar, bottom right
@@ -57,6 +58,26 @@ export function desktopDiffs(blob: Uint8Array, want: Readonly<Record<number, Cha
   return out;
 }
 
+/** A chat window's custom name in the stored blob; undefined when it has none or the blob does not parse. */
+export const desktopTitle = (blob: Uint8Array, windowId: number): string | undefined =>
+  parseGameplayOptions(new BinaryReader(blob))?.chatWindows.get(windowId)?.title;
+
+/**
+ * Why the environment does not describe this job's own private realm, so that nothing may be written; null when it does. The database
+ * shell must be the realm's own script beside its info file, bound to a local socket, and the info file must name that shell and
+ * the bridge in use.
+ */
+export function realmProblem(env: Readonly<Record<string, string | undefined>>, read: (path: string) => string): string | null {
+  const { AC_REALM_MYSQL: shell, AC_REALM_INFO: info, AC_BRIDGE: bridge, AC_REALM_CONTROL: control } = env;
+  if (!shell || !info || !bridge || !control) return 'it runs only inside the private realm (tools/playtest/realm/realm.ts run)';
+  if (!control.startsWith('http://127.0.0.1:')) return 'the restart address is not on this machine';
+  if (basename(shell) !== 'mysql.sh' || dirname(shell) !== dirname(info)) return 'the database shell is not the one in the realm run folder';
+  const server = (JSON.parse(read(info)) as { servers?: Array<{ mysqlShell?: string; bridge?: string }> }).servers?.[0];
+  if (server?.mysqlShell !== shell || server.bridge !== bridge) return 'the realm info file does not name this database shell and bridge';
+  if (!/ --no-defaults --protocol=SOCKET --socket='[^']+' -u root "\$@"\n?$/.test(read(shell))) return 'the database shell is not bound to a local socket';
+  return null;
+}
+
 export interface WebRecord {
   v: number;
   windows: Record<string, Record<string, unknown>>;
@@ -68,7 +89,7 @@ export function parseRecord(text: string | null): WebRecord | null {
   if (!text) return null;
   try {
     const d = JSON.parse(text) as Partial<WebRecord>;
-    return d.v === 2 && typeof d.windows === 'object' && typeof d.rects === 'object' ? d as WebRecord : null;
+    return d.v === 2 && !!d.windows && typeof d.windows === 'object' && !!d.rects && typeof d.rects === 'object' ? d as WebRecord : null;
   } catch { return null; }
 }
 

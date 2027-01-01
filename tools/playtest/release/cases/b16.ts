@@ -1,28 +1,36 @@
 /**
- * B-16: the web client's window layout, in a real browser. A plain character is given a 1920x1080 desktop layout straight in the realm's
- * database, then logs in at several browser sizes: windows fit (no taller than 95%), real mouse drags move, resize and dock them, the
- * web layout is stored as record v2 on the server, docked windows stay flush in other sizes (those closed at the first copy or at
- * login too), a resize survives a game event, /resetui puts all back, and the desktop client's saved layout never changes. A staff character is the second one given the
- * desktop layout: its first login opens nothing, which is what a first copy of a closed panels window needs. It needs the private realm (tools/playtest/realm) and a server with record v2, and it restarts that server.
- * It opens its own pages (the runner's have no mouse and one size), after the server restart that follows the database write.
+ * B-16: the web client's window layout, in a real browser. A plain character is given a 1920x1080 desktop layout straight in the
+ * realm's database, then logs in at several browser sizes. Windows fit (no wider than the page, no taller than 95%, also while a
+ * resize handle is held), real mouse drags move, resize and dock them, the web layout is stored as record v2 on the server (free
+ * places and sizes come back), docked windows stay flush in other sizes (those closed at the first copy or at login too), a resize
+ * survives a game event, /resetui puts all back, and the desktop client's saved places and sizes never change, also when the web
+ * client saves the options. A staff character is the second one given the desktop layout: its first login opens nothing, which is
+ * what a first copy of a closed panels window needs.
+ *
+ * It needs the private realm (tools/playtest/realm) and a server with record v2. It restarts that server, so it logs the runner's
+ * staff client out first, opens its own pages (the runner's have no mouse and one size) and puts both characters back at the end.
  */
-import { spawnSync, execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type { Page } from 'playwright';
 import { drawOneFrame } from '../../../lib/draw-one-frame.ts';
-import { enterWorld, gameUrl, ownFilesBootParams, redactSecrets, REPO, waitForWorld } from '../../../lib/game-session.ts';
+import { adminCommand, enterWorld, gameUrl, ownFilesBootParams, REPO, waitForWorld } from '../../../lib/game-session.ts';
 import { defaultLayout, serializeUiLayout } from '../../../../packages/renderer/src/dreamweave/ui/snap/snapModel.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 import { playtestUrlParams } from '../../session.ts';
 import { readReady, READY_ENV, type ReadyCharacter } from '../ready.ts';
+import { realmControl, type RealmControl } from '../market-realm.ts';
 import { picturesDir } from '../web.ts';
-import { boxProblem, desktopBlob, desktopDiffs, DESKTOP, fitProblem, flushProblem, fromHex, maxHeight, parseRecord, show, toHex, type Box, type WebRecord } from '../window-layout.ts';
+import { boxProblem, desktopBlob, desktopDiffs, DESKTOP, desktopTitle, fitProblem, flushProblem, fromHex, maxHeight, parseRecord, realmProblem, show, toHex, type Box, type WebRecord } from '../window-layout.ts';
 
 const LAYOUT_PROPERTY = 9045;
 const SIZES = { first: { width: 1500, height: 800 }, small: { width: 1100, height: 650 }, large: { width: 1900, height: 1050 }, shrunk: { width: 900, height: 620 } };
 /** Step 8's logins, each taller than 800 so that a docked place differs from the place stored at 1500x800. */
 const LOOP = [[1900, 1050], [1700, 950], [1600, 900], [1800, 1000], [1900, 1000], [1700, 1050]].map(([width, height]) => ({ width: width!, height: height! }));
+/** The name step 4 gives a chat, the one shared setting the case changes. */
+const RENAMED = 'B16 tab';
+/** The assess window's size after step 3 drags its corner past both page edges of the 1500x800 page, from 300,20. */
+const ASSESS = { x: 300, y: 20, w: 1200, h: 760 };
 /** ACE's chat type for an error line, drawn red. */
 const ERROR_TYPE = 0x1a;
 type Size = { width: number; height: number };
@@ -43,13 +51,11 @@ const PANEL = { inventory: ['Show/Hide Inventory Panel', 'inventoryVisible'], ch
 const q = JSON.stringify;
 const lit = (s: string): string => `'${s.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`;
 
-/** One statement on the realm's own private MySQL; never anything else (the shell opens only that instance). */
-function sql(statement: string): string {
-  return execFileSync(process.env.AC_REALM_MYSQL!, ['ace_shard', '-N', '-B', '--raw', '-e', statement], { encoding: 'utf8' }).trim();
+/** This job's own realm, or why it is not one. Nothing else can be reached through it, whatever the environment says. */
+function ownRealm(): RealmControl | string {
+  const problem = realmProblem(process.env, (p) => readFileSync(p, 'utf8'));
+  return problem ?? realmControl() ?? 'the realm names no market service, log and key file';
 }
-
-const blobHex = (id: number): string => sql(`SELECT HEX(gameplay_Options) FROM \`character\` WHERE id=${id}`);
-const record = (id: number): string | null => sql(`SELECT value FROM biota_properties_string WHERE object_Id=${id} AND type=${LAYOUT_PROPERTY}`) || null;
 
 async function js<T>(page: Page, code: string): Promise<T> { return page.evaluate(code) as Promise<T>; }
 
@@ -71,9 +77,15 @@ function urlFor(who: ReadyCharacter): string {
 /** The character's browser records (window places, chat tabs) are dropped, so what comes back is what the server keeps. */
 const FORGET = (name: string): string => `(() => { const k = Object.keys(localStorage).filter((x) => x.includes(${q(name)})); for (const x of k) localStorage.removeItem(x); return k.length; })()`;
 
+/** A claim about the product that the rest of the case stands on: when it is not so, that is a failure and the case stops. */
+function must(ctx: CaseContext, holds: unknown, label: string, evidence: string): asserts holds {
+  if (!holds) ctx.check(label, false, evidence);
+  ctx.require(holds, `${label}: ${evidence}`);
+}
+
 async function inWorld(page: Page, ctx: CaseContext, label: string): Promise<void> {
-  ctx.require(await until(page, LOADED, 60_000), `${label}: the web layout never loaded`);
-  await rest(page, 3000);
+  must(ctx, await until(page, LOADED, 60_000), `${label}: the web layout loads`, 'not loaded 60 s after entering the world');
+  await rest(page, 1500);
 }
 
 /** Log in again in the same tab at another size, as on another computer. */
@@ -90,7 +102,7 @@ async function logOut(ctx: CaseContext, page: Page): Promise<void> {
   await rest(page, 2000); // a held layout save goes out within 650 ms
   await page.evaluate('window.__acAgent.logout()').catch(() => undefined);
   ctx.require(await until(page, "window.__acAgent.status().screen === 'character-select'", 45_000), 'the logout did not reach character select');
-  await rest(page, 5000); // the server writes the character and its properties after the logout
+  await rest(page, 3000); // the server writes the character and its properties after the logout
 }
 
 async function press(ctx: CaseContext, page: Page, action: string): Promise<void> {
@@ -114,32 +126,67 @@ async function assess(ctx: CaseContext, page: Page): Promise<void> {
   await rest(page, 1500);
 }
 
-/** A real press, move and release of the browser's mouse on window `id`. A grab point something else covers blocks the case. */
-async function drag(ctx: CaseContext, page: Page, id: number, from: { x: number; y: number }, by: { x: number; y: number }): Promise<void> {
-  const hit = await js<string | null>(page, `(() => { const ui = window.__ac.gameUI; const el = ${id} === 7 ? ui.examinePanel : ui.snapWindowElements().get(${id}); const t = document.elementFromPoint(${from.x}, ${from.y}); return el && t && el.contains(t) ? null : t ? t.tagName + ' ' + JSON.stringify(t.dataset) + ' in ' + JSON.stringify(t.closest('[data-chat-tab-popup],[data-floaty-chat]')?.dataset ?? {}) : 'nothing'; })()`);
-  ctx.require(hit === null, `the grab point of window ${id} at ${Math.round(from.x)},${Math.round(from.y)} is covered by ${hit}`);
+type Point = { x: number; y: number };
+/** Where a resize handle is grabbed and how far it is dragged, from the window's box now. */
+type Grip = (b: Box) => { from: Point; by: Point };
+const corner = (by: (b: Box) => Point): Grip => (b) => ({ from: { x: b.x + b.w - 2, y: b.y + b.h - 2 }, by: by(b) });
+
+/** Null when the element at `from` belongs to window `id` (7 is the assess window), else what is there. */
+const covering = (page: Page, id: number, from: Point): Promise<string | null> => js<string | null>(page, `(() => { const ui = window.__ac.gameUI; const el = ${id} === 7 ? ui.examinePanel : ui.snapWindowElements().get(${id}); const t = document.elementFromPoint(${from.x}, ${from.y}); return el && t && el.contains(t) ? null : t ? t.tagName + ' ' + JSON.stringify(t.dataset) + ' in ' + JSON.stringify(t.closest('[data-chat-tab-popup],[data-floaty-chat]')?.dataset ?? {}) : 'nothing'; })()`);
+
+async function pressAndMove(page: Page, from: Point, by: Point): Promise<void> {
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  await page.mouse.move(from.x + by.x / 2, from.y + by.y / 2, { steps: 5 });
-  await page.mouse.move(from.x + by.x, from.y + by.y, { steps: 5 });
+  await page.mouse.move(from.x + by.x / 2, from.y + by.y / 2, { steps: 10 });
+  await page.mouse.move(from.x + by.x, from.y + by.y, { steps: 10 });
+}
+
+/** A real press, move and release of the browser's mouse on window `id`. A grab point something else covers blocks the case. */
+async function drag(ctx: CaseContext, page: Page, id: number, from: Point, by: Point): Promise<void> {
+  const hit = await covering(page, id, from);
+  ctx.require(hit === null, `the grab point of window ${id} at ${Math.round(from.x)},${Math.round(from.y)} is covered by ${hit}`);
+  await pressAndMove(page, from, by);
   await page.mouse.up();
   await rest(page);
+}
+
+/**
+ * A resize drag by the first grip that nothing covers and that resizes: the box while the button is still held, and after it is
+ * let go. Layout passes wait for the release, so a limit the drag itself misses shows only in the held box.
+ */
+async function resize(ctx: CaseContext, page: Page, label: string, id: number, grips: readonly Grip[]): Promise<{ held: Box; end: Box }> {
+  const covered: string[] = [];
+  let tried = 0;
+  for (const grip of grips) {
+    const before = (await measure(page)).win[id]!;
+    const { from, by } = grip(before);
+    const hit = await covering(page, id, from);
+    if (hit !== null) { covered.push(`${Math.round(from.x)},${Math.round(from.y)} by ${hit}`); continue; }
+    tried++;
+    await pressAndMove(page, from, by);
+    const held = (await measure(page)).win[id]!;
+    await page.mouse.up();
+    await rest(page);
+    const end = (await measure(page)).win[id]!;
+    if (held.w !== before.w || held.h !== before.h) return { held, end };
+  }
+  ctx.require(tried > 0, `${label}: every grab point of window ${id} is covered: ${covered.join('; ')}`);
+  must(ctx, false, `${label}: a resize handle resizes`, `window ${id} kept its size at every grab point tried`);
+  return ctx.blocked(label);
 }
 
 /**
  * A resize drag with a game key used while the button is still held, then a release with no further move: the size on screen
  * when the key was pressed must stay. `event` reads something the key must change, so a key that did nothing blocks the case.
  */
-async function resizeThroughKey(ctx: CaseContext, page: Page, label: string, id: number, from: { x: number; y: number }, by: { x: number; y: number }, key: string, event: () => Promise<string>): Promise<Box> {
+async function resizeThroughKey(ctx: CaseContext, page: Page, label: string, id: number, from: Point, by: Point, key: string, event: () => Promise<string>): Promise<Box> {
   const before = (await measure(page)).win[id]!;
-  const hit = await js<boolean>(page, `(() => { const el = window.__ac.gameUI.snapWindowElements().get(${id}); const t = document.elementFromPoint(${from.x}, ${from.y}); return !!el && !!t && el.contains(t); })()`);
-  ctx.require(hit, `${label}: the grab point of window ${id} at ${Math.round(from.x)},${Math.round(from.y)} is covered`);
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move(from.x + by.x, from.y + by.y, { steps: 10 });
+  const hit = await covering(page, id, from);
+  ctx.require(hit === null, `${label}: the grab point of window ${id} at ${Math.round(from.x)},${Math.round(from.y)} is covered by ${hit}`);
+  await pressAndMove(page, from, by);
   await rest(page);
   const held = (await measure(page)).win[id]!;
-  ctx.require(held && (held.w !== before.w || held.h !== before.h), `${label}: the held drag did not resize window ${id}: ${show(before)} to ${show(held)}`);
+  must(ctx, held && (held.w !== before.w || held.h !== before.h), `${label}: a resize handle resizes`, `window ${id}: ${show(before)} to ${show(held)}`);
   const was = await event();
   await page.keyboard.down(key);
   await rest(page);
@@ -169,18 +216,24 @@ async function popOut(ctx: CaseContext, page: Page, tab: number, windowId: numbe
   await clickOn(ctx, page, '[data-chat-popup-pop="pop-out"]');
   await clickOn(ctx, page, '[data-chat-popup-action="done"]'); // the popup stays open over the window it opened
   const box = (await measure(page)).win[windowId];
-  ctx.require(box, `floaty chat window ${windowId} did not open from its tab`);
+  must(ctx, box, `Pop out opens floaty chat window ${windowId}`, 'not shown after Pop out');
   return box;
 }
 
-/** Where a floaty chat is grabbed: its title bar, under the resize edge and left of the title's controls. */
-const titleOf = (b: Box): { x: number; y: number } => ({ x: b.x + 40, y: b.y + 14 });
+/**
+ * Where a floaty chat is grabbed: its title bar, under the resize edge and left of the title's controls. Further right when the
+ * HUD buttons cover the left end (a chat at its default place).
+ */
+async function titleOf(page: Page, id: number, b: Box): Promise<Point> {
+  const at = (dx: number): Point => ({ x: b.x + dx, y: b.y + 14 });
+  return (await covering(page, id, at(40))) === null ? at(40) : at(120);
+}
 
 async function picture(ctx: CaseContext, page: Page, name: string): Promise<void> {
   const dir = picturesDir(process.argv, REPO);
   mkdirSync(dir, { recursive: true });
   const path = join(dir, `${name}.png`);
-  try { await drawOneFrame(page).catch(() => false); await page.screenshot({ path, timeout: 20_000 }); ctx.log(`  picture ${path} (${statSync(path).size} bytes)`); } catch (e) { ctx.log(`  no picture ${name}: ${(e as Error).message}`); }
+  try { await drawOneFrame(page).catch(() => false); await page.screenshot({ path, timeout: 20_000 }); ctx.log(`  picture ${relative(REPO, path)} (${statSync(path).size} bytes)`); } catch (e) { ctx.log(`  no picture ${name}: ${(e as Error).message}`); }
 }
 
 /** One check per listed window: laid out, inside the page and at most 95% tall. */
@@ -212,16 +265,27 @@ function checkFlush(ctx: CaseContext, step: string, m: Measured): void {
     bad.length === 0 ? `${edges.length} edges within 1 px (3=${show(w[3])}, 4=${show(w[4])}, 8=${show(w[8])}, 9=${show(w[9])}, 10=${show(w[10])}, 14=${show(w[14])})` : bad.map(([n, p]) => `${n}: ${p}`).join('; '));
 }
 
-function checkDesktop(ctx: CaseContext, step: string, id: number): void {
-  const hex = blobHex(id);
+/** The case's three reads of the realm's shard database. */
+const reader = (realm: RealmControl) => {
+  const one = (statement: string): string => realm.sql(statement)[0]?.[0] ?? '';
+  return {
+    one,
+    blobHex: (id: number): string => one(`SELECT HEX(gameplay_Options) FROM \`character\` WHERE id=${id}`),
+    record: (id: number): string | null => one(`SELECT value FROM biota_properties_string WHERE object_Id=${id} AND type=${LAYOUT_PROPERTY}`) || null,
+  };
+};
+type Db = ReturnType<typeof reader>;
+
+function checkDesktop(ctx: CaseContext, db: Db, step: string, id: number): void {
+  const hex = db.blobHex(id);
   const diffs = hex ? desktopDiffs(fromHex(hex)) : ['the column is empty'];
   const same = hex.toLowerCase() === toHex(desktopBlob());
   ctx.check(`${step}: the desktop layout is as given, every x, y, w, h and visible of ${Object.keys(DESKTOP).length} windows`, diffs.length === 0,
     diffs.length === 0 ? `equal${same ? ', and the column is byte for byte the bytes written' : `; the column's bytes differ (now ${hex.length / 2} bytes)`}` : diffs.slice(0, 8).join('; '));
 }
 
-function checkUnchanged(ctx: CaseContext, step: string, before: string, id: number): void {
-  const now = record(id);
+function checkUnchanged(ctx: CaseContext, db: Db, step: string, before: string, id: number): void {
+  const now = db.record(id);
   ctx.check(`${step}: the stored web layout is unchanged byte for byte`, now === before,
     now === before ? `${Buffer.byteLength(before)} bytes, equal` : `was ${before} now ${now}`);
 }
@@ -232,28 +296,44 @@ export const b16: ReleaseCase = {
   needs: { clients: ['staff'] },
   timeLimitS: 1500,
   async run(ctx: CaseContext) {
-    ctx.require(process.env.AC_REALM_MYSQL && process.env.AC_REALM_CONTROL && process.env.AC_BASE && process.env.AC_BRIDGE, 'this case writes to the database: it runs only inside the private realm (tools/playtest/realm/realm.ts run)');
+    const realm = ownRealm();
+    if (typeof realm === 'string') ctx.blocked(realm);
+    const db = reader(realm);
+    const { blobHex, record } = db;
     const ready = readReady(process.env[READY_ENV], (p) => readFileSync(p, 'utf8'));
     const plain = ready.find((c) => c.key === 'plain275');
     const staff = ready.find((c) => c.key === 'admin1');
     ctx.require(plain && staff, 'the realm names no plain275 and admin1');
-    // This case restarts the server and logs the staff character in itself. The runner's staff tab would be dead after the restart and
-    // hold that character before it, so it is logged out first: the next case that needs staff gets a new client.
+    ctx.person('not covered by B-16: /resetui on the transaction dock (window 6), the Options page\'s layout reset button, a server with layout record v1 or none, and a second computer (only this browser\'s storage is dropped between logins)');
+    // The restart below would leave the runner's staff tab dead, and it may hold the character this case logs in. It is logged out
+    // and its page blanked (no resume at character select), so the next case that needs staff gets a new client.
     await ctx.staff.logOut();
+    await ctx.staff.evaluate("setTimeout(() => location.replace('about:blank'), 0)");
     await ctx.sleep(5000); // the server saves the character on logout; the layout written below must come after that
     const attach = process.env.AC_ATTACH || undefined;
 
     // Step 1: the desktop layout, written while nobody is logged in, then a restart so the server reads it.
-    const id = Number(sql(`SELECT id FROM \`character\` WHERE name=${lit(plain.name)} AND is_Deleted=0`));
+    const idOf = (name: string): number => Number(db.one(`SELECT id FROM \`character\` WHERE name=${lit(name)} AND is_Deleted=0`));
+    const id = idOf(plain.name);
     ctx.require(Number.isInteger(id) && id > 0, `no character ${plain.name} in the database`);
-    const second = Number(sql(`SELECT id FROM \`character\` WHERE name=${lit(staff.name.replace(/^\+/, ''))} AND is_Deleted=0`) || sql(`SELECT id FROM \`character\` WHERE name=${lit(staff.name)} AND is_Deleted=0`));
+    const second = idOf(staff.name.replace(/^\+/, '')) || idOf(staff.name);
     ctx.require(Number.isInteger(second) && second > 0, `no character ${staff.name} in the database`);
-    for (const who of [id, second]) {
-      sql(`UPDATE \`character\` SET gameplay_Options=X'${toHex(desktopBlob())}' WHERE id=${who}`);
-      sql(`DELETE FROM biota_properties_string WHERE object_Id=${who} AND type=${LAYOUT_PROPERTY}`);
-    }
-    const restart = spawnSync('node_modules/.bin/tsx', ['tools/playtest/realm/realm.ts', 'restart'], { cwd: REPO, encoding: 'utf8', timeout: 300_000 });
-    ctx.require(restart.status === 0, `the server did not restart: ${redactSecrets(String(restart.stderr)).slice(-300)}`);
+    // Both characters are put back as they were. Registered first, so it runs after the pages are closed.
+    const original = [id, second].map((who) => ({ who, blob: blobHex(who), web: record(who) }));
+    const write = (who: number, blob: string, web: string | null): void => {
+      realm.sql(`UPDATE \`character\` SET gameplay_Options=${blob === 'NULL' ? 'NULL' : `X'${blob}'`} WHERE id=${who}`);
+      realm.sql(`DELETE FROM biota_properties_string WHERE object_Id=${who} AND type=${LAYOUT_PROPERTY}`);
+      if (web !== null) realm.sql(`INSERT INTO biota_properties_string (object_Id, type, value) VALUES (${who}, ${LAYOUT_PROPERTY}, ${lit(web)})`);
+    };
+    ctx.restore('both characters as they were', async () => {
+      for (const o of original) write(o.who, o.blob, o.web);
+      await realm.restart();
+      const wrong = original.filter((o) => blobHex(o.who) !== o.blob || record(o.who) !== o.web).map((o) => o.who);
+      if (wrong.length > 0) throw new Error(`character(s) ${wrong.join(', ')} not as they were`);
+      ctx.log(`  both characters are as they were before the case: columns and property ${LAYOUT_PROPERTY} equal`);
+    }, 360_000);
+    for (const who of [id, second]) write(who, toHex(desktopBlob()), null);
+    await realm.restart();
     ctx.require([id, second].every((who) => blobHex(who).toLowerCase() === toHex(desktopBlob()) && record(who) === null), 'after the restart the database does not hold the layouts written');
 
     // The control: the comparison fails on a copy with one value changed.
@@ -282,7 +362,7 @@ export const b16: ReleaseCase = {
     const copied = parseRecord(record(second));
     const dock = copied?.windows['9'];
     ctx.check('first copy: the record written by the first login docks the closed panels window to the right edge', dock?.['h'] === 'right', `window 9: dock ${q(dock ?? null)}, rect ${q(copied?.rects['9'] ?? null)}`);
-    checkDesktop(ctx, 'first copy', second);
+    checkDesktop(ctx, db, 'first copy', second);
     await logIn(ctx, other.page, otherUrl, staff.name.replace(/^\+/, ''), SIZES.large);
     await openPanel(ctx, other.page, 'inventory');
     const wide = await measure(other.page);
@@ -313,70 +393,88 @@ export const b16: ReleaseCase = {
     await assess(ctx, page);
     m = await measure(page);
     checkFit(ctx, 'step 2, assess', m, [7, 9, 8, 2]);
-    checkBox(ctx, 'step 2: the assess window takes the desktop size, shrunk', m.win[7], { w: 600, h: maxHeight(800) });
+    checkBox(ctx, 'step 2: the assess window takes the desktop size, shrunk to the page', m.win[7], { x: 0, w: 1500, h: maxHeight(800) });
     await picture(ctx, page, 'b16-1500x800');
 
     // Logging in alone must leave the desktop layout as it was, and stores the first copy.
     await logOut(ctx, page);
-    checkDesktop(ctx, 'step 2, after the first login alone', id);
+    checkDesktop(ctx, db, 'step 2, after the first login alone', id);
     const first = parseRecord(record(id));
     ctx.check('step 2: the first login stores a v2 record', first !== null, record(id) ?? 'nothing stored');
     ctx.log(`  first copy, panels window: rect ${q(first?.rects['9'])}, dock ${q(first?.windows['9'] ?? null)}`);
     ctx.check('step 2: the first copy docks the panels window', first?.windows['9']?.['h'] === 'right', `dock ${q(first?.windows['9'] ?? null)}`);
     await logIn(ctx, page, url, name, SIZES.first);
     await openPanel(ctx, page, 'inventory');
-    await assess(ctx, page);
-    m = await measure(page);
 
-    // Step 3: real mouse. Panels shrunk by the bottom edge.
-    // The Quests window opens by itself on the left and covers the floaty chats: the player closes it.
+    // Step 3: real mouse. The Quests window opens by itself on the left and covers other windows: the player closes it.
     await clickOn(ctx, page, '#dw-quests-pins .dwqp-x[title="Close"]');
     ctx.require(await until(page, "!document.querySelector('#dw-quests-pins') || document.querySelector('#dw-quests-pins').getBoundingClientRect().width === 0"), 'the Quests window did not close');
-    const panels = m.win[9]!;
-    await drag(ctx, page, 9, { x: panels.x + panels.w / 2, y: panels.y + panels.h - 2 }, { x: 0, y: 680 - panels.h });
-    m = await measure(page);
-    checkBox(ctx, 'step 3: the bottom edge shrinks the panels window to 680', m.win[9], { h: 680, w: 310, y: 0 });
-    // The assess window: moved by its title, then sized by its lower right corner.
-    const title = await js<{ x: number; y: number } | null>(page, `(() => { const e = window.__ac.gameUI.examinePanel.querySelector('[data-element-id="0x1000012d"]'); if (!e) return null; const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+    await assess(ctx, page);
+    // The assess window fills the page's width: narrowed by an edge or its corner, moved by its title, sized by its corner.
+    const narrowed = await resize(ctx, page, 'step 3, assess narrowed', 7, [
+      (b) => ({ from: { x: b.x + 2, y: b.y + 200 }, by: { x: b.w - 600, y: 0 } }),
+      corner((b) => ({ x: 600 - b.w, y: 0 })),
+    ]);
+    checkBox(ctx, 'step 3: the assess window is narrowed to 600', narrowed.end, { w: 600 });
+    const title = await js<Point | null>(page, `(() => { const e = window.__ac.gameUI.examinePanel.querySelector('[data-element-id="0x1000012d"]'); if (!e) return null; const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
     ctx.require(title, 'the assess window has no title element');
-    const before = m.win[7]!;
-    await drag(ctx, page, 7, title, { x: 300 - before.x, y: 20 - before.y });
+    const before = (await measure(page)).win[7]!;
+    await drag(ctx, page, 7, title, { x: ASSESS.x - before.x, y: ASSESS.y - before.y });
     m = await measure(page);
-    checkBox(ctx, 'step 3: the title moves the assess window and keeps its size', m.win[7], { x: 300, y: 20, w: before.w, h: before.h });
-    const a = m.win[7]!;
-    await drag(ctx, page, 7, { x: a.x + a.w - 2, y: a.y + a.h - 2 }, { x: 460 - a.w, y: 690 - a.h });
-    m = await measure(page);
-    checkBox(ctx, 'step 3: the lower right corner sizes the assess window', m.win[7], { x: 300, y: 20, w: 460, h: 690 });
+    checkBox(ctx, 'step 3: the title moves the assess window and keeps its size', m.win[7], { x: ASSESS.x, y: ASSESS.y, w: before.w, h: before.h });
+    const smaller = await resize(ctx, page, 'step 3, assess sized', 7, [corner((b) => ({ x: 460 - b.w, y: 690 - b.h }))]);
+    checkBox(ctx, 'step 3: the lower right corner sizes the assess window', smaller.end, { x: ASSESS.x, y: ASSESS.y, w: 460, h: 690 });
+    // Far past the right and bottom edges of the page, measured while the button is held.
+    const past = await resize(ctx, page, 'step 3, assess past the page edges', 7, [corner(() => ({ x: 2000, y: 2000 }))]);
+    const size = { w: 1500, h: 800 };
+    ctx.check('step 3: while held, the assess window stops at the page edges and 95% of the height', fitProblem(past.held, size) === null, `${show(past.held)}${fitProblem(past.held, size) ? `; ${fitProblem(past.held, size)}` : ''}`);
+    checkBox(ctx, 'step 3: let go, it keeps that size', past.end, ASSESS);
     await clickOn(ctx, page, '[data-element-id="0x100005f3"]');
     ctx.require(await until(page, '!window.__ac.gameUI.examinePanel'), 'the assess window did not close');
     await assess(ctx, page);
     m = await measure(page);
-    checkBox(ctx, 'step 3: opened again, the assess window has the size and place it was given', m.win[7], { x: 300, y: 20, w: 460, h: 690 });
+    checkBox(ctx, 'step 3: opened again, the assess window has the size and place it was given', m.win[7], ASSESS);
     await clickOn(ctx, page, '[data-element-id="0x100005f3"]');
     ctx.require(await until(page, '!window.__ac.gameUI.examinePanel'), 'the assess window did not close');
-    // A floaty chat to a free spot.
+    // The panels window: its bottom edge shrinks it, drags it past the height limit, and shrinks it again.
+    const bottom = (by: (b: Box) => number): Grip => (b) => ({ from: { x: b.x + b.w / 2, y: b.y + b.h - 2 }, by: { x: 0, y: by(b) } });
+    await resize(ctx, page, 'step 3, panels shrunk', 9, [bottom((b) => 680 - b.h)]);
+    const taller = await resize(ctx, page, 'step 3, panels past the height limit', 9, [bottom(() => 600)]);
+    checkBox(ctx, `step 3: while held, the panels window stops at ${maxHeight(800)} (95% of 800)`, taller.held, { h: maxHeight(800) });
+    const shrunk = await resize(ctx, page, 'step 3, panels shrunk again', 9, [bottom((b) => 680 - b.h)]);
+    checkBox(ctx, 'step 3: the bottom edge shrinks the panels window to 680', shrunk.end, { h: 680, w: 310, y: 0 });
+    // A floaty chat to a free spot, and given a size the desktop layout does not have.
     m = await measure(page);
     const two = m.win[2]!;
-    await drag(ctx, page, 2, titleOf(two), { x: 480 - two.x, y: 180 - two.y });
+    await drag(ctx, page, 2, await titleOf(page, 2, two), { x: 480 - two.x, y: 180 - two.y });
+    await resize(ctx, page, 'step 3, the floaty chat sized', 2, [corner((b) => ({ x: 400 - b.w, y: 200 - b.h }))]);
     m = await measure(page);
-    checkBox(ctx, 'step 3: the floaty chat is dragged to a free spot', m.win[2], { x: 480, y: 180, w: 350, h: 160 });
+    checkBox(ctx, 'step 3: the floaty chat is dragged to a free spot and sized', m.win[2], { x: 480, y: 180, w: 400, h: 200 });
     // The closed chat is opened and docked to the bottom edge; another is docked onto the main chat.
     const three = await popOut(ctx, page, 2, 3);
-    await drag(ctx, page, 3, titleOf(three), { x: 760 - three.x, y: 800 - three.h - 4 - three.y });
+    await drag(ctx, page, 3, await titleOf(page, 3, three), { x: 760 - three.x, y: 800 - three.h - 4 - three.y });
     m = await measure(page);
     checkBox(ctx, 'step 3: the opened chat snaps to the bottom edge', m.win[3], { x: 760, y: 800 - three.h });
     const four = await popOut(ctx, page, 3, 4);
     const main = (await measure(page)).win[8]!;
-    await drag(ctx, page, 4, titleOf(four), { x: main.x + 4 - four.x, y: main.y - four.h - 4 - four.y });
+    await drag(ctx, page, 4, await titleOf(page, 4, four), { x: main.x + 4 - four.x, y: main.y - four.h - 4 - four.y });
     m = await measure(page);
     checkBox(ctx, 'step 3: a second chat snaps onto the main chat', m.win[4], { x: main.x, y: main.y - four.h });
     await picture(ctx, page, 'b16-1500x800-after-drags');
+    // One shared setting changed the player's way, after the drags, so that the options are saved with all of them in effect.
+    await clickOn(ctx, page, '[data-chat-tab="4"]', 'right');
+    await page.fill('[data-chat-popup-name]', RENAMED);
+    await page.keyboard.press('Enter');
+    await rest(page);
     m = await measure(page);
     const sizes = { two: m.win[2]!, three: m.win[3]!, four: m.win[4]! };
 
     // Step 4: log out, read the database.
     await logOut(ctx, page);
-    checkDesktop(ctx, 'step 4', id);
+    const saved = blobHex(id);
+    ctx.check('step 4: the chat rename made the client save the options', saved.toLowerCase() !== toHex(desktopBlob()), `${saved.length / 2} bytes stored, ${desktopBlob().length} written at the start`);
+    ctx.check('step 4: the new chat name arrived', desktopTitle(fromHex(saved), 5) === RENAMED, `window 5 is named ${q(desktopTitle(fromHex(saved), 5) ?? null)}`);
+    checkDesktop(ctx, db, 'step 4, after the options save', id);
     const stored = record(id);
     const rec: WebRecord | null = parseRecord(stored);
     ctx.check('step 4: property 9045 holds a v2 record', rec !== null, stored ?? 'nothing stored');
@@ -386,8 +484,8 @@ export const b16: ReleaseCase = {
       ctx.check(`step 4: the record holds ${label}`, Object.entries(want).every(([k, v]) => o[k] === v), `${q(got)} (expected ${q(want)})`);
     };
     has('the panels height', rec.rects['9'], { w: 310, h: 680 });
-    has('the assess place and size', rec.rects['7'], { x: 300, y: 20, w: 460, h: 690 });
-    has('the dragged chat', rec.rects['2'], { x: 480, y: 180, w: 350, h: 160, open: true });
+    has('the assess place and size', rec.rects['7'], ASSESS);
+    has('the dragged chat', rec.rects['2'], { x: 480, y: 180, w: 400, h: 200, open: true });
     has('the opened chat', rec.rects['3'], { open: true });
     has('the second opened chat', rec.rects['4'], { open: true });
     has('the bottom dock', rec.windows['3'], { v: 'bottom', dy: 0 });
@@ -405,12 +503,15 @@ export const b16: ReleaseCase = {
       checkFlush(ctx, `step 5 ${label}`, m);
       const cap = maxHeight(size.height);
       checkBox(ctx, `step 5 ${label}: the panels window is drawn at ${Math.min(680, cap)} of the chosen 680`, m.win[9], { h: Math.min(680, cap), w: 310 });
-      checkBox(ctx, `step 5 ${label}: the assess window is drawn at 460x${Math.min(690, cap)} of the chosen 460x690`, m.win[7], { w: 460, h: Math.min(690, cap) });
-      checkBox(ctx, `step 5 ${label}: the dragged chat keeps its size`, m.win[2], { w: sizes.two.w, h: sizes.two.h });
+      const wide = Math.min(ASSESS.w, size.width), tall = Math.min(ASSESS.h, cap);
+      // The stored place, brought onto a page too small for it.
+      const at = { x: Math.max(0, Math.min(ASSESS.x, size.width - wide)), y: Math.max(0, Math.min(ASSESS.y, size.height - tall)) };
+      checkBox(ctx, `step 5 ${label}: the assess window is at its stored place, drawn ${wide}x${tall} of the chosen ${ASSESS.w}x${ASSESS.h}`, m.win[7], { ...at, w: wide, h: tall });
+      checkBox(ctx, `step 5 ${label}: the dragged chat is at its stored place and size`, m.win[2], { x: 480, y: 180, w: sizes.two.w, h: sizes.two.h });
       await picture(ctx, page, `b16-${label}`);
       await logOut(ctx, page);
-      checkUnchanged(ctx, `step 5 ${label}`, stored, id);
-      checkDesktop(ctx, `step 5 ${label}`, id);
+      checkUnchanged(ctx, db, `step 5 ${label}`, stored, id);
+      checkDesktop(ctx, db, `step 5 ${label}`, id);
     }
 
     // Step 6: the browser resized while in the world.
@@ -426,12 +527,13 @@ export const b16: ReleaseCase = {
       checkFlush(ctx, step, m);
       const cap = maxHeight(size.height);
       checkBox(ctx, `${step}: panels ${Math.min(680, cap)}`, m.win[9], { h: Math.min(680, cap) });
-      checkBox(ctx, `${step}: assess 460x${Math.min(690, cap)}`, m.win[7], { w: 460, h: Math.min(690, cap) });
+      const wide = Math.min(ASSESS.w, size.width), tall = Math.min(ASSESS.h, cap);
+      checkBox(ctx, `${step}: assess ${wide}x${tall}`, m.win[7], { w: wide, h: tall });
       if (label === 'small') await picture(ctx, page, 'b16-resized-900x620');
     }
     await logOut(ctx, page);
-    checkUnchanged(ctx, 'step 6', stored, id);
-    checkDesktop(ctx, 'step 6', id);
+    checkUnchanged(ctx, db, 'step 6', stored, id);
+    checkDesktop(ctx, db, 'step 6', id);
 
     // Step 8: a docked window that is closed at login opens at its dock. It failed intermittently before the fix, so it is looped.
     await logIn(ctx, page, url, name, SIZES.first);
@@ -440,11 +542,11 @@ export const b16: ReleaseCase = {
     for (const size of LOOP) {
       for (const tab of [2, 3]) await clickOn(ctx, page, `[data-chat-tab-dock="${tab}"]`);
       m = await measure(page);
-      ctx.require(!m.win[3] && !m.win[4], `the two chats did not close: 3=${show(m.win[3])}, 4=${show(m.win[4])}`);
+      must(ctx, !m.win[3] && !m.win[4], 'step 8: Dock closes the two chats', `3=${show(m.win[3])}, 4=${show(m.win[4])}`);
       await logOut(ctx, page);
       await logIn(ctx, page, url, name, size);
       m = await measure(page);
-      ctx.require(!m.win[3] && !m.win[4], `the two chats were not closed at login: 3=${show(m.win[3])}, 4=${show(m.win[4])}`);
+      must(ctx, !m.win[3] && !m.win[4], 'step 8: chats closed before logout stay closed at login', `3=${show(m.win[3])}, 4=${show(m.win[4])}`);
       const hidden = await js<string>(page, `window.__ac.gameUI.floatyChatInstances.filter((i) => i.def.windowId === 3 || i.def.windowId === 4).map((i) => i.def.windowId + ' at ' + i.panelEl.style.left + ',' + i.panelEl.style.top).join('; ')`);
       const late3 = await popOut(ctx, page, 2, 3);
       const late4 = await popOut(ctx, page, 3, 4);
@@ -496,7 +598,7 @@ export const b16: ReleaseCase = {
     checkFit(ctx, 'step 9, a chat dragged away from its dock', m, [4]);
     await picture(ctx, page, 'b16-chat-dragged-off-dock-1100x650');
     await logOut(ctx, page);
-    checkDesktop(ctx, 'step 9', id);
+    checkDesktop(ctx, db, 'step 9', id);
 
     // Step 7: /resetui, with a second character standing by.
     await logIn(ctx, other.page, otherUrl, staff.name.replace(/^\+/, ''), { width: 1280, height: 720 });
@@ -512,11 +614,16 @@ export const b16: ReleaseCase = {
       await page.keyboard.type(line, { delay: 20 });
       await page.keyboard.press('Enter');
     };
+    // The bystander comes to this character, wherever either of them was left.
+    await adminCommand(other.page, `@teleto ${name}`);
+    await rest(other.page, 6000);
     const marker = `layout check ${Date.now() % 100000}`;
     let since = await mark(other.page);
     await say(marker);
     const near = await until(other.page, `window.__acAgent.events(${since}).some((e) => e.type === 'chat' && e.text.includes(${q(marker)}))`, 15_000);
-    ctx.check('step 7 control: the bystander hears a line typed in this chat', near, near ? `it heard "${marker}"` : (await heard(other.page, since)).slice(-3).join(' | ') || 'nothing');
+    const hears = 'step 7 control: the bystander hears a line typed in this chat';
+    if (near) ctx.check(hears, true, `it heard "${marker}"`);
+    else ctx.skip(hears, `not heard after @teleto: ${(await heard(other.page, since)).slice(-3).join(' | ') || 'nothing'}`);
     since = await mark(other.page);
     const mine = await mark(page);
     const logAt = statSync(process.env.AC_REALM_LOG!).size;
@@ -540,7 +647,7 @@ export const b16: ReleaseCase = {
     checkBox(ctx, 'step 7: the main chat is back bottom left at 410x100', m.win[8], { x: 0, y: 800 - 100, w: 410, h: 100 });
     checkBox(ctx, 'step 7: the toolbar is back bottom right', m.win[10], { x: 1500 - 310, y: 700, w: 310, h: 100 });
     checkBox(ctx, 'step 7: the panels window is back on the toolbar at its authored height', m.win[9], { x: 1500 - 310, y: 700 - 372, w: 310, h: 372 });
-    checkBox(ctx, 'step 7: the radar is back top right', m.win[14], { x: m.win[14] ? 1500 - m.win[14].w : 0, y: 0 });
+    checkBox(ctx, 'step 7: the radar is back top right at its default size', m.win[14], { x: 1500 - 310, y: 0, w: 310, h: 310 });
     // A reset moves and sizes the floaty chats; one that is open stays open (GameUI.resetSnapWindowSizes keeps the flag).
     for (const [win, y] of [[2, 35], [3, 145], [4, 255]] as const) checkBox(ctx, `step 7: floaty chat window ${win} is back at its default place and size`, m.win[win], { x: 0, y, w: 250, h: 104 });
     await picture(ctx, page, 'b16-after-reset');
@@ -553,7 +660,7 @@ export const b16: ReleaseCase = {
     const kept = Object.entries(reset?.rects ?? {}).filter(([, v]) => v.x !== undefined || v.y !== undefined || v.w !== undefined || v.h !== undefined);
     const wantDocks = (JSON.parse(serializeUiLayout(defaultLayout())) as WebRecord).windows;
     ctx.check('step 7: the stored record is the reset one: default docks, no places or sizes', reset !== null && kept.length === 0 && q(reset.windows) === q(wantDocks), after ?? 'nothing stored');
-    checkDesktop(ctx, 'step 7', id);
+    checkDesktop(ctx, db, 'step 7', id);
 
     // Step 10: after a reset one drag gives the panels window a stored place and no size; it still opens on its dock.
     await logIn(ctx, page, url, name, SIZES.first);
@@ -573,7 +680,7 @@ export const b16: ReleaseCase = {
     checkBox(ctx, 'step 10: at 1900x1050 it opens in that corner', m.win[9], { x: 0, y: 1050 - 372, h: 372 });
     await picture(ctx, page, 'b16-cornered-panels-1900x1050');
     await logOut(ctx, page);
-    checkDesktop(ctx, 'step 10', id);
+    checkDesktop(ctx, db, 'step 10', id);
 
     // Step 11: a game event while a resize handle is held must not throw the resize away.
     const mode = (): Promise<string> => js<string>(page, `'combat mode ' + window.__ac.gameUI.hud.combatMode`);
@@ -584,13 +691,13 @@ export const b16: ReleaseCase = {
     ] as const) {
       await logIn(ctx, page, url, name, SIZES.first);
       const chat = (await measure(page)).win[4];
-      ctx.require(chat, `${label}: the third chat is not open`);
+      must(ctx, chat, `${label}: the chat left open is open at login`, 'window 4 is not shown');
       const held = await resizeThroughKey(ctx, page, label, 4, { x: chat.x + chat.w - 2, y: chat.y + chat.h - 2 }, by, key, event);
       if (key === '`') { await page.keyboard.press('`'); await rest(page); } // back to peace
       await logOut(ctx, page);
       const r = parseRecord(record(id))?.rects['4'];
       ctx.check(`${label}: the record stores the new size`, r?.w === held.w && r.h === held.h, `held ${held.w}x${held.h}, stored ${q(r ?? null)}`);
     }
-    checkDesktop(ctx, 'step 11', id);
+    checkDesktop(ctx, db, 'step 11', id);
   },
 };
