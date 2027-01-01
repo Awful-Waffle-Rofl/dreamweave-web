@@ -300,3 +300,16 @@ export const ASSESS_TEXTS = `(() => {
 
 /** An evidence string on one line: tooltips and server messages carry line breaks. */
 export const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, ' / ');
+
+/**
+ * The page again with drawing on (the runner's pages do not draw, and a picture of such a page is one frame): for pictures of things only
+ * the graphics card draws. The page hooks (`hookText`) are gone afterwards.
+ */
+export async function drawPage(ctx: CaseContext, c: ReleaseClient): Promise<void> {
+  await c.evaluate("(() => { const u = new URL(location.href); u.searchParams.set('norender', '0'); setTimeout(() => location.assign(u.href), 100); })()");
+  await c.sleep(5000);
+  const inWorld = await c.waitFor(async () => c.evaluate<boolean>("!!(window.__acAgent && window.__acAgent.self() && window.__acAgent.status().screen === 'world')").catch(() => false), 180_000);
+  ctx.require(inWorld, 'the drawing page did not get back into the world');
+  await c.sleep(5000);
+  ctx.log(`  drawing page; saved graphics settings: ${await c.evaluate<string>("localStorage.getItem('dw.gfx.v1') || 'none (the default)'")}`);
+}

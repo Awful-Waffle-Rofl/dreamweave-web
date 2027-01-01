@@ -7,14 +7,16 @@
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { recall, teleloc } from './common.ts';
-import { ASSESS_TEXTS, createMonster, FAR_SPOT, hookText, immortal, oneLine, press, select, snap, until } from '../web.ts';
+import { ASSESS_TEXTS, createMonster, drawPage, FAR_SPOT, hookText, immortal, oneLine, press, select, snap, until } from '../web.ts';
 
 const WCID = 23205;
 /** ace_world_prod: init 1,999,550 plus half of 900 Endurance. */
 const HEALTH_MAX = 2_000_000;
 const PROWLER_WCID = 192;
-/** 33 m north of FAR_SPOT, same landblock (outdoor cell 0x2B): the assess is made from a distance. */
-const AWAY = { cell: 0x3126002b, x: 127.9, y: 70.0, z: 105.0 };
+/** 16 m north of FAR_SPOT, same landblock (outdoor cell 0x2B): the assess is made from a distance. */
+const AWAY = { cell: 0x3126002b, x: 127.9, y: 58.0, z: 105.0 };
+/** Facing 15 degrees east of south (qw, qz), so the monster stands right of the middle of the view: behind the assess window. */
+const TURNED = '-0.1305 0 0 0.9914';
 /** Drawn texts inside the assess window holding a health of a million or more, with what paints on top at five points along each. */
 const HEALTH = `(() => {
   const style = document.createElement('style');
@@ -51,15 +53,6 @@ const HEALTH = `(() => {
   return out;
 })()`;
 interface Line { text: string; box: string; over: string[]; within: boolean; window: string; model: number }
-
-/** The page again with drawing on: the assess window's creature model is only drawn by a drawing page. */
-async function drawPage(ctx: CaseContext, c: ReleaseClient): Promise<void> {
-  await c.evaluate("(() => { const u = new URL(location.href); u.searchParams.set('norender', '0'); setTimeout(() => location.assign(u.href), 100); })()");
-  await c.sleep(5000);
-  const inWorld = await c.waitFor(async () => c.evaluate<boolean>("!!(window.__acAgent && window.__acAgent.self() && window.__acAgent.status().screen === 'world')").catch(() => false), 180_000);
-  ctx.require(inWorld, 'the drawing page did not get back into the world');
-  await c.sleep(5000);
-}
 
 async function assess(c: ReleaseClient, mob: number, until_: string): Promise<string[] | null> {
   await select(c, mob);
@@ -98,7 +91,10 @@ export const b4: ReleaseCase = {
     const mob = await createMonster(ctx, c, WCID);
     ctx.require(mob, `@create ${WCID} made nothing`);
     await teleloc(ctx, c, AWAY);
+    await c.send(`@teleloc 0x${AWAY.cell.toString(16).toUpperCase()} ${AWAY.x} ${AWAY.y} ${AWAY.z} ${TURNED}`, { timeoutMs: 3000, quietMs: 600 });
+    await c.sleep(3000);
     const inside = await assess(c, mob, `${HEALTH}.length > 0`);
+    await c.sleep(6000); // drawn frames before the picture
     const lines = await c.evaluate<Line[]>(HEALTH);
     await snap(ctx, c, 'b4-health');
     ctx.require(inside !== null, 'the assess window did not open');
@@ -108,6 +104,6 @@ export const b4: ReleaseCase = {
     ctx.check('the number lies inside the assess window', line.within, `ink of the number ${line.box}, window ${line.window}`);
     const other = line.over.filter((o) => o !== 'text');
     ctx.check('the number is not cut and nothing painted lies on top of it', other.length === 0, `${line.over.length - other.length} of ${line.over.length} points over its ink are the number${other.length ? `; other: ${[...new Set(other)].join(', ')}` : ''}; the model\'s canvas ${line.model ? 'reaches' : 'does not reach'} under it`);
-    ctx.person('the number is seen in front of the creature model: look at b4-health.png');
+    ctx.person('the number is seen in front of the creature model, the Monouga standing behind the window: look at b4-health.png');
   },
 };
