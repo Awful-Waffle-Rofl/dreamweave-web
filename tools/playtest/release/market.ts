@@ -121,5 +121,11 @@ export function raceOutcome(bought: boolean | null, delisted: boolean | null): R
   return delisted ? 'buy-refused' : 'both-refused';
 }
 
-/** The wait before the delist is sent in try `i`, so that the two requests sweep past each other. */
-export const raceDelayMs = (i: number): number => [0, 5, 10, 20, 35, 55, 80][i % 7]!;
+/**
+ * The wait before the delist is sent in the next try: longer after the take-down won, shorter after the purchase did. So the tries close in on
+ * the moment where the two requests meet, which lies later on a busy PC (fixed waits up to 80 ms once let no purchase through in 14 tries).
+ */
+export function nextRaceDelayMs(delay: number, outcome: RaceOutcome): number {
+  if (outcome === 'buy-refused') return Math.min(1500, Math.round(delay * 1.6 + 10));
+  return outcome === 'both' || outcome === 'delist-refused' ? Math.round(delay * 0.7) : delay;
+}
