@@ -1708,8 +1708,9 @@ export class RoutineEngine {
     // The monsters that keep a loot from starting. The loot assist: only those the macro would fight, as the leg's look judges.
     const lootHeld = inRange && !(assisted && p.vtank && !this.macroFoes(monsters, this.api.self(), range).found.length);
     const awaited = assisted && corpses.awaited;
-    // The loot assist's 8 second rule: the one case a corpse comes before the fight.
-    if (this.corpseStarved(corpses.ready, obs.nearby) && inRange) {
+    // The loot assist's 8 second rule: the one case a corpse comes before the fight. A pressing buff round is finished first.
+    // (corpseStarved goes first: it records how long each corpse has waited.)
+    if (this.corpseStarved(corpses.ready, obs.nearby) && inRange && !this.vt?.buffRoundPressing()) {
       // Recharging still comes first: the planners' say with no fighting and no buffs.
       const vt = p.vtank ? (this.vt = this.vtReady()) : null;
       const heal = vt && this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat: false, buffing: false, idle: false }));

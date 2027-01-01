@@ -158,12 +158,7 @@ export class BuffRound {
   leaveForMana(dry: boolean, near: boolean, covers: boolean): boolean {
     const t = this.now();
     if (!dry) {
-      // The mana is there for a due buff: the wields a want of it emptied are not counted, however the round was left.
-      if (covers) {
-        // (The one still under way stays: it may yet land nothing.)
-        this.empty = this.empty.filter((x) => x === this.current || !this.starved.has(x));
-        this.starved.clear();
-      }
+      if (covers) this.fed();
       this.drySince = null;
       this.restUntil = -Infinity;
       return false;
@@ -183,6 +178,13 @@ export class BuffRound {
     this.starve();
     this.drySince = null;
     this.pressAfter = this.now() + BUFF_MANA_REST_MS;
+  }
+
+  /** The mana is there for a due buff: the wields a want of it emptied are not counted, however the round was left. */
+  fed(): void {
+    // (The one still under way stays: it may yet land nothing.)
+    this.empty = this.empty.filter((x) => x === this.current || !this.starved.has(x));
+    this.starved.clear();
   }
 
   /** A want of mana has emptied the wield under way, if there is one. */

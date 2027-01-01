@@ -531,6 +531,8 @@ export class VtMacro {
   }
   /** DreamWeave fork: a buff round is under way, so a waiting corpse does not cut it short. */
   buffRoundUnderWay(): boolean { return this.round.underWay; }
+  /** DreamWeave fork: such a round has a buff under REBUFF_S left: a waiting corpse, however overdue, does not cut it. */
+  buffRoundPressing(): boolean { return this.round.underWay && this.round.pressing; }
   /** DreamWeave fork: what a buff round took out of the hands and has not put back; null: nothing. */
   displacedGear(): DisplacedGear | null { return this.round.displaced(this.api.inventory()); }
   /** DreamWeave fork: a run starts: refused casters are tried afresh. */
@@ -2203,6 +2205,8 @@ export class VtMacro {
     const late = assist ? open.filter(lapsing) : [];
     // Those of them to be had now cannot wait (owner): mana for it, and the caster in hand or still to be brought out.
     const paid = this.round.mayPress ? late.filter((x) => tryable.includes(x) && need(x) <= mana) : [];
+    // Under attack nothing else forgives a wield that a want of mana emptied: the planning look returns before leaveForMana.
+    if (paid.length) this.round.fed();
     const urgent = paid.length > 0 && (this.casterInHand() || this.round.mayWield(paid.map((x) => x.spell.category)));
     // Only looking (the buff assist: a fight or a corpse comes first, or there is no caster): nothing is said or cast.
     if (look) {

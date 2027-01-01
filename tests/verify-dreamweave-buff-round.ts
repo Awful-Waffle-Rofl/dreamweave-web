@@ -727,6 +727,37 @@ describe('when the buff assist buffs', () => {
       expect(line(t)).toBe('Buffs: waiting for mana');
     });
 
+    it('mana gone before the first cast: that wield is not held against the buffs once the mana is back', async () => {
+      const t = setup();
+      await t.attacked();
+      await underFire(t, 1); // the wand
+      expect(wields()).toEqual([w(WAND)]);
+      cost = 20;
+      host.me.mana.current = 5;
+      await underFire(t, 2);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      expect(casts()).toEqual([]);
+      const left = host.t;
+      host.me.mana.current = 100;
+      while (host.t < left + 70_000) { await underFire(t, 1); host.t += 2000; }
+      expect(casts().length).toBeGreaterThan(0);
+    });
+
+    it('mana that runs out every time the wand comes out: at most one pair a minute', async () => {
+      cost = 20;
+      const t = setup();
+      const wield = host.wield;
+      host.wield = (g) => { host.me.mana.current = g === WAND ? 5 : 100; return wield(g); };
+      host.me.mana.current = 100;
+      await t.attacked();
+      const end = host.t + 10 * 60_000;
+      while (host.t < end) { await underFire(t, 1); host.t += 2000; }
+      expect(casts()).toEqual([]);
+      // Taken up again each minute (the bar above is what bounds it), and no oftener.
+      expect(wields().length).toBeGreaterThanOrEqual(12);
+      expect(wields().length).toBeLessThanOrEqual(22);
+    });
+
     it('a wand that can cast none of it: one pair, attacked or not, and the line does not blame the fight', async () => {
       const t = setup({ spells: [STRENGTH], skill: 400, wandSkill: 10 });
       await t.attacked();
@@ -754,22 +785,37 @@ describe('when the buff assist buffs', () => {
       expect(wields()).toHaveLength(4);
     });
 
-    it('monsters for 40 minutes on end, 30 minute buffs: none runs out, and the wand comes out seldom', async () => {
+    it('monsters for an hour on end, 30 minute buffs: none runs out, and the fight goes on between the rounds', async () => {
       const t = setup({ left: Object.fromEntries(FOUR.map((id) => [id, 1800])) });
+      // A wield ends the server's attack, so the next order goes out anew.
+      const wield = host.wield;
+      host.wield = (g) => { host.pending = false; return wield(g); };
       await t.attacked();
-      const end = host.t + 40 * 60_000;
+      const end = host.t + 60 * 60_000;
       let at = host.t;
       let least = Infinity;
+      let putBack = 0;
       while (host.t < end) {
-        await underFire(t, 1);
+        hit();
+        if ((await t.doStep())?.startsWith('buff: round over: ')) putBack++;
         host.t += 5000;
         for (const b of host.buffs) b.remaining -= (host.t - at) / 1000;
         at = host.t;
         least = Math.min(least, ...host.buffs.map((b) => b.remaining));
       }
       expect(least).toBeGreaterThan(240);
-      expect(casts().length).toBeGreaterThanOrEqual(FOUR.length);
-      expect(wields().length).toBeLessThanOrEqual(4);
+      expect(casts().length).toBeGreaterThanOrEqual(2 * FOUR.length);
+      // Two rounds, each ended by its own put-back step (the attack here would take the sword up by itself).
+      expect(putBack).toBe(2);
+      expect(wields()).toEqual([w(WAND), w(SWORD), w(WAND), w(SWORD)]);
+      // Attacks before the first round, between the two and after the last.
+      const between: string[][] = [[]];
+      let out = false;
+      for (const x of host.sent) {
+        if (x === w(WAND)) out = true;
+        else if (x === w(SWORD)) { out = false; between.push([]); } else if (!out) between.at(-1)!.push(x);
+      }
+      expect(between.map((b) => b.some((x) => x.startsWith('attack ')))).toEqual([true, true, true]);
     });
 
     it('a corpse waiting with nothing in range: it goes before the corpse', async () => {

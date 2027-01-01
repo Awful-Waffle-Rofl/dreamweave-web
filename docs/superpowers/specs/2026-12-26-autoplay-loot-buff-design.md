@@ -82,7 +82,7 @@ whatever the character is doing. Before, no buff was cast under attack; with mon
 |---|---|
 | A monster is attacking the character, coming at it or casting at it | Those under 5 minutes left, or not on the character; the rest wait |
 | Monsters in range, none of them on the character yet | Those under 5 minutes left, before the next attack starts |
-| Nothing in range, a corpse waiting | A buff under 5 minutes left first, then the corpse; the other buffs after it |
+| Nothing in range, a corpse waiting | A buff under 5 minutes left first, with the rest of its round, then the corpse; with none under 5, the corpse first |
 | Idle: nothing in range, no corpse waiting (patrol walking included) | Those under 10 minutes left |
 
 - A buff with under 5 minutes left is "pressing" when it can be cast now: not resting after misses, the mana for it is there, and the wand is in
@@ -121,7 +121,8 @@ RynthAi's rules, on the existing loot pass.
 **Whose corpses.** The character's own kills. No fellowship or other corpses (call; RynthAi's default).
 
 **Order.** Fight, then loot, then idle buffs, then walk on; the 5 minute rebuff goes before the fight and a waiting corpse (see "Buffing", changed 2027-01-01). While monsters remain in range a corpse waits. Once it has waited 8 seconds it is looted
-if no monster is within 5 yards (4.6 m) and nothing is attacking the character (RynthAi's starvation rule).
+if no monster is within 5 yards (4.6 m) and nothing is attacking the character (RynthAi's starvation rule), and no buff round with a pressing buff is
+under way (see "Buffing"): that round is finished first.
 
 **Reach (owner: patrol area).**
 
@@ -268,7 +269,8 @@ Where this section and the text above differ, this section is what the code does
 - A buff that keeps not landing rests 1, then 5, then 15 minutes.
 - A buff the round's own wand grants is cast anyway, so it stays when the wand goes back.
 - The shield gets no armor buffs from auto-play: the wand takes it off.
-- Out of mana: a cheaper buff first; else the round is left after 5 seconds with a monster in range, 30 without. A pressing round with a monster on the character is left at once, and no round is pressing again for 60 seconds.
+- Out of mana: a cheaper buff first; else the round is left after 5 seconds with a monster in range, 30 without. A pressing round with a monster on the character is left at once, and no round is pressing again for 60 seconds. Once the mana covers a
+  due buff, the wield that the want of mana emptied is no longer counted as empty.
 - No step of a round is waited on past 10 seconds. A wield the server answers late, up to 30 seconds, still has its weapon put back.
 - What is held when auto-play starts is what it fights with (owner). A wielded weapon whose skill is not yet read counts as usable; only one known to be
   untrained falls to the wand. Gear a round still owes counts as held at a restart, and the round's wand does not; a weapon the client only shows as
