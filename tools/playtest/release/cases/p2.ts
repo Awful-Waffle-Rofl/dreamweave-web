@@ -10,6 +10,6 @@ export const p2: ReleaseCase = {
   timeLimitS: 360,
   async run(ctx: CaseContext) {
     await setSettings(ctx, [{ kind: 'string', key: 'speed_season_rotation', value: '2' }]);
-    await claimRun(ctx, { id: 2202701, name: 'The Unsung Choir', marks: ['5:00', '4:00', '3:00'], timeCenti: 17000 });
+    await claimRun(ctx, { id: 2202701, name: 'The Unsung Choir', month: 'January 2027', marks: ['5:00', '4:00', '3:00'], timeCenti: 17000 });
   },
 };

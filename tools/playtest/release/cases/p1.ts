@@ -9,6 +9,6 @@ export const p1: ReleaseCase = {
   timeLimitS: 360,
   async run(ctx: CaseContext) {
     // 3,000,000 + the UTC month: rotation serves season 3 as 3202701 during January 2027 (SpeedSeasonRotation).
-    await claimRun(ctx, { id: 3202701, name: 'The Black Book', marks: ['8:00', '7:00', '6:00'], timeCenti: 35000 });
+    await claimRun(ctx, { id: 3202701, name: 'The Black Book', month: 'January 2027', marks: ['8:00', '7:00', '6:00'], timeCenti: 35000 });
   },
 };

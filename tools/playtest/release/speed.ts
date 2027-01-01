@@ -10,8 +10,10 @@ export const ODDA = 'Pace-Master Odda Cray';
 export const PORTAL = 'Proving Grounds (Speed)';
 export const BY_ODDA: Spot = { cell: 0x01f5015d, x: 99.5, y: -88.5, z: -30 };
 const NOTE = 20630;
+/** The three tiers give 10, 25 and 100 Trade Notes (weenie 1003002): only all three once each make 135. */
+const PAID_IN_ALL = 10 + 25 + 100;
 
-export interface Season { id: number; name: string; marks: [string, string, string]; timeCenti: number }
+export interface Season { id: number; name: string; month: string; marks: [string, string, string]; timeCenti: number }
 
 /** The marks Odda Cray named as paid, in the order said. Each of the three tiers has its own wording after "Under m:ss.". */
 export function paidMarks(lines: readonly string[]): string[] {
@@ -42,7 +44,7 @@ export async function claimRun(ctx: CaseContext, season: Season): Promise<void> 
 
   const shown = await activeSeason(staff);
   const active = /Active season: id (\d+) - (.+)/.exec(shown);
-  ctx.check(`@speedseason shows id ${season.id}, ${season.name}`, Number(active?.[1]) === season.id && active?.[2]?.trim().startsWith(season.name) === true, active?.[0] ?? shown.slice(0, 300));
+  ctx.check(`@speedseason shows id ${season.id}, ${season.name}`, Number(active?.[1]) === season.id && active?.[2]?.trim() === `${season.name} (${season.month})`, active?.[0] ?? shown.slice(0, 300));
 
   ctx.require((await appraiseText(staff, plain.name)) !== '', `the staff could not appraise ${plain.name}`);
   await staff.send(`@setproperty PropertyInt.SpeedChallengeSeasonId ${season.id}`, { timeoutMs: 3000, quietMs: 500 });
@@ -52,8 +54,8 @@ export async function claimRun(ctx: CaseContext, season: Season): Promise<void> 
   const first = await talk(ctx, plain);
   const paid = paidMarks(first);
   const after = await plain.count(NOTE);
-  ctx.check(`he pays under ${season.marks.join(', ')} once each`, paid.join(',') === season.marks.join(',') && after > had,
-    `paid marks said: ${paid.join(', ') || 'none'}; Trade Notes ${had} -> ${after}; ${first.filter((l) => /Odda|mark|pay|ledger|Under|Nothing/i.test(l)).slice(0, 8).join(' | ').slice(0, 600)}`);
+  ctx.check(`he pays under ${season.marks.join(', ')} once each`, paid.join(',') === season.marks.join(',') && after - had === PAID_IN_ALL,
+    `paid marks said: ${paid.join(', ') || 'none'}; Trade Notes ${had} -> ${after} (+${after - had}; the tiers give 10, 25 and 100 = ${PAID_IN_ALL}); ${first.filter((l) => /Odda|mark|pay|ledger|Under|Nothing/i.test(l)).slice(0, 8).join(' | ').slice(0, 600)}`);
   const again = await talk(ctx, plain);
   const more = await plain.count(NOTE);
   ctx.check('then he stops paying', paidMarks(again).length === 0 && more === after, `second visit: ${paidMarks(again).length} payments, Trade Notes ${after} -> ${more}; ${again.filter((l) => /Odda|says|tells/i.test(l)).slice(-2).join(' | ').slice(0, 300)}`);

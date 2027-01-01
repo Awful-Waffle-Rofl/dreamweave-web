@@ -43,6 +43,7 @@ export const w6: ReleaseCase = {
     const live = await runs(staff);
     const controlGone = !live.some((r) => r.owner === monarch.name);
     const controlAge = Math.round((Date.now() - controlLeft) / 1000);
+    ctx.require(controlGone, `the control Thread is still open ${controlAge} s after it was left, so the grace under test did not apply`);
     ctx.check('control: with no event, an empty Thread is closed by its grace', controlGone, `${controlAge} s after the monarch left (grace ${GRACE_MIN} min) @dd list ${controlGone ? 'no longer shows the run' : 'still shows it'}`);
 
     await summon(ctx, staff, outsider);

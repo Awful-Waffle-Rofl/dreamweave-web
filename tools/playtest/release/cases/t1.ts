@@ -37,7 +37,6 @@ export const t1: ReleaseCase = {
       const pillar = await staff.waitFor(async () => (await note()).find((o) => o.wcid !== undefined && PILLARS.includes(o.wcid)), 15_000);
       ctx.require(pillar, `Thread ${n}: no Elemental Pillar in sight after: ${placed}`);
       const beside: Where = await where(staff);
-      await staff.agent.walkTo(`#${pillar!.guid.toString(16)}`, { within: 2, timeoutS: 15, clear: false });
       const since = await staff.mark();
       await staff.evaluate(`(async () => { window.__acAgent.stopMoving(); await window.__acAgent.use(${pillar!.guid}); return true; })()`);
       const started = await staff.waitLine(START_LINE, since, 15_000);
@@ -52,7 +51,8 @@ export const t1: ReleaseCase = {
         const label = `Thread ${n} portal ${i + 1} of ${rows.length}`;
         ctx.check(`${label}: on the pillar's floor`, Math.abs(m.dz) <= 4, `floor under the portal ${p.floorZ}, pillar ${Math.round(pillar!.z * 100) / 100} (difference ${m.dz} m, floors are 6 m apart); ${m.fromPillar} m from the pillar`);
         // The measured centre of the layers sits up to half a metre off the portal's own point.
-        ctx.check(`${label}: at least 5 m from the exit`, m.fromExit === null || m.fromExit >= 4.5, m.fromExit === null ? `${exits}: farther than the view` : `${m.fromExit} m to the nearest exit portal (${exits})`);
+        if (m.fromExit === null) ctx.skip(`${label}: at least 5 m from the exit`, exits);
+        else ctx.check(`${label}: at least 5 m from the exit`, m.fromExit >= 4.5, `${m.fromExit} m to the nearest exit portal (${exits})`);
         await teleloc(ctx, staff, { cell: beside.cell, x: beside.x, y: beside.y, z: beside.z });
         const point = { cell: p.cell, x: p.x, y: p.y, z: p.floorZ };
         let walk = await staff.agent.walkToPoint!(point, 1.5, 45_000);

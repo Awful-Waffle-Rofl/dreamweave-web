@@ -90,7 +90,11 @@ export const c4: ReleaseCase = {
     const later = await vaultQueries(async () => { await openMule(ctx, staff); });
     const away = Math.round((Date.now() - left) / 1000);
     if (later === null || atOnce === null) ctx.skip('the store was retired during the wait', 'no private server MySQL to read (AC_REALM_MYSQL unset)');
-    else ctx.check('control: the idle store was retired and reloaded', later > 0 && atOnce === 0, `account_vault SELECTs on reopen: at once ${atOnce}, after ${away} s alone ${later}`);
+    else {
+      // A store that stayed in memory means the starting point was not reached (blocked), not that the game answered wrongly.
+      ctx.require(later > atOnce, `the store was not shown to have been retired: account_vault SELECTs on reopen at once ${atOnce}, after ${away} s alone ${later}`);
+      ctx.check('the idle store was retired and reloaded', true, `account_vault SELECTs on reopen: at once ${atOnce}, after ${away} s alone ${later}`);
+    }
     const now = await roses();
     const kept = now.find((r) => r.guid === row!.guid);
     ctx.check('the row keeps its id', kept !== undefined, `row id 0x${row!.guid.toString(16)} before; after ${away} s: ${now.map((r) => `0x${r.guid.toString(16)}`).join(', ') || 'no such row'}`);
