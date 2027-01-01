@@ -37,7 +37,7 @@ export const w3: ReleaseCase = {
 
     const shots: string[] = [];
     // Step back so the whole figure is in the frame.
-    await teleloc(ctx, staff, { ...FIELD, y: FIELD.y - 18 });
+    await teleloc(ctx, staff, { ...FIELD, y: FIELD.y - 30 });
     for (let i = 1; i <= 6; i++) {
       await look();
       for (const c of [staff, plain]) {
