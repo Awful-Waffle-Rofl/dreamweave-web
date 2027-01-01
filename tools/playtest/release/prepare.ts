@@ -27,10 +27,15 @@ export async function makeMule(ctx: CaseContext, c: ReleaseClient): Promise<void
   await teleloc(ctx, ctx.staff, BY_OZAWA);
   await summon(ctx, ctx.staff, c);
   await c.dismissPopups();
-  await walkTo(ctx, c, OZAWA);
-  const since = await c.mark();
-  await c.agent.use(OZAWA);
-  const first = await c.answerDialog('Yes', { timeoutMs: 15_000 });
+  // The walk to him can end against a wall corner with no dialog: walk closer and use him again.
+  let since = 0;
+  let first: string | null = null;
+  for (let tries = 1; first === null; tries++) {
+    await walkTo(ctx, c, OZAWA, 1.5);
+    since = await c.mark();
+    await c.agent.use(OZAWA);
+    try { first = await c.answerDialog('Yes', { timeoutMs: 10_000 }); } catch (e) { if (tries >= 3) throw e; await summon(ctx, ctx.staff, c); }
+  }
   await c.answerDialog('Yes', { timeoutMs: 15_000, after: first });
   const made = await c.waitLine(/You are now a mule/, since, 10_000);
   ctx.require(made.line, `${c.name} did not become a mule: ${made.lines.slice(-6).join(' | ')}`);
