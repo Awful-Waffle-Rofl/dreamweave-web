@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ClipEngine, MISSED_MAX, OFFER_MS, type ClipEligibility, type ClipEnv } from '../packages/renderer/src/dreamweave/guides/clipEngine.js';
-import { CLIP_SET_URL, loadClipSet, type FetchLike } from '../packages/renderer/src/dreamweave/guides/clipSet.js';
+import { CLIP_SET_URL, loadClipSet, type ClipFetch } from '../packages/renderer/src/dreamweave/guides/clipSet.js';
 import { CLIPS_STORE_KEY, freshClipsState, loadClipsState, saveClipsState, type ClipsState } from '../packages/renderer/src/dreamweave/guides/clipStore.js';
 import type { Clip, ClipMoment, ClipSet } from '../packages/renderer/src/dreamweave/guides/contract.js';
 
@@ -339,7 +339,7 @@ describe('the store', () => {
   });
 });
 
-const answering = (body: unknown, ok = true): FetchLike => async () => ({ ok, json: async () => body });
+const answering = (body: unknown, ok = true): ClipFetch => async () => ({ ok, json: async () => body });
 
 describe('the clip set', () => {
   const good = set(TOWN, clip('tipped', { on: 'none' }, { tips: ['welcome'] }), clip('lv', { on: 'level', level: 10 }), KT);

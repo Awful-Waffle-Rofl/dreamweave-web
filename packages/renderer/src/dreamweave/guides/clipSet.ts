@@ -5,7 +5,7 @@
  */
 import { CLIP_BASE, type Clip, type ClipMoment, type ClipSet, type ClipWindow } from './contract.js';
 
-export type FetchLike = (url: string) => Promise<{ ok: boolean; json(): Promise<unknown> }>;
+export type ClipFetch = (url: string, init?: RequestInit) => Promise<Pick<Response, 'ok' | 'json'>>;
 
 export const CLIP_SET_URL = `${CLIP_BASE}clips.json`;
 
@@ -64,7 +64,7 @@ export function parseClipSet(v: unknown): ClipSet | null {
 }
 
 /** The deployed set, or null: absent, unreadable and invalid all read the same. Never throws. */
-export async function loadClipSet(fetchLike: FetchLike): Promise<ClipSet | null> {
+export async function loadClipSet(fetchLike: ClipFetch): Promise<ClipSet | null> {
   try {
     const res = await fetchLike(CLIP_SET_URL);
     if (!res.ok) return null;

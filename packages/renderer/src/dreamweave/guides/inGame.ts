@@ -11,19 +11,23 @@
  */
 import { CombatMode } from '@ac/shared';
 import { HEADER_COPY } from '../frontdoor/copy.js';
-import { REPORT_FORM_ROOT_ID } from '../reportissue/ReportIssueForm.js';
-import { WEB_PANEL_ROOT_ID } from '../webpages/WebPagePanel.js';
+import { REPORT_FORM_ROOT_ID, closeReportIssueForm } from '../reportissue/ReportIssueForm.js';
+import { WEB_PANEL_ROOT_ID, closeWebPagePanel } from '../webpages/WebPagePanel.js';
 import { TIP_SHOW_ME_SELECTOR } from '../tips/view.js';
 import {
   resetTips, setTipsCompanion, tipsEnabled, tipsTargetModeActive, visibleModal, type TipEvent, type TipsCompanion,
 } from '../tips/index.js';
 import { accountBestLevel } from './accountLevel.js';
 import { ClipEngine, type ClipEligibility, type Moment } from './clipEngine.js';
-import { loadClipSet, type FetchLike } from './clipSet.js';
+import { loadClipSet, type ClipFetch } from './clipSet.js';
 import { loadClipsState, saveClipsState } from './clipStore.js';
-import { clipLength, type Clip, type ClipWindow } from './contract.js';
+import { clipLength, type Clip, type ClipWindow, type GuideList } from './contract.js';
+import { GUIDES_COPY } from './copy.js';
+import type { GuideSource } from './guideList.js';
 import { openHelpMenu, type HelpMenu } from './helpMenu.js';
+import { GUIDES_PANEL_ID } from './panel.js';
 import { openClipPlayer, type ClipPlayer } from './player.js';
+import { patchDate } from './seen.js';
 import { GuideStrip, helpAnchor } from './strip.js';
 
 /** The Training Academy's landblocks (ACE Content/quest-guides/TrainingAcademy.json, landblockSets.academy). */
@@ -40,6 +44,20 @@ export const ZONE_POLL_MS = 1000;
 export const CLIPS_OPTION_KEY = 'dwClips';
 export const CLIPS_OPTION_LABEL = 'Show what\'s new clips';
 
+/** The words for a clip's whole video in the guide list ("Level 1 to 10"), or null when the list does not have it. */
+export function guideNameFor(list: GuideList | null, videoId: string): string | null {
+  for (const series of list?.series ?? []) {
+    const v = series.videos.find((x) => x.id === videoId);
+    if (!v) continue;
+    if (series.id === 'patches') return `${patchDate(v.date)} patch notes`;
+    if (series.id === 'features' || v.levelMin === null || v.levelMax === null) return v.title;
+    return v.levelMin === v.levelMax
+      ? GUIDES_COPY.level.replace('{n}', String(v.levelMin))
+      : GUIDES_COPY.levelRange.replace('{min}', String(v.levelMin)).replace('{max}', String(v.levelMax));
+  }
+  return null;
+}
+
 /** What only the game knows. */
 export interface GuideGame {
   /** In a melee, missile or magic stance. */
@@ -50,8 +68,10 @@ export interface GuideGame {
   landblock(): number | null;
   /** The existing Report Issue form. */
   openReport(): void;
-  /** The Guides & news panel. */
-  openGuides(doc: Document, host: HTMLElement, o: { level: number | null; onClosed(): void }): { close(): void } | void;
+  /** The Guides & news panel (panel.ts `openGuidesPanel`). */
+  openGuides(doc: Document, host: HTMLElement, o: { level: number | null; onClosed(): void }): { close(): void };
+  /** The website's guide list, for naming a clip's whole guide. Asked only when a clip is opened. */
+  guides?: Pick<GuideSource, 'cached' | 'load'>;
 }
 
 export interface GuideHostDeps {
@@ -60,7 +80,7 @@ export interface GuideHostDeps {
   storage: () => Storage | null;
   now: () => number;
   timers: { setInterval(cb: () => void, ms: number): number; clearInterval(handle: number): void };
-  fetchLike: FetchLike;
+  fetchLike: ClipFetch;
   openUrl(url: string): void;
 }
 
@@ -70,8 +90,7 @@ export class GuideHost {
   private stripClip: string | null = null;
   private player: ClipPlayer | null = null;
   private menu: HelpMenu | null = null;
-  private panel: { close(): void } | void = undefined;
-  private panelOpen = false;
+  private panel: { close(): void } | null = null;
   private zone: 'academy' | 'town' | null = null;
   private timer: { handle: number; ms: number } | null = null;
   private loadStarted = false;
@@ -166,7 +185,8 @@ export class GuideHost {
     const doc = this.deps.doc;
     return this.deps.game.combatStance()
       || tipsTargetModeActive()
-      || this.player !== null || this.menu !== null || this.panelOpen
+      || this.player !== null || this.menu !== null
+      || doc.getElementById(GUIDES_PANEL_ID) !== null
       || doc.getElementById(REPORT_FORM_ROOT_ID) !== null
       || doc.getElementById(WEB_PANEL_ROOT_ID) !== null
       || doc.querySelector(TIP_SHOW_ME_SELECTOR) !== null
@@ -188,7 +208,9 @@ export class GuideHost {
   watch(clip: Clip): void {
     this.engine.watched(clip);
     this.player?.close();
+    const source = this.deps.game.guides;
     const player = openClipPlayer(this.deps.doc, clip, {
+      guideName: guideNameFor(source?.cached() ?? null, clip.video),
       onClose: () => {
         if (this.player !== player) return;
         this.player = null;
@@ -196,6 +218,10 @@ export class GuideHost {
       },
     });
     this.player = player;
+    void source?.load().then((list) => {
+      const name = guideNameFor(list, clip.video);
+      if (name && this.player === player) player.setGuideName(name);
+    });
     this.pump();
   }
 
@@ -216,13 +242,13 @@ export class GuideHost {
   }
 
   private openGuides(): void {
-    this.panelOpen = true;
+    // One modal at a time.
+    closeReportIssueForm();
+    closeWebPagePanel();
     this.panel = this.deps.game.openGuides(this.deps.doc, this.deps.doc.body, {
       level: this.level(),
-      onClosed: () => { this.panelOpen = false; this.panel = undefined; this.pump(); },
+      onClosed: () => { this.panel = null; this.pump(); },
     });
-    // Nothing opened (no panel to show): nothing to wait for.
-    if (!this.panel) this.panelOpen = false;
     this.pump();
   }
 
@@ -260,9 +286,8 @@ export class GuideHost {
     this.menu?.close();
     this.player?.close();
     this.player = null;
-    if (this.panel) this.panel.close();
-    this.panel = undefined;
-    this.panelOpen = false;
+    this.panel?.close();
+    this.panel = null;
     this.stripClip = null;
     this.strip.hide();
     this.syncTimer();

@@ -6,13 +6,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { CombatMode } from '@ac/shared';
 import { loadDomWindow } from './_harness/dom.js';
+import { createAutoPlayHud } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.js';
 import { setAccountBestLevel } from '../packages/renderer/src/dreamweave/guides/accountLevel.js';
 import { HELP_MENU_ROOT_ID, PLAYER_ROOT_ID, STRIP_ROOT_ID } from '../packages/renderer/src/dreamweave/guides/chrome.js';
 import { OFFER_MS } from '../packages/renderer/src/dreamweave/guides/clipEngine.js';
 import { CLIPS_STORE_KEY } from '../packages/renderer/src/dreamweave/guides/clipStore.js';
-import type { Clip, ClipSet } from '../packages/renderer/src/dreamweave/guides/contract.js';
+import type { Clip, ClipSet, GuideList } from '../packages/renderer/src/dreamweave/guides/contract.js';
+import { GUIDES_PANEL_ID, openGuidesPanel } from '../packages/renderer/src/dreamweave/guides/panel.js';
 import { createHelpIcon, HELP_COPY } from '../packages/renderer/src/dreamweave/guides/helpMenu.js';
-import { configureGuides, resetGuidesHost, type GuideGame } from '../packages/renderer/src/dreamweave/guides/inGame.js';
+import { configureGuides, guideNameFor, resetGuidesHost, type GuideGame } from '../packages/renderer/src/dreamweave/guides/inGame.js';
 import { PLAYER_FAILED } from '../packages/renderer/src/dreamweave/guides/player.js';
 import { placeStrip, type StripRect } from '../packages/renderer/src/dreamweave/guides/strip.js';
 import { configureTips, notify, notifyLevel, resetTips, resetTipsHost, setTipsEnabled, showTipsNotice } from '../packages/renderer/src/dreamweave/tips/index.js';
@@ -61,12 +63,17 @@ async function page(clips: Clip[] | null = [TOWN, ACADEMY, VENDOR, KT], o: { lev
   const clearInterval = (h: number): void => { timers.delete(h); };
 
   const game = { stance: false, level: o.level === undefined ? 5 : o.level, landblock: o.landblock === undefined ? null : o.landblock };
+  const guides: GuideList = {
+    v: 1,
+    series: [{ id: 'levels', videos: [{ id: 'hd1yMHUNMFU', title: 'Quests, Travel, Class Abilities', levelMin: 1, levelMax: 10, seconds: 900, date: '2026-12-20', thumb: '/t.jpg', url: 'https://www.youtube.com/watch?v=hd1yMHUNMFU', read: null }] }],
+  };
   const probes: GuideGame = {
     combatStance: () => game.stance,
     characterLevel: () => game.level,
     landblock: () => game.landblock,
     openReport: () => { calls.report++; },
-    openGuides: (_d, _h, g) => { calls.guides.push(g.level); return undefined; },
+    openGuides: (d, h, g) => { calls.guides.push(g.level); return openGuidesPanel(d, h, { ...g, source: { cached: () => guides, load: async () => guides, thumbnail: async () => null } }); },
+    guides: { cached: () => null, load: async () => guides },
   };
 
   // The HUD row, with the Help icon where the drawing has it.
@@ -264,6 +271,7 @@ describe('the player', () => {
   }
 
   it('opens on the click with our own video at 60 percent, and the game keeps the keyboard', async () => {
+    // (The guide list is asked for only now, when a clip is opened.)
     const { p, prevented } = await watching();
     expect(prevented).toBe(true);
     expect(p.strip()).toBeNull();
@@ -276,7 +284,8 @@ describe('the player', () => {
     expect(video.hasAttribute('tabindex')).toBe(false);
     expect(p.calls.play).toBe(1);
     const link = p.player()!.querySelector('a')!;
-    expect([link.getAttribute('href'), link.textContent, link.getAttribute('target')]).toEqual(['https://www.youtube.com/watch?v=hd1yMHUNMFU&t=674s', 'Whole guide', '_blank']);
+    await p.flush(); // the guide list names it
+    expect([link.getAttribute('href'), link.textContent, link.getAttribute('target')]).toEqual(['https://www.youtube.com/watch?v=hd1yMHUNMFU&t=674s', 'Whole guide: Level 1 to 10', '_blank']);
     // Pause and resume by the picture.
     expect(p.press(video)).toBe(true);
     expect(video.paused).toBe(true);
@@ -372,6 +381,18 @@ describe('the Help menu', () => {
     p.help.click();
     p.press(p.menuItem(HELP_COPY.guides));
     expect(p.calls.guides).toEqual([5]);
+    expect(p.doc.getElementById(GUIDES_PANEL_ID)).not.toBeNull();
+    // Nothing is offered over the panel.
+    notify({ type: 'panel', key: 'map', show: true });
+    expect(p.strip()).toBeNull();
+    p.doc.querySelector<HTMLButtonElement>(`#${GUIDES_PANEL_ID} .dwgp-x`)!.click();
+    expect(p.strip()!.textContent).toContain('Lead killtasks');
+    p.press(p.strip()!.querySelector('[aria-label="Not now"]')!);
+    p.help.click();
+    p.press(p.menuItem(HELP_COPY.guides));
+    p.host.leave();
+    expect(p.doc.getElementById(GUIDES_PANEL_ID)).toBeNull();
+    await p.enter();
     p.help.click();
     expect(p.press(p.menuItem('Lead vendor'))).toBe(true);
     expect(p.player()).not.toBeNull();
@@ -480,5 +501,32 @@ describe('the tip card', () => {
     showTipsNotice({ title: 'Slow', body: 'A slow machine.', anchor: 'none', onShown: () => {} });
     expect(card(p.doc)!.textContent).toContain('A slow machine.');
     expect(p.doc.querySelector('.dwtip-showme')).toBeNull();
+  });
+});
+
+describe('the hooks beside it', () => {
+  it('the auto-play details panel reports the player opening it, not closing it', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1366, innerHeight: 768 });
+    const doc = win.document as Document;
+    let opened = 0;
+    const hud = createAutoPlayHud(doc, doc.body, { setRun: () => {}, onDetailsOpened: () => { opened++; } });
+    const more = doc.querySelector<HTMLButtonElement>('.dwap-more')!;
+    more.click();
+    more.click();
+    expect(opened).toBe(1);
+    hud.dispose();
+  });
+
+  it('names a clip\'s whole video from the guide list', () => {
+    const video = (id: string, over: Partial<GuideList['series'][0]['videos'][0]>) =>
+      ({ id, title: 'The Drift Network', levelMin: null, levelMax: null, seconds: 1, date: '2026-12-27', thumb: '/t.jpg', url: 'https://y.test', read: null, ...over });
+    const list: GuideList = { v: 1, series: [
+      { id: 'levels', videos: [video('zero', { levelMin: 0, levelMax: 0 })] },
+      { id: 'features', videos: [video('drift', {})] },
+      { id: 'patches', videos: [video('patch', {})] },
+    ] };
+    expect(['zero', 'drift', 'patch', 'unknown'].map((id) => guideNameFor(list, id))).toEqual(['Level 0', 'The Drift Network', 'Dec 27 patch notes', null]);
+    expect(guideNameFor(null, 'zero')).toBeNull();
   });
 });

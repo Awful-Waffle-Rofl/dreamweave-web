@@ -7,8 +7,9 @@ import { createAutoPlayHud } from '../../autoplay/AutoPlayHud.js';
 import { buildHudIcons } from '../../reportissue/ReportIssueForm.js';
 import { WORLD_ENTRY_DELAY_MS } from '../../tips/engine.js';
 import { configureTips, notify } from '../../tips/index.js';
-import type { Clip, ClipSet } from '../contract.js';
+import type { Clip, ClipSet, GuideList } from '../contract.js';
 import { configureGuides, toggleHelpMenu } from '../inGame.js';
+import { openGuidesPanel } from '../panel.js';
 
 const params = new URLSearchParams(location.search);
 const view = params.get('view') ?? 'offer';
@@ -27,6 +28,12 @@ const set: ClipSet = {
   ],
 };
 
+const guideList: GuideList = {
+  v: 1,
+  series: [{ id: 'levels', videos: [{ id: 'hd1yMHUNMFU', title: 'Quests, Travel, Class Abilities', levelMin: 1, levelMax: 10, seconds: 900, date: '2026-12-20', thumb: '/none.jpg', url: 'https://www.youtube.com/watch?v=hd1yMHUNMFU', read: null }] }],
+};
+const fakeGuides = { cached: () => guideList, load: async () => guideList };
+
 const memory = new Map<string, string>();
 const storage = (): Storage => ({ getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, v); } }) as unknown as Storage;
 let now = 0;
@@ -35,7 +42,7 @@ let landblock: number | null = null;
 
 const host = configureGuides({
   doc: document, storage, now: () => now, timers,
-  game: { combatStance: () => false, characterLevel: () => 5, landblock: () => landblock, openReport: () => {}, openGuides: () => undefined },
+  game: { combatStance: () => false, characterLevel: () => 5, landblock: () => landblock, openReport: () => {}, openGuides: openGuidesPanel, guides: fakeGuides },
   fetchLike: async () => ({ ok: true, json: async () => set }),
   openUrl: () => {},
 });

@@ -185,6 +185,8 @@ import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstV
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { createFarSceneryRow, createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
+import { sharedGuideSource } from './dreamweave/guides/guideList.js';
+import { openGuidesPanel } from './dreamweave/guides/panel.js';
 import { guidesWindowOpened, leaveGuides, toggleHelpMenu, wireGuides } from './dreamweave/guides/inGame.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, slowPromptHint, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
@@ -10593,7 +10595,8 @@ async function main() {
         return cell ? cell >>> 16 : null;
       },
       openReport: openReportForm,
-      openGuides: () => undefined,
+      openGuides: openGuidesPanel,
+      guides: sharedGuideSource(runtimeConfig.chargenCatalogUrl),
     });
     questsIcon = extraIcons.find((e) => e.classList.contains('dwap-quests')) ?? null;
     questStamps.badge(); // the count may have arrived before the icon was built

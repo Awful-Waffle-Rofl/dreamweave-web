@@ -25,7 +25,12 @@ export function wholeLabel(clip: Clip, guideName: string | null): string {
   return guideName ? `${what}: ${guideName}` : what;
 }
 
-export interface ClipPlayer { close(): void; readonly clipId: string }
+export interface ClipPlayer {
+  close(): void;
+  readonly clipId: string;
+  /** The guide list arrived after the player opened: the link can say which guide. */
+  setGuideName(name: string | null): void;
+}
 
 export function openClipPlayer(doc: Document, clip: Clip, o: { guideName?: string | null; onClose?(): void } = {}): ClipPlayer {
   ensureChromeStyle(doc);
@@ -170,5 +175,5 @@ export function openClipPlayer(doc: Document, clip: Clip, o: { guideName?: strin
   v.src = `${CLIP_BASE}${clip.file}`;
   // Opened by the player's own click, so the browser allows sound.
   play();
-  return { close, clipId: clip.id };
+  return { close, clipId: clip.id, setGuideName: (name) => { link.textContent = wholeLabel(clip, name); } };
 }

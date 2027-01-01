@@ -1,13 +1,8 @@
 /**
- * Guides & news: the highest level among the account's characters, as the front door's summaries told it. Null when the
- * door has not said (a login that skipped it): the character's own level is used then (clipEngine.ts).
+ * Guides & news: the highest level on the signed-in account, as the front door's summaries said it. Set by the door,
+ * cleared on sign out, read in the game (a new-player clip is not offered past its `maxLevel`).
  */
 let best: number | null = null;
 
-export function accountBestLevel(): number | null {
-  return best;
-}
-
-export function setAccountBestLevel(n: number | null): void {
-  best = n !== null && Number.isFinite(n) && n > 0 ? n : null;
-}
+export function setAccountBestLevel(n: number | null): void { best = n; }
+export function accountBestLevel(): number | null { return best; }
