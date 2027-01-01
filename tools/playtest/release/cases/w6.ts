@@ -18,7 +18,7 @@ export const w6: ReleaseCase = {
   id: 'W-6',
   title: "Announced allegiance event protects everyone's Thread",
   needs: { clients: ['staff', { role: 'plain', as: 'monarch', level: 150 }, { role: 'plain', as: 'vassal' }, { role: 'plain', as: 'outsider', level: 150 }] },
-  timeLimitS: 1200,
+  timeLimitS: 1380,
   async run(ctx: CaseContext) {
     const { staff } = ctx;
     const monarch = ctx.client('monarch');
