@@ -7,10 +7,10 @@ import { randomBytes } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { appendFileSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { choosePorts, mergeSettings, packHash, readyKey, renderConfig, settingsSql, staleEntries, type Pack, type Settings } from './lib.ts';
+import { choosePorts, childEnv, mergeSettings, mysqlNetworkArgs, packHash, readyKey, renderConfig, RUN_LINE, settingsSql, staleEntries, staleRunFolder, viteReady, type Pack, type Settings } from './lib.ts';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(HERE, '..', '..', '..');
@@ -84,16 +84,43 @@ export async function waitUntil(what: string, ms: number, probe: () => Promise<b
 const children = new Set<ChildProcess>();
 
 // A job killed outright (SIGKILL) runs no teardown, and children in their own groups outlive it: a small shell
-// watches this process and then kills every group it ever started.
-let groupsFile: string | null = null;
-function watch(pid: number): void {
-  if (!groupsFile) {
-    groupsFile = join(mkdtempSync(join(tmpdir(), 'dwr-watch-')), 'groups');
-    writeFileSync(groupsFile, '');
-    // bash, not sh: dash's kill does not take a negative process group.
-    spawn('bash', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 2; done; while read -r g; do kill -KILL -- "-$g" 2>/dev/null; done < "$2"; rm -rf "$(dirname "$2")"', 'bash', String(process.pid), groupsFile], { stdio: 'ignore', detached: true }).unref();
-  }
-  appendFileSync(groupsFile, `${pid}\n`);
+// watches this process, then kills every group it was told of and every process that names a run folder in its
+// environment (the daemons that left their group), and removes those folders.
+const WATCHDOG = 'while kill -0 "$1" 2>/dev/null; do touch "$2"; sleep 2; done\n'
+  + 'while read -r g; do kill -KILL -- "-$g" 2>/dev/null; done < "$2/groups"\n'
+  + `grep -E '${RUN_LINE}' "$2/runs" > "$2/whole"\n`
+  + 'if [ -s "$2/whole" ]; then\n'
+  + '  grep -lF -f "$2/whole" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | while read -r p; do kill -KILL "$p" 2>/dev/null; done\n'
+  + '  while read -r d; do rm -rf "$d"; done < "$2/whole"\n'
+  + 'fi\n'
+  + 'rm -rf "$2"';
+let watchDir: string | null = null;
+function watcher(): string {
+  if (watchDir) return watchDir;
+  mkdirSync(join(CACHE, 'run'), { recursive: true });
+  // Named like a run folder, so pruneCache removes a left-over one. Not in /tmp: on some PCs that is memory.
+  watchDir = mkdtempSync(join(CACHE, 'run', `${process.pid}-watch-`));
+  writeFileSync(join(watchDir, 'groups'), '');
+  writeFileSync(join(watchDir, 'runs'), '');
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.TMPDIR; // it must not name a run folder itself, or it would be its own target
+  // bash, not sh: dash's kill does not take a negative process group.
+  spawn('bash', ['-c', WATCHDOG, 'bash', String(process.pid), watchDir], { env, stdio: 'ignore', detached: true }).unref();
+  return watchDir;
+}
+/** A child that leads its own process group: it dies with this process, however this process ends. */
+export function watch(pid: number | undefined): void { if (pid !== undefined) appendFileSync(join(watcher(), 'groups'), `${pid}\n`); }
+
+/**
+ * A job's own folder under the cache, and its temporary folder: every child's TMPDIR points into it, so the realm
+ * leaves nothing in /tmp and a teardown or the watchdog removes it all.
+ */
+export function newRunDir(): string {
+  const dir = join(CACHE, 'run', `${process.pid}-${randomBytes(3).toString('hex')}`);
+  mkdirSync(join(dir, 't'), { recursive: true });
+  appendFileSync(join(watcher(), 'runs'), `${dir}\n`);
+  process.env.TMPDIR = join(dir, 't');
+  return dir;
 }
 
 /** Every child in its own process group, so teardown takes its grandchildren too. */
@@ -102,7 +129,7 @@ export function start(cmd: string, args: string[], opts: { cwd?: string; env?: N
   const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: [opts.stdin ?? 'ignore', fd, fd], detached: true });
   closeSync(fd);
   children.add(child);
-  if (child.pid !== undefined) watch(child.pid);
+  watch(child.pid);
   child.once('exit', () => children.delete(child));
   child.on('error', (e) => console.error(`[realm] ${cmd}: ${e.message}`));
   return child;
@@ -148,8 +175,9 @@ export class MySql {
   private readonly base = join(packDir(), 'mysql');
 
   constructor(readonly datadir: string, readonly runDir: string) {
-    // A unix socket path is limited to 107 characters: keep it in /tmp, whatever the run dir is.
-    this.socket = join(mkdtempSync(join(tmpdir(), 'dwr-')), 'my.sock');
+    this.socket = join(mkdtempSync(join(runDir, 's-')), 'my.sock');
+    // A unix socket path is limited to 107 characters.
+    if (this.socket.length > 100) throw new Error(`the cache path is too long for a MySQL socket: ${this.socket}`);
     this.env = { ...process.env, LD_LIBRARY_PATH: [join(packDir(), 'syslib'), join(this.base, 'lib'), join(this.base, 'lib', 'private')].join(':'), MYSQL_PWD: '' };
   }
 
@@ -164,7 +192,7 @@ export class MySql {
     const log = join(this.runDir, 'mysql.log');
     this.child = start(join(this.base, 'bin', 'mysqld'), [
       '--no-defaults', `--basedir=${this.base}`, `--datadir=${this.datadir}`, `--socket=${this.socket}`, `--port=${this.port}`,
-      '--bind-address=127.0.0.1', '--mysqlx=OFF', `--pid-file=${this.socket}.pid`, '--skip-log-bin',
+      ...mysqlNetworkArgs(), `--pid-file=${this.socket}.pid`, '--skip-log-bin',
       '--innodb-flush-log-at-trx-commit=0', '--innodb-doublewrite=OFF', '--innodb-buffer-pool-size=256M',
       '--performance-schema=OFF', '--max-connections=300', '--secure-file-priv=NULL',
     ], { env: this.env, log });
@@ -249,8 +277,7 @@ export class Ace {
   async start(timeoutMs = 600_000): Promise<void> {
     const dotnetRoot = process.env.DOTNET_ROOT ?? join(homedir(), '.dotnet');
     const dotnet = existsSync(join(dotnetRoot, 'dotnet')) ? join(dotnetRoot, 'dotnet') : 'dotnet';
-    const env: NodeJS.ProcessEnv = { ...process.env, DOTNET_ROOT: dotnetRoot };
-    for (const k of Object.keys(env)) if (k.startsWith('ACE_')) delete env[k];
+    const env: NodeJS.ProcessEnv = { ...childEnv(process.env, 'ACE_'), DOTNET_ROOT: dotnetRoot };
     const from = existsSync(this.log) ? statSync(this.log).size : 0;
     this.child = start(dotnet, ['ACE.Server.dll'], { cwd: this.o.dir, env, log: this.log, stdin: this.fd });
     const c = this.child;
@@ -292,8 +319,7 @@ export class Ace {
 
 export async function startBridge(udpPort: number, log: string): Promise<string> {
   const port = await freePort();
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const k of Object.keys(env)) if (k.startsWith('BRIDGE_')) delete env[k];
+  const env = childEnv(process.env, 'BRIDGE_');
   const child = start('node', ['node_modules/.bin/tsx', 'services/ws-tcp-bridge/src/bridge.ts', String(port), '127.0.0.1', String(udpPort)], { cwd: REPO, env, log });
   await waitUntil('bridge', 60_000, () => tcpOpen(port), () => exited(child) ? `exited\n${tail(log)}` : null);
   return `ws://127.0.0.1:${port}`;
@@ -323,7 +349,10 @@ export async function startPage(log: string): Promise<string> {
     });
     const base = `http://127.0.0.1:${port}/`;
     try {
-      await waitUntil('vite', 180_000, () => fetch(base, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false), () => exited(child) ? `exited\n${tail(log)}` : null);
+      // Our own Vite, not whatever answers on the port: it must have printed this address and still run.
+      const ours = async (): Promise<boolean> => existsSync(log) && viteReady(readFileSync(log, 'utf8'), port) && !exited(child)
+        && fetch(base, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false);
+      await waitUntil('vite', 180_000, ours, () => exited(child) ? `exited\n${tail(log)}` : null);
       return base;
     } catch (e) {
       // Another job took the port between the check and the bind.
@@ -337,19 +366,52 @@ export async function startPage(log: string): Promise<string> {
 
 export function touch(dir: string): void { const now = new Date(); utimesSync(dir, now, now); }
 
+const lockFile = (name: string): string => { mkdirSync(join(CACHE, 'locks'), { recursive: true }); return join(CACHE, 'locks', `${name}.lock`); };
+
+/**
+ * Hold a shared lock on a cache folder's name for this process's life, so no other job's prune removes it. The lock
+ * belongs to a `cat` on a pipe from here: it ends, and frees the lock, when this process does.
+ */
+export async function holdShared(kind: 'pack' | 'ready', name: string): Promise<void> {
+  const child = spawn('flock', ['-s', lockFile(`${kind}-${name}`), 'sh', '-c', 'echo; exec cat'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  await new Promise<void>((resolve, reject) => {
+    child.stdout!.once('data', () => resolve());
+    child.once('exit', (code) => reject(new Error(`could not lock the cached ${kind} (flock exit ${code})`)));
+  });
+  child.removeAllListeners('exit');
+  child.unref();
+  for (const pipe of [child.stdin, child.stdout]) (pipe as unknown as { unref(): void }).unref();
+}
+export const holdCache = async (): Promise<void> => {
+  await holdShared('pack', packHash(PACK));
+  await holdShared('ready', readyKey(PACK, SETTINGS_TEXT));
+};
+
+/** Delete `dir` unless some job holds `lock`. */
+function removeUnlocked(lock: string, dir: string): void { spawnSync('flock', ['-x', '-n', lock, 'rm', '-rf', dir], { stdio: 'ignore' }); }
+
 export function pruneCache(): void {
   for (const [kind, inUse] of [['pack', packHash(PACK)], ['ready', readyKey(PACK, SETTINGS_TEXT)]] as const) {
     const dir = join(CACHE, kind);
     if (!existsSync(dir)) continue;
-    const entries = readdirSync(dir).map((name) => ({ name, usedAt: statSync(join(dir, name)).mtimeMs }));
-    for (const name of staleEntries(entries, [inUse])) rmSync(join(dir, name), { recursive: true, force: true });
+    const entries: Array<{ name: string; usedAt: number }> = [];
+    for (const name of readdirSync(dir)) {
+      try { entries.push({ name, usedAt: statSync(join(dir, name)).mtimeMs }); } catch { /* another job removed it */ }
+    }
+    for (const name of staleEntries(entries, [inUse])) removeUnlocked(lockFile(`${kind}-${name}`), join(dir, name));
+    // A half-made folder left by a dead job goes only when nothing is making one: fill.sh and the build hold these.
+    for (const { name } of entries.filter((e) => e.name.includes('.part'))) {
+      removeUnlocked(kind === 'pack' ? lockFile(`fill-${name.replace(/\.part$/, '')}`) : join(CACHE, 'build.lock'), join(dir, name));
+    }
   }
   // Run folders of jobs that are gone (a job killed outright cannot clean up).
   const runs = join(CACHE, 'run');
   if (!existsSync(runs)) return;
   for (const name of readdirSync(runs)) {
     const pid = Number(name.split('-')[0]);
-    try { process.kill(pid, 0); } catch { rmSync(join(runs, name), { recursive: true, force: true }); }
+    let alive = true;
+    try { process.kill(pid, 0); } catch { alive = false; }
+    try { if (staleRunFolder(name, alive, Date.now() - statSync(join(runs, name)).mtimeMs)) rmSync(join(runs, name), { recursive: true, force: true }); } catch { /* another job removed it */ }
   }
 }
 
