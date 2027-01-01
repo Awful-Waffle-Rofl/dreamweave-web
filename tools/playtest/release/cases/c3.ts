@@ -31,17 +31,20 @@ async function talk(ctx: CaseContext, c: ReleaseClient): Promise<string[]> {
   return c.linesSince(since);
 }
 
+const screen = (c: ReleaseClient): Promise<string> => c.evaluate<string>('String(window.__ac?.gameUI?.uiManager?.currentScreen)');
+
 async function relog(ctx: CaseContext, c: ReleaseClient): Promise<void> {
   await c.evaluate('window.__acAgent.logout()');
-  await c.sleep(8000);
+  ctx.require(await c.waitFor(async () => (await screen(c)) === 'character-select', 40_000), `the logout did not reach character select (screen: ${await screen(c)})`);
+  await c.sleep(4000);
   const back = await c.waitFor(async () => {
-    if (await c.evaluate<boolean>(`!!(window.__acAgent && window.__acAgent.self() && window.__ac.gameUI.ui.currentScreen === "world")`)) return true;
+    if (await c.evaluate<boolean>(`window.__ac.gameUI.uiManager.currentScreen !== "character-select" && !!(window.__acAgent && window.__acAgent.self())`)) return true;
     await c.evaluate(PRESS_CHARSEL_ENTER_JS);
-    await c.sleep(3000);
+    await c.sleep(4000);
     return false;
   }, 60_000);
-  ctx.require(back, `the mule did not come back after the logout (screen: ${await c.evaluate<string>('String(window.__ac?.gameUI?.ui?.currentScreen)')})`);
-  await c.sleep(6000);
+  ctx.require(back, `the mule did not come back after the logout (screen: ${await screen(c)})`);
+  await c.sleep(8000);
 }
 
 export const c3: ReleaseCase = {

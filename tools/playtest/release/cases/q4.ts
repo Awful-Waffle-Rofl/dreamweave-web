@@ -23,7 +23,7 @@ export const q4: ReleaseCase = {
     const lines = await plain.linesSince(since);
     const left = await held(plain, STINGER);
     ctx.check('1,275,000 XP', paid.line !== null && left === 0, `${paid.line ?? `no XP line; got: ${tail(lines)}`}; stingers left ${left} (give: ${given.text})`);
-    const about = found(lines, /Giant Jungle Phyntos Wasp/i);
-    ctx.check('a line about the Giant Jungle Phyntos Wasps', about !== null, about ?? tail(lines));
+    const about = found([...lines, ...given.text.split('\n')], /Collector tells you.*Giant Jungle Phyntos Wasp/i);
+    ctx.check('the collector says a line about the Giant Jungle Phyntos Wasps', about !== null, about ?? tail(lines));
   },
 };

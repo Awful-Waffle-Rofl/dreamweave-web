@@ -67,20 +67,23 @@ export const q1: ReleaseCase = {
     const open = await gate('after the turn-in');
     ctx.check('the gateway still lets you in after the turn-in', open.moved, `landblock ${hex4(await landblock(plain))}; ${tail(open.lines, 2)}`);
 
-    // Second run: clear the timer, then look at the tracker before and after talking to Ned again.
+    // Second run. The 20 hour timer must run out with its stamp still there: the tracker measures the new run from that
+    // stamp, so erasing it makes the old run's steps count again. Only a private server may change the server-wide rate.
+    ctx.require(process.env.AC_REALM_CHARACTERS, 'running out the 20 hour timer needs a private server (@modifydouble quest_mindelta_rate)');
+    ctx.restore('quest rate back to 1', (raw) => raw.staff.send('@modifydouble quest_mindelta_rate 1', { timeoutMs: 3000, quietMs: 500 }));
+    await staff.send('@modifydouble quest_mindelta_rate 0.00001', { timeoutMs: 4000, quietMs: 700 });
+    const rate = await staff.send('@fetchdouble quest_mindelta_rate', { until: /quest_mindelta_rate -/i, timeoutMs: 5000 });
+    ctx.require(found(rate, /(1E-05|0\.00001)\s*$/i), `the quest timer rate did not change: ${tail(rate)}`);
+    await plain.sleep(3000);
     await goTo(ctx, staff, AT_NED, plain);
-    await selectClient(ctx, staff, plain);
-    const erased = await staff.send('@qst erase NexusCrawlCompleted0509', { until: /erased|not found|Couldn't/i, timeoutMs: 5000 });
-    ctx.require(found(erased, /erased/i), `@qst erase did not erase the timer: ${tail(erased)}`);
-    await plain.sleep(2000);
-    const fresh = await steps(plain);
-    ctx.check('after the timer is cleared the tracker is back at the first step', fresh.current.some((l) => l.includes('Speak with Ned')), `current: ${fresh.current.join(' | ') || 'none'}; done: ${fresh.done.join(' | ') || 'none'}; answer: ${tail(fresh.lines, 3)}`);
+    const ready = await steps(plain);
+    ctx.log(`  timer over, before talking to Ned: current ${ready.current.join(' | ') || 'none'}; ${ready.done.length} done step(s)`);
     ctx.require(await seen(plain, NED), 'Ned the Clever is not in view');
     await resonator();
     await plain.sleep(2000);
     const second = await steps(plain);
     const dirty = second.done.filter((l) => !l.includes('Speak with Ned'));
-    ctx.check('the second run has no step carried over from the first', second.current.some((l) => l.includes('Nexus Portal')) && dirty.length === 0, `current: ${second.current.join(' | ') || 'none'}; done: ${second.done.join(' | ') || 'none'}; answer: ${tail(second.lines, 3)}`);
+    ctx.check('the second run starts at the first step, with no step carried over', second.current.some((l) => l.includes('Nexus Portal')) && dirty.length === 0, `current: ${second.current.join(' | ') || 'none'}; done: ${second.done.join(' | ') || 'none'}; answer: ${tail(second.lines, 3)}`);
     await plain.send(`/quest untrack`, { timeoutMs: 3000, quietMs: 500 });
   },
 };

@@ -1,22 +1,20 @@
 /**
  * I-6: a cast that fails for a missing Foci brings a popup, at most once a minute (ACE #2952). War Magic must be trained at creation
- * (`@trainskill` does nothing here), so the plain client logs out and makes a second character with it in the page's chargen; that
- * character starts with Flame Bolt I, a Training Wand, the Foci of Strife (attuned: sold, not dropped), scarabs and tapers.
+ * (`@trainskill` does nothing here), so a client logs out and makes a second character with it in the page's chargen; that
+ * character starts with Flame Bolt I, a Training Wand, the Foci of Strife (which it cannot drop or sell), scarabs and tapers.
  */
 import { randomBytes } from 'node:crypto';
 import type { Page } from 'playwright';
 import { createCharacterIfNeeded } from '../../../lib/game-session.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { api, clearMonsters, found, goTo, q, tail } from '../quest-kit.ts';
-import { handOver, walkTo } from './common.ts';
+import { ensureHeld } from './common.ts';
 
 const FOCI = 'Foci of Strife';
 const DRUDGE = 7; // Drudge Skulker
 const SPELL = 27; // Flame Bolt I
 // An empty mountain lifestone far from the towns: the drudge is the only creature, and nobody else is there for the smite.
 const SPOT = { cell: 0x4fc30025, x: 111, y: 96, z: 0.01 };
-const SHOP = { cell: 0xa9b40141, x: 139.2, y: 20, z: 94.005 };
-const BUYER = 'Shopkeeper Renald the Elder';
 const FOCI_WCID = 15271;
 const WANT = /cannot cast this War Magic spell because you have no Foci of Strife or Infused War Magic augmentation/;
 const WHERE = /Buy a Foci of Strife from Aun Amanaualuan/;
@@ -24,26 +22,29 @@ const WHERE = /Buy a Foci of Strife from Aun Amanaualuan/;
 interface Popup { text: string; buttons: string[] }
 const popups = async (c: ReleaseClient): Promise<Popup[]> => (await c.dialogs()).filter((d) => /Foci/.test(d.text));
 
-/** Log the character out and make (and enter) a new one on the same account, with War Magic trained. */
+const screen = (c: ReleaseClient): Promise<string> => c.evaluate<string>('String(window.__ac?.gameUI?.uiManager?.currentScreen)');
+
+/** Log the character out and make (and enter) a new one on the same account, with War Magic trained. Returns its name. */
 async function warMage(ctx: CaseContext, c: ReleaseClient): Promise<string> {
   const word = Array.from(randomBytes(7), (b) => String.fromCharCode(97 + (b % 26))).join('');
   const name = `Relwar ${word[0]!.toUpperCase()}${word.slice(1)}`;
   await c.evaluate('window.__acAgent.logout()');
-  const atList = await c.waitFor(async () => c.evaluate<boolean>('!!(window.__ac && window.__ac.gameUI && window.__ac.gameUI.ui && window.__ac.gameUI.ui.currentScreen !== "world" && Array.isArray(window.__ac.gameUI.lastCharacterSlots))'), 30_000);
-  ctx.require(atList, 'the logout did not reach character select');
+  ctx.require(await c.waitFor(async () => (await screen(c)) === 'character-select', 40_000), `the logout did not reach character select (screen: ${await screen(c)})`);
   await c.sleep(4000);
   await c.evaluate('window.__ac.gameUI.showCharacterCreate()');
   await c.sleep(4000);
   const make = createCharacterIfNeeded(name, { skills: { 'War Magic': 'trained' } });
   const page = { evaluate: (js: string) => c.evaluate(js) } as unknown as Page;
+  // A staff account's character gets a "+" before its name.
+  const mine = `(window.__acAgent && window.__acAgent.self() && window.__acAgent.self().name.endsWith(${q(name)}) ? window.__acAgent.self().name : "")`;
   const inWorld = await c.waitFor(async () => {
     await make(page);
-    return c.evaluate<boolean>(`!!(window.__acAgent && window.__acAgent.self() && window.__acAgent.self().name === ${q(name)})`);
+    return (await c.evaluate<string>(mine)) || false;
   }, 90_000);
-  ctx.require(inWorld, `the War Magic character ${name} never entered the world (screen: ${await c.evaluate<string>('String(window.__ac?.gameUI?.ui?.currentScreen)')})`);
+  ctx.require(inWorld, `the War Magic character ${name} never entered the world (screen: ${await screen(c)})`);
   await c.sleep(5000);
   await c.dismissPopups(); // the Training Academy's welcome text
-  return name;
+  return inWorld as string;
 }
 
 async function cast(c: ReleaseClient, target: string, waitMs = 6000): Promise<string[]> {
@@ -59,24 +60,26 @@ const count = async (c: ReleaseClient, name: string): Promise<number> => (await 
 export const i6: ReleaseCase = {
   id: 'I-6',
   title: 'Missing Foci popup',
-  needs: { clients: ['staff', 'plain'] },
+  // The second character is a staff one: only its owner can take the Foci out of its own pack (the starter Foci cannot be
+  // dropped or sold). The popup does not look at the access level.
+  needs: { clients: ['staff', { role: 'staff', as: 'mage' }] },
   timeLimitS: 360,
   async run(ctx: CaseContext) {
-    const { staff, plain } = ctx;
-    const name = await warMage(ctx, plain);
-    const mage = Object.create(plain, { name: { get: () => name } }) as ReleaseClient;
-    await goTo(ctx, staff, SHOP, mage);
-    const known = await mage.evaluate<string>(`JSON.stringify(window.__acAgent.spells('Flame Bolt', 10).map((s) => s.name))`);
-    ctx.require(known.includes('Flame Bolt I'), `the new character does not know Flame Bolt I: ${known}`);
-    ctx.require((await count(mage, FOCI)) > 0, `the new character starts without ${FOCI}: ${(await mage.inventory()).map((i) => i.name).join(', ')}`);
-    await walkTo(ctx, mage, BUYER);
-    const sold = await api(mage, `sell(${q(FOCI)}, null, ${q(BUYER)})`);
-    await mage.sleep(2000);
-    ctx.require((await count(mage, FOCI)) === 0, `the starter Foci (attuned, so it cannot be dropped) was not sold: ${sold.message}`);
-    await api(mage, 'close()');
+    const { staff } = ctx;
+    const account = ctx.client('mage');
+    const name = await warMage(ctx, account);
+    const mage = Object.create(account, { name: { get: () => name } }) as ReleaseClient;
     await goTo(ctx, staff, SPOT);
     await clearMonsters(ctx, staff, [mage]);
     await goTo(ctx, staff, SPOT, mage);
+    const known = await mage.evaluate<string>(`JSON.stringify(window.__acAgent.spells('Flame Bolt', 10).map((s) => s.name))`);
+    ctx.require(known.includes('Flame Bolt I'), `the new character does not know Flame Bolt I: ${known}`);
+    const foci = (await mage.inventory()).find((i) => i.name === FOCI);
+    ctx.require(foci, `the new character starts without ${FOCI}: ${(await mage.inventory()).map((i) => i.name).join(', ')}`);
+    await mage.evaluate(`window.__acAgent.appraise(${foci!.guid})`);
+    await mage.sleep(1500);
+    const gone = await mage.send('@delete', { timeoutMs: 4000, quietMs: 700 });
+    ctx.require(await mage.waitFor(async () => (await count(mage, FOCI)) === 0, 6000), `the starter Foci was not removed: ${tail(gone)}`);
     await api(mage, `equip(${q('Training Wand')})`);
     await mage.sleep(2000);
     await staff.send(`@create ${DRUDGE}`, { timeoutMs: 3000, quietMs: 300 });
@@ -92,13 +95,13 @@ export const i6: ReleaseCase = {
     ctx.check('the popup says where to buy it', WHERE.test(text), text || 'no popup');
     while ((await popups(mage)).length > 0) { if (!(await mage.raw.press('OK'))) break; await mage.sleep(500); }
 
-    const second = await cast(mage, 'Drudge Skulker');
+    const repeat = await cast(mage, 'Drudge Skulker');
     const again = await popups(mage);
-    ctx.check('no second popup within a minute', text !== '' && again.length === 0, `${again.length} popup(s) after a second cast; chat: ${tail(second)}`);
+    ctx.check('no second popup within a minute', text !== '' && again.length === 0, `${again.length} popup(s) after a second cast; chat: ${tail(repeat)}`);
 
     await api(mage, `combatMode('peace')`);
     await mage.sleep(1500);
-    await handOver(ctx, staff, mage, FOCI_WCID);
+    await ensureHeld(ctx, mage, FOCI_WCID, 1);
     await api(mage, `equip(${q('Training Wand')})`);
     await mage.sleep(1000);
     await api(mage, `combatMode('magic')`);
