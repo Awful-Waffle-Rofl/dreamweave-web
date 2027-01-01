@@ -7,7 +7,7 @@ import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { holtburgRealm0, qst, realmOf, row, target } from '../quests.ts';
 import { recall, summon } from './common.ts';
 import { isDungeonLandblock } from '../dat.ts';
-import { checkRoute, routeSummary, type Expected, type RouteStep } from './route.ts';
+import { checkRoute, finalWalkMetres, MAX_FINAL_WALK_M, routeSummary, type Expected, type IsDungeon, type RouteStep } from './route.ts';
 
 export { qst };
 
@@ -99,6 +99,32 @@ const PLACES: readonly Place[] = [
   { label: 'asked in Holtburg, realm 0', realm: 0, decides: true, go: holtburgRealm0 },
 ];
 
+/** A part that could not be asked: blocked in the half that decides, left for a person in the other. */
+export function notChecked(ctx: Pick<CaseContext, 'skip' | 'person'>, label: string, decides: boolean, why: string): void {
+  if (decides) ctx.skip(label, why);
+  else ctx.person(`${label}: not checked: ${why}`);
+}
+
+/**
+ * Records one asked request. In the half that does not decide, only the known fault's own signs are put down to it: a refusal with no route,
+ * or a last walk over the limit. A wrong end place with good walks is a failed check there too.
+ */
+export async function record(ctx: Pick<CaseContext, 'check' | 'known' | 'skip' | 'person'>, label: string, decides: boolean, got: { steps: RouteStep[] | null; why: string; refused: boolean }, expect: Expected, isDungeon: IsDungeon, realm: string, said: () => Promise<string>): Promise<void> {
+  if (got.steps) {
+    const result = checkRoute(got.steps, expect, isDungeon);
+    const evidence = `${realm}; ${result.evidence}; route: ${routeSummary(got.steps)}`;
+    const farWalk = (finalWalkMetres(got.steps) ?? 0) > MAX_FINAL_WALK_M;
+    if (!decides && !result.ok && farWalk) ctx.known(`${label}: ${evidence}`);
+    else ctx.check(label, result.ok, evidence);
+  } else if (!got.refused) notChecked(ctx, label, decides, `${realm}; ${got.why}`);
+  else if (decides) ctx.check(label, false, `${realm}; ${got.why}; ${await said()}`);
+  else ctx.known(`${label}: ${realm}; ${got.why}`);
+}
+
+/** The kill task has no Directions in chat, so it is a person's to check. */
+const killTaskNote = (q: Quest): string =>
+  `${q.label}: a kill task. Open the Quests window's Kill Tasks tab in a town in realm 0, press Directions and check the route ends ${'at' in q.expect ? `at ${q.expect.at}` : `in landblock 0x${q.expect.endsIn.toString(16).padStart(4, '0').toUpperCase()}`}.`;
+
 export const q6: ReleaseCase = {
   id: 'Q-6',
   title: 'New pins lead to the right place',
@@ -120,28 +146,21 @@ export const q6: ReleaseCase = {
       const there = realm.includes(`id=${place.realm} `);
       for (const q of QUESTS) {
         const label = `${q.label} (${place.label})`;
-        const miss = (why: string): void => { if (place.decides) ctx.skip(label, why); else ctx.known(`${label}: ${why}`); };
-        if (!there) { miss(`not in realm ${place.realm}: ${realm}`); continue; }
+        if (!there) { notChecked(ctx, label, place.decides, `not in realm ${place.realm}: ${realm}`); continue; }
         if (killTasks.has(q.guide)) {
-          if (place.decides) ctx.person(`${q.label}: a kill task. Open the Quests window's Kill Tasks tab in a town in realm 0, press Directions and check the route ends at Mhoire Castle.`);
+          if (place.decides) ctx.person(killTaskNote(q));
           continue;
         }
         const got = await ask(ctx, q, !stamped.has(q.guide));
         if ('killTask' in got) {
           killTasks.add(q.guide);
-          if (place.decides) ctx.person(`${q.label}: a kill task. Open the Quests window's Kill Tasks tab in a town in realm 0, press Directions and check the route ends at Mhoire Castle.`);
+          if (place.decides) ctx.person(killTaskNote(q));
           continue;
         }
         // Not carried to the other place: a setup that went wrong in one half must not skip the half that decides.
-        if ('unreached' in got) { miss(got.unreached); continue; }
+        if ('unreached' in got) { notChecked(ctx, label, place.decides, got.unreached); continue; }
         stamped.add(q.guide);
-        if (got.steps) {
-          const result = checkRoute(got.steps, q.expect, isDungeonLandblock);
-          const evidence = `${realm}; ${result.evidence}; route: ${routeSummary(got.steps)}`;
-          if (result.ok || place.decides) ctx.check(label, result.ok, evidence);
-          else ctx.known(`${label}: ${evidence}`);
-        } else if (got.refused && place.decides) ctx.check(label, false, `${realm}; ${got.why}; ${await serverSays(ctx.plain)}`);
-        else miss(`${realm}; ${got.why}`);
+        await record(ctx, label, place.decides, got, q.expect, isDungeonLandblock, realm, () => serverSays(ctx.plain));
       }
     }
   },
