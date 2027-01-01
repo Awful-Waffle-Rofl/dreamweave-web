@@ -29,7 +29,7 @@ export const w3: ReleaseCase = {
     // Step back so the whole figure is in the frame.
     await teleloc(ctx, staff, { ...FIELD, y: FIELD.y - 18 });
     for (let i = 1; i <= 6; i++) {
-      for (const s of await nearby(plain, 150)) if (s.kind === 'monster' && /golem|pancake|flapjack|batter/i.test(s.name)) golems.add(s.name);
+      for (const s of await nearby(plain, 150)) if (s.kind === 'monster' && /golem|pancake|flapjack|batter/i.test(s.name)) golems.add(s.name.replace(/^Champion /, '')); // "Champion X" is a stronger X, not another kind.
       for (const c of [staff, plain]) {
         const seen = (await nearby(c, 150)).find((s) => /Awful Waffle/i.test(s.name));
         if (seen) await c.evaluate(`(async () => { window.__acAgent.turn(${seen.bearing}); return true; })()`);
