@@ -140,6 +140,12 @@ describe('release check cases', () => {
     expect(checkRoute([portal], { at: '32.4S, 13.7E' }).ok).toBe(false);
     expect(checkRoute([portal], { endsIn: 0x0159 }).ok).toBe(true);
     expect(checkRoute([], { endsIn: 0x0159 }).ok).toBe(false);
+    // A walk that starts 30 km from the place ends at the right spot and is still no route to it.
+    const far: RouteStep = { ...portal, cell: 0x00070100, toCell: ((((lbx - 160) << 24) | (lby << 16) | 1) >>> 0), toX: portal.x, toY: portal.y };
+    const walk: RouteStep = { ...portal, toCell: 0, label: 'Walk to it' };
+    expect(checkRoute([far, walk], { at: '32.4S, 12.7E' }).ok).toBe(false);
+    expect(checkRoute([far, walk], { at: '32.4S, 12.7E' }).evidence).toContain('final walk 30.72 km');
+    expect(checkRoute([{ ...far, toCell: cell }, walk], { at: '32.4S, 12.7E' }).ok).toBe(true);
   });
 });
 

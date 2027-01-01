@@ -32,7 +32,27 @@ export function parseCoords(text: string): { x: number; y: number } {
 
 const lb = (n: number): string => `0x${n.toString(16).toUpperCase().padStart(4, '0')}`;
 
-export function checkRoute(steps: readonly RouteStep[], expect: Expected): { ok: boolean; evidence: string } {
+/** The longest walk a route may end with: a longer one means the planner found no way near the place (an island's shore, across the sea). */
+export const MAX_FINAL_WALK_M = 3000;
+
+/** Metres between two spots: by map position outdoors, by local position inside one landblock; null when they are in different spaces. */
+function metres(a: { cell: number; x: number; y: number; z: number }, b: { cell: number; x: number; y: number; z: number }): number | null {
+  if (outdoor(a.cell) && outdoor(b.cell)) { const p = globalOf(a); const q = globalOf(b); return Math.hypot(p.x - q.x, p.y - q.y); }
+  return a.cell >>> 16 === b.cell >>> 16 ? Math.hypot(a.x - b.x, a.y - b.y) : null;
+}
+
+/** The walk the route ends with: from where the step before lands to the last step's point (and on to where that step leads, if it says). */
+export function finalWalkMetres(steps: readonly RouteStep[]): number | null {
+  const last = steps.at(-1);
+  if (!last) return null;
+  const prev = steps.at(-2);
+  const from = prev ? (prev.toCell !== 0 ? { cell: prev.toCell, x: prev.toX, y: prev.toY, z: prev.toZ } : prev) : null;
+  const walked = from ? metres(from, last) : null;
+  const on = last.toCell !== 0 ? metres(last, { cell: last.toCell, x: last.toX, y: last.toY, z: last.toZ }) : null;
+  return walked === null && on === null ? null : (walked ?? 0) + (on ?? 0);
+}
+
+function checkEnd(steps: readonly RouteStep[], expect: Expected): { ok: boolean; evidence: string } {
   if (steps.length === 0) return { ok: false, evidence: 'the route has no step' };
   if ('at' in expect) {
     const points = outdoorPoints(steps);
@@ -47,6 +67,14 @@ export function checkRoute(steps: readonly RouteStep[], expect: Expected): { ok:
   const visits = steps.flatMap((s) => [s.cell >>> 16, s.toCell >>> 16]);
   const viaOk = expect.via === undefined || visits.includes(expect.via);
   return { ok: endLb === expect.endsIn && viaOk, evidence: `ends in landblock ${lb(endLb)}, expected ${lb(expect.endsIn)}${expect.via !== undefined ? `, through ${lb(expect.via)}: ${viaOk ? 'yes' : 'no'}` : ''}` };
+}
+
+/** The route ends at the named place AND does not end with a walk longer than MAX_FINAL_WALK_M. */
+export function checkRoute(steps: readonly RouteStep[], expect: Expected): { ok: boolean; evidence: string } {
+  const end = checkEnd(steps, expect);
+  const walk = finalWalkMetres(steps);
+  const text = walk === null ? 'final walk: length unknown (it starts in another space or where the asker stood)' : `final walk ${(walk / 1000).toFixed(2)} km (allowed ${MAX_FINAL_WALK_M / 1000})`;
+  return { ok: end.ok && (walk === null || walk <= MAX_FINAL_WALK_M), evidence: `${end.evidence}; ${text}` };
 }
 
 export const routeSummary = (steps: readonly RouteStep[]): string => steps.map((s, i) => `${i + 1}/${steps.length} ${s.label}`).join(', ');
