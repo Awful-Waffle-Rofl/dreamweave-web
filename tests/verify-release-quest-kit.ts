@@ -101,8 +101,9 @@ describe("I-6's bolt", () => {
 });
 
 describe("I-6's blocked rule", () => {
-  it("matches the client's own refusal, and not the line that follows a server refusal", () => {
+  it("matches every refusal of the client's own, and not the line that follows a server refusal", () => {
     expect(CLIENT_REFUSED.test('cast: Flame Bolt I not cast: no line of fire to Drudge Skulker (4.9 m away): Life Stone 0.9 m from you')).toBe(true);
+    expect(CLIENT_REFUSED.test('cast: Flame Bolt I not cast: out of range: Drudge Skulker is 90 m away')).toBe(true);
     expect(CLIENT_REFUSED.test('cast: Flame Bolt I not cast at Drudge Skulker')).toBe(false);
   });
 });

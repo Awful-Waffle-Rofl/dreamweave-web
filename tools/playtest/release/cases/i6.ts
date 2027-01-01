@@ -57,8 +57,8 @@ export function boltEffect(hit: string | null, drudgeInView: boolean, me: { dead
   return !drudgeInView && !me.dead && landblockOf(me.cell) === landblockOf(spot) ? 'the Drudge Skulker is dead' : null;
 }
 
-/** The client's own refusal: it sent nothing, unlike "not cast at <target>", which follows a refusal by the server. */
-export const CLIENT_REFUSED = /not cast: no line of fire/i;
+/** The client's own refusal, "<spell> not cast: <reason>": it sent nothing. A refusal by the server reads "not cast at <target>". */
+export const CLIENT_REFUSED = /\bnot cast: /i;
 
 async function cast(c: ReleaseClient, target: string, waitMs = 6000): Promise<string[]> {
   const since = await c.mark();
