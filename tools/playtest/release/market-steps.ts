@@ -24,7 +24,7 @@ export function needRealm(ctx: CaseContext): RealmControl {
 export async function openSite(ctx: CaseContext, realm: RealmControl, o: Partial<SiteOptions> = {}): Promise<MarketSite> {
   const site = await MarketSite.start({ apiUrl: realm.apiUrl, key: realm.apiKey, log: ctx.log, ...o });
   ctx.restore('stop the market site', () => site.stop());
-  ctx.check('the market site under test', true, `dreamweave-market ${site.build}`);
+  ctx.log(`market site under test: dreamweave-market ${site.build}`);
   return site;
 }
 

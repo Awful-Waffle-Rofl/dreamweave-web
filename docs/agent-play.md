@@ -449,7 +449,7 @@ characters. The first job on a PC builds the database (about 2.5 minutes) and th
 
 **Market cases (K-1 to K-5)** also need the market web site, which is not part of this repo. Publish it from `dreamweave-market` at the
 commit the release runs (2026-12-31 release: `9ab927198003a08627c9f4d0ceb0d25aa0b621a0`), stamped with that commit; a site with no stamp
-leaves the cases blocked, and the stamp is written into each case's evidence:
+leaves the cases blocked, and each case logs the stamp:
 
 ```
 dotnet publish Source/ACE.Market -c Release -o <dir> -p:SourceRevisionId=$(git rev-parse HEAD)

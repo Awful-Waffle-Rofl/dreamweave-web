@@ -3,11 +3,19 @@
  * seller types /market delist in game, many times over, with the delist sent at sweeping offsets; then a restart. Private server only.
  */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
+import type { RealmControl } from '../market-realm.ts';
 import { buyAnswer, closedBySale, delistAnswer, MMD, raceDelayMs, raceGaps, raceOutcome, splitLines, type RaceOutcome, type RaceTry } from '../market.ts';
 import { bank, checkNoLoss, create, deposit, fund, held, list, market, mmd, needRealm, openSite, rejoin, sitePlayer, TAPER, toMarketplace } from '../market-steps.ts';
 
 const NAME = 'Prismatic Taper';
 const TRIES = 14; // the site allows 15 writes a minute for one session
+
+/** No loss line, and how many of the raced listings the server closed under a sale. */
+function judgeLog(ctx: CaseContext, realm: RealmControl, ids: readonly number[]): void {
+  const closed = closedBySale(realm.log(), ids);
+  checkNoLoss(ctx, realm, `; ${closed.length} raced listing(s) logged "was already closed when a sale"${closed.length > 0 ? `: ${closed.map((i) => `#${i}`).join(', ')}` : ''}`);
+  if (closed.length === 0) ctx.person('the server logged no sale finishing after a take-down: whether a try landed inside the window cannot be told');
+}
 
 export const k4: ReleaseCase = {
   id: 'K-4',
@@ -61,16 +69,14 @@ export const k4: ReleaseCase = {
 
     // A take-down that was not answered is sent again, so that the checks below do not blame the game for it; those tries do not count (raceGaps).
     const refused = tries.filter((t) => t.delisted === false).map((t) => `#${t.id}`);
+    const stuck: number[] = [];
     for (const t of tries.filter((x) => x.delisted === null)) {
       const again = delistAnswer(await market(staff, `/market delist ${t.id}`, /\[MARKET\]/), t.id);
       const active = realm.sql(`SELECT id FROM market_listing WHERE id = ${t.id} AND status = 0`).length > 0;
       if (active && again === false) refused.push(`#${t.id}`);
-      else if (again === null) ctx.require(!active, `listing ${t.id}: the take-down was sent twice and never answered`);
+      else if (again === null && active) stuck.push(t.id);
     }
     ctx.check('no take-down was refused', refused.length === 0, refused.length === 0 ? `${ids.length} tries` : `refused: ${refused.join(', ')}; ${samples.join('; ')}`);
-
-    const rows = realm.sql(`SELECT id, status FROM market_listing WHERE id IN (${ids.join(',')}) AND status = 0`);
-    ctx.check('no raced listing is left Active in the database', rows.length === 0, rows.length === 0 ? `${ids.length} listings, none Active; answers: ${JSON.stringify(counts)}` : `still Active: ${rows.map((r) => r[0]).join(', ')}`);
 
     const sales = realm.sql(`SELECT COUNT(*), COALESCE(SUM(count), 0), COALESCE(SUM(price_Mmd_Total), 0) FROM market_transaction WHERE status = 1 AND listing_Id IN (${ids.join(',')})`)[0]!.map(Number);
     const [n, units, paid] = sales as [number, number, number];
@@ -84,12 +90,15 @@ export const k4: ReleaseCase = {
     for (const g of gaps) ctx.skip(g.label, `${g.reason}: ${samples.join('; ')}`);
     const purchases = tries.filter((t) => t.bought === true).length;
     if (tries.every((t) => t.bought !== null)) ctx.check('the site told the buyer of exactly the recorded sales', purchases === n, `${purchases} "Bought" answers, ${n} recorded sales; ${JSON.stringify(counts)}`);
-    const closed = closedBySale(realm.log(), ids);
-    checkNoLoss(ctx, realm, `; ${closed.length} raced listing(s) logged "was already closed when a sale"${closed.length > 0 ? `: ${closed.map((i) => `#${i}`).join(', ')}` : ''}`);
-    if (closed.length === 0) ctx.person('the server logged no sale finishing after a take-down: whether a try landed inside the window cannot be told');
+    // A listing nobody could take down is still up: what follows would blame the game for it. The log is read first, as it stands.
+    if (stuck.length > 0) judgeLog(ctx, realm, ids);
+    ctx.require(stuck.length === 0, `the take-down of listing(s) ${stuck.join(', ')} was sent twice and never answered`);
+    const rows = realm.sql(`SELECT id, status FROM market_listing WHERE id IN (${ids.join(',')}) AND status = 0`);
+    ctx.check('no raced listing is left Active in the database', rows.length === 0, rows.length === 0 ? `${ids.length} listings, none Active; answers: ${JSON.stringify(counts)}` : `still Active: ${rows.map((r) => r[0]).join(', ')}`);
 
     await realm.restart();
     await rejoin(ctx, staff);
+    judgeLog(ctx, realm, ids); // after the restart: boot recovery can log a loss line on the way back up
     const hits = splitLines(await market(staff, `/market search ${NAME}`, /\[MARKET\]/));
     ctx.check('after the restart the taper listings are not listed', /Nothing listed matches/.test(hits.join(' ')), `/market search ${NAME}: ${hits.join(' | ')}`);
     const other = splitLines(await market(staff, '/market search Leather Cap', /\[MARKET\]/));
