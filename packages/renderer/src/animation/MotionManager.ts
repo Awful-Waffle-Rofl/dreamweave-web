@@ -323,8 +323,8 @@ export class MotionManager {
   }
 
   /**
-   * Leave the dead state (our own player's respawn: the same physics object
-   * lives on, unlike a creature whose corpse is a new object). Without this
+   * Leave the dead state (a player's respawn, our own or another's: the same
+   * physics object lives on, unlike a creature whose corpse is a new object). Without this
    * an action finishing after a respawn never returned to the stance cycle
    * (advanceFinishedNode's dead branch holds the pose).
    */
