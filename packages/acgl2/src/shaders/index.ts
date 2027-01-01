@@ -20,6 +20,7 @@ export { MULTIDRAW_MAX_RUN } from './common.js';
 
 export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2' | 'grass' | 'grassBlade' | 'grassCard' | 'grassShell'
   | 'far' | 'farBake' | 'farResolve' // far scenery (shaders/far.ts), a set of its own
+  | 'rain' // falling rain drops (shaders/rain.ts), a set of its own
   | 'meshSoft' | 'meshMultiSoft' | 'meshSwaySoft' | 'meshMultiSwaySoft' | 'cellSoft' | 'cellMultiSoft' | 'particleSoft' | 'markerSoft'; // the last eight: the soft glow variants (shaders/softDepth.ts)
 
 export interface ProgramSource {

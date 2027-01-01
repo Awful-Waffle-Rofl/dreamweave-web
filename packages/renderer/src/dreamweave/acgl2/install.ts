@@ -46,7 +46,7 @@ import { initGradeLook } from './gradeHost.js';
 import { cellBoundsOn } from '../perf/cellBounds.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import { gateQueryStats } from '@ac/world-geom';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, farSceneryInput, shadowWanted, ZERO_STATS, type Acgl2Handle, type DoorwayQueryHandle } from './switch.js';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, farSceneryInput, rainInput, shadowWanted, ZERO_STATS, type Acgl2Handle, type DoorwayQueryHandle } from './switch.js';
 
 /** What a build still waiting for the context reports to the world-ready gate. */
 const BUILDING: WorldReadiness = Object.freeze({ programsReady: false, uploadDebt: 0, waitingBlocks: 0 });
@@ -208,6 +208,9 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly grassDrawing?: boolean;
   readonly grassStats?: { readonly instances: number; readonly draws: number; readonly rebuilds: number; readonly style?: number; readonly samples?: number; readonly edge?: string; readonly groundCells?: number; readonly loadedCells?: number; readonly groundArmed?: boolean } | null;
   readonly grassProgramFailure?: string | null;
+  /** Falling rain drops (a trial; optional: an older core lacks them): the pass's counters (null while no frame asks) and why the drops were turned off (null: they were not). */
+  readonly rainStats?: { readonly drops: number; readonly draws: number; readonly amount: number; readonly replacing: boolean } | null;
+  readonly rainFailure?: string | null;
   /** The live grass programs carry the sun-shadow receiver (compiled in); absent on an older core. */
   readonly grassReceiver?: boolean;
   /** Enhanced water level 2 (E12; optional): the level 2 program draws the terrain now, why level 2 was turned off (null: it was not), and the sky probe's state (null while level 2 is not asked for). */
@@ -415,6 +418,8 @@ export interface Acgl2Info {
   } | null;
   /** The Enhanced passive grass: drawing now, the lattice points submitted and the draw calls of the last frame, the terrain window's repacks, and why it was turned off (null: it was not); null on a core without grass. Built on request only. */
   grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; recv?: boolean; style?: number; samples?: number; edge?: string; groundCells?: number | null; loadedCells?: number | null; groundArmed?: boolean | null } | null;
+  /** The falling rain drops: drops and draw calls of the last frame, the rain sheet's opacity they follow, whether they stand in for the sheets, and why they were turned off; null on a core without them. Built on request only. */
+  rain?: { drops: number; draws: number; amount: number; replacing: boolean; failure: string | null } | null;
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
   /** The last cell frame: its mode (0 outdoors, 1 indoor view, 2 dungeon), how many cells drew, how many were in the light pool, and the static lights pooled (the bake's input). Null while not built. */
@@ -471,7 +476,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   expose();
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
-  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, farScenery: () => farSceneryInput(handle.knobs.farScenery, deps.sources.farSceneryRow?.() === true), grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null, handle.knobs.grassBand ?? null, handle.knobs.grassRadius ?? null), particleRecords: gpuParticlesOn, ...deps.sources, farLodScheme: () => deps.sources.farLodScheme?.() ?? 'retail', camera: host.cameraRecord });
+  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, farScenery: () => farSceneryInput(handle.knobs.farScenery, deps.sources.farSceneryRow?.() === true), rain: () => rainInput(handle.knobs.rain), grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null, handle.knobs.grassBand ?? null, handle.knobs.grassRadius ?? null), particleRecords: gpuParticlesOn, ...deps.sources, farLodScheme: () => deps.sources.farLodScheme?.() ?? 'retail', camera: host.cameraRecord });
   /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
   const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   const linkQueue = deps.linkQueueOn ?? linkQueueOn;
@@ -1086,6 +1091,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         style: instance.grassStats?.style ?? 0, samples: instance.grassStats?.samples ?? 0, edge: instance.grassStats?.edge ?? 'none',
         // The ground-read books: null = the core did not report the counter (an older core, or a served module graph that is older than this file), never 0, which means a pack that found none.
         groundCells: instance.grassStats?.groundCells ?? null, loadedCells: instance.grassStats?.loadedCells ?? null, groundArmed: instance.grassStats?.groundArmed ?? null,
+      } : null,
+      rain: instance && instance.rainStats !== undefined ? {
+        drops: instance.rainStats?.drops ?? 0, draws: instance.rainStats?.draws ?? 0, amount: instance.rainStats?.amount ?? 0, replacing: instance.rainStats?.replacing === true, failure: instance.rainFailure ?? null,
       } : null,
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
       cellFrame: instance?.cellFrameRecord ? { mode: instance.cellFrameRecord.mode, drawn: instance.cellFrameRecord.drawn, pool: instance.cellFrameRecord.pool, staticLights: instance.staticLights?.count ?? 0, bakes: instance.cellBake?.stats.bakes ?? 0, rebakes: instance.cellBake?.stats.rebakes ?? 0 } : null,

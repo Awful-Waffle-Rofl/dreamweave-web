@@ -1,5 +1,6 @@
 import { GRASS_MAX_RADIUS_M, GRASS_STYLE_COUNT } from '@ac/acgl2/grass/contract.js';
 import { FAR_DEFAULTS, type FarInput } from '@ac/acgl2/far/contract.js';
+import { RAIN_DEFAULTS, type RainInput } from '@ac/acgl2/rain/contract.js';
 import type { GpuPassHandle } from './gpuPassHandle.js';
 import type { CoverLoad } from './coverLoad.js';
 /**
@@ -224,6 +225,31 @@ export interface Acgl2Knobs {
    * row decides (gfx/farTerrain.ts). `?acgl2far=1` / `?acgl2far=0`, or live `__ac.acgl2.knobs.farScenery = true` / `false`, forces it; an object forces it on with parts of the shipped settings changed (`{ minPx: 4 }`). Read every frame.
    */
   farScenery?: boolean | Partial<FarInput> | null;
+  /**
+   * Falling rain drops in place of the two rain sheets (a trial, acgl2 rain/RainPass.ts), a dev switch on any preset: `?acgl2rain=1`, or live `__ac.acgl2.knobs.rain = true`; an object
+   * overrides parts of the shipped settings (`{ drops: 12000 }`); absent, `null` or `false` is off. Read every frame.
+   */
+  rain?: boolean | Partial<RainInput> | null;
+}
+
+/** `?acgl2rain=1` (also `true`, `on`, `yes`) turns the rain drops on; anything else, or no parameter, is `null`: off. */
+export function acgl2RainFromSearch(search: string): true | null {
+  return /^(1|true|on|yes)$/i.test((new URLSearchParams(search).get('acgl2rain') ?? '').trim()) || null;
+}
+
+/** An object knob merged with the defaults: one reused object, refilled each call, so the frame allocates nothing. */
+const rainMerged: RainInput = { ...RAIN_DEFAULTS };
+/** `knobs.rain` as the frame's input: null = off. */
+export function rainInput(knob: Acgl2Knobs['rain']): RainInput | null {
+  if (!knob) return null;
+  if (knob === true) return RAIN_DEFAULTS;
+  rainMerged.drops = knob.drops ?? RAIN_DEFAULTS.drops;
+  rainMerged.fallMps = knob.fallMps ?? RAIN_DEFAULTS.fallMps;
+  rainMerged.windX = knob.windX ?? RAIN_DEFAULTS.windX;
+  rainMerged.windZ = knob.windZ ?? RAIN_DEFAULTS.windZ;
+  rainMerged.shutterSec = knob.shutterSec ?? RAIN_DEFAULTS.shutterSec;
+  rainMerged.brightness = knob.brightness ?? RAIN_DEFAULTS.brightness;
+  return rainMerged;
 }
 
 /** `?acgl2far=1` (also `on`, `true`, `yes`) forces far scenery on, `?acgl2far=0` (also `off`, `false`, `no`) forces it off; anything else is `null`: the Distant Trees row decides. */
@@ -315,7 +341,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), farScenery: acgl2FarFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), grassBand: acgl2GrassBandFromSearch(search), grassRadius: acgl2GrassRadiusFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), farScenery: acgl2FarFromSearch(search), rain: acgl2RainFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), grassBand: acgl2GrassBandFromSearch(search), grassRadius: acgl2GrassRadiusFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

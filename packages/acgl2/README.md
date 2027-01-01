@@ -530,6 +530,16 @@ Retail builds trees, bushes and rocks only in the 3x3 blocks around the player. 
 - **Ground.** A card stands on the ground as drawn at that distance (8, 4, 2 or 1 cells a side), on the triangle of the reduced cell. The edge vertices the `retail` terrain scheme moves between detail rings are not followed.
 - **Limits.** Scenery only: no buildings, no placed objects. Cards do not sway or cast shadows, and grass does not reach them.
 
+### Falling rain drops (a trial, off by default)
+
+`rain/RainPass.ts` and `shaders/rain.ts` draw falling streaks in place of the sky's two rain sheets (GfxObjs `0x01004c42` before the world, `0x01004c44` after it). NOT retail. A dev switch on any preset: `?acgl2rain=1` or `__ac.acgl2.knobs.rain`.
+
+- One attribute-less instanced strip per frame, 6000 drops at full rain, in the after-world sky pass (`drawSky(t, 1)`), depth tested and never written. Its program has a set of its own.
+- World fixed: a drop's world position is `r * box + s * velocity * time` wrapped into a 32 x 16 x 32 m box; only which copy of the box it is shown in follows the camera. The box corner and the fall offset are wrapped in doubles on the CPU.
+- The count follows the opacity of the group's rain sheet (`SkyPass.rainAmount`), so a group with no rain draws nothing and rain fades in and out as before.
+- The sheets draw until the program has linked, wherever the after-world pass does not draw (indoors, where the back sheet still shows through a window), and for good after a link failure or a throw (one `console.warn`).
+- Not modelled: roof cover (drops fall through porches and eaves), splashes, wet ground, snow.
+
 ### World markers (M6)
 
 DreamWeave's world-space markers (quest glyphs, pin and Nav beams with their ground pools and labels, Patrol's rings and route ribbon) are drawn by `Acgl2.markers` (`world/Markers.ts`,

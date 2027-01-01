@@ -17,6 +17,7 @@ import {
   type ProgramSource, type ShaderParams,
 } from './shaders/index.js';
 import { farProgramSources } from './shaders/far.js';
+import { rainProgramSources } from './shaders/rain.js';
 import { WATER_LEVEL2 } from './water/contract.js';
 
 export interface ProgramBankSpec {
@@ -78,6 +79,7 @@ export function programPlanSteps(i: ProgramPlanInput): Array<() => ProgramBankSp
   const grass = f.grass;
   if (grass !== null) scene(() => grassProgramSources(grassProgramsOfMask(grass.programs), grass.receiver));
   if (f.farScenery === true) scene(() => farProgramSources(p));
+  if (f.rain === true) scene(() => rainProgramSources());
   if (look !== LOOK_PLAIN) post('grade', GRADE_FRAGMENT);
   if (look === LOOK_VIVID && i.queued) post('gradeVivid', GRADE_FRAGMENT_VIVID); // without the queue the stage links it only when it draws, which the inline grade does not
   if (f.godRays) {
