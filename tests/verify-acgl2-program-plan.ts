@@ -53,6 +53,12 @@ describe('the program plan is what the instance links', () => {
     expect(r.plan.filter((s) => s.name.startsWith('far')).length).toBe(3);
   });
 
+  it('High with rain drops (?acgl2rain=1)', async () => {
+    const r = await compare('high', 'queued', true, '?acgl2rain=1');
+    expect(r.linked).toEqual(r.planned);
+    expect(r.plan.filter((s) => s.name.startsWith('rain')).length).toBe(1);
+  });
+
   it('is ordered longest first by the cost table', () => {
     const x = fakeContext('queued');
     const costs = programPlan(earlyProgramsInput(deps('high', true), core, x.fake.gl, readCapabilities(x.fake.gl))).map((s) => linkCostOf(s.name));

@@ -8,6 +8,7 @@ import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { grassRecord } from '../packages/world-geom/src/records/grass.js';
+import { RAIN_DEFAULTS } from '../packages/acgl2/src/rain/contract.js';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { createWorldReadyGate } from '../packages/renderer/src/dreamweave/acgl2/worldReady.ts';
 import { linkQueueFor } from '../packages/acgl2/src/gl/LinkQueue.ts';
@@ -330,7 +331,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, farScenery: null, grass: null, grassStyle: null, grassShadow: null, grassBand: null, grassRadius: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, farScenery: null, rain: null, grass: null, grassStyle: null, grassShadow: null, grassBand: null, grassRadius: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -375,19 +376,20 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown; godRaysAtActive?: unknown; strengthAtActive?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number }; grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; recv?: boolean; groundCells?: number; loadedCells?: number; groundArmed?: boolean } } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; rain?: { drops: number; draws: number; amount: number; replacing: boolean; failure: string | null }; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown; godRaysAtActive?: unknown; strengthAtActive?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number }; grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; recv?: boolean; groundCells?: number; loadedCells?: number; groundArmed?: boolean } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
-  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[]; seenRecords: unknown[]; seenFrames: Array<{ scheme: unknown; radius: unknown }>; seenFar: unknown[] } = {
-    calls, feedCalls, seenSky: [], seenRecords: [], seenFrames: [], seenFar: [],
+  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[]; seenRecords: unknown[]; seenFrames: Array<{ scheme: unknown; radius: unknown }>; seenFar: unknown[]; seenRain: unknown[] } = {
+    calls, feedCalls, seenSky: [], seenRecords: [], seenFrames: [], seenFar: [], seenRain: [],
     health: opts.health ?? { ok: true },
+    ...(opts.rain ? { rainStats: { drops: opts.rain.drops, draws: opts.rain.draws, amount: opts.rain.amount, replacing: opts.rain.replacing }, rainFailure: opts.rain.failure } : {}),
     programsReady: () => true,
     finishPrograms: () => opts.linkFail ?? null,
     stats: STATS,
     profile: false,
     dispose: () => { calls.push('dispose'); },
     invalidateGlState: () => { calls.push('invalidate'); if (opts.throwIn === 'invalidateGlState') throw new Error('gl state broke'); },
-    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); a.seenRecords.push(f.particleRecords); a.seenFrames.push({ scheme: f.farLodScheme, radius: f.grass?.radiusM }); a.seenFar.push(f.farScenery); },
+    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); a.seenRecords.push(f.particleRecords); a.seenFrames.push({ scheme: f.farLodScheme, radius: f.grass?.radiusM }); a.seenFar.push(f.farScenery); a.seenRain.push(f.rain); },
     drawSky: (_t, pass) => { calls.push(`sky${pass}`); return 0; },
     drawOpaque: () => { calls.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('not implemented'); },
     drawAlpha: () => { calls.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('alpha broke'); },
@@ -722,6 +724,23 @@ describe('acgl2 world feed', () => {
     r.inst.handle.knobs.farScenery = true; expect(next()).toEqual(FAR_DEFAULTS);
     const b = fakeAcgl2(), none = rig({ acgl2: b }); expect(await none.enable()).toBe(true);
     none.frame(); expect(b.seenFar.at(-1)).toBeNull();
+  });
+  it('knobs.rain reaches the frame and is read again every frame; off by default', async () => {
+    const a = fakeAcgl2(), r = rig({ acgl2: a }); expect(await r.enable()).toBe(true);
+    const next = (): unknown => { r.frame(); return a.seenRain.at(-1); };
+    expect(next()).toBeNull();
+    r.inst.handle.knobs.rain = true; expect(next()).toEqual(RAIN_DEFAULTS);
+    r.inst.handle.knobs.rain = { drops: 3000 }; expect(next()).toEqual({ ...RAIN_DEFAULTS, drops: 3000 });
+    r.inst.handle.knobs.rain = false; expect(next()).toBeNull();
+  });
+  it('info().rain reports the rain drops, built on request; null for a core without them', async () => {
+    const rain = { drops: 3000, draws: 1, amount: 0.5, replacing: true, failure: null };
+    const r = rig({ acgl2: fakeAcgl2({ rain }) });
+    expect(await r.enable()).toBe(true); r.frame();
+    expect(r.inst.info().rain).toEqual(rain);
+    const none = rig({ acgl2: fakeAcgl2() });
+    expect(await none.enable()).toBe(true); none.frame();
+    expect(none.inst.info().rain).toBeNull();
   });
   it('info().grass reports the passive grass: { drawing, instances, draws, rebuilds, failure }, built on request; null before acgl2 is built and for a core without grass', async () => {
     const g = { drawing: true, instances: 61009, draws: 1, rebuilds: 4, failure: null };

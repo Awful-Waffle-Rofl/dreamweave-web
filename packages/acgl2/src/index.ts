@@ -24,6 +24,9 @@ import { shaderParamsFor } from './shaderParams.js';
 import { farProgramSources } from './shaders/far.js';
 import { FarScenery, type FarStats } from './far/FarScenery.js';
 import type { FarInput } from './far/contract.js';
+import { rainProgramSources } from './shaders/rain.js';
+import { RainPass } from './rain/RainPass.js';
+import type { RainInput } from './rain/contract.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, viewportProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -141,6 +144,7 @@ export * from './world/ContactShadows.js';
 export * from './grass/contract.js';
 export * from './far/contract.js';
 export type { FarStats } from './far/FarScenery.js';
+export * from './rain/contract.js';
 export { GrassPass, grassLattice, GRASS_MIN_DENSITY, GRASS_MIN_RADIUS_M, type GrassDeps, type GrassLattice } from './grass/GrassPass.js';
 export { GRASS_VERTS_PER_BLADE, GRASS_MAX_INSTANCES, grassTerrainHeight } from './shaders/grass.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
@@ -270,6 +274,11 @@ export interface FrameInput {
   grass?: GrassInput | null;
   /** Far scenery (Enhanced, far/FarScenery.ts): trees past the object ring as cards baked from their real models. Absent or null: none, and everything of it is released. */
   farScenery?: FarInput | null;
+  /**
+   * Falling rain drops (a trial, rain/contract.ts) in place of the sky's two rain sheets. Absent or null: the sheets, and everything of the drops is released. The sheets also keep drawing until
+   * the `rain` program has linked, wherever the after-world sky pass does not draw, and for good after a failure (one console.warn).
+   */
+  rain?: RainInput | null;
   /**
    * The hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): the render ambient is tinted by the world-up component of each surface normal, cool sky colour above, warm
    * ground colour below (`hemiTint`, shaders/common.ts), on the landscape, objects and the env cells (not the horizon ring, which the old step never tinted). true: on (Frame.look.x = 1). false or omitted: off, and every program computes
@@ -529,6 +538,8 @@ export interface ProgramPlan {
   godRays: boolean;
   /** Far scenery (`FrameInput.farScenery`): its programs, and the GPU memory its pictures go in. */
   farScenery?: boolean;
+  /** Falling rain drops (`FrameInput.rain`). */
+  rain?: boolean;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -1040,15 +1051,15 @@ export class Acgl2 {
   }
 
   /**
-   * The live program sets, in a fixed nine-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
+   * The live program sets, in a fixed ten-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
    * store is never freed and regrown (a `length = 0` then `push` allocates every frame).
    */
   private gradeSets(): ReadonlyArray<ProgramSet | null> {
     const out = this.gradeScratch;
-    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs; out[6] = this.grassNext; out[7] = this.softSet; out[8] = this.farProgs;
+    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs; out[6] = this.grassNext; out[7] = this.softSet; out[8] = this.farProgs; out[9] = this.rainProgs;
     return out;
   }
-  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null, null, null, null];
+  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null, null, null, null, null];
 
   /**
    * The inline colour grade (the grade compiled into each scene program, shaders/gradeInline.ts): `ready` when every program set that draws holds a graded copy, `pending` while they compile
@@ -1219,6 +1230,7 @@ export class Acgl2 {
     }
     if (plan.detailFade && this.fadeFailure === null) this.startFade(multi);
     if (plan.farScenery === true && this.farState === 'none') { this.farProgs = this.newSet(farProgramSources(this.shaderParams)); this.farState = 'compiling'; }
+    if (plan.rain === true && this.rainState === 'none') { this.rainProgs = this.newSet(rainProgramSources()); this.rainState = 'compiling'; }
     if (plan.grass !== null && this.grassProgState === 'none') {
       this.grassCompiled = plan.grass.programs;
       this.grassRecv = plan.grass.receiver && !this.grassRecvBroken;
@@ -2204,6 +2216,7 @@ export class Acgl2 {
     if (f.sky) this.sky?.update(f.sky, f.cameraPos);
     this.skyBeforeOn = f.sky !== undefined;
     this.skyAfterOn = f.sky !== undefined && skyAfterPassDrawn(f.sky.playerOutside, f.sky.weatherEnabled);
+    if (f.rain || this.rain !== null || this.rainProgs !== null) this.rainFrame(f, w); // after the sky's update: the drop count is the rain sheet's opacity
     this.landAlphaDrawn = false;
     this.lastFrame = f;
     this.frameBegun = true;
@@ -2328,6 +2341,86 @@ export class Acgl2 {
     if (this.far === null || !this.farOn) return;
     this.far.draw(this.targetSamples(t));
     if (this.terrainArrays) this.cache.bindTextureArray(TEX_UNIT_TERRAIN, this.terrainArrays.terr.texture(0)); // the alpha list and the grass read the terrain array from this unit
+  }
+
+  // ---- Falling rain drops (rain/RainPass.ts): created when a frame first asks for them, released when a frame stops asking. A program set of their own, so a failure costs the drops (the sheets come back), not the world.
+  private rainProgs: ProgramSet | null = null;
+  private rainState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
+  private rain: RainPass | null = null;
+  /** Why the drops are off for good, or null. */
+  rainFailure: string | null = null;
+  /** This frame's drops stand in for the rain sheets. */
+  private rainReplacing = false;
+  private readonly rainStatsOut = { drops: 0, draws: 0, amount: 0, replacing: false };
+  /** The drops' counters (one object, refreshed on each read), or null while there are none. */
+  get rainStats(): Readonly<{ drops: number; draws: number; amount: number; replacing: boolean }> | null {
+    const p = this.rain;
+    if (p === null) return null;
+    const s = this.rainStatsOut, ps = p.stats;
+    s.drops = ps.drops; s.draws = ps.draws; s.amount = this.rainReplacing ? p.at.amount : 0; s.replacing = this.rainReplacing;
+    return s;
+  }
+
+  /** Per frame, after `sky.update`: follow `f.rain`. The first frame that asks compiles the program (the sheets draw until it has linked). Nothing here may throw. */
+  private rainFrame(f: FrameInput, w: World): void {
+    const ri = f.rain, sky = this.sky;
+    this.rainReplacing = false;
+    if (sky) sky.hideRainSheets = false;
+    if (!ri || this.rainState === 'failed' || !this.programs || !this.programsDone || !this.healthState.ok) { if (this.rain !== null || this.rainProgs !== null) this.rainRelease(); return; }
+    try {
+      if (this.rainState === 'none') { this.rainProgs = this.newSet(rainProgramSources()); this.rainState = 'compiling'; return; }
+      if (this.rainState === 'compiling') {
+        if (!this.setReady(this.rainProgs!)) return;
+        const fail = this.finishSet(this.rainProgs!);
+        if (fail) { this.rainFail(fail); return; }
+        this.rainState = 'ready';
+      }
+      const pass = this.rain ??= this.makeRain();
+      // Only where the after-world pass draws: indoors the back sheet still shows through the window, so nothing is replaced.
+      if (sky && f.view && this.skyAfterOn && skyDrawnThisFrame(w)) {
+        this.rainReplacing = true;
+        sky.hideRainSheets = true;
+        pass.at.amount = sky.rainAmount;
+        pass.at.timeSec = f.timeSec ?? 0;
+        pass.stage(ri, f.cameraPos, f.view);
+      } else pass.stage(null, f.cameraPos, f.view);
+    } catch (e) { this.rainFail(`rain frame threw: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+
+  /** Its own method, as `makeGrassPass`: a function holding a closure allocates its context on every call. */
+  private makeRain(): RainPass {
+    return new RainPass({
+      gl: this.gl, cache: this.cache, executor: this.executor,
+      program: () => this.rainProgs?.programs.get('rain') ?? null,
+      bindFrame: () => { this.ubos?.bind(); this.lights?.bind(); },
+    });
+  }
+
+  /** The drops, in the after-world sky pass, over the opaque world. */
+  private rainDraw(t: DrawTarget): number {
+    const pass = this.rain!;
+    if (pass.stats.drops === 0) return 0;
+    try {
+      this.bindTarget(t);
+      pass.at.heightPx = t.height;
+      return pass.draw();
+    } catch (e) { this.rainFail(`rain draw threw: ${e instanceof Error ? e.message : String(e)}`); return 0; }
+  }
+
+  private rainFail(why: string): void {
+    this.rainFailure = why;
+    console.warn('[acgl2] rain drops disabled:', why);
+    try { this.rainRelease(); } catch { this.rain = null; this.rainProgs = null; }
+    this.rainState = 'failed';
+  }
+
+  private rainRelease(): void {
+    const pass = this.rain, progs = this.rainProgs;
+    this.rain = null; this.rainProgs = null; this.rainReplacing = false;
+    if (this.sky) this.sky.hideRainSheets = false;
+    if (this.rainState !== 'failed') this.rainState = 'none';
+    pass?.dispose();
+    progs?.dispose();
   }
 
   /**
@@ -2898,6 +2991,7 @@ export class Acgl2 {
       const grad = pass === 0 ? this.skyGradient : null;
       if (grad) { if (grad.active && grad.hasGeometry) this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) { drawn++; if (this.world) this.world.stats.skyGradientDrawn = 1; } } // an inactive gradient only runs its idle bookkeeping
       if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
+      if (pass === 1 && this.rain !== null) drawn += this.rainDraw(t); // where retail draws its front sheet
       // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
       // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
       const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
@@ -3236,6 +3330,7 @@ export class Acgl2 {
     if (this.particles === null) this.particleStore?.contextLost(); // with no manager yet, nothing else tells it
     this.horizon?.contextLost();
     this.far?.contextLost(); this.far = null; this.farProgs = null; if (this.farState !== 'failed') this.farState = 'none';
+    this.rain?.contextLost(); this.rain = null; this.rainProgs = null; this.rainReplacing = false; if (this.rainState !== 'failed') this.rainState = 'none';
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
     this.grassProgs = null; this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecv = false; this.grassRecvBroken = false; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
@@ -3322,6 +3417,7 @@ export class Acgl2 {
     this.contactShadows?.dispose();
     try { this.grassRelease(); } catch { /* the grass objects are gone either way */ }
     try { this.farRelease(); } catch { /* likewise */ }
+    try { this.rainRelease(); } catch { /* likewise */ }
     this.post.dispose();
     this.softDepth.release();
     this.gpuTimer.dispose();

@@ -36,6 +36,7 @@ import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
 import { SkyVeil, type SkyVeilHost, type SkyVeilProbeDraw } from './SkyVeil.js';
 import { SkyCloudDetail } from './SkyCloudDetail.js';
 import { uniformOf } from '../gl/Locations.js';
+import { RAIN_SHEET_GFX } from '../rain/contract.js';
 
 /** What the host passes each frame (SkyboxRenderer owns the clock, the day group and the draw-state switches). */
 export interface SkyFrameInput {
@@ -87,7 +88,7 @@ interface SkyDisc { row: number; ob: OverrideBinding | null; cx: number; cy: num
 /** What the host hands over for one disc: `kind` picks the batch (a moon's disc is its first non-additive batch, the sun's is its first), `bakeId` names the content (one layer per id). */
 export interface SkyDiscSpec { kind: 'moon' | 'sun'; bakeId: string; image: RgbaImage }
 
-interface SkyObject { gfx: number; disc: SkyDisc | null; /** The moon scale about the disc centroid (1 = none). */ scale: number; rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number; /** Per batch (index = batch row - batchStart), 1 where the batch's SURFACE is an additive arc texture whose border is not black: the fragment stage fades it to black at the quad's edge. Null when no batch is. */ fade: Uint8Array | null }
+interface SkyObject { gfx: number; /** One of the two rain sheets (RAIN_SHEET_GFX). */ rain: boolean; disc: SkyDisc | null; /** The moon scale about the disc centroid (1 = none). */ scale: number; rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number; /** Per batch (index = batch row - batchStart), 1 where the batch's SURFACE is an additive arc texture whose border is not black: the fragment stage fades it to black at the quad's edge. Null when no batch is. */ fade: Uint8Array | null }
 
 export class SkyPass {
   private groups: readonly DayGroup[] | null;
@@ -98,6 +99,9 @@ export class SkyPass {
   private fogOn = 0;
   /** The DreamWeave edition's switches ride on `follow` (placement, cloud counter-scroll and the halo edge fade are one owner ruling, 2026-12-02). */
   private follow = false;
+  /** While true `draw` and `hasDraws` leave the rain sheets out (sky probes included): the drops stand in for them (`Acgl2` sets it every frame). */
+  hideRainSheets = false;
+  private readonly rain = new Float64Array(1);
   private readonly m = new Float32Array(16);
   private pipes: ExecPipeline[] | null = null;
   private pipesFor: unknown = null;
@@ -194,10 +198,14 @@ export class SkyPass {
   /** The state evaluator of the group in force (null before the first `update` and for a region with no sky). */
   get evaluator(): SkyObjectsFrame | null { return this.frame; }
 
+  /** After `update`: the largest opacity (0..1) of a visible rain sheet of the group in force, 0 for a group that does not rain now. */
+  get rainAmount(): number { return this.rain[0]!; }
+
   /** Per frame, after the host's `beginFrame` input is known: pick the day group (rebuilding on a change), evaluate every object. */
   update(f: SkyFrameInput, camera: Float64Array): void {
     if (f.dayGroup !== this.group) this.rebuild(f.dayGroup);
     const fr = this.frame;
+    this.rain[0] = 0;
     if (!fr) return;
     const hide = this.hide;
     hide.weatherEnabled = f.weatherEnabled; hide.playerOutside = f.playerOutside; hide.fogOverrideActive = f.fogOverrideActive;
@@ -209,6 +217,9 @@ export class SkyPass {
     fr.updateIn(hide);
     fr.scrollIn(f.follow);
     fr.placeIn(f.follow);
+    for (let i = 0; i < fr.count; i++) {
+      if (this.objs[i]!.rain && fr.visible[i] === 1 && fr.opacity[i]! > this.rain[0]!) this.rain[0] = Math.min(1, fr.opacity[i]!);
+    }
   }
 
   private release(): void {
@@ -230,7 +241,8 @@ export class SkyPass {
     let modelled = 0;
     for (const so of g.skyObjects) {
       const gfxId = so.defaultGFXObjectId >>> 0;
-      let entry: SkyObject = { gfx: gfxId, disc: null, scale: 1, rec: null, mesh: -1, batchStart: 0, batchEnd: 0, fade: null };
+      const rain = gfxId === RAIN_SHEET_GFX[0] || gfxId === RAIN_SHEET_GFX[1];
+      let entry: SkyObject = { gfx: gfxId, rain, disc: null, scale: 1, rec: null, mesh: -1, batchStart: 0, batchEnd: 0, fade: null };
       // Only a GfxObj (0x01) is a dome: a Setup (0x02) sky object is a script carrier (rain loops, thunder, the sky emitter), drawn by its emitters.
       if (gfxId !== 0 && (gfxId >>> 24) === 0x01) {
         const rec = lib.objectFor(gfxId, false);
@@ -240,7 +252,7 @@ export class SkyPass {
           if (mesh >= 0) {
             lib.retainObject(rec);
             const me = lib.meshes[mesh];
-            entry = { gfx: gfxId, disc: null, scale: this.scales.get(gfxId) ?? 1, rec, mesh, batchStart: me.batchStart, batchEnd: me.batchEnd, fade: null };
+            entry = { gfx: gfxId, rain, disc: null, scale: this.scales.get(gfxId) ?? 1, rec, mesh, batchStart: me.batchStart, batchEnd: me.batchEnd, fade: null };
             const geom = (me as { geom?: { positions: ArrayLike<number>; uvs: ArrayLike<number> } }).geom;
             planar.push(geom ? fitSkyPlanarUv(geom.positions, geom.uvs) : null);
             planarFor.push(this.objs.length);
@@ -280,7 +292,7 @@ export class SkyPass {
   hasDraws(pass: 0 | 1): boolean {
     const fr = this.frame;
     if (!fr) return false;
-    for (let i = 0; i < fr.count; i++) if (fr.visible[i] === 1 && fr.flags[i].isForeground === (pass === 1)) return true;
+    for (let i = 0; i < fr.count; i++) if (fr.visible[i] === 1 && fr.flags[i].isForeground === (pass === 1) && !(this.hideRainSheets && this.objs[i]!.rain)) return true;
     return false;
   }
 
@@ -360,7 +372,7 @@ export class SkyPass {
     for (let i = 0; i < fr.count; i++) {
       if (fr.visible[i] !== 1 || fr.flags[i].isForeground !== (pass === 1)) continue;
       const o = this.objs[i];
-      if (!o.rec) continue;
+      if (!o.rec || (this.hideRainSheets && o.rain)) continue;
       if (probe && probe.excludeWeather && fr.flags[i].isWeather) continue;
       // Rotation: the renderer's Euler (0, y, z) = Ry * Rz, then the 1/4 sky scale, then the position (and the group's small offset off the eye plane).
       const cy = Math.cos(fr.rotY[i]), sy = Math.sin(fr.rotY[i]), cz = Math.cos(fr.rotZ[i]), sz = Math.sin(fr.rotZ[i]);

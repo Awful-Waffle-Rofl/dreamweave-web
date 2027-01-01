@@ -37,7 +37,7 @@ function rig(opts: { linked?: boolean } = {}) {
   const cache = new GlStateCache(gl);
   const program = { name: 'rain', handle, uDraw: null, uMultiPart: null, uPass: null };
   let bound = 0;
-  const pass = new RainPass({ gl, cache, executor: new Executor(cache), program: () => (opts.linked === false ? null : program), bindFrame: () => { bound++; } });
+  const pass = new RainPass({ gl, cache, executor: new Executor(cache, null), program: () => (opts.linked === false ? null : program), bindFrame: () => { bound++; } });
   /** Stage and draw, and read back what the draw uploaded. */
   const shoot = (cam: V3, yaw: number, o: { amount?: number; time?: number; input?: RainInput | null; pitch?: number } = {}) => {
     pass.at.amount = o.amount ?? 1; pass.at.timeSec = o.time ?? 12.25; pass.at.heightPx = 1080;
