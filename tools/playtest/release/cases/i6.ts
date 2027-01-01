@@ -1,20 +1,23 @@
 /**
  * I-6: a cast that fails for a missing Foci brings a popup, at most once a minute (ACE #2952). War Magic must be trained at creation
  * (`@trainskill` does nothing here), so the plain client logs out and makes a second character with it in the page's chargen; that
- * character starts with Flame Bolt I, a Training Wand, the Foci of Strife, scarabs and tapers.
+ * character starts with Flame Bolt I, a Training Wand, the Foci of Strife (attuned: sold, not dropped), scarabs and tapers.
  */
 import { randomBytes } from 'node:crypto';
 import type { Page } from 'playwright';
 import { createCharacterIfNeeded } from '../../../lib/game-session.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { api, clearMonsters, found, goTo, q, tail } from '../quest-kit.ts';
+import { handOver, walkTo } from './common.ts';
 
 const FOCI = 'Foci of Strife';
-const COMPONENTS = [FOCI, 'Lead Scarab', 'Prismatic Taper'];
 const DRUDGE = 7; // Drudge Skulker
 const SPELL = 27; // Flame Bolt I
 // An empty mountain lifestone far from the towns: the drudge is the only creature, and nobody else is there for the smite.
-const SPOT = { cell: 0x49f0001c, x: 84, y: 77, z: 170.5 };
+const SPOT = { cell: 0x4fc30025, x: 111, y: 96, z: 0.01 };
+const SHOP = { cell: 0xa9b40141, x: 139.2, y: 20, z: 94.005 };
+const BUYER = 'Shopkeeper Renald the Elder';
+const FOCI_WCID = 15271;
 const WANT = /cannot cast this War Magic spell because you have no Foci of Strife or Infused War Magic augmentation/;
 const WHERE = /Buy a Foci of Strife from Aun Amanaualuan/;
 
@@ -62,18 +65,18 @@ export const i6: ReleaseCase = {
     const { staff, plain } = ctx;
     const name = await warMage(ctx, plain);
     const mage = Object.create(plain, { name: { get: () => name } }) as ReleaseClient;
+    await goTo(ctx, staff, SHOP, mage);
+    const known = await mage.evaluate<string>(`JSON.stringify(window.__acAgent.spells('Flame Bolt', 10).map((s) => s.name))`);
+    ctx.require(known.includes('Flame Bolt I'), `the new character does not know Flame Bolt I: ${known}`);
+    ctx.require((await count(mage, FOCI)) > 0, `the new character starts without ${FOCI}: ${(await mage.inventory()).map((i) => i.name).join(', ')}`);
+    await walkTo(ctx, mage, BUYER);
+    const sold = await api(mage, `sell(${q(FOCI)}, null, ${q(BUYER)})`);
+    await mage.sleep(2000);
+    ctx.require((await count(mage, FOCI)) === 0, `the starter Foci (attuned, so it cannot be dropped) was not sold: ${sold.message}`);
+    await api(mage, 'close()');
     await goTo(ctx, staff, SPOT);
     await clearMonsters(ctx, staff, [mage]);
     await goTo(ctx, staff, SPOT, mage);
-
-    const known = await mage.evaluate<string>(`JSON.stringify(window.__acAgent.spells('Flame Bolt', 10).map((s) => s.name))`);
-    ctx.require(known.includes('Flame Bolt I'), `the new character does not know Flame Bolt I: ${known}`);
-    for (const c of COMPONENTS) {
-      ctx.require((await count(mage, c)) > 0, `the new character starts without ${c}: ${(await mage.inventory()).map((i) => i.name).join(', ')}`);
-      let answer = '';
-      for (let n = 0; n < 6 && (await count(mage, c)) > 0; n++) { answer = (await api(mage, `drop(${q(c)})`)).message; await mage.sleep(1200); }
-      ctx.require((await count(mage, c)) === 0, `could not drop ${c}: ${answer}`);
-    }
     await api(mage, `equip(${q('Training Wand')})`);
     await mage.sleep(2000);
     await staff.send(`@create ${DRUDGE}`, { timeoutMs: 3000, quietMs: 300 });
@@ -95,15 +98,7 @@ export const i6: ReleaseCase = {
 
     await api(mage, `combatMode('peace')`);
     await mage.sleep(1500);
-    for (const c of COMPONENTS) {
-      for (let n = 0; n < 6; n++) {
-        const lies = await mage.evaluate<boolean>(`window.__acAgent.observe({ radius: 8, max: 60, full: true }).nearby.some((o) => o.name.includes(${q(c)}))`);
-        if (!lies) break;
-        await api(mage, `pickUp(${q(c)})`);
-        await mage.sleep(1200);
-      }
-      ctx.require((await count(mage, c)) > 0, `could not pick ${c} back up`);
-    }
+    await handOver(ctx, staff, mage, FOCI_WCID);
     await api(mage, `equip(${q('Training Wand')})`);
     await mage.sleep(1000);
     await api(mage, `combatMode('magic')`);

@@ -4,7 +4,7 @@
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { handOver } from './common.ts';
-import { api, clearMonsters, found, goTo, held, hex4, landblock, movedTo, MULE_LINE, nearby, q, seen, tail, useThing } from '../quest-kit.ts';
+import { api, clearMonsters, found, goTo, held, hex4, landblock, movedTo, makeMuleHere, MULE_LINE, nearby, q, seen, tail, useThing } from '../quest-kit.ts';
 import { BY_OZAWA } from '../prepare.ts';
 
 const STIPEND = 46423;
@@ -105,12 +105,13 @@ async function trade(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient
 export const c1: ReleaseCase = {
   id: 'C-1',
   title: 'Mule characters are kept out of quest rewards',
-  needs: { clients: ['staff', { role: 'plain', as: 'mule', mule: true }, { role: 'plain', as: 'control' }] },
+  needs: { clients: ['staff', { role: 'plain', as: 'mule' }, { role: 'plain', as: 'control' }] },
   timeLimitS: 600,
   async run(ctx: CaseContext) {
     const staff = ctx.staff;
     const mule = ctx.client('mule');
     const control = ctx.client('control');
+    await makeMuleHere(ctx, staff, mule);
     // Each part stands alone: one that cannot be reached leaves the others to be judged.
     for (const [label, part] of [['Monroe', () => monroe(ctx, staff, mule, control)], ['Runed Chest', () => chest(ctx, staff, mule, control)], ["Browerk's Hide", () => hide(ctx, staff, mule, control)], ['Viridian Portal', () => portal(ctx, staff, mule)], ['vendor and trade-in', () => trade(ctx, staff, mule)]] as const) {
       try { await part(); } catch (e) { ctx.skip(label, (e as Error).message); }

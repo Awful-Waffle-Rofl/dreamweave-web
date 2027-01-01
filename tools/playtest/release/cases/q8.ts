@@ -22,7 +22,10 @@ export const q8: ReleaseCase = {
     await goTo(ctx, staff, { ...BY_OZAWA, realm: 1 }, plain);
     ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
     await selectClient(ctx, staff, plain);
-    for (const step of ['priest', 'gladiator']) await staff.send(`@qst stamp QuestTracker:${GUIDE}:${step}`, { until: /stamped|Couldn't/i, timeoutMs: 4000 });
+    for (const step of ['priest', 'gladiator']) {
+      const said = await staff.send(`@qst stamp QuestTracker:${GUIDE}:${step}`, { until: /stamped|Couldn't|not found/i, timeoutMs: 5000 });
+      ctx.require(found(said, /stamped/i), `@qst stamp of step ${step} did not take: ${tail(said)}`);
+    }
     const tracked = await plain.send(`/quest track ${GUIDE}`, { until: /Tracking:|No quest|locked|requires|not /i, timeoutMs: 6000 });
     ctx.require(found(tracked, /Tracking:/), `could not track: ${tail(tracked)}`);
     const next = await plain.send('/quest next', { timeoutMs: 6000, quietMs: 900 });

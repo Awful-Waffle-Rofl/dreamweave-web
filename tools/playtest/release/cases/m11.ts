@@ -4,10 +4,10 @@
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { ensureHeld } from './common.ts';
-import { api, clearMonsters, found, goTo, guidArg, q, tail } from '../quest-kit.ts';
+import { api, clearMonsters, found, goTo, guidArg, tail } from '../quest-kit.ts';
 
 const EFFIGY = 1003152;
-const SPOT = { cell: 0x49f0001c, x: 92, y: 77, z: 170.5 };
+const SPOT = { cell: 0x4fc30025, x: 103, y: 96, z: 0.01 }; // flat ground at a remote lifestone
 
 async function attune(ctx: CaseContext, staff: ReleaseClient, creature: number, name: string): Promise<string> {
   const before = new Set((await staff.inventory()).filter((i) => i.wcid === EFFIGY).map((i) => i.guid));
@@ -18,9 +18,10 @@ async function attune(ctx: CaseContext, staff: ReleaseClient, creature: number, 
     await api(raw.staff, `appraise(${guidArg(effigy.guid)})`);
     await raw.staff.send('@delete', { timeoutMs: 3000, quietMs: 500 });
   });
-  await staff.send(`@create ${creature}`, { timeoutMs: 3000, quietMs: 300 });
-  const target = await staff.waitFor(async () => staff.evaluate<number>(`(window.__acAgent.observe({ radius: 20, max: 60, full: true }).nearby.find((o) => o.name === ${q(name)}) || {}).guid || 0`), 8000);
-  ctx.require(target, `the created ${name} is not in view`);
+  const created = await staff.send(`@create ${creature}`, { until: /has created /i, timeoutMs: 8000 });
+  const target = Number(/has created .*\((0x[0-9A-F]+)\)/i.exec(created.join(' '))?.[1] ?? 0);
+  ctx.require(target, `@create ${creature} made nothing: ${tail(created)}`);
+  await staff.sleep(1500);
   const since = await staff.mark();
   await staff.evaluate(`window.__acAgent.useOn(${guidArg(effigy.guid)}, ${guidArg(target)})`);
   await staff.sleep(5000);

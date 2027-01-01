@@ -3,7 +3,7 @@
  * through `evaluate`, so it works for every client, whatever its agent port can do.
  */
 import { countWcid, firstMatch, type CaseContext, type ReleaseClient } from './lib.ts';
-import { OZAWA } from './prepare.ts';
+import { BY_OZAWA, OZAWA } from './prepare.ts';
 import { landblockOf, summon, teleloc, walkTo, type Spot } from './cases/common.ts';
 
 export const MULE_LINE = /A mule cannot make quest progress\./;
@@ -74,6 +74,22 @@ export async function clearMonsters(ctx: CaseContext, staff: ReleaseClient, ours
   const strangers = (await nearby(staff, 200)).filter((o) => o.kind === 'player' && !names.has(o.name.replace(/^\+/, '')));
   if (strangers.length > 0) return ctx.log(`  not smiting, others are here: ${strangers.map((o) => o.name).join(', ')}`);
   await staff.send('@smite all', { timeoutMs: 3000, quietMs: 500 });
+}
+
+/** A new plain character becomes a mule at Ozawa Nen (two Yes dialogs), through the page's own use. It cannot be undone. */
+export async function makeMuleHere(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient): Promise<string[]> {
+  await goTo(ctx, staff, { ...BY_OZAWA, realm: 1 }, mule);
+  await mule.dismissPopups();
+  await walkTo(ctx, mule, OZAWA);
+  await mule.sleep(1500);
+  const since = await mule.mark();
+  await api(mule, `use(${q(OZAWA)})`);
+  const first = await mule.answerDialog('Yes', { timeoutMs: 15_000 });
+  await mule.answerDialog('Yes', { timeoutMs: 15_000, after: first });
+  const made = await mule.waitLine(/You are now a mule/, since, 10_000);
+  ctx.require(made.line, `the character did not become a mule: ${made.lines.slice(-6).join(' | ')}`);
+  await mule.sleep(2000);
+  return mule.linesSince(since);
 }
 
 /** Staff selects a client's character (the target of `@qst`). */
