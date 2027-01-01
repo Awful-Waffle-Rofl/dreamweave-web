@@ -1,5 +1,5 @@
 /**
- * Falling rain drops (a trial, rain/contract.ts; NOT retail): the pass. One attribute-less instanced draw (shaders/rain.ts), drawn where the sky's front sheet is (`drawSky(t, 1)`).
+ * Falling rain drops (rain/contract.ts; NOT retail): the pass. One attribute-less instanced draw (shaders/rain.ts), drawn where the sky's front sheet is (`drawSky(t, 1)`).
  * `stage` (per frame, by `Acgl2.beginFrame`) works out the drop count and the uniforms, in doubles; `draw` uploads them and issues the draw. No uniform block and no buffer.
  * With no input, no drops or no linked program `draw` returns before any GL call. Nothing allocates per frame: the per-frame doubles travel in the typed array `at`, never as call arguments or returns.
  */

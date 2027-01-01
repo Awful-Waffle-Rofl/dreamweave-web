@@ -275,7 +275,7 @@ export interface FrameInput {
   /** Far scenery (Enhanced, far/FarScenery.ts): trees past the object ring as cards baked from their real models. Absent or null: none, and everything of it is released. */
   farScenery?: FarInput | null;
   /**
-   * Falling rain drops (a trial, rain/contract.ts) in place of the sky's two rain sheets. Absent or null: the sheets, and everything of the drops is released. The sheets also keep drawing until
+   * Falling rain drops (rain/contract.ts) in place of the sky's two rain sheets. Absent or null: the sheets, and everything of the drops is released. The sheets also keep drawing until
    * the `rain` program has linked, wherever the after-world sky pass does not draw, and for good after a failure (one console.warn).
    */
   rain?: RainInput | null;

@@ -9,6 +9,7 @@ import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { grassRecord } from '../packages/world-geom/src/records/grass.js';
 import { RAIN_DEFAULTS } from '../packages/acgl2/src/rain/contract.js';
+import { rainDropsOn } from '../packages/renderer/src/dreamweave/gfx/rain.js';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { createWorldReadyGate } from '../packages/renderer/src/dreamweave/acgl2/worldReady.ts';
 import { linkQueueFor } from '../packages/acgl2/src/gl/LinkQueue.ts';
@@ -414,7 +415,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { treesRow?: () => boolean; farRow?: 'retail' | 'high'; notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
+function rig(opts: { treesRow?: () => boolean; rainDrops?: () => boolean; farRow?: 'retail' | 'high'; notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; coverFocus?: (out: { bx: number; by: number }) => void; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter; coverLoadOn?: () => boolean; linkQueueOn?: () => boolean; oneCopyOn?: () => boolean; onRestored?: () => void; links?: DoorLinks; gfxEffects?: NonNullable<Parameters<typeof installAcgl2>[0]['gfxEffects']> } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -444,7 +445,7 @@ function rig(opts: { treesRow?: () => boolean; farRow?: 'retail' | 'high'; notic
   const inst = installAcgl2({
     host, search: opts.search ?? '', notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
     roots: { skyPresent: opts.skyPresentFn ?? (() => !!opts.skyPresent) },
-    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, farLodScheme: () => opts.farRow ?? 'high', ...(opts.treesRow ? { farSceneryRow: opts.treesRow } : {}), landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, farLodScheme: () => opts.farRow ?? 'high', ...(opts.treesRow ? { farSceneryRow: opts.treesRow } : {}), ...(opts.rainDrops ? { rainDrops: opts.rainDrops } : {}), landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
     worldParticles: opts.worldParticles,
@@ -725,13 +726,18 @@ describe('acgl2 world feed', () => {
     const b = fakeAcgl2(), none = rig({ acgl2: b }); expect(await none.enable()).toBe(true);
     none.frame(); expect(b.seenFar.at(-1)).toBeNull();
   });
-  it('knobs.rain reaches the frame and is read again every frame; off by default', async () => {
-    const a = fakeAcgl2(), r = rig({ acgl2: a }); expect(await r.enable()).toBe(true);
+  it('the preset\'s rain drops reach the frame, read again every frame; knobs.rain forces them either way; none without a source', async () => {
+    let on = false;
+    const a = fakeAcgl2(), r = rig({ acgl2: a, rainDrops: () => on }); expect(await r.enable()).toBe(true);
     const next = (): unknown => { r.frame(); return a.seenRain.at(-1); };
     expect(next()).toBeNull();
-    r.inst.handle.knobs.rain = true; expect(next()).toEqual(RAIN_DEFAULTS);
-    r.inst.handle.knobs.rain = { drops: 3000 }; expect(next()).toEqual({ ...RAIN_DEFAULTS, drops: 3000 });
+    on = true; expect(next()).toEqual(RAIN_DEFAULTS);
     r.inst.handle.knobs.rain = false; expect(next()).toBeNull();
+    on = false; r.inst.handle.knobs.rain = true; expect(next()).toEqual(RAIN_DEFAULTS);
+    r.inst.handle.knobs.rain = { drops: 3000 }; expect(next()).toEqual({ ...RAIN_DEFAULTS, drops: 3000 });
+    r.inst.handle.knobs.rain = null; expect(next()).toBeNull();
+    const b = fakeAcgl2(), none = rig({ acgl2: b }); expect(await none.enable()).toBe(true);
+    none.frame(); expect(b.seenRain.at(-1)).toBeNull();
   });
   it('info().rain reports the rain drops, built on request; null for a core without them', async () => {
     const rain = { drops: 3000, draws: 1, amount: 0.5, replacing: true, failure: null };
@@ -1987,7 +1993,7 @@ describe('what the front door guesses is what build() passes to the instance', (
     const acgl2 = fakeAcgl2();
     const plans: unknown[] = [];
     acgl2.prepare = (plan: unknown) => { plans.push(plan); };
-    const r = rig({ acgl2, search, linkQueueOn: () => true, oneCopyOn: () => oneCopy, gfxEffects: () => ({ ...presetEffects(preset) }) });
+    const r = rig({ acgl2, search, linkQueueOn: () => true, oneCopyOn: () => oneCopy, rainDrops: () => rainDropsOn(preset), gfxEffects: () => ({ ...presetEffects(preset) }) });
     await r.settle();
     r.inst.worldReady.prepare!();
     const init = r.loads.inits[0] as unknown as { textures: { filterSpace: string }; particleRecords?: boolean; executor: { multidraw: boolean }; look: string; oneCopy: boolean; linkQueue?: boolean };

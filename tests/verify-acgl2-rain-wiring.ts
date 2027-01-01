@@ -8,6 +8,8 @@ import { RAIN_DEFAULTS } from '../packages/acgl2/src/rain/contract.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { acgl2SearchFor, createAcgl2Handle, rainInput } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { programPlan } from '../packages/renderer/src/dreamweave/acgl2/programPlan.ts';
+import { createGfxSettings } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { createRainDrops, rainDropsOn } from '../packages/renderer/src/dreamweave/gfx/rain.js';
 import { rainRig, type RainRig } from './_harness/acgl2RainRig.ts';
 
 const ON = { rain: RAIN_DEFAULTS };
@@ -178,22 +180,33 @@ describe('release and restore', () => {
   });
 });
 
-describe('the dev switch', () => {
-  const input = (search: string) => rainInput(createAcgl2Handle(search).knobs.rain);
-  it('?acgl2rain=1 (true, on, yes) gives the defaults; anything else, and a player build, give nothing', () => {
-    for (const s of ['?acgl2rain=1', '?acgl2rain=true', '?acgl2rain=ON', '?acgl2rain= yes ']) expect(input(s), s).toEqual(RAIN_DEFAULTS);
-    for (const s of ['', '?acgl2rain', '?acgl2rain=', '?acgl2rain=0', '?acgl2rain=2', '?acgl2rain=off', acgl2SearchFor('?acgl2rain=1', false)]) expect(input(s), s).toBeNull();
-    expect(rainInput(false)).toBeNull();
+describe('when the drops are on', () => {
+  const answers = (search: string) => { const k = createAcgl2Handle(search).knobs.rain; return [rainInput(k, false), rainInput(k, true)]; };
+  it('the preset decides; ?acgl2rain=1 or 0 forces them either way; a player build ignores the address', () => {
+    for (const s of ['?acgl2rain=1', '?acgl2rain=true', '?acgl2rain=ON', '?acgl2rain= yes ']) expect(answers(s), s).toEqual([RAIN_DEFAULTS, RAIN_DEFAULTS]);
+    for (const s of ['?acgl2rain=0', '?acgl2rain=false', '?acgl2rain=OFF', '?acgl2rain=no']) expect(answers(s), s).toEqual([null, null]);
+    for (const s of ['', '?acgl2rain', '?acgl2rain=', '?acgl2rain=2', acgl2SearchFor('?acgl2rain=1', false), acgl2SearchFor('?acgl2rain=0', false)]) expect(answers(s), s).toEqual([null, RAIN_DEFAULTS]);
   });
-  it('an object overrides the fields it names, and one object is reused', () => {
-    const got = rainInput({ drops: 3000 });
+  it('an object forces them on and overrides the fields it names, and one object is reused', () => {
+    const got = rainInput({ drops: 3000 }, false);
     expect(got).toEqual({ ...RAIN_DEFAULTS, drops: 3000 });
-    expect(rainInput({ brightness: 0.5 })).toBe(got);
+    expect(rainInput({ brightness: 0.5 }, true)).toBe(got);
     expect(got).toEqual({ ...RAIN_DEFAULTS, brightness: 0.5 });
   });
-  it('the program plan asks for the drops only with the switch on', () => {
-    const knobs = (rain: boolean | null) => ({ grass: null, grassStyle: null, grassShadow: null, farScenery: false, rain });
-    expect(programPlan({}, knobs(true), false).rain).toBe(true);
-    expect(programPlan({}, knobs(null), false)).not.toHaveProperty('rain');
+  it('the program plan follows the same rule', () => {
+    const plan = (rain: boolean | null, on: boolean) => programPlan({}, { grass: null, grassStyle: null, grassShadow: null, farScenery: false, rain }, false, on);
+    expect([plan(true, false).rain, plan(null, true).rain]).toEqual([true, true]);
+    for (const p of [plan(null, false), plan(false, true)]) expect(p).not.toHaveProperty('rain');
+  });
+  it('on for Low, Medium and High, never Classic, and it follows a preset change (a shed one too) without asking the controller again', () => {
+    expect((['classic', 'low', 'medium', 'high'] as const).map(rainDropsOn)).toEqual([false, true, true, true]);
+    const real = createGfxSettings({ isSoftware: () => false, storage: null, url: '' });
+    real.setPreset('classic', { persist: false });
+    let gets = 0;
+    const on = createRainDrops({ get: () => { gets++; return real.get(); }, subscribe: (fn) => real.subscribe(fn) });
+    expect(on()).toBe(false);
+    real.setPreset('low', { persist: false }); expect(on()).toBe(true);
+    real.setPreset('classic', { persist: false }); expect(on()).toBe(false);
+    expect(gets).toBe(1);
   });
 });

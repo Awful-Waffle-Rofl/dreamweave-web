@@ -1,5 +1,5 @@
 /**
- * `rain` program (a trial, rain/contract.ts; NOT retail): falling streaks, ONE instanced attribute-less draw. `gl_InstanceID` names a drop and `gl_VertexID` (0..3) a corner of its
+ * `rain` program (rain/contract.ts; NOT retail): falling streaks, ONE instanced attribute-less draw. `gl_InstanceID` names a drop and `gl_VertexID` (0..3) a corner of its
  * TRIANGLE_STRIP: 0, 1 at the head, 2, 3 at the tail, the low bit the side.
  *
  * World fixed: a drop's world position is `r * box + s * velocity * time` wrapped to the box, whatever the camera does; only which copy of the box it is shown in follows the camera.

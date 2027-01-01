@@ -1,5 +1,5 @@
 /**
- * Falling rain drops (a trial, off by default; NOT retail): the shared contract. Import-free, so the host can take it without loading the renderer.
+ * Falling rain drops (NOT retail; on with every preset but Classic, renderer dreamweave/gfx/rain.ts): the shared contract. Import-free, so the host can take it without loading the renderer.
  * In place of the two scrolling rain sheets of the sky, thin streaks fall in world space inside a box that follows the camera (shaders/rain.ts).
  */
 /** What a frame asks for (`FrameInput.rain`). Absent or null: the retail sheets, and nothing of this exists. */

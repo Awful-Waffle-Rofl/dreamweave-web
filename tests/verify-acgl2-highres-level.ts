@@ -111,7 +111,7 @@ describe('acgl2 host: FrameInput.environmentHighRes is the HiFi dat only at Very
     const builder = new FrameInputBuilder({
       camera: recordOfCamera(camera),
       ...acgl2FrameSources({
-        degrade: new DegradeLod(null), textures: prefs, detail: new DetailTexturing(), farLodScheme: () => 'retail', farSceneryRow: () => false, multiPassAlpha: () => false,
+        degrade: new DegradeLod(null), textures: prefs, detail: new DetailTexturing(), farLodScheme: () => 'retail', farSceneryRow: () => false, rainDrops: () => false, multiPassAlpha: () => false,
         highResDb: () => (hifi.shared ? hifi.db : null),
       }),
     });
@@ -290,7 +290,7 @@ describe('acgl2 per frame: what the host builds reaches the library', () => {
     camera.updateMatrixWorld();
     const builder = new FrameInputBuilder({
       camera: recordOfCamera(camera),
-      ...acgl2FrameSources({ degrade: new DegradeLod(null), textures: prefs, detail: new DetailTexturing(), farLodScheme: () => 'retail', farSceneryRow: () => false, multiPassAlpha: () => false, highResDb: () => db }),
+      ...acgl2FrameSources({ degrade: new DegradeLod(null), textures: prefs, detail: new DetailTexturing(), farLodScheme: () => 'retail', farSceneryRow: () => false, rainDrops: () => false, multiPassAlpha: () => false, highResDb: () => db }),
     });
     prefs.setHighResMounted(true);
     prefs.set({ environmentTextureDetail: 0 });
