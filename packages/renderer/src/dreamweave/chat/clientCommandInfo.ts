@@ -13,6 +13,8 @@ export interface ClientCommandEntry {
   readonly name: string;
   readonly handler: unknown;
   readonly help: string | null;
+  /** A DreamWeave command's own description (retail's come from `help`). */
+  readonly description?: string;
 }
 
 const MAX_DESCRIPTION = 110;
@@ -43,7 +45,7 @@ export function clientSuggestCommands(entries: readonly ClientCommandEntry[]): S
   for (const e of entries) {
     if (!e.name || !e.handler) continue;
     let usage = '';
-    let description = '';
+    let description = oneLine(e.description ?? '', MAX_DESCRIPTION);
     if (e.help) {
       const summary = retailHelp(e.help, HelpType.Summary, e.name, '');
       if (summary) {

@@ -67,6 +67,9 @@ export interface SnapControllerDeps {
   applyWebLayout?(): void;
 }
 
+/** The transaction dock (6) and the assess window (7): the reset covers them though they never snap. */
+const RESET_ONLY_WINDOW_IDS: readonly number[] = [6, 7];
+
 export class SnapController implements WindowSnapHooks {
   private layout: UiLayout = { windows: new Map() };
   private isLoaded = false;
@@ -367,8 +370,10 @@ export class SnapController implements WindowSnapHooks {
       store.replaceAll(new Map()); // from here the desktop layout is not read again
       if (!this.isLoaded) this.resetBeforeLoad = true;
     }
-    this.deps.resetSizes?.(SNAPPABLE_WINDOW_IDS); // first: the positions below resolve against the new sizes
-    this.deps.clearGeometry(SNAPPABLE_WINDOW_IDS.filter((id) => !defaults.windows.has(id)));
+    // With the web layout the transaction dock and the assess window go back too; neither snaps.
+    const reset = store ? [...SNAPPABLE_WINDOW_IDS, ...RESET_ONLY_WINDOW_IDS] : SNAPPABLE_WINDOW_IDS;
+    this.deps.resetSizes?.(reset); // first: the positions below resolve against the new sizes
+    this.deps.clearGeometry(reset.filter((id) => !defaults.windows.has(id)));
     if (store) this.deps.applyWebLayout?.();
     this.resetting = false;
     this.placeDocks();

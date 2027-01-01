@@ -340,6 +340,7 @@ import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweav
 import { PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
+import { registerResetUiCommand } from './dreamweave/ui/snap/resetUiCommand.js';
 import { TellPartners } from './dreamweave/chat/tellPartners.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { agentYawHost } from './dreamweave/autoplay/agentYawHost.js';
@@ -16958,6 +16959,8 @@ async function main() {
     gameUI.callbacks.onRemoveFriend = (guid: number) => {
       sendGameAction?.(GameActionType.RemoveFriend, buildRemoveFriendPayload(guid));
     };
+
+    if (isDreamWeave()) registerResetUiCommand(retailCommands, () => gameUI.windowSnap?.resetLayout());
 
     // DreamWeave chat command suggestions: the active command table, and the server's list when it has answered.
     commandList.installCallbacks(gameUI.callbacks, () => retailCommands.entries());
