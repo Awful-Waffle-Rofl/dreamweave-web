@@ -5,7 +5,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createSocket } from 'node:dgram';
-import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -83,12 +83,26 @@ export async function waitUntil(what: string, ms: number, probe: () => Promise<b
 
 const children = new Set<ChildProcess>();
 
+// A job killed outright (SIGKILL) runs no teardown, and children in their own groups outlive it: a small shell
+// watches this process and then kills every group it ever started.
+let groupsFile: string | null = null;
+function watch(pid: number): void {
+  if (!groupsFile) {
+    groupsFile = join(mkdtempSync(join(tmpdir(), 'dwr-watch-')), 'groups');
+    writeFileSync(groupsFile, '');
+    // bash, not sh: dash's kill does not take a negative process group.
+    spawn('bash', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 2; done; while read -r g; do kill -KILL -- "-$g" 2>/dev/null; done < "$2"; rm -rf "$(dirname "$2")"', 'bash', String(process.pid), groupsFile], { stdio: 'ignore', detached: true }).unref();
+  }
+  appendFileSync(groupsFile, `${pid}\n`);
+}
+
 /** Every child in its own process group, so teardown takes its grandchildren too. */
 export function start(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; log: string; stdin?: number | 'ignore' }): ChildProcess {
   const fd = openSync(opts.log, 'a');
   const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: [opts.stdin ?? 'ignore', fd, fd], detached: true });
   closeSync(fd);
   children.add(child);
+  if (child.pid !== undefined) watch(child.pid);
   child.once('exit', () => children.delete(child));
   child.on('error', (e) => console.error(`[realm] ${cmd}: ${e.message}`));
   return child;
@@ -106,6 +120,17 @@ export async function stop(c: ChildProcess, ms = 15_000, sig: NodeJS.Signals = '
   const end = Date.now() + ms;
   while (!exited(c) && Date.now() < end) await sleep(200);
   signalGroup(c, 'SIGKILL');
+}
+
+/**
+ * Kill whatever still carries `marker` (the run folder) in its environment: the command's helpers that made process
+ * groups of their own, such as the ac-agent daemons of a runner that was ended.
+ */
+export function killByEnv(marker: string): void {
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+    try { if (readFileSync(`/proc/${name}/environ`, 'utf8').includes(marker)) process.kill(Number(name), 'SIGKILL'); } catch { /* gone, or not ours */ }
+  }
 }
 
 export async function stopAll(): Promise<void> { await Promise.all([...children].map((c) => stop(c, 10_000))); }
@@ -277,15 +302,26 @@ export async function startBridge(udpPort: number, log: string): Promise<string>
 /** The fixed page ports: an origin the browser has seen keeps its imported game files. */
 const PAGE_PORTS = [3310, 3311, 3312, 3313, 3314, 3315, 3316, 3317];
 
+/**
+ * The queue's own page port for the browser slot AC_ATTACH names (the rule of the release check's slotVitePort): the
+ * slot's profile already holds the game files for that origin, so no job imports 1.3 GB again.
+ */
+export function slotPagePort(attach: string | undefined): number | null {
+  const n = Number(/:(\d+)\/?$/.exec(attach ?? '')?.[1] ?? NaN) % 100;
+  if (n === 0) return 3290;
+  return n >= 1 && n <= 40 ? 3300 + n - 1 : null;
+}
+
 /** This worktree as the agent TEST build, as tools/playtest/session.ts serves it. */
 export async function startPage(log: string): Promise<string> {
-  for (const port of PAGE_PORTS) {
+  const slot = slotPagePort(process.env.AC_ATTACH);
+  for (const port of [...(slot ? [slot] : []), ...PAGE_PORTS]) {
     if (!(await tcpFree(port))) continue;
-    const child = start('node', ['node_modules/.bin/vite', '--port', String(port), '--strictPort'], {
+    const child = start('node', ['node_modules/.bin/vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
       cwd: REPO, log,
       env: { ...process.env, ACJS_VITE_NO_RELOAD: '1', ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', NODE_OPTIONS: '--max-old-space-size=2048' },
     });
-    const base = `http://localhost:${port}/`;
+    const base = `http://127.0.0.1:${port}/`;
     try {
       await waitUntil('vite', 180_000, () => fetch(base, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false), () => exited(child) ? `exited\n${tail(log)}` : null);
       return base;

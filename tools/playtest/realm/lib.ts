@@ -95,7 +95,9 @@ export function renderConfig(exampleText: string, o: ServerConfigInput): string 
   const c = parseJsonWithComments(exampleText) as Obj;
   c.Server.WorldName = 'ReleaseRealm';
   Object.assign(c.Server.Network, { Host: '127.0.0.1', Port: o.udpPort, MaximumAllowedSessionsPerIPAddress: -1 });
-  c.Server.Accounts.AllowAutoAccountCreation = false;
+  // As on the local server and in ACE's example config: a login with a new account name creates it. The release
+  // check makes each new plain character that way (the console's accountcreate stays the way to choose an access level).
+  c.Server.Accounts.AllowAutoAccountCreation = true;
   Object.assign(c.Server, { DatFilesDirectory: o.datDir, ModsDirectory: o.modsDir, AutoTestCommandsAllowed: true, ShutdownInterval: '0' });
   for (const [key, database] of [['Authentication', o.db.authDb], ['Shard', o.db.shardDb], ['World', o.db.worldDb]] as const) {
     Object.assign(c.MySql[key], { Host: '127.0.0.1', Port: o.db.port, Database: database, Username: o.db.user, Password: o.db.password });
