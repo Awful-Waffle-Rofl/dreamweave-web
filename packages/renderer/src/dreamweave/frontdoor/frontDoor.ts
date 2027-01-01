@@ -26,7 +26,7 @@ import { ACE_RELEASE_MS, type NoticeCause } from './handoff.js';
 import type { DoorSessionPort } from './doorSession.js';
 import type { DoorConnection } from './doorConnection.js';
 import { CREATOR_COPY } from '../onboarding/copy.js';
-import { bestLevel, clearAccountLevel, setAccountBestLevel } from '../guides/accountLevel.js';
+import { bestLevel, characterCreated, clearAccountLevel, setAccountBestLevel } from '../guides/accountLevel.js';
 import { closeGuidesPanel, openGuidesPanel } from '../guides/panel.js';
 import type { GuideSource } from '../guides/guideList.js';
 import type { ClipSet, SeriesId } from '../guides/contract.js';
@@ -408,6 +408,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
         // The character exists on the server: ALWAYS list it (even when the player left the screen mid-create) ...
         // Only for the account that made it: a different sign-in since must not receive the character.
         record: ({ name, guid, username }) => {
+          characterCreated(guid);
           store.update((s) => (s.session && s.session.username === username && !s.session.characters.some((c) => c.name.toLowerCase() === name.toLowerCase())
             ? { ...s, session: { ...s.session, characters: [...s.session.characters, { guid, name, deleted: false }] } } : s));
         },

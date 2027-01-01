@@ -23,7 +23,7 @@ import { configureGuides } from '../packages/renderer/src/dreamweave/guides/inGa
 import { patchSeenListeners } from '../packages/renderer/src/dreamweave/guides/seen.js';
 import { createHelpIcon } from '../packages/renderer/src/dreamweave/guides/helpMenu.js';
 import { STRIP_ROOT_ID } from '../packages/renderer/src/dreamweave/guides/chrome.js';
-import { accountBestLevel } from '../packages/renderer/src/dreamweave/guides/accountLevel.js';
+import { accountBestLevel, bestLevel, characterCreated } from '../packages/renderer/src/dreamweave/guides/accountLevel.js';
 import { createStartGuide } from '../packages/renderer/src/dreamweave/guides/startGuide.js';
 import { GUIDES_PANEL_ID, closeGuidesPanel, openGuidesPanel } from '../packages/renderer/src/dreamweave/guides/panel.js';
 import { resetGuideStorage } from '../packages/renderer/src/dreamweave/guides/storage.js';
@@ -409,6 +409,17 @@ describe('review fixes on the door', () => {
     expect(again.block()).toBeNull();
     await again.update({ kind: 'ready', persistWarning: false });
     expect(again.card()).toBeNull();
+  });
+
+  it('the best level: one unknown character makes it uncertain, unless another is past the new-player levels', () => {
+    const slots = [{ guid: 901, deleted: false }, { guid: 902, deleted: false }];
+    const of = (level: number) => ({ characters: [{ guid: 901, level }] });
+    expect(bestLevel(slots, of(5))).toBeNull();
+    expect(bestLevel(slots, of(20))).toBe(20);
+    expect(bestLevel([slots[0], { guid: 902, deleted: true }], of(5))).toBe(5);
+    characterCreated(902);
+    expect(bestLevel(slots, of(5))).toBe(5);
+    expect(bestLevel(slots, { characters: [{ guid: 901, level: 5 }, { guid: 902, level: 7 }] })).toBe(7);
   });
 
   it('D2: a character being deleted does not count toward the best level', async () => {

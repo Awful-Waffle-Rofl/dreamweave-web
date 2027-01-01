@@ -75,7 +75,7 @@ ${R} .dwfd-guide-compact .dwfd-guide-play{width:38px;height:38px}
 .dwfd-guide-compact[data-started] .dwfd-guide-foot{flex-direction:row;justify-content:space-between}
 ${R}[data-fit="fit"] .dwfd-guide-compact[data-started] .dwfd-guide-row{flex-direction:row;align-items:center}
 ${R}[data-fit="fit"] .dwfd-guide-compact[data-started] .dwfd-guide-foot{flex-direction:column;justify-content:flex-start}
-${R}[data-fit="fit"] .dwfd-guide-compact[data-started] .dwfd-guide-frame{position:fixed;z-index:6;right:clamp(16px,3vw,40px);top:50%;transform:translateY(-50%);width:min(640px,52vw);box-shadow:0 24px 64px rgba(0,0,0,.6)}
+${R}[data-fit="fit"] .dwfd-guide-compact[data-started] .dwfd-guide-frame{position:fixed;z-index:6;right:calc(max(0px,(100vw - 1360px)/2) + clamp(16px,3vw,40px));top:50%;transform:translateY(-50%);width:min(640px,52vw);box-shadow:0 24px 64px rgba(0,0,0,.6)}
 /* A short fitted window: with the video's block under it the list takes less room a row, so three characters still show. */
 @media (max-height:760px){
 ${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact){gap:6px}
