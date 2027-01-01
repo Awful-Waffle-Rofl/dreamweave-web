@@ -3,7 +3,6 @@
  * reads) instead of stamping 1,500 quests. The half with an allegiance that owns an open mansion is for a person.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { recall } from './common.ts';
 import { api, appraiseClient, found, goTo, held, hex4, landblock, movedTo, outdoorCell, q, seen, tail, useThing } from '../quest-kit.ts';
 
 const LIFE_GEM = 1009380;
@@ -11,7 +10,7 @@ const MANSION_GEM = 1009381;
 const LIFE_NAME = 'Stamped Lifestone Gem';
 const MANSION_NAME = 'Stamped Allegiance Mansion Gem';
 const WATARI = 'Deed-Counter Watari Jun';
-const AT_WATARI = { cell: 0x01f50218, x: 43.9, y: -113.5, z: 0.005 }; // landblock_instance_realm, realm 1
+const AT_WATARI = { cell: 0x01f50218, x: 43.9, y: -113.5, z: 0.005, realm: 1 }; // landblock_instance_realm, realm 1
 const AT_STONE = { cell: outdoorCell(0xa9b4, 82.8, 11.8), x: 82.8, y: 11.8, z: 94.01 }; // Holtburg's Life Stone at 81.3, 11.8
 
 async function useGem(c: ReleaseClient, name: string): Promise<string[]> {
@@ -28,7 +27,6 @@ export const q3: ReleaseCase = {
   timeLimitS: 420,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
-    await recall(ctx, staff, '/dn', 0x0007);
     await goTo(ctx, staff, AT_WATARI, plain);
     ctx.require(await seen(plain, WATARI), 'Watari Jun is not in view');
 
@@ -51,14 +49,12 @@ export const q3: ReleaseCase = {
     ctx.check('a second talk hands over no gem again', again.life === 1 && again.mansion === 1, `after another talk: Lifestone gems ${again.life}, Mansion gems ${again.mansion}; ${tail(again.lines, 3)}`);
 
     // Lifestone gem: bind at Holtburg's stone, go to the Marketplace, use the gem.
-    await recall(ctx, staff, '/mp', 0x01f5);
     await goTo(ctx, staff, AT_STONE, plain);
     ctx.require(await seen(plain, 'Life Stone'), 'no Life Stone in view');
     const bound = await useThing(ctx, plain, 'Life Stone', /attuned/i);
     ctx.require(found(bound.lines, /attuned/i), `the lifestone did not bind: ${tail(bound.lines)}`);
     await plain.sleep(3000);
-    await recall(ctx, staff, '/mp', 0x01f5);
-    await goTo(ctx, staff, { cell: 0x01f50257, x: 27.4, y: -123.3, z: 6.005 }, plain);
+    await goTo(ctx, staff, { cell: 0x01f50257, x: 27.4, y: -123.3, z: 6.005, realm: 1 }, plain);
     const away = await landblock(plain);
     const lines = await useGem(plain, LIFE_NAME);
     const landed = await movedTo(plain, 0xa9b4, 15_000);
@@ -73,6 +69,6 @@ export const q3: ReleaseCase = {
     const why = found(refused, /allegiance/i);
     const left = await held(plain, MANSION_GEM);
     ctx.check('without an allegiance the Mansion gem refuses and says why', why !== null && after >>> 16 === before >>> 16 && left === 1, `${why ?? `no line about allegiance; got: ${tail(refused)}`}; landblock ${hex4(before >>> 16)} -> ${hex4(after >>> 16)}; ${left} gem(s) left`);
-    ctx.skip('with an allegiance that owns an open mansion the gem lands there', 'for a person: needs a monarch with a mansion opened to the allegiance');
+    ctx.person('Mansion gem with an allegiance that owns an open mansion: you land there (needs a monarch with a mansion opened to the allegiance)');
   },
 };

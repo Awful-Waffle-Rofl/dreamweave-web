@@ -1,7 +1,7 @@
 /** Q-4: a collector pays for the Giant Jungle Phyntos Wasp Stinger (ACE #2931). */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { recall } from './common.ts';
-import { found, goTo, held, receive, seen, tail } from '../quest-kit.ts';
+import { handOver } from './common.ts';
+import { found, goTo, held, seen, tail } from '../quest-kit.ts';
 
 const STINGER = 38438;
 const AT = { cell: 0x3ea40102, x: 84.8, y: 36.9, z: -0.79 };
@@ -13,9 +13,8 @@ export const q4: ReleaseCase = {
   timeLimitS: 240,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
-    await recall(ctx, staff, '/mp', 0x01f5);
     await goTo(ctx, staff, AT, plain);
-    await receive(ctx, staff, plain, STINGER);
+    await handOver(ctx, staff, plain, STINGER);
     ctx.require(await seen(plain, 'Collector'), 'the collector is not in view');
     const since = await plain.mark();
     const given = await plain.agent.give('Giant Jungle Phyntos Wasp Stinger', 'Collector');

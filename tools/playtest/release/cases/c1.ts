@@ -3,14 +3,16 @@
  * character, not a mule, which does the same three refused things after the mule and gets the rewards.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { recall } from './common.ts';
-import { api, BY_OZAWA, clearMonsters, found, goTo, held, hex4, landblock, makeMule, movedTo, MULE_LINE, nearby, q, receive, seen, tail, useThing } from '../quest-kit.ts';
+import { handOver } from './common.ts';
+import { api, clearMonsters, found, goTo, held, hex4, landblock, movedTo, MULE_LINE, nearby, q, seen, tail, useThing } from '../quest-kit.ts';
+import { BY_OZAWA } from '../prepare.ts';
 
 const STIPEND = 46423;
 const HIDE = 29562;
 const MUDDY = 10759;
 const CLEAN = 10758;
 const VIRIDIAN = 1009159; // Drift Viridian Portal (Lifespan 20 s; nowhere in the Drift Network, so the staff creates one)
+const OZAWA_PLACE = { ...BY_OZAWA, realm: 1 };
 const MONROE = { cell: 0xc6a9001c, x: 79.6, y: 92.9, z: 42.005 };
 const CHEST = { cell: 0x019e0134, x: 37.7, y: -49.3, z: 0.005 };
 const HIDE_SPOT = { cell: 0x00f3018e, x: 50, y: -20, z: 0.005 };
@@ -70,8 +72,7 @@ async function hide(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient,
 }
 
 async function portal(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient): Promise<void> {
-  await recall(ctx, staff, '/mp', 0x01f5);
-  await goTo(ctx, staff, BY_OZAWA, mule);
+  await goTo(ctx, staff, OZAWA_PLACE, mule);
   await staff.send(`@create ${VIRIDIAN}`, { timeoutMs: 3000, quietMs: 300 });
   ctx.require(await seen(mule, 'Drift Viridian Portal', 8000), 'the created Drift Viridian Portal is not in view');
   const since = await mule.mark();
@@ -82,9 +83,8 @@ async function portal(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClien
 }
 
 async function trade(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient): Promise<void> {
-  await recall(ctx, staff, '/mp', 0x01f5);
   await goTo(ctx, staff, FLINRALA, mule);
-  await receive(ctx, staff, mule, MUDDY);
+  await handOver(ctx, staff, mule, MUDDY);
   ctx.require(await seen(mule, 'Flinrala Ryndmad'), 'Flinrala Ryndmad is not in view');
   const since = await mule.mark();
   const given = await mule.agent.give('Muddy Towel', 'Flinrala Ryndmad');
@@ -105,13 +105,12 @@ async function trade(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient
 export const c1: ReleaseCase = {
   id: 'C-1',
   title: 'Mule characters are kept out of quest rewards',
-  needs: { clients: ['staff', 'plain', 'plain'] },
+  needs: { clients: ['staff', { role: 'plain', as: 'mule', mule: true }, { role: 'plain', as: 'control' }] },
   timeLimitS: 600,
   async run(ctx: CaseContext) {
-    const [staff, mule, control] = ctx.all as [ReleaseClient, ReleaseClient, ReleaseClient];
-    await recall(ctx, staff, '/mp', 0x01f5);
-    await goTo(ctx, staff, BY_OZAWA, mule);
-    await makeMule(ctx, mule);
+    const staff = ctx.staff;
+    const mule = ctx.client('mule');
+    const control = ctx.client('control');
     // Each part stands alone: one that cannot be reached leaves the others to be judged.
     for (const [label, part] of [['Monroe', () => monroe(ctx, staff, mule, control)], ['Runed Chest', () => chest(ctx, staff, mule, control)], ["Browerk's Hide", () => hide(ctx, staff, mule, control)], ['Viridian Portal', () => portal(ctx, staff, mule)], ['vendor and trade-in', () => trade(ctx, staff, mule)]] as const) {
       try { await part(); } catch (e) { ctx.skip(label, (e as Error).message); }

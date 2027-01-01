@@ -5,8 +5,8 @@
  */
 import { PRESS_CHARSEL_ENTER_JS } from '../../../lib/game-session.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { recall } from './common.ts';
-import { api, appraiseClient, BY_OZAWA, found, goTo, makeMule, OZAWA, q, tail, useThing } from '../quest-kit.ts';
+import { api, appraiseClient, found, goTo, q, tail, useThing } from '../quest-kit.ts';
+import { BY_OZAWA, makeMule, OZAWA } from '../prepare.ts';
 
 const SLOT_LINE = /You gain an extra pack slot\. If you do not see it, log out and back in\./;
 
@@ -51,9 +51,10 @@ export const c3: ReleaseCase = {
   timeLimitS: 300,
   async run(ctx: CaseContext) {
     const { staff, plain: mule } = ctx;
-    await recall(ctx, staff, '/mp', 0x01f5);
-    await goTo(ctx, staff, BY_OZAWA, mule);
-    const made = await makeMule(ctx, mule);
+    const start = await mule.mark();
+    await makeMule(ctx, mule);
+    await mule.sleep(2000);
+    const made = await mule.linesSince(start);
     const fresh = await property(ctx, staff, mule, 'ContainersCapacity');
     ctx.check('a new mule has 8 pack slots from the start', value(fresh) === 8 && found(made, SLOT_LINE) !== null, `${fresh}; at the conversion: ${found(made, SLOT_LINE) ?? tail(made)}`);
 
@@ -63,7 +64,7 @@ export const c3: ReleaseCase = {
     const old = await property(ctx, staff, mule, 'ContainersCapacity');
     ctx.require(value(old) === 7, `the capacity could not be set back to 7: ${old}`);
     await relog(ctx, mule);
-    await goTo(ctx, staff, BY_OZAWA, mule);
+    await goTo(ctx, staff, { ...BY_OZAWA, realm: 1 }, mule);
     ctx.require(value(await property(ctx, staff, mule, 'ContainersCapacity')) === 7, 'the set-back capacity did not survive the relog');
 
     const first = await talk(ctx, mule);

@@ -3,13 +3,12 @@
  * staff stamps its kill count to 50, and the second talk pays. The hunters have no level check.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { recall } from './common.ts';
 import { clearMonsters, found, goTo, held, seen, selectClient, tail, useThing } from '../quest-kit.ts';
 
 const KEY = 48746; // Aged Legendary Key
 const HUNTS = [
-  { label: 'North', hunter: 'Hea Marenua the Carenzi Hunter', at: { cell: 0x1bc2002b, x: 143.2, y: 66.8, z: 71.5 }, keys: 1 },
-  { label: 'Plateau', hunter: 'Hea Kurelan the Carenzi Hunter', at: { cell: 0x21b70027, x: 112, y: 160.2, z: 92 }, keys: 2 },
+  { label: 'North', hunter: 'Hea Marenua the Carenzi Hunter', at: { cell: 0x1bc2002b, x: 143.2, y: 66.8, z: 71.5, realm: 1 }, keys: 1 },
+  { label: 'Plateau', hunter: 'Hea Kurelan the Carenzi Hunter', at: { cell: 0x21b70027, x: 112, y: 160.2, z: 92, realm: 1 }, keys: 2 },
 ];
 
 /** The hunt's kill-count row in a `@qst list HuntCount*` answer: not the Task or Wait row. */
@@ -48,7 +47,6 @@ export const q2: ReleaseCase = {
   timeLimitS: 360,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
-    await recall(ctx, staff, '/dn', 0x0007);
     for (const h of HUNTS) {
       try { await hunt(ctx, staff, plain, h); } catch (e) { ctx.skip(h.label, (e as Error).message); }
     }

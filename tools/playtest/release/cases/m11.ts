@@ -3,7 +3,7 @@
  * to Sirrocco (14878) and one to Thief (1218) on a remote spot: create the creature, use the effigy on it, delete the creature.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { ensureHeld, recall } from './common.ts';
+import { ensureHeld } from './common.ts';
 import { api, clearMonsters, found, goTo, guidArg, q, tail } from '../quest-kit.ts';
 
 const EFFIGY = 1003152;
@@ -40,7 +40,6 @@ export const m11: ReleaseCase = {
   timeLimitS: 240,
   async run(ctx: CaseContext) {
     const { staff } = ctx;
-    await recall(ctx, staff, '/mp', 0x01f5);
     await goTo(ctx, staff, SPOT);
     await clearMonsters(ctx, staff, []);
     const sirrocco = await attune(ctx, staff, 14878, 'Sirrocco');

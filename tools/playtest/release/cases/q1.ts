@@ -3,8 +3,7 @@
  * (ACE #2931). The character is a new one raised to the quest's level by staff. Control: the gateway is inert before the quest.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { recall } from './common.ts';
-import { clearMonsters, found, goTo, held, hex4, landblock, movedTo, questSteps, raiseLevel, seen, selectClient, tail, useThing } from '../quest-kit.ts';
+import { clearMonsters, found, goTo, held, hex4, landblock, movedTo, questSteps, seen, selectClient, tail, useThing } from '../quest-kit.ts';
 
 const RESONATOR = 40808;
 const NED = 'Ned the Clever';
@@ -22,13 +21,10 @@ async function steps(c: ReleaseClient): Promise<{ current: string[]; done: strin
 export const q1: ReleaseCase = {
   id: 'Q-1',
   title: 'Nexus gateway stays open',
-  needs: { clients: ['staff', 'plain'] },
+  needs: { clients: ['staff', { role: 'plain', level: 150 }] },
   timeLimitS: 540,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
-    await recall(ctx, staff, '/mp', 0x01f5);
-    const level = await raiseLevel(ctx, staff, plain, 30_000_000_000, 150);
-    ctx.log(`  ${plain.name} is level ${level}`);
     const tracked = await plain.send('/quest track NexusCrawl', { until: /Tracking:|No quest|locked|requires|not /i, timeoutMs: 6000 });
     ctx.require(found(tracked, /Tracking:/), `could not track NexusCrawl: ${tail(tracked)}`);
 

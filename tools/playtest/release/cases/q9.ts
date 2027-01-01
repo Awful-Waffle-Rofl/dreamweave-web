@@ -3,7 +3,7 @@
  * the next solve time back; the row is the character's own and is erased after.
  */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { recall, summon } from './common.ts';
+import { summon } from './common.ts';
 import { found, selectClient, tail } from '../quest-kit.ts';
 
 const ROW = 'ViridianPortal2RewardWait';
@@ -21,7 +21,6 @@ export const q9: ReleaseCase = {
   timeLimitS: 180,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
-    await recall(ctx, staff, '/mp', 0x01f5);
     await summon(ctx, staff, plain);
     ctx.restore(`erase ${ROW}`, (raw) => raw.staff.send(`@qst erase ${ROW}`, { timeoutMs: 3000, quietMs: 500 }));
     await selectClient(ctx, staff, plain);

@@ -3,9 +3,9 @@
  * asks the page for Directions; the server's route is read back and must go to landblock 0xDB76, not to the camp at 0xF45A.
  */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { recall } from './common.ts';
+import { BY_OZAWA } from '../prepare.ts';
 import { routeSummary, type RouteStep } from './route.ts';
-import { found, questSteps, raiseLevel, selectClient, tail } from '../quest-kit.ts';
+import { found, goTo, questSteps, selectClient, tail } from '../quest-kit.ts';
 
 const GUIDE = 'OverlordsSword';
 const NAV = '(() => { const d = window.acDebug; return d && d.navState ? d.navState() : "missing"; })()';
@@ -14,13 +14,12 @@ type Nav = { kind: string; reason?: number; steps?: RouteStep[] };
 export const q8: ReleaseCase = {
   id: 'Q-8',
   title: 'Creature directions pick a steady spot',
-  needs: { clients: ['staff', 'plain'] },
+  needs: { clients: ['staff', { role: 'plain', level: 20 }] },
   timeLimitS: 240,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
-    await recall(ctx, staff, '/mp', 0x01f5);
-    await raiseLevel(ctx, staff, plain, 50_000_000, 20);
-    await recall(ctx, plain, '/mp', 0x01f5);
+    // The route starts from the Marketplace.
+    await goTo(ctx, staff, { ...BY_OZAWA, realm: 1 }, plain);
     ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
     await selectClient(ctx, staff, plain);
     for (const step of ['priest', 'gladiator']) await staff.send(`@qst stamp QuestTracker:${GUIDE}:${step}`, { until: /stamped|Couldn't/i, timeoutMs: 4000 });

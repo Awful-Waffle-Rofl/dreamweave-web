@@ -3,14 +3,14 @@
  * through `evaluate`, so it works for every client, whatever its agent port can do.
  */
 import { countWcid, firstMatch, type CaseContext, type ReleaseClient } from './lib.ts';
+import { OZAWA } from './prepare.ts';
 import { landblockOf, summon, teleloc, walkTo, type Spot } from './cases/common.ts';
 
-export const OZAWA = 'Porter-Master Ozawa Nen'; // Content/placements/marketplace_mule_conversion.sql
-export const BY_OZAWA: Spot = { cell: 0x01f50257, x: 27.4, y: -123.3, z: 6.005 };
 export const MULE_LINE = /A mule cannot make quest progress\./;
 
 export const q = (s: string): string => JSON.stringify(s);
-export const guidArg = (guid: number): string => q(`#${(guid >>> 0).toString(16)}`);
+/** The page API takes a guid as a number; a "#hex" string is matched as a name. */
+export const guidArg = (guid: number): string => String(guid >>> 0);
 
 /** The outdoor cell of a landblock-local point: what `@teleloc` wants when a placement row only names the landblock. */
 export function outdoorCell(landblock: number, x: number, y: number): number {
@@ -20,7 +20,8 @@ export function outdoorCell(landblock: number, x: number, y: number): number {
 
 /** The lines of a `/quest next` answer that name the current step (`[>]`) and the finished ones (`[x]`). */
 export function questSteps(lines: readonly string[]): { current: string[]; done: string[] } {
-  const trimmed = lines.map((l) => l.trim());
+  // Chat lines carry their channel ("(system) [>] ...").
+  const trimmed = lines.map((l) => l.trim().replace(/^\([a-z]+\)\s*/i, ''));
   return { current: trimmed.filter((l) => l.startsWith('[>]')), done: trimmed.filter((l) => /^\[[xX]\]/.test(l)) };
 }
 
@@ -52,9 +53,18 @@ export async function seen(c: ReleaseClient, name: string, ms = 15_000): Promise
   return (await c.waitFor(async () => (await nearby(c)).some((o) => o.name === name), ms)) !== null;
 }
 
-/** Staff goes to the spot and brings every other client of the case that is listed. */
-export async function goTo(ctx: CaseContext, staff: ReleaseClient, spot: Spot, ...others: ReleaseClient[]): Promise<void> {
-  await teleloc(ctx, staff, spot);
+/** A place and the realm its content is in: 0 the base world, 1 the realm of the Marketplace, the Drift and Marae Lassel. */
+export type Place = Spot & { realm?: number };
+
+/**
+ * Staff goes to the spot in its realm and brings every other client of the case that is listed. `@teleloc` stays in the realm the
+ * character is in (after `/mp` that is realm 1, where the base world's spawns are absent), so `@telerealm` follows every move.
+ */
+export async function goTo(ctx: CaseContext, staff: ReleaseClient, place: Place, ...others: ReleaseClient[]): Promise<void> {
+  await teleloc(ctx, staff, place);
+  const lines = await staff.send(`@telerealm ${place.realm ?? 0}`, { until: /Teleporting|Unknown realm/i, timeoutMs: 5000 });
+  ctx.require(firstMatch(lines, /Teleporting to realm/i), `@telerealm ${place.realm ?? 0} did not take: ${tail(lines)}`);
+  await staff.sleep(4000);
   for (const c of others) await summon(ctx, staff, c);
 }
 
@@ -64,19 +74,6 @@ export async function clearMonsters(ctx: CaseContext, staff: ReleaseClient, ours
   const strangers = (await nearby(staff, 200)).filter((o) => o.kind === 'player' && !names.has(o.name.replace(/^\+/, '')));
   if (strangers.length > 0) return ctx.log(`  not smiting, others are here: ${strangers.map((o) => o.name).join(', ')}`);
   await staff.send('@smite all', { timeoutMs: 3000, quietMs: 500 });
-}
-
-/** Turn a new plain character into a mule at Ozawa (two Yes dialogs). It cannot be undone. Staff and it must already be there. */
-export async function makeMule(ctx: CaseContext, mule: ReleaseClient): Promise<string[]> {
-  await walkTo(ctx, mule, OZAWA);
-  const since = await mule.mark();
-  await api(mule, `use(${q(OZAWA)})`);
-  const first = await mule.answerDialog('Yes', { timeoutMs: 15_000 });
-  await mule.answerDialog('Yes', { timeoutMs: 15_000, after: first });
-  const made = await mule.waitLine(/You are now a mule/, since, 10_000);
-  ctx.require(made.line, `the character did not become a mule: ${made.lines.slice(-6).join(' | ')}`);
-  await mule.sleep(1500);
-  return mule.linesSince(since);
 }
 
 /** Staff selects a client's character (the target of `@qst`). */
@@ -96,15 +93,6 @@ export async function appraiseClient(ctx: CaseContext, staff: ReleaseClient, oth
   return r.message;
 }
 
-/** `@grantxp <name>` until the character is at least `level`. */
-export async function raiseLevel(ctx: CaseContext, staff: ReleaseClient, other: ReleaseClient, xp: number, level: number): Promise<number> {
-  const lines = await staff.send(`@grantxp ${other.name} ${xp}`, { until: /experience granted|Usage|not found|not online/i, timeoutMs: 6000 });
-  const reached = await other.waitFor(async () => (await other.self()).level >= level, 10_000);
-  const now = (await other.self()).level;
-  ctx.require(reached, `@grantxp did not bring ${other.name} to level ${level} (now ${now}): ${lines.join(' | ') || 'no answer'}`);
-  return now;
-}
-
 export const landblock = async (c: ReleaseClient): Promise<number> => landblockOf((await c.self()).cell);
 export const hex4 = (n: number): string => `0x${n.toString(16).toUpperCase().padStart(4, '0')}`;
 
@@ -120,22 +108,3 @@ export async function held(c: ReleaseClient, wcid: number): Promise<number> {
 export const tail = (lines: readonly string[], n = 4): string => lines.slice(-n).join(' | ') || 'nothing';
 export const found = (lines: readonly string[], re: RegExp): string | null => firstMatch(lines, re) ?? null;
 
-/**
- * Staff creates one of `wcid` and hands it to the plain character beside it, with a fresh item on every try: a give the server cuts
- * ("You have moved too far!", seen just after a teleport) can leave the old item listed but no longer givable.
- */
-export async function receive(ctx: CaseContext, staff: ReleaseClient, plain: ReleaseClient, wcid: number): Promise<void> {
-  const start = await held(plain, wcid);
-  const tried = new Set<number>((await staff.inventory()).filter((i) => i.wcid === wcid).map((i) => i.guid));
-  let last = '';
-  for (let n = 0; n < 3; n++) {
-    await staff.sleep(3000);
-    await staff.send(`@ci ${wcid}`, { timeoutMs: 3000, quietMs: 600 });
-    const item = await staff.waitFor(async () => (await staff.inventory()).find((i) => i.wcid === wcid && !tried.has(i.guid)), 6000);
-    if (!item) { last = `@ci ${wcid} made no new item`; continue; }
-    tried.add(item.guid);
-    last = (await api(staff, `give(${guidArg(item.guid)}, ${q(plain.name)}, 1)`)).message;
-    if (await plain.waitFor(async () => (await held(plain, wcid)) > start, 8000)) return;
-  }
-  ctx.require((await held(plain, wcid)) > start, `the staff could not hand item ${wcid} to ${plain.name}: ${last}`);
-}

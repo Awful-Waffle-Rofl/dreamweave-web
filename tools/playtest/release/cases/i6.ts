@@ -7,7 +7,6 @@ import { randomBytes } from 'node:crypto';
 import type { Page } from 'playwright';
 import { createCharacterIfNeeded } from '../../../lib/game-session.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { recall } from './common.ts';
 import { api, clearMonsters, found, goTo, q, tail } from '../quest-kit.ts';
 
 const FOCI = 'Foci of Strife';
@@ -61,7 +60,6 @@ export const i6: ReleaseCase = {
   timeLimitS: 360,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
-    await recall(ctx, staff, '/mp', 0x01f5);
     const name = await warMage(ctx, plain);
     const mage = Object.create(plain, { name: { get: () => name } }) as ReleaseClient;
     await goTo(ctx, staff, SPOT);
@@ -72,8 +70,9 @@ export const i6: ReleaseCase = {
     ctx.require(known.includes('Flame Bolt I'), `the new character does not know Flame Bolt I: ${known}`);
     for (const c of COMPONENTS) {
       ctx.require((await count(mage, c)) > 0, `the new character starts without ${c}: ${(await mage.inventory()).map((i) => i.name).join(', ')}`);
-      for (let n = 0; n < 6 && (await count(mage, c)) > 0; n++) { await api(mage, `drop(${q(c)})`); await mage.sleep(1200); }
-      ctx.require((await count(mage, c)) === 0, `could not drop ${c}`);
+      let answer = '';
+      for (let n = 0; n < 6 && (await count(mage, c)) > 0; n++) { answer = (await api(mage, `drop(${q(c)})`)).message; await mage.sleep(1200); }
+      ctx.require((await count(mage, c)) === 0, `could not drop ${c}: ${answer}`);
     }
     await api(mage, `equip(${q('Training Wand')})`);
     await mage.sleep(2000);

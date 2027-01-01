@@ -3,8 +3,8 @@
  * The Writings of Jhong Mi by its tracker rows, and hands Dai Ya the two writings one at a time.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { recall } from './common.ts';
-import { found, goTo, held, questSteps, raiseLevel, receive, seen, selectClient, tail } from '../quest-kit.ts';
+import { handOver } from './common.ts';
+import { found, goTo, held, questSteps, seen, selectClient, tail } from '../quest-kit.ts';
 
 const GUIDE = 'TheWritingsOfJhongMi';
 const WRITINGS = [5060, 5061];
@@ -20,12 +20,10 @@ async function log(c: ReleaseClient): Promise<{ lines: string[]; current: string
 export const q5: ReleaseCase = {
   id: 'Q-5',
   title: 'Steps that want several items count them',
-  needs: { clients: ['staff', 'plain'] },
+  needs: { clients: ['staff', { role: 'plain', level: 40 }] },
   timeLimitS: 300,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
-    await recall(ctx, staff, '/mp', 0x01f5);
-    await raiseLevel(ctx, staff, plain, 100_000_000, 40);
     await goTo(ctx, staff, AT, plain);
     ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
     await selectClient(ctx, staff, plain);
@@ -34,13 +32,13 @@ export const q5: ReleaseCase = {
     ctx.require(found(tracked, /Tracking:/), `could not track: ${tail(tracked)}`);
     const start = await log(plain);
     ctx.require(start.current.includes('two writings'), `not on the hand-in step: ${start.current || tail(start.lines)}`);
-    for (const w of WRITINGS) await receive(ctx, staff, plain, w);
+    for (const w of WRITINGS) await handOver(ctx, staff, plain, w);
     ctx.require(await seen(plain, DAI), 'Dai Ya is not in view');
     const writings = (await plain.inventory()).filter((i) => WRITINGS.includes(i.wcid ?? 0));
 
     const give = async (wcid: number): Promise<void> => {
       const item = writings.find((i) => i.wcid === wcid)!;
-      const r = await plain.evaluate<{ message: string }>(`window.__acAgent.give(${JSON.stringify(`#${item.guid.toString(16)}`)}, ${JSON.stringify(DAI)}, 1)`);
+      const r = await plain.evaluate<{ message: string }>(`window.__acAgent.give(${item.guid}, ${JSON.stringify(DAI)}, 1)`);
       ctx.require(await plain.waitFor(async () => (await held(plain, wcid)) === 0, 12_000), `Dai Ya did not take ${wcid}: ${r.message}`);
       await plain.sleep(4000);
     };

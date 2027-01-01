@@ -16,14 +16,14 @@ describe('outdoorCell', () => {
 
 describe('questSteps', () => {
   it('splits the current and the finished steps of a /quest next answer', () => {
-    const lines = ['Nexus Crawl', '  [x] Speak with Ned', ' [>] Take the Nexus Portal', '  [ ] Use the gateway'];
+    const lines = ['(system) Nexus Crawl', '(system)   [x] Speak with Ned', '(system) [>] Take the Nexus Portal', '  [ ] Use the gateway'];
     expect(questSteps(lines)).toEqual({ current: ['[>] Take the Nexus Portal'], done: ['[x] Speak with Ned'] });
   });
 });
 
 describe('shared text', () => {
-  it('quotes a guid as the agent API takes it', () => {
-    expect(guidArg(0x80001234)).toBe('"#80001234"');
+  it('writes a guid as the number the agent API takes', () => {
+    expect(guidArg(0x80001234)).toBe('2147488308');
   });
   it('matches the refusal line the server sends a mule', () => {
     expect(MULE_LINE.test('A mule cannot make quest progress.')).toBe(true);
@@ -34,8 +34,8 @@ describe('shared text', () => {
 describe('the quest cases', () => {
   it('are in the registry with the clients they drive', () => {
     const needs = Object.fromEntries(CASES.map((c) => [c.id, c.needs.clients]));
-    expect(needs['C-1']).toEqual(['staff', 'plain', 'plain']);
-    expect(needs['Q-1']).toEqual(['staff', 'plain']);
+    expect(needs['C-1']).toEqual(['staff', { role: 'plain', as: 'mule', mule: true }, { role: 'plain', as: 'control' }]);
+    expect(needs['Q-1']).toEqual(['staff', { role: 'plain', level: 150 }]);
     expect(needs['Q-3']).toEqual(['staff', 'plain']);
     expect(needs['I-6']).toEqual(['staff', 'plain']);
   });
