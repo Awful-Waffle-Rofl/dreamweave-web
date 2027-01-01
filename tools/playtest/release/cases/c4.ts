@@ -53,13 +53,16 @@ function shardSchema(): string | null {
   return realm.servers.find((s) => s.console === process.env.AC_REALM_CONSOLE)?.shardSchema ?? null;
 }
 
-/** account_vault SELECTs this server runs while `fn` runs, from the general log; null off a private server. */
+/**
+ * account_vault SELECTs run while `fn` runs, from the general log; null off a private server. The log is the whole MySQL's, so run the
+ * case on a job with one server (pooled connections carry no schema to filter on).
+ */
 async function vaultQueries(schema: string | null, fn: () => Promise<unknown>): Promise<number | null> {
   if (!schema) { await fn(); return null; }
   sql("SET GLOBAL log_output='TABLE'; TRUNCATE TABLE mysql.general_log; SET GLOBAL general_log=1");
   try {
     await fn();
-    return Number(sql(`SELECT COUNT(*) FROM mysql.general_log WHERE CONVERT(argument USING utf8mb4) LIKE 'SELECT%account_vault%' AND thread_id IN (SELECT PROCESSLIST_ID FROM performance_schema.threads WHERE PROCESSLIST_DB='${schema}')`));
+    return Number(sql(`SELECT COUNT(*) FROM mysql.general_log WHERE CONVERT(argument USING utf8mb4) LIKE 'SELECT%account_vault%'`));
   } finally { sql('SET GLOBAL general_log=0; TRUNCATE TABLE mysql.general_log'); }
 }
 
