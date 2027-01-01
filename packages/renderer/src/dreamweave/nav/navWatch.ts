@@ -146,6 +146,8 @@ interface Trip {
   gateAskedAt: number | null;
   /** The portal step already asked about after a refusal. */
   refused: string;
+  /** The held route was planned with the player standing at the target's spot, so the server has already said whether this is the right copy. */
+  plannedAtTarget: boolean;
 }
 
 export interface WatchState {
@@ -177,6 +179,7 @@ export function initialWatchState(): WatchState {
 }
 
 interface Out { send: WatchRequest | null; note: string | null; stepFailed: boolean }
+type HeldRoute = Extract<NavState, { kind: 'route' }>;
 
 const landblock = (cell: number): number => (cell >>> 16) & 0xffff;
 const globalX = (p: WatchPos): number => ((p.cell >>> 24) & 0xff) * LANDBLOCK_M + p.x;
@@ -212,6 +215,11 @@ const copyPos = (p: WatchPos): WatchPos => ({ cell: p.cell, x: p.x, y: p.y, z: p
 const copyPin = (p: WatchPin): WatchPin => ({ cell: p.cell, x: p.x, y: p.y, z: p.z, otherRealm: p.otherRealm });
 /** On the final walk the Indoor flag means the target is in a dungeon. */
 const reachesTarget = (me: WatchPos, target: NavStep): boolean => atPlace(me, target, (target.flags & NavStepFlag.Indoor) !== 0, HAND_ARRIVE_M);
+/**
+ * Whether the player is in the realm the route ends in, as far as the route knows (each step names the realm it is taken in). Some
+ * places exist in two realms at the same cell and point, so the position alone cannot tell the target from its copy.
+ */
+const inTargetRealm = (route: HeldRoute): boolean => route.steps[route.current]!.realm === route.steps[route.steps.length - 1]!.realm;
 /** The pin is no longer where the last request was planned to: the held route leads to the old place. */
 const pinMoved = (t: Trip): boolean => !!t.pin && !!t.askedPin && !samePlace(t.pin, t.askedPin);
 /** The held route leads to where the pin was: from the move until a new route arrives, reaching its end is not arrival. */
@@ -229,7 +237,7 @@ export function positionMatters(state: WatchState, me: WatchPos): boolean {
   const t = state.trip;
   const route = state.route;
   if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || routeIsOld(t)) return false;
-  return reachesTarget(me, route.steps[route.steps.length - 1]!);
+  return reachesTarget(me, route.steps[route.steps.length - 1]!) && (inTargetRealm(route) || !t.plannedAtTarget);
 }
 
 /** When the next `tick` has something to do (same clock as `now`), or null. Allocates nothing. */
@@ -341,7 +349,7 @@ function start(s: WatchState, out: Out, input: Extract<WatchInput, { type: 'star
   s.trip = {
     indicator: input.indicator, guideId: input.guideId, autoPlay: input.autoPlay, testTarget, waiting: null, queued: null, retry: null,
     pin: pin && copyPin(pin), askedPin: pin && copyPin(pin), pinSettleAt: null, pinAt: input.now, landedAt: null,
-    lastJumpAt: null, refresh: null, gatePending: false, gateAskedAt: null, refused: '',
+    lastJumpAt: null, refresh: null, gatePending: false, gateAskedAt: null, refused: '', plannedAtTarget: false,
   };
   // A person asking again starts the automatic count over.
   s.autoAsks = [];
@@ -393,6 +401,7 @@ function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, no
     t.lastJumpAt = null;
     if (msg.steps.length === 0) { end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.NoRoute }); return; }
     s.route = { kind: 'route', indicator: t.indicator, current: 0, steps: msg.steps.slice() };
+    t.plannedAtTarget = s.me !== null && reachesTarget(s.me, msg.steps[msg.steps.length - 1]!);
     return;
   }
 
@@ -428,6 +437,8 @@ function landing(s: WatchState, at: WatchPos, from: WatchPos | null, now: number
   const t = s.trip;
   if (!t) return;
   t.landedAt = now;
+  // A teleport can change the realm: what the server said about this spot no longer holds.
+  t.plannedAtTarget = false;
   // The answer on its way was planned from the old place.
   if (t.waiting) {
     t.waiting = null;
@@ -456,15 +467,17 @@ function landing(s: WatchState, at: WatchPos, from: WatchPos | null, now: number
   askAgain(s, 'teleport', true);
 }
 
-/** The arrival rule for a player walking by hand, on any step. Returns whether the trip ended here. */
-function arriveOnFoot(s: WatchState, me: WatchPos): boolean {
+/**
+ * The arrival rule for a player walking by hand, on any step. At the target's spot with a route that still leads to another realm,
+ * only the server knows whether this copy counts too: it is asked once, and a route planned from this very spot is its answer.
+ */
+function arriveOnFoot(s: WatchState, me: WatchPos): void {
   const t = s.trip;
   const route = s.route;
-  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || routeIsOld(t)) return false;
-  const target = route.steps[route.steps.length - 1]!;
-  if (!reachesTarget(me, target)) return false;
-  arrived(s);
-  return true;
+  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || routeIsOld(t)) return;
+  if (!reachesTarget(me, route.steps[route.steps.length - 1]!)) return;
+  if (inTargetRealm(route)) arrived(s);
+  else if (!t.plannedAtTarget) askAgain(s, 'wrong-realm', true);
 }
 
 function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, movedOn: boolean, now: number): void {
@@ -493,7 +506,9 @@ function pinGone(s: WatchState, out: Out, last: WatchPin, movedOn: boolean): voi
   const step = route.kind === 'route' ? route.steps[route.steps.length - 1]! : null;
   const target: WatchPos = step ? startOf(step) : last;
   const dungeon = step ? (step.flags & NavStepFlag.Indoor) !== 0 : false;
-  if (s.me && flatDistance(s.me, target) <= PIN_GONE_NEAR_M) {
+  // Near the spot in another realm is not near the target.
+  const sameRealm = !last.otherRealm && (route.kind !== 'route' || inTargetRealm(route));
+  if (sameRealm && s.me && flatDistance(s.me, target) <= PIN_GONE_NEAR_M) {
     // On the floor below or above: the held route still knows where the target is. An agent's walk ends the trip itself.
     if (!atPlace(s.me, target, dungeon, PIN_GONE_NEAR_M) || t.autoPlay) return;
     arrived(s);

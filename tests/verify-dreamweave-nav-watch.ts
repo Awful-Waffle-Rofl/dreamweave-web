@@ -333,6 +333,97 @@ describe('arrival', () => {
   });
 });
 
+describe('a place that exists in two realms at the same cell and point', () => {
+  // The Drift Network (realm 1) and the Town Network (realm 0) share landblock 0x0007.
+  const spot = indoor(0x0007, 60, -40);
+  const nearSpot = indoor(0x0007, 63, -40);
+  const hall = indoor(0x0007, 10, -40);
+  const market = indoor(0x01f5, 20, -20);
+  const inRealm = (s: NavStep, realm: number): NavStep => ({ ...s, realm });
+  /** Out of realm 1 through the Marketplace, then to the spot in realm 0. */
+  const outAndBack = (): NavStep[] => [inRealm(jump(spot, market, NavStepKind.Recall), 1), inRealm(jump(market, hall), 1), inRealm(walk(spot), 0)];
+
+  it('standing at the spot in the other copy is not arrival, and the route stays', () => {
+    const s = new Sim();
+    s.position(spot);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot(outAndBack());
+    s.position(spot);
+    s.position(nearSpot);
+    s.pass(60_000);
+    s.position(spot);
+    expect([s.route.kind, s.current, asked(s), s.notes]).toEqual(['route', 0, 0, []]);
+  });
+
+  it('the same route arrives at the spot once it has crossed over', () => {
+    const s = new Sim();
+    s.position(spot);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot(outAndBack());
+    teleport(s, market);
+    teleport(s, hall);
+    expect([s.route.kind, s.current, asked(s)]).toEqual(['route', 2, 0]);
+    s.position(nearSpot);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('reaching the spot on a route planned from elsewhere asks the server once: it says to cross over', () => {
+    const s = new Sim();
+    s.position(hall);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot(outAndBack());
+    s.pass(3000);
+    s.position(nearSpot);
+    expect([s.route.kind, asked(s), s.last.reason]).toEqual(['pending', 1, 'wrong-realm']);
+    s.snapshot(outAndBack());
+    s.position(spot);
+    s.position(hall);
+    s.position(spot);
+    s.pass(60_000);
+    expect([s.route.kind, asked(s), s.notes]).toEqual(['route', 1, []]);
+  });
+
+  it('or it says this copy counts too, and that is arrival', () => {
+    const s = new Sim();
+    s.position(hall);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot(outAndBack());
+    s.pass(3000);
+    s.position(nearSpot);
+    s.snapshot([inRealm(walk(spot), 1)]);
+    s.position(spot);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('a portal off the route onto the spot asks which copy it is, also when the route was planned at the spot', () => {
+    const s = new Sim();
+    s.position(spot);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot(outAndBack());
+    teleport(s, spot);
+    expect([asked(s), s.last.reason]).toEqual([1, 'wrong-realm']);
+    s.snapshot([inRealm(walk(spot), 0)]);
+    s.position(nearSpot);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('a pin taken away beside the spot in the other copy is not arrival', () => {
+    const s = new Sim();
+    s.position(spot);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot(outAndBack());
+    s.pin(null);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.TargetGone });
+
+    // No route held yet: the pin's own flag says it is in another realm.
+    const waiting = new Sim();
+    waiting.position(spot);
+    waiting.start({ pin: pinAt(spot, true) });
+    waiting.pin(null);
+    expect(waiting.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.TargetGone });
+  });
+});
+
 describe('the ask-again table', () => {
   it('unplanned teleport: asks once the arrival is on screen', () => {
     const s = held(jumpRoute());
