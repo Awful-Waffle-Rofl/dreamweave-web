@@ -250,14 +250,16 @@ describe('the shader and the CPU twin', () => {
     for (const light of [[0.3, 0.3, 0.3], [0.5, 0.44, 0.62], [0.96, 0.93, 0.9], [2.1, 1.4, 0.7]]) for (const k of [0, 0.2, 0.8]) {
       const c = out(light, k) as number[];
       for (let i = 0; i < 3; i++) { expect(c[i]! * c[3]!).toBeCloseTo(Math.min(light[i]!, 1) * k, 6); expect(c[i]!).toBeLessThanOrEqual(1); }
-      expect(c[3]!).toBeGreaterThanOrEqual(0.75 * k - 1e-9);
+      expect(c[3]!).toBeCloseTo(k * Math.max(0.75, ...light.map((x) => Math.min(x, 1))), 6);
     }
+    expect((out([1, 1, 1], 1.5) as number[])[3]).toBe(1); // a brightness knob above 1: alpha stays a coverage
   });
   it('the streak: trails up the way it fell, is cut close to the eye, and is two half widths wide', () => {
     const v = rainVertex(), f = rainProgramSources()[0]!.fragment;
     for (const text of [
       'vec3 tail = head - u_rainStreak * (s * (0.75 + 0.5 * q.y));', 'if (ch.w < 0.35 || ct.w < 0.35) {', 'float truePx = 0.0045 * focal.y * 0.5 * h / clip.w;',
       'float drawPx = max(truePx, max(0.75 * h / 1080.0, 0.8));', 'clip.xy += side * (sideSign * 2.0 * drawPx / size) * clip.w;', 'v_light = rainLight(u_ambient.rgb, u_sunColor.rgb);',
+      'v_alpha = a * clamp(truePx / drawPx, 0.3, 1.0) * u_rainLook.x;',
     ]) expect(v).toContain(text);
     expect(f).toContain('float k = v_alpha * (1.0 - v_e.x * v_e.x) * smoothstep(0.0, 0.25, v_e.y) * (1.0 - smoothstep(0.35, 1.0, v_e.y));');
     expect(f).toContain('vec4 c = rainOut(v_light, k);');

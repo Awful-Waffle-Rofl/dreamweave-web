@@ -55,7 +55,7 @@ export const GLSL_RAIN_LIGHT = `vec3 rainLight(vec3 ambient, vec3 sun) {
 export const GLSL_RAIN_OUT = `vec4 rainOut(vec3 light, float k) {
   vec3 l = min(light, 1.0);
   float cover = max(0.75, max(l.x, max(l.y, l.z)));
-  return vec4(l / cover, k * cover);
+  return vec4(l / cover, min(k * cover, 1.0));
 }
 `;
 
