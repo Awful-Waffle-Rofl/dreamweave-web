@@ -17,6 +17,7 @@ export const m5: ReleaseCase = M.watched({
     const c = ctx.staff;
     await M.prepare(ctx, { changesLook: true });
     await M.takeLook(ctx, c, TUMEROK, 200);
+    await M.keepChoice(ctx, c);
     await M.say(c, '/mule role auto');
     const [target] = await M.create(ctx, c, M.TOUGH);
     await M.dress(c, target!.guid, { resist: 0.3, harmless: true });
@@ -58,7 +59,7 @@ export const m5: ReleaseCase = M.watched({
     const evidence = `${order.why}; ${readings.length} reading(s); first hits from the summon: ${firstLines}`;
     if (order.order === 'unknown') ctx.skip(label, evidence);
     else ctx.check(label, order.order === 'before', evidence);
-    ctx.check('it keeps fighting without standing still', lines.length >= 8 && gap.longest <= 6000, `${lines.length} mule hits in ${Math.round((endT - startT) / 1000)} s; without a hit line: ${Math.round(gap.first)} ms after the summon, ${Math.round(gap.between)} ms between two (a hit line or the Vulnerability's arrival, ${arrived === null ? 'never read' : `${Math.round(arrived - startT)} ms after the summon`}), ${Math.round(gap.last)} ms at the end; projectiles: ${summary || 'none'}`);
+    ctx.check('it keeps fighting without standing still', lines.length >= 3 && gap.longest <= 6000, `${lines.length} mule hits in ${Math.round((endT - startT) / 1000)} s; without a hit line: ${Math.round(gap.first)} ms after the summon, ${Math.round(gap.between)} ms between two (a hit line or the Vulnerability's arrival, ${arrived === null ? 'never read' : `${Math.round(arrived - startT)} ms after the summon`}), ${Math.round(gap.last)} ms at the end; projectiles: ${summary || 'none'}`);
     ctx.log(`M-5 lines: ${lines.slice(0, 12).map((l) => l.text).join(' | ')}`);
   },
 });

@@ -72,6 +72,6 @@ export const m9: ReleaseCase = M.watched({
       }
       await M.sweep(staff);
     }
-    ctx.person(`shield on the arm, a blade in each hand: look at the m9-*.png pictures${hidden.length > 0 ? `; no picture where the owner stood in front: ${hidden.join(', ')}` : ''}`);
+    ctx.person(`shield on the arm, a blade in each hand: look at the m9-*.png pictures; the shield may need a look in the game, since a picture can hide it${hidden.length > 0 ? `; no picture where the owner stood in front: ${hidden.join(', ')}` : ''}`);
   },
 });

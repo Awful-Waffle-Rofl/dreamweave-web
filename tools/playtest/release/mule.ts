@@ -154,6 +154,13 @@ export function leashVerdict(stops: readonly Stop[]): { verdict: 'pass' | 'fail'
   return at >= 46 && at <= 50.5 ? { verdict: 'pass', why } : { verdict: 'skip', why: `${why}: too near the edge or too long a step to judge` };
 }
 
+/** One M-8 aim. A hit on another monster is the fault however far the ring reached; only a clean attempt can be left unjudged
+ * (the ring did not reach both, or fewer than two hits came after it). */
+export function aimVerdict(aimed: string, hitTargets: readonly string[], ringReached: number, hitsAfterRing: number): 'pass' | 'fail' | 'skip' {
+  if (hitTargets.some((t) => t !== aimed)) return 'fail';
+  return ringReached < 2 || hitsAfterRing < 2 ? 'skip' : 'pass';
+}
+
 /** The stretches without a hit line from `startT` to `endT`: before the first, between two, after the last. */
 export function standstill(startT: number, hitTs: readonly number[], endT: number): { first: number; between: number; last: number; longest: number } {
   const ts = hitTs.filter((t) => t >= startT && t <= endT).sort((a, b) => a - b);

@@ -1,6 +1,6 @@
 /** Release check: the pure part of the Fighting Mule helper (tools/playtest/release/mule.ts). No browser, no server. */
 import { describe, expect, it } from 'vitest';
-import { afterRing, buffOutcome, bursts, choiceWord, coordsOf, createdLines, debuffArrived, debuffOrder, enchantmentIds, leashVerdict, isVulnerability, parseEnchantments, projectileElement, propertyValue, standstill, globalPlace, groundDistance, healthValue, muleFaults, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
+import { afterRing, aimVerdict, buffOutcome, bursts, choiceWord, coordsOf, createdLines, debuffArrived, debuffOrder, enchantmentIds, leashVerdict, isVulnerability, parseEnchantments, projectileElement, propertyValue, standstill, globalPlace, groundDistance, healthValue, muleFaults, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
 
 describe('summon damage lines (ACE Pet.FormatDamageMessage)', () => {
   it('reads a typed, a critical, an untyped and a health line', () => {
@@ -236,5 +236,18 @@ describe('M-7 the 46 m, walked in stops', () => {
   it('does not judge a jump at the edge or a walk that stopped short', () => {
     expect(leashVerdict([...walk(42), then(45)]).verdict).toBe('skip');
     expect(leashVerdict(walk(40, 44)).verdict).toBe('skip');
+  });
+});
+
+describe('M-8 one aim', () => {
+  it('fails on a hit on the other monster, even when the ring reached only one', () => {
+    expect(aimVerdict('Alpha', ['Alpha', 'Bravo'], 1, 0)).toBe('fail');
+    expect(aimVerdict('Alpha', ['Bravo'], 2, 3)).toBe('fail');
+  });
+
+  it('leaves a clean attempt unjudged when the ring or the hits after it are short, and passes otherwise', () => {
+    expect(aimVerdict('Alpha', ['Alpha', 'Alpha'], 1, 2)).toBe('skip');
+    expect(aimVerdict('Alpha', ['Alpha', 'Alpha'], 2, 1)).toBe('skip');
+    expect(aimVerdict('Alpha', ['Alpha', 'Alpha'], 2, 2)).toBe('pass');
   });
 });

@@ -74,17 +74,17 @@ export const m8: ReleaseCase = M.watched({
       // A resisted or evaded ring reached it too.
       const reached = (x: string, n: string): boolean => yours(x, n, 'Ring') || new RegExp(`${n} (resists|evade)`).test(x);
       const ringHit = [FIRST.name, SECOND.name].filter((n) => held.some((l) => reached(l.text, n)));
-      if (ringHit.length < 2) return { label: `aimed at ${name}: the ring hits both`, why: `your ring's lines within 9 s of the bolt name only ${ringHit.join(', ') || 'none'}; the ring's answer: ${ringed.join(' / ').replace(/\n/g, ' ').slice(0, 300)}` };
-      else {
-        // Only a hit after the ring shows what the mule did once the ring had hit the other one.
-        const ringTs = held.filter((l) => reached(l.text, FIRST.name) || reached(l.text, SECOND.name)).map((l) => l.t);
-        const { ringT, after } = M.afterRing(all.filter((l) => M.muleHits([l.text], owner).length > 0), ringTs, landed! + 9000);
-        const when = `your last ring line ${Math.round(ringT! - landed!)} ms after the aimed spell, ${after.length} mule hit line(s) after it`;
-        const label = `aimed at ${name}: every mule hit is on it`;
-        if (hits.some((h) => h.target !== name)) ctx.check(label, false, `${M.hitText(hits)} from 1.5 s to 9 s after your aimed spell landed; ${when}`);
-        else if (after.length < 2) return { label, why: `${when}: too few to judge` };
-        else ctx.check(label, true, `${M.hitText(hits)} from 1.5 s to 9 s after your aimed spell landed; ${when}; your ring hit both`);
-      }
+      // Only a hit after the ring shows what the mule did once the ring had hit the other one.
+      const ringTs = held.filter((l) => reached(l.text, FIRST.name) || reached(l.text, SECOND.name)).map((l) => l.t);
+      const { ringT, after } = M.afterRing(all.filter((l) => M.muleHits([l.text], owner).length > 0), ringTs, landed! + 9000);
+      const when = ringT === null ? 'no ring line of yours' : `your last ring line ${Math.round(ringT - landed!)} ms after the aimed spell, ${after.length} mule hit line(s) after it`;
+      const label = `aimed at ${name}: every mule hit is on it`;
+      const evidence = `${M.hitText(hits)} from 1.5 s to 9 s after your aimed spell landed; ${when}`;
+      const verdict = M.aimVerdict(name, hits.map((h) => h.target), ringHit.length, after.length);
+      if (verdict === 'fail') ctx.check(label, false, evidence);
+      else if (ringHit.length < 2) return { label: `aimed at ${name}: the ring hits both`, why: `your ring's lines within 9 s of the bolt name only ${ringHit.join(', ') || 'none'}; the ring's answer: ${ringed.join(' / ').replace(/\n/g, ' ').slice(0, 300)}` };
+      else if (verdict === 'skip') return { label, why: `${when}: too few to judge` };
+      else ctx.check(label, true, `${evidence}; your ring hit both`);
       return null;
     };
     // A ring that lands late leaves too little of the 9 s hold to judge: aim again, three times in all.
