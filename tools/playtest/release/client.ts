@@ -6,7 +6,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { startDaemon } from '../../ac-agent/client.ts';
@@ -14,22 +14,14 @@ import { drawOneFrame } from '../../lib/draw-one-frame.ts';
 import { createCharacterIfNeeded, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, ownFilesBootParams, redactSecrets, REPO } from '../../lib/game-session.ts';
 import { bootPage, shardTargetProblem, waitForHttp } from '../phase0-gate-lib.ts';
 import { openBrowserHost, openPlaytestSession, playtestUrlParams, SessionResources, type BrowserHost } from '../session.ts';
-import { ReleaseClient, type ClientPort, type ClientProvider, type Dialog, type Item, type Role, type Self } from './lib.ts';
-import { createRealmAccount } from './market-realm.ts';
+import { ReleaseClient, type ClientPort, type ClientProvider, type Dialog, type Item, type ResolvedSpec, type Role, type Self } from './lib.ts';
+import { LOCAL_PORT, slotVitePort } from './port.ts';
+import { pickReady, readReady, READY_ENV, type ReadyCharacter } from './ready.ts';
 
-/**
- * The port Vite serves this job's page on. Two jobs can run on one PC at once (one per browser slot), and the slot's browser profile keeps the
- * 1.8 GB of game files per origin, so the port is the slot's own: AC_ATTACH names the slot (edge port 9401 + i, 9501 + i through a relay,
- * 9400 / 9500 the exclusive slot) and the queue's page port of that slot (3300 + i, 3290) is free in a --no-page job.
- */
-export function slotVitePort(attach: string | undefined): number {
-  if (!attach) return LOCAL_PORT;
-  const n = Number(/:(\d+)\/?$/.exec(attach)?.[1] ?? NaN) % 100;
-  if (n === 0) return 3290;
-  return n >= 1 && n <= 40 ? 3300 + n - 1 : LOCAL_PORT;
-}
-const LOCAL_PORT = 3251;
 const secrets: string[] = [];
+
+/** Daemon profiles are found by name in the PC's temp folder, and two jobs can run on one PC: every name carries the job. */
+const RUN = `${process.env.SIM_JOB?.slice(-6) ?? ''}${process.pid}`;
 
 /** Text with every password this run knows of masked. */
 export const redact = (text: string): string => secrets.reduce((t, s) => t.split(s).join('***'), redactSecrets(text));
@@ -60,7 +52,8 @@ function portOver(role: Role, name: string, page: Page, agent: ClientPort['agent
 export class LiveProvider implements ClientProvider {
   private readonly root = new SessionResources();
   private host: BrowserHost | null = null;
-  private staff: Live | null = null;
+  private readonly staff = new Map<string, Live>();
+  private ready: ReadyCharacter[] | null = null;
   private readonly open_ = new Set<Live>();
   private seq = 0;
 
@@ -90,27 +83,63 @@ export class LiveProvider implements ClientProvider {
     return this.host;
   }
 
-  async open(role: Role): Promise<ClientPort> {
-    if (role === 'staff' && this.staff) return this.staff.port;
+  async open(spec: ResolvedSpec): Promise<ClientPort> {
+    const kept = this.staff.get(spec.as);
+    if (spec.role === 'staff' && kept) return kept.port;
     await this.serve();
-    const live = role === 'staff' ? await this.openStaff() : await this.openPlain();
+    this.ready ??= readReady(process.env[READY_ENV], (p) => readFileSync(p, 'utf8'));
+    const ready = pickReady(this.ready, spec);
+    if (ready) {
+      this.ready.splice(this.ready.indexOf(ready), 1);
+      secrets.push(ready.password);
+    }
+    const live = spec.role === 'staff' ? await this.openStaff(spec.as, ready) : ready ? await this.openReady(ready) : await this.openPlain();
     this.open_.add(live);
-    if (role === 'staff') this.staff = live;
+    if (spec.role === 'staff') this.staff.set(spec.as, live);
     return live.port;
   }
 
-  private async openStaff(): Promise<Live> {
-    const profile = 'release-staff';
+  /** The login of a staff client: a ready-made one, else the queue's first (AC_ACCOUNT) or, for a second staff, AC_ACCOUNT_2. */
+  private staffLogin(ready: ReadyCharacter | null): { account: string; password: string } | undefined {
+    if (ready) return { account: ready.account, password: ready.password };
+    const n = this.staff.size + 1;
+    if (n === 1) return undefined;
+    const account = process.env[`AC_ACCOUNT_${n}`];
+    if (!account) throw new Error(`the case needs ${n} staff accounts: submit the job with --accounts ${n}`);
+    const password = process.env[`AC_PASSWORD_${n}`] ?? account;
+    secrets.push(password);
+    return { account, password };
+  }
+
+  private async openStaff(as: string, ready: ReadyCharacter | null): Promise<Live> {
+    const profile = `release-${RUN}-${as}`;
     const resources = new SessionResources();
     this.open_.add({ resources, profile } as Live);
-    const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, urlParams: urlParams(), log: this.log });
-    if (!opened.ok) throw new Error(`the staff client did not open (exit ${opened.exit})`);
+    const login = this.staffLogin(ready);
+    const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, ...(login ? { login } : {}), urlParams: urlParams(), log: this.log });
+    if (!opened.ok) throw new Error(`the ${as} client did not open (exit ${opened.exit})`);
     const { page, agent, character } = opened.session;
     await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 90_000 });
     // Developer and Admin characters carry a leading '+'. A plain staff account would make every setup command silently do nothing.
-    if (!character.startsWith('+')) throw new Error(`the staff account entered as "${character}", which is not a staff character`);
-    this.log(`staff client in world as ${character}`);
-    return { port: portOver('staff', character, page, agent), page, resources, profile };
+    if (!character.startsWith('+')) throw new Error(`the ${as} account entered as "${character}", which is not a staff character`);
+    this.log(`${as} client in world as ${character}`);
+    const port = portOver('staff', character, page, agent);
+    await new ReleaseClient(port).dismissPopups();
+    return { port, page, resources, profile };
+  }
+
+  private async openReady(c: ReadyCharacter): Promise<Live> {
+    const profile = `release-${RUN}-ready-${++this.seq}`;
+    const resources = new SessionResources();
+    this.open_.add({ resources, profile } as Live);
+    const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, login: { account: c.account, password: c.password }, urlParams: urlParams(), log: this.log });
+    if (!opened.ok) throw new Error(`the ready-made client ${c.key} did not open (exit ${opened.exit})`);
+    const { page, agent, character } = opened.session;
+    await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 90_000 });
+    this.log(`plain client in world as ${character} (ready-made ${c.key}, level ${c.level}${c.mule ? ', mule' : ''})`);
+    const port: ClientPort = { ...portOver('plain', character, page, agent), ready: { level: c.level, mule: !!c.mule } };
+    await new ReleaseClient(port).dismissPopups();
+    return { port, page, resources, profile };
   }
 
   /** A new account, a new character, then the daemon on that tab. */
@@ -121,7 +150,7 @@ export class LiveProvider implements ClientProvider {
     secrets.push(password);
     const word = letters(7);
     const name = `Relcheck ${word[0]!.toUpperCase()}${word.slice(1)}`;
-    const profile = `release-plain-${n}`;
+    const profile = `release-${RUN}-plain-${n}`;
     const resources = new SessionResources();
     this.open_.add({ resources, profile } as Live);
     const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, pageOnly: true, log: this.log });
@@ -130,7 +159,6 @@ export class LiveProvider implements ClientProvider {
     const url = gameUrl({ params: urlParams(), env: { ...process.env, AC_ACCOUNT: account, AC_PASSWORD: password, AC_URL: undefined } });
     const refused = shardTargetProblem([{ label: 'login URL', value: url }]);
     if (refused) throw new Error(refused);
-    await createRealmAccount(account, password);
     // An account with no character opens character creation by itself (URL login); the wait fills it in.
     const make = createCharacterIfNeeded(name);
     const boot = await bootPage({

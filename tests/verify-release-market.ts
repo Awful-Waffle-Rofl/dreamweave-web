@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import { lossLines, parseBank, parseListed, parseListingIds, parseVault, raceDelayMs, raceOutcome, repeated } from '../tools/playtest/release/market.ts';
-import { createRealmAccount, realmControl } from '../tools/playtest/release/market-realm.ts';
+import { realmControl } from '../tools/playtest/release/market-realm.ts';
 
 describe('release market: chat lines', () => {
   it('reads the banked pyreals, the newest line winning', () => {
@@ -68,10 +68,6 @@ describe('release market: the private server', () => {
     const r = realmControl(env)!;
     expect(r.apiKey).toBe('k');
     expect(r.sql('SELECT 1')).toEqual([['-N -B ace_shard -e SELECT 1']]);
-  });
-
-  it('makes no account outside a realm', async () => {
-    await expect(createRealmAccount('a', 'b', {})).resolves.toBeUndefined();
   });
 
   it('has the five market cases registered in order', () => {

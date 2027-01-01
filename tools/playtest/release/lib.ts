@@ -8,6 +8,39 @@ import type { AgentPort } from '../runner-core.ts';
 export type Role = 'staff' | 'plain';
 export type Status = 'pass' | 'fail' | 'blocked';
 
+/** A character a case asks for with more than its role. */
+export interface ClientSpec {
+  role: Role;
+  /** The case's own name for it (`ctx.client(as)`). Default: `staff`, `staff2`, `plain`, `plain2`, ... in the order listed. */
+  as?: string;
+  /** At least this level (plain only, at most 275). */
+  level?: number;
+  /** A mule (plain only, level 50 or below). */
+  mule?: boolean;
+  /** Sworn to the client with this `as`, which is listed earlier. */
+  allegianceWith?: string;
+}
+export type ClientNeed = Role | ClientSpec;
+export type ResolvedSpec = ClientSpec & { as: string };
+
+/** Every need as a named spec, checked. A wrong need is a fault of the case, so it throws Blocked. */
+export function resolveSpecs(needs: readonly ClientNeed[]): ResolvedSpec[] {
+  const out: ResolvedSpec[] = [];
+  for (const n of needs) {
+    const spec: ClientSpec = typeof n === 'string' ? { role: n } : n;
+    const nth = out.filter((s) => s.role === spec.role).length + 1;
+    const as = spec.as ?? (nth === 1 ? spec.role : `${spec.role}${nth}`);
+    if (out.some((s) => s.as === as)) throw new Blocked(`two clients of the case are named ${as}`);
+    if (spec.role === 'staff' && (spec.level !== undefined || spec.mule)) throw new Blocked(`${as}: only a plain client takes a level or mule option`);
+    if (spec.level !== undefined && (!Number.isInteger(spec.level) || spec.level < 1 || spec.level > 275)) throw new Blocked(`${as}: level ${spec.level} is not 1-275`);
+    if (spec.mule && (spec.level ?? 1) > 50) throw new Blocked(`${as}: a mule is made at level 50 or below`);
+    if (spec.allegianceWith !== undefined && !out.some((s) => s.as === spec.allegianceWith)) throw new Blocked(`${as}: allegianceWith ${spec.allegianceWith} is not a client listed before it`);
+    out.push({ ...spec, as });
+  }
+  if (out.some((s) => s.level !== undefined || s.mule) && !out.some((s) => s.role === 'staff')) throw new Blocked('a level or mule option needs a staff client in the case');
+  return out;
+}
+
 export interface Check { label: string; state: Status; evidence: string }
 
 export interface Dialog { text: string; buttons: string[] }
@@ -18,6 +51,8 @@ export interface Self { guid: number; name: string; level: number; cell: number;
 export interface ClientPort {
   role: Role;
   name: string;
+  /** Set when the character was handed out ready-made: what it already is, so nothing is done to it again. */
+  ready?: { level: number; mule: boolean };
   /** walkTo / use / give / useOn / appraise / equip and the rest of the playtest's agent port. */
   agent: AgentPort;
   /** The newest page event: `linesSince(mark)` gives the chat that came after it. */
@@ -55,7 +90,7 @@ const POLL_MS = 250;
 
 /** A ClientPort with the waiting built on top. `alive` throws once the case's time is up, so an abandoned case stops driving the game. */
 export class ReleaseClient {
-  constructor(private readonly port: ClientPort, private readonly clock: Clock = realClock, private readonly alive: () => void = () => {}) {}
+  constructor(private readonly port: ClientPort, private readonly clock: Clock = realClock, private readonly alive: () => void = () => {}, readonly as: string = port.role) {}
 
   get role(): Role { return this.port.role; }
   get name(): string { return this.port.name; }
@@ -169,8 +204,11 @@ export function pickButton(d: Dialog, button: string): string | null {
 }
 
 export interface CaseNeeds {
-  /** The characters the case drives, in order. `staff` is the granted pool character (kept for the run); `plain` is a new account and character made for this case. */
-  clients?: readonly Role[];
+  /**
+   * The characters the case drives. `staff` is a granted pool character (kept for the run; a second one needs `--accounts 2`); `plain` is a
+   * character made for this case (or a ready-made one the environment names). A ClientSpec adds a name, level, mule or allegiance.
+   */
+  clients?: readonly ClientNeed[];
   /** The market must be switched on (checked by the staff character before the case). */
   market?: boolean;
 }
@@ -180,8 +218,12 @@ export interface HttpAnswer { status: number; headers: Record<string, string>; b
 /** The clients a restore is given: without the case's time guard, so an undo still runs after a time-out. */
 export interface CaseClients {
   all: ReleaseClient[];
+  /** The first staff client, the first plain client. */
   staff: ReleaseClient;
   plain: ReleaseClient;
+  /** Every plain client, in the order listed. */
+  plains: ReleaseClient[];
+  client(as: string): ReleaseClient;
 }
 
 export interface CaseContext extends CaseClients {
@@ -193,6 +235,8 @@ export interface CaseContext extends CaseClients {
   blocked(reason: string): never;
   /** `blocked(reason)` unless `cond`. */
   require(cond: unknown, reason: string): asserts cond;
+  /** A part of the case no script can check: listed in the result, does not change the status. */
+  person(what: string): void;
   /** An undo that ALWAYS runs after the case, in reverse order of registration. */
   restore(label: string, fn: (c: CaseClients) => Promise<unknown>): void;
   http(url: string, init?: { method?: string }): Promise<HttpAnswer>;
@@ -215,6 +259,8 @@ export interface CaseResult {
   reason: string | null;
   checks: Check[];
   restoreErrors: string[];
+  /** Parts left for a person. */
+  forPerson: string[];
   artifacts: string[];
   durationMs: number;
 }
@@ -231,8 +277,8 @@ export function caseStatus(checks: readonly Check[], stopped: string | null): { 
 }
 
 export interface ClientProvider {
-  /** `staff`: the same character for the whole run. `plain`: a new account and character. */
-  open(role: Role): Promise<ClientPort>;
+  /** `staff`: the same character per `as` for the whole run. `plain`: a new account and character, or a ready-made one. */
+  open(spec: ResolvedSpec): Promise<ClientPort>;
   /** The case is over: close a `plain` client, keep the staff one. */
   done(port: ClientPort): Promise<void>;
 }
@@ -252,6 +298,8 @@ export const realDeadline: Deadline = async (ms, fn, onDeadline) => {
 
 export interface RunDeps {
   provider: ClientProvider;
+  /** Make the opened characters what their specs say (./prepare.ts), before the case runs. */
+  prepare?: (ctx: CaseContext, specs: readonly ResolvedSpec[]) => Promise<void>;
   clock?: Clock;
   deadline?: Deadline;
   http?: (url: string, init?: { method?: string }) => Promise<HttpAnswer>;
@@ -294,24 +342,32 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
   const checks: Check[] = [];
   const restores: Array<{ label: string; fn: (c: CaseClients) => Promise<unknown> }> = [];
   const restoreErrors: string[] = [];
+  const forPerson: string[] = [];
   const ports: ClientPort[] = [];
   let artifacts: string[] = [];
   let stopped: string | null = null;
   let expired = false;
   let closed = false;
   const alive = (): void => { if (expired) throw new Blocked('the case is out of time'); };
+  let specs: ResolvedSpec[] = [];
   const clients = (guard: () => void): CaseClients => {
-    const all = ports.map((p) => new ReleaseClient(p, clock, guard));
+    const all = ports.map((p, i) => new ReleaseClient(p, clock, guard, specs[i]!.as));
     const of = (role: Role): ReleaseClient => {
       const c = all.find((x) => x.role === role);
       if (!c) throw new Blocked(`the case has no ${role} client (its needs do not name one)`);
       return c;
     };
-    return { all, get staff() { return of('staff'); }, get plain() { return of('plain'); } };
+    const client = (as: string): ReleaseClient => {
+      const c = all.find((x) => x.as === as);
+      if (!c) throw new Blocked(`the case has no client named ${as}`);
+      return c;
+    };
+    return { all, client, plains: all.filter((c) => c.role === 'plain'), get staff() { return of('staff'); }, get plain() { return of('plain'); } };
   };
 
   try {
-    for (const role of kase.needs.clients ?? []) ports.push(await deps.provider.open(role));
+    specs = resolveSpecs(kase.needs.clients ?? []);
+    for (const spec of specs) ports.push(await deps.provider.open(spec));
     const run = clients(alive);
     if (kase.needs.market) {
       const lines = await run.staff.send('@fetchbool market_enabled', { until: /market_enabled/i });
@@ -319,18 +375,21 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
     }
     const ctx: CaseContext = {
       all: run.all,
+      plains: run.plains,
+      client: run.client,
       get staff() { return run.staff; },
       get plain() { return run.plain; },
       check: (label, ok, evidence) => { if (closed || expired) return; checks.push({ label, state: ok ? 'pass' : 'fail', evidence }); log(`  [${ok ? 'pass' : 'FAIL'}] ${label}: ${evidence}`); },
       skip: (label, reason) => { if (closed || expired) return; checks.push({ label, state: 'blocked', evidence: reason }); log(`  [blocked] ${label}: ${reason}`); },
       blocked: (reason) => { throw new Blocked(reason); },
       require: (cond, reason) => { if (!cond) throw new Blocked(reason); },
+      person: (what) => { forPerson.push(what); },
       restore: (label, fn) => { restores.push({ label, fn }); },
       http: deps.http ?? httpGet,
       sleep: (ms) => { alive(); return clock.sleep(ms); },
       log,
     };
-    stopped = await deadline<string | null>(kase.timeLimitS * 1000, () => kase.run(ctx).then(() => null), () => `time limit of ${kase.timeLimitS} s reached`);
+    stopped = await deadline<string | null>(kase.timeLimitS * 1000, async () => { await deps.prepare?.(ctx, specs); await kase.run(ctx); return null; }, () => `time limit of ${kase.timeLimitS} s reached`);
   } catch (e) {
     stopped = e instanceof Blocked ? e.message : `error: ${message(e)}`;
   }
@@ -352,7 +411,7 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
   for (const p of ports) await deps.provider.done(p).catch((e) => restoreErrors.push(`${p.name}: close failed: ${message(e)}`));
 
   const s = caseStatus(checks, stopped);
-  return { id: kase.id, title: kase.title, ...s, checks, restoreErrors, artifacts, durationMs: clock.now() - started };
+  return { id: kase.id, title: kase.title, ...s, checks, restoreErrors, forPerson, artifacts, durationMs: clock.now() - started };
 }
 
 /** Every case runs, whatever the one before it did. `after` is called with each result, so a killed run keeps what it had. */
@@ -410,6 +469,7 @@ export function summaryMarkdown(r: Report): string {
     lines.push('', `## ${c.id} ${c.status.toUpperCase()}`, '');
     for (const k of c.checks) lines.push(`- ${k.state.toUpperCase()} ${cell(k.label)}: ${cell(k.evidence)}`);
     if (c.checks.length === 0) lines.push(`- ${cell(c.reason ?? '')}`);
+    for (const p of c.forPerson ?? []) lines.push(`- FOR A PERSON: ${cell(p)}`);
     for (const e of c.restoreErrors) lines.push(`- RESTORE PROBLEM: ${cell(e)}`);
     if (c.artifacts.length > 0) lines.push(`- Evidence files: ${c.artifacts.join(', ')}`);
   }

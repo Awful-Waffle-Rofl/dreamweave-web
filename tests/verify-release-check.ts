@@ -5,8 +5,11 @@ import { CASES } from '../tools/playtest/release/cases/index.ts';
 import { checkRoute, type RouteStep } from '../tools/playtest/release/cases/route.ts';
 import {
   Blocked, caseStatus, exitCode, firstMatch, ReleaseClient, runCase, selectCases,
-  type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase,
+  resolveSpecs, type CaseContext, type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase, type ResolvedSpec,
 } from '../tools/playtest/release/lib.ts';
+import { slotVitePort } from '../tools/playtest/release/port.ts';
+import { prepareClients } from '../tools/playtest/release/prepare.ts';
+import { pickReady, readReady, type ReadyCharacter } from '../tools/playtest/release/ready.ts';
 
 function fakeClock(): Clock {
   let t = 0;
@@ -29,7 +32,7 @@ function fakePort(role: 'staff' | 'plain', state: { dialogs: Dialog[]; lines: st
   };
 }
 
-const provider = { open: async (role: 'staff' | 'plain') => fakePort(role), done: async () => {} };
+const provider = { open: async (spec: ResolvedSpec) => fakePort(spec.role), done: async () => {} };
 const at: Deadline = (_ms, fn) => fn();
 const kase = (run: ReleaseCase['run']): ReleaseCase => ({ id: 'T-1', title: 't', needs: { clients: ['staff'] }, timeLimitS: 1, run });
 
@@ -118,7 +121,10 @@ describe('release check cases', () => {
     const key = (id: string) => id.replace(/-(\d+)$/, (_m, n: string) => `-${n.padStart(3, '0')}`);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids.map(key)).toEqual(ids.map(key).sort());
-    for (const c of CASES) if (c.needs.clients?.includes('plain')) expect(c.needs.clients[0]).toBe('staff');
+    for (const c of CASES) {
+      const specs = resolveSpecs(c.needs.clients ?? []);
+      if (specs.some((s) => s.role === 'plain')) expect(specs[0]?.role).toBe('staff');
+    }
     expect(selectCases(CASES, 'q-7,C-2').map((c) => c.id)).toEqual(['C-2', 'Q-7']);
     expect(() => selectCases(CASES, 'Z-9')).toThrow('Z-9');
   });
@@ -134,5 +140,80 @@ describe('release check cases', () => {
     expect(checkRoute([portal], { at: '32.4S, 13.7E' }).ok).toBe(false);
     expect(checkRoute([portal], { endsIn: 0x0159 }).ok).toBe(true);
     expect(checkRoute([], { endsIn: 0x0159 }).ok).toBe(false);
+  });
+});
+
+describe('release check client options', () => {
+  const ready = (key: string, access: number, level: number, mule = false): ReadyCharacter => ({ key, account: key, password: key, name: key, access, level, mule });
+
+  it('names the clients in order and refuses a need that cannot be met', () => {
+    expect(resolveSpecs(['staff', 'staff', 'plain', { role: 'plain', level: 50 }]).map((s) => s.as)).toEqual(['staff', 'staff2', 'plain', 'plain2']);
+    expect(() => resolveSpecs(['staff', { role: 'plain', as: 'staff' }])).toThrow(Blocked);
+    expect(() => resolveSpecs([{ role: 'plain', level: 50 }])).toThrow('staff client');
+    expect(() => resolveSpecs(['staff', { role: 'plain', mule: true, level: 80 }])).toThrow('50 or below');
+    expect(() => resolveSpecs(['staff', { role: 'plain', allegianceWith: 'boss' }])).toThrow('boss');
+  });
+
+  it('hands out a ready character: mule only when asked, the lowest level that is high enough, staff by access', () => {
+    const pool = [ready('admin', 5, 275), ready('p80', 0, 80), ready('p10', 0, 10), ready('mule', 0, 50, true)];
+    expect(pickReady(pool, { role: 'staff', as: 'staff' })?.key).toBe('admin');
+    expect(pickReady(pool, { role: 'plain', as: 'plain' })?.key).toBe('p10');
+    expect(pickReady(pool, { role: 'plain', as: 'plain', level: 50 })?.key).toBe('p80');
+    expect(pickReady(pool, { role: 'plain', as: 'plain', mule: true })?.key).toBe('mule');
+    expect(pickReady(pool, { role: 'plain', as: 'plain', level: 200 })).toBeNull();
+    expect(readReady(undefined, () => { throw new Error('not read'); })).toEqual([]);
+    expect(readReady('f', () => JSON.stringify({ characters: [ready('a', 0, 1), { key: 'broken' }] })).map((c) => c.key)).toEqual(['a']);
+    expect(() => readReady('f', () => '{}')).toThrow('characters');
+  });
+
+  it('gives each browser slot its own page port, the same on every PC', () => {
+    expect(slotVitePort('http://127.0.0.1:9401')).toBe(3300);
+    expect(slotVitePort('http://127.0.0.1:9502')).toBe(3301);
+    expect(slotVitePort('http://127.0.0.1:9400')).toBe(3290);
+    expect(slotVitePort(undefined)).toBe(3251);
+  });
+
+  /** A world where `@grantxp` raises the level and the oath is accepted only when `accepts`. */
+  function world(accepts: boolean) {
+    const sent: string[] = [];
+    const state = { level: 1, dialogs: [] as Dialog[], sworn: '' };
+    const open = async (spec: ResolvedSpec): Promise<ClientPort> => {
+      const port = fakePort(spec.role);
+      const name = spec.as;
+      return {
+        ...port, name,
+        self: async () => ({ guid: 1, name, level: spec.role === 'plain' ? state.level : 275, cell: 0x01f50100, dead: false, combatMode: 'peace' }),
+        sendRaw: async (text) => { sent.push(text); if (text.startsWith('@grantxp')) state.level = 50; },
+        dialogs: async () => (spec.as === 'plain' ? [...state.dialogs] : []),
+        press: async () => { state.dialogs.pop(); if (accepts) state.sworn = 'plain'; return true; },
+        evaluate: async <T,>(js: string) => {
+          if (js.includes('swearAllegiance')) { state.dialogs.push({ text: 'swear?', buttons: ['Yes', 'No'] }); return { ok: true, message: '' } as T; }
+          return (js.includes('allegiance()') ? `patron: ${state.sworn}` : undefined) as T;
+        },
+      };
+    };
+    return { sent, open };
+  }
+  const needs: ReleaseCase['needs'] = { clients: ['staff', { role: 'plain', level: 50 }, { role: 'plain', as: 'vassal', allegianceWith: 'plain' }] };
+  const run = (w: ReturnType<typeof world>) => {
+    const clock = fakeClock();
+    return runCase({ id: 'T-2', title: 't', needs, timeLimitS: 1, run: async (ctx: CaseContext) => { ctx.check('ran', true, `${ctx.plains.length} plain`); } }, {
+      provider: { open: w.open, done: async () => {} }, deadline: at, clock,
+      prepare: (ctx, specs) => prepareClients(ctx, specs, { xpForLevel: async () => 123n }),
+    });
+  };
+
+  it('raises the level with @grantxp and swears the vassal before the case runs', async () => {
+    const w = world(true);
+    const result = await run(w);
+    expect(w.sent.filter((t) => t.startsWith('@grantxp'))).toEqual(['@grantxp plain 123']);
+    expect(result.status).toBe('pass');
+  });
+
+  it('a preparation that does not take blocks the case before it runs', async () => {
+    const result = await run(world(false));
+    expect(result.status).toBe('blocked');
+    expect(result.reason).toContain('not sworn');
+    expect(result.checks).toEqual([]);
   });
 });
