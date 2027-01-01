@@ -269,6 +269,59 @@ describe('Auto Fight on the real engine', () => {
     expect(host.sent.filter((x) => x.startsWith('use'))).toEqual([]);
   });
 
+  describe('health under the mark and no stamina for the kits (a kit costs 1 stamina per 5 restored)', () => {
+    const KIT = 0x50000a31, FOE = 0x80001021;
+    /** A Healing Kit in the pack, found by auto-play's own gather (ObjectDescriptionFlags.Healer); 60 % health, no stamina. */
+    const start = async () => {
+      melee();
+      host.inv = [...host.inv, { guid: KIT, name: 'Healing Kit', where: 'main pack', stack: 3 }] as never;
+      host.appraisalDatas.set(KIT, {
+        int: { [PropertyInt.BoosterEnum]: 2, [PropertyInt.BoostValue]: 100, [PropertyInt.ItemUseable]: 2228232, [PropertyInt.Structure]: 100 },
+        float: { [PropertyFloat.HealkitMod]: 1.6 }, string: {}, bool: {}, did: {}, spells: [],
+      });
+      host.appraised.push(KIT);
+      (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(HEAVY, 'Heavy Weapons'), { ...skill(SkillId.Healing, 'Healing'), base: 400, buffed: 400 }];
+      host.me.health = { current: 150, max: 250 };
+      host.me.stamina = { current: 0, max: 80 };
+      monster(FOE, 22);
+      const c = controller({ loadout: async () => { const l = input(); return { ...l, items: l.items.map((i) => (i.guid === KIT ? { ...i, flags: 0x10000 } : i)) }; } });
+      await c.setFight(true);
+      expect(api.routine.loadedProfile?.vtank?.consumables).toEqual(['Healing Kit']);
+    };
+    const kitUses = () => host.sent.filter((x) => x.startsWith(`usewith ${KIT.toString(16)} `) || x === `use ${KIT.toString(16)}`).length;
+
+    it('attacks and uses no kit for 60 s; once the stamina is back, the kit is used again', async () => {
+      await start();
+      await step(60_000);
+      expect(kitUses(), api.routine.history().join('\n')).toBe(0);
+      expect(attacked(FOE), api.routine.history().join('\n')).toBe(true);
+      host.me.stamina = { current: 80, max: 80 };
+      await step(12_000);
+      expect(kitUses(), api.routine.history().join('\n')).toBeGreaterThan(0);
+    });
+
+    it('stamina that comes back during a swing is not waited out: the kit is used at once', async () => {
+      await start();
+      // 3 s into the swing's 10 s wait.
+      await step(3000);
+      expect(attacked(FOE)).toBe(true);
+      expect(kitUses()).toBe(0);
+      host.me.stamina = { current: 80, max: 80 };
+      await step(1500);
+      expect(kitUses(), api.routine.history().join('\n')).toBeGreaterThan(0);
+    });
+
+    it('the swing is waited on: nothing to heal with cuts no wait short, so a target whose line closes is still broken off', async () => {
+      await start();
+      await step(3000);
+      expect(attacked(FOE)).toBe(true);
+      expect(host.sent).not.toContain('cancel');
+      lof.set(FOE, { dist: 2, blockedAt: 1 });
+      await step(3000);
+      expect(host.sent, api.routine.history().join('\n')).toContain('cancel');
+    });
+  });
+
   it('melee: a monster at 7.5 m with an open line is attacked', async () => {
     melee();
     monster(0x80001001, 27.5);

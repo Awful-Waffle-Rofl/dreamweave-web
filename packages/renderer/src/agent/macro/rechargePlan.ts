@@ -357,6 +357,9 @@ function bestKit(ctx: Ctx, v: Vital, useStance: Stance): { item: PlanItem; chanc
   const { consumables, skills, vitals, settings } = ctx.input;
   const healing = skills.find((k) => k.id === SkillId.Healing);
   const missing = vitals[v].max - vitals[v].cur;
+  // ACE Healer.GetHealAmount: a kit costs 1 stamina per 5 points restored and restores no more than 5 × the stamina you have
+  // (health, stamina and mana kits alike). No kit while that is under both what is missing and 10 % of the maximum.
+  if (5 * vitals.stamina.cur < Math.min(missing, vitals[v].max / 10)) return null;
   const floor = num(settings, 'MinimumHealKitSuccessChance') / 100;
   const ok: Array<{ item: PlanItem; chance: number; mod: number; uses: number }> = [];
   for (const item of consumables) {

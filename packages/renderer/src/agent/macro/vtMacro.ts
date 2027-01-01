@@ -1755,8 +1755,8 @@ export class VtMacro {
       spells: this.rechargeable(known).filter((s) => fam.recharge.bySpell.get(s.id)?.dest === 'mana'),
     })?.kind === 'cast';
 
-    // 2. Recharge.
-    let r = planRecharge({
+    // 2. Recharge. (Asked again during a swing's wait, on your vitals as they are then.)
+    const recharge = (me: AgentSelf) => planRecharge({
       vitals: { health: { cur: me.health.cur, max: me.health.max }, stamina: { cur: me.stamina.cur, max: me.stamina.max }, mana: { cur: me.mana.cur, max: me.mana.max } },
       stance, hasTarget, settings, spells: this.rechargeable(spells), skills, consumables: this.items(p.vtank.consumables), manaCost,
       // A getter: the table is one pass over the whole spell table (about 9-12 ms at 4x CPU throttle in the first decide) and planRecharge
@@ -1767,6 +1767,7 @@ export class VtMacro {
       // One whose use was just refused waits (itemHeld), so it isn't wielded and used again at every step.
       casterItems: this.tabItems(p).filter((i) => ((i.itemType ?? 0) & 0x8000) !== 0 && !this.itemHeldNow(`i${i.guid}`)), level: me.level,
     });
+    let r = recharge(me);
     // The same potion, elixir or food again within RECHARGE_REUSE_MS and its vital no higher than before the last one: that
     // use didn't land (a refusal, a busy client), so it is held for that long rather than sent twice a second. "Bulwark
     // fights" logged "stamina 27% < 50% … using Stamina Elixir on yourself" twice a second for 5 s, every one refused
@@ -1995,7 +1996,9 @@ export class VtMacro {
             if (ev.length || evs().length || this.held?.()) break;
             // DreamWeave fork: the order was forgotten (forgetAttack, a stop that cancelled it): this wait is over.
             if (this.lastAttack === null) break;
-            if (this.belowMark(settings)) { end = { type: 'vitals-low' }; break; }
+            // Only for a recharge there is: with none (nothing carried, or no stamina for the kits) the swing is waited on.
+            const now = this.belowMark(settings) ? this.api.self() : null;
+            if (now && recharge(now)) { end = { type: 'vitals-low' }; break; }
             if (this.keepTarget) {
               const o = this.api.look({ radius: Math.max(range, 60), max: MONSTER_LOOK_MAX }).nearby.find((x) => x.guid === c.target);
               if (o && !this.keepTarget(o)) {

@@ -200,6 +200,45 @@ describe('planRecharge', () => {
     expect(planRecharge(input({ hp: 20, stance: 'melee', consumables: foods }))).toMatchObject({ item: { guid: 22 } }); // missing 380
   });
 
+  describe('a kit is not planned without the stamina it costs (ACE Healer.GetHealAmount: 1 stamina per 5 restored)', () => {
+    const hpKit = kit(10, 'Kit', 2, 100, 1.6, 50);
+    const stPotion = food(31, 'Stamina Potion', 4, 50);
+    const at = (over: Parameters<typeof input>[0]) => input({ spells: [], skills: SKILLS(150, 300), stance: 'melee', ...over });
+
+    it('health 60 %, no stamina: the stamina potion is drunk instead of the health kit; without one, nothing', () => {
+      expect(planRecharge(at({ hp: 240, st: 0, consumables: [hpKit, stPotion] }))).toMatchObject({ kind: 'use', item: { guid: 31 } });
+      expect(planRecharge(at({ hp: 240, st: 0, consumables: [hpKit] }))).toBeNull();
+      // Not a peace-mode switch for a kit that would restore nothing either.
+      expect(planRecharge(at({ hp: 240, st: 0, consumables: [hpKit], settings: { GoToPeaceModeToUseKits: true } }))).toBeNull();
+      expect(planRecharge(at({ hp: 240, st: 0, stance: 'magic', consumables: [hpKit] }))).toBeNull();
+    });
+
+    it('a large amount missing: enough once the stamina pays for 10 % of the maximum', () => {
+      // 160 missing of 400: 10 % is 40, which 8 stamina pays for.
+      expect(planRecharge(at({ hp: 240, st: 7, consumables: [hpKit] }))).toBeNull();
+      expect(planRecharge(at({ hp: 240, st: 8, consumables: [hpKit] }))).toMatchObject({ kind: 'use', item: { guid: 10 }, onYou: true });
+    });
+
+    it('a small amount missing, under 10 % of the maximum: enough once the stamina pays for what is missing', () => {
+      // Heal at 99 %: 20 missing of 400, which 4 stamina pays for.
+      const s = { 'Recharge-Norm-HitP': 99 };
+      expect(planRecharge(at({ hp: 380, st: 3, consumables: [hpKit], settings: s }))).toBeNull();
+      expect(planRecharge(at({ hp: 380, st: 4, consumables: [hpKit], settings: s }))).toMatchObject({ kind: 'use', item: { guid: 10 } });
+    });
+
+    it('stamina and mana kits cost stamina too', () => {
+      const stKit = kit(30, 'Stamina Kit', 4, 100, 1.6, 20);
+      const mnKit = kit(32, 'Mana Kit', 6, 100, 1.6, 20);
+      // Skill enough for the success floor with nearly 400 missing, so only the stamina rule says no.
+      const at = (over: Parameters<typeof input>[0]) => input({ spells: [], skills: SKILLS(150, 600), stance: 'melee', ...over });
+      expect(planRecharge(at({ st: 0, consumables: [stKit] }))).toBeNull();
+      expect(planRecharge(at({ st: 7, consumables: [stKit] }))).toBeNull();
+      expect(planRecharge(at({ st: 8, consumables: [stKit] }))).toMatchObject({ kind: 'use', item: { guid: 30 } });
+      expect(planRecharge(at({ mn: 100, st: 0, consumables: [mnKit] }))).toBeNull();
+      expect(planRecharge(at({ mn: 100, consumables: [mnKit] }))).toMatchObject({ kind: 'use', item: { guid: 32 } });
+    });
+  });
+
   it('stamina: magic = kit, Revitalize, food; other stances = kit, food, spell', () => {
     const stKit = kit(30, 'Stamina Kit', 4, 100, 1.6, 20);
     const stFood = food(31, 'Stamina Elixir', 4, 100);
