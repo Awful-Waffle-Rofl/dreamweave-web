@@ -44,9 +44,10 @@ export const m9: ReleaseCase = M.watched({
         const here0 = await M.me(c);
         const d = M.groundDistance(mule0!, here0) || 1;
         // Front: stay on the line to it. Side: step to its flank; 2.5 m is too near for it to follow.
-        if (view === 'side') await M.standAt(c, mule0!.x + 2.5, mule0!.y);
-        else if (d > 3) await M.standAt(c, mule0!.x + ((here0.x - mule0!.x) * 2.5) / d, mule0!.y + ((here0.y - mule0!.y) * 2.5) / d);
-        const seen = (await M.findMule(c))!;
+        if (view === 'side') await M.runTo(c, mule0!.x + 2.5, mule0!.y, 8000, 0.5);
+        else if (d > 3) await M.runTo(c, mule0!.x + ((here0.x - mule0!.x) * 2.5) / d, mule0!.y + ((here0.y - mule0!.y) * 2.5) / d, 8000, 0.5);
+        const seen = (await c.waitFor(() => M.findMule(c), 5000))!;
+        ctx.require(seen, 'the mule is gone');
         await c.evaluate(`Promise.resolve(window.__acAgent.turn(${seen.guid >>> 0})).then(() => { window.acDebug.setCameraPitch(-0.25); return 1; })`);
         await c.sleep(2500);
         ctx.log(`${look.name} ${view}: the mule is ${M.groundDistance(seen, await M.me(c)).toFixed(1)} m from you`);

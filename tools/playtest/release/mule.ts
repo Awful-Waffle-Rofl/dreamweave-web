@@ -251,8 +251,8 @@ export async function collectHits(c: ReleaseClient, since: number, min: number, 
 }
 
 /** Run to a global point (the page walks there). */
-export async function runTo(c: ReleaseClient, x: number, y: number, ms = 30_000): Promise<string> {
-  return c.evaluate<string>(`(async () => (await window.__acAgent.walkTo(${JSON.stringify(coordsOf(x, y))}, { timeoutMs: ${ms}, within: 2, avoidMonsters: false, stopOnAggro: false })).message)()`);
+export async function runTo(c: ReleaseClient, x: number, y: number, ms = 30_000, within = 2): Promise<string> {
+  return c.evaluate<string>(`(async () => (await window.__acAgent.walkTo(${JSON.stringify(coordsOf(x, y))}, { timeoutMs: ${ms}, within: ${within}, avoidMonsters: false, stopOnAggro: false })).message)()`);
 }
 
 /** Dismiss first (`@smite all` would kill the mule too and start its 60 s block), then clear what is left. */
