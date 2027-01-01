@@ -1,0 +1,78 @@
+/** M-6: a mule mage rings a group, never one target, four monsters at most, and a fighter never does (ACE #2933). */
+import type { CaseContext, ReleaseCase } from '../lib.ts';
+import * as M from '../mule.ts';
+
+const SIRROCCO = 14878;
+const PROWLER = 192;
+const NPC = 3921;
+const NAMES = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'];
+const RING = 4; // projectiles in one burst that only a ring releases
+
+/** The mule's own casts: every object that appeared and is neither a monster nor something a monster holds or leaves. */
+const casts = (seen: M.Seen[]): Array<{ t: number; name: string; count: number }> =>
+  M.bursts(seen).filter((b) => !/Drudge|Corpse|Dagger|Club|Board|Spear|Axe|Alpha|Bravo|Charlie|Delta|Echo|Foxtrot/.test(b.name));
+const tallyNames = (bs: Array<{ name: string; count: number }>): string => {
+  const m = new Map<string, number>();
+  for (const b of bs) m.set(`${b.name} x${b.count}`, (m.get(`${b.name} x${b.count}`) ?? 0) + 1);
+  return [...m].map(([k, n]) => `${n} cast(s) of ${k}`).join(', ') || 'none';
+};
+
+export const m6: ReleaseCase = {
+  id: 'M-6',
+  title: 'Ring spells on groups',
+  needs: { clients: ['staff'] },
+  timeLimitS: 600,
+  async run(ctx: CaseContext) {
+    const c = ctx.staff;
+    await M.prepare(ctx, { changesLook: true });
+    ctx.restore('role and element auto', async (r) => { await M.say(r.staff, '/mule role auto'); await M.say(r.staff, '/mule element auto'); });
+    await M.takeLook(ctx, c, SIRROCCO, 200);
+    await M.say(c, '/mule role mage');
+    await M.say(c, '/mule element fire');
+
+    let mule = await M.summon(ctx, c);
+    const [one] = await M.create(ctx, c, PROWLER);
+    await M.dress(c, one!.guid, { resist: 0.02 });
+    await M.startSampler(c, mule.guid);
+    await c.sleep(35_000);
+    const single = casts((await M.readSampler(c)).seen);
+    ctx.check('one target: bolts only', single.length >= 5 && single.every((b) => b.count < RING), tallyNames(single));
+    await M.sweep(c);
+    await c.sleep(10_000);
+
+    const [npc] = await M.create(ctx, c, NPC);
+    ctx.restore('delete the NPC', (r) => M.remove(r.staff, npc!.guid));
+    const npcBefore = await M.health(c, npc!.guid);
+    const crowd = await M.create(ctx, c, PROWLER, NAMES.length);
+    for (const [i, m] of crowd.entries()) await M.dress(c, m.guid, { name: NAMES[i]!, resist: 0.02 });
+    mule = await M.summon(ctx, c);
+    await M.startSampler(c, mule.guid);
+    const mark = await c.mark();
+    await c.sleep(60_000);
+    const lines = await M.timedLines(c, mark);
+    const group = casts((await M.readSampler(c)).seen);
+    const rings = group.filter((b) => b.count >= RING);
+    const owner = (await c.self()).name;
+    const hits = lines.flatMap((l) => M.muleHits([l.text], owner).map((h) => ({ t: l.t, target: h.target })));
+    // A ring flies out from the mule; its hits land within a second and a half, before the next cast can.
+    const perRing = rings.map((r) => hits.filter((h) => h.t >= r.t && h.t <= r.t + 1500).map((h) => h.target));
+    ctx.check('a group: rings now and then, bolts still', rings.length >= 1 && group.length > rings.length, tallyNames(group));
+    ctx.check('a ring hits at most four monsters, once each', rings.length >= 1 && perRing.every((t) => t.length <= 4 && new Set(t).size === t.length) && perRing.some((t) => t.length >= 2), `hits after each of ${rings.length} ring(s): ${JSON.stringify(perRing).slice(0, 400)}`);
+    const npcAfter = await M.health(c, npc!.guid);
+    const npcName = npc!.name;
+    ctx.check('the peaceful NPC takes nothing', npcBefore !== null && npcAfter === npcBefore && !hits.some((h) => h.target === npcName), `${npcName} health ${npcBefore} -> ${npcAfter}; hit lines naming it: ${hits.filter((h) => h.target === npcName).length}`);
+    await M.sweep(c);
+    await c.sleep(10_000);
+
+    await M.say(c, '/mule role fighter');
+    mule = await M.summon(ctx, c);
+    const more = await M.create(ctx, c, PROWLER, 3);
+    for (const [i, m] of more.entries()) await M.dress(c, m.guid, { name: NAMES[i]!, resist: 0.02 });
+    await M.startSampler(c, mule.guid);
+    const before = await c.mark();
+    await c.sleep(30_000);
+    const fighter = casts((await M.readSampler(c)).seen);
+    const swung = M.muleHits(await c.linesSince(before), owner);
+    ctx.check('a fighter never casts a ring', swung.length >= 3 && fighter.every((b) => b.count < RING), `${M.hitText(swung)}; casts: ${tallyNames(fighter)}`);
+  },
+};

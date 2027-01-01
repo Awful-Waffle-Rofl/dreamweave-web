@@ -1,0 +1,72 @@
+/** M-2: a weapon aura leaves with the weapon; other buffs come back with the next summon (ACE #2920). */
+import type { ReleaseCase, ReleaseClient, CaseContext } from '../lib.ts';
+import * as M from '../mule.ts';
+
+const TUMEROK = 2485;
+const BLOOD_DRINKER = 5995; // Aura of Blood Drinker Other VI
+const STRENGTH = 1337; // Strength Other VI
+const WAND = 2472;
+
+/** What the mule holds, its Strength, and whether the weapon's appraisal lists the aura (ACE shows a wielder's auras on the weapon). */
+async function look(c: ReleaseClient, mule: M.WorldThing): Promise<{ strength: number; weapon: string | null; aura: boolean; text: string }> {
+  const a = await M.appraise(c, mule.guid);
+  const weapon = (await M.things(c)).find((t) => t.wielder === mule.guid && t.name === 'Fire Tachi') ?? null;
+  const w = weapon ? await M.appraise(c, weapon.guid) : null;
+  const aura = !!w && [...w.spellIds, ...w.activeSpellIds].some((s) => (s & 0x7fffffff) === BLOOD_DRINKER);
+  const strength = M.parseStat(a.text, 'Strength') ?? NaN;
+  return { strength, weapon: weapon?.name ?? null, aura, text: `Strength ${strength}; weapon ${weapon?.name ?? 'none'}${weapon ? (aura ? ' with Blood Drinker VI on it' : ' without Blood Drinker VI') : ''}` };
+}
+
+/** Cast from the wand in hand, again after a fizzle, until `done`. */
+async function cast(ctx: CaseContext, c: ReleaseClient, spell: number, target: number, done: () => Promise<boolean>): Promise<boolean> {
+  const mark = await c.mark();
+  for (let i = 0; i < 4; i++) {
+    await c.evaluate(`window.__acAgent.cast(${spell}, ${target >>> 0}).then((r) => r.message)`);
+    if ((await c.waitFor(done, 8000)) !== null) return true;
+  }
+  ctx.skip(`cast ${spell} on the mule`, (await c.linesSince(mark)).slice(-4).join(' | ') || 'no effect and no line');
+  return false;
+}
+
+export const m2: ReleaseCase = {
+  id: 'M-2',
+  title: 'A weapon aura leaves with the weapon',
+  needs: { clients: ['staff'] },
+  timeLimitS: 360,
+  async run(ctx: CaseContext) {
+    const c = ctx.staff;
+    await M.prepare(ctx, { changesLook: true });
+    ctx.restore('role auto', (r) => M.say(r.staff, '/mule role auto'));
+    await M.takeLook(ctx, c, TUMEROK);
+    await M.say(c, '/mule role fighter');
+    await M.say(c, `@addspell ${BLOOD_DRINKER}`);
+    await M.say(c, `@addspell ${STRENGTH}`);
+    const wand = await M.ci(ctx, c, WAND);
+    await c.evaluate(`window.__acAgent.equip(${wand}).then((r) => r.message)`);
+    await c.sleep(2000);
+
+    let mule = await M.summon(ctx, c);
+    const bare = await look(c, mule);
+    ctx.require(bare.weapon !== null, `the fighter holds no weapon: ${bare.text}`);
+    const onFighter = await cast(ctx, c, BLOOD_DRINKER, mule.guid, async () => (await look(c, mule)).aura)
+      && await cast(ctx, c, STRENGTH, mule.guid, async () => (await look(c, mule)).strength > bare.strength);
+    const buffed = await look(c, mule);
+    ctx.require(onFighter && buffed.aura && buffed.strength > bare.strength, `the two buffs are not on the fighter: before ${bare.text}; after ${buffed.text}`);
+    ctx.check('both buffs land on the armed fighter', true, `before: ${bare.text}; after: ${buffed.text}`);
+
+    await M.dismiss(c);
+    await c.sleep(10_000);
+    await M.say(c, '/mule role mage');
+    mule = await M.summon(ctx, c);
+    const mage = await look(c, mule);
+    ctx.check('the mage has its Strength back', mage.strength >= buffed.strength - 2 && mage.weapon === null, `mage: ${mage.text} (fighter had ${bare.strength} unbuffed, ${buffed.strength} buffed; a level or role change moves Strength too)`);
+
+    // A mage holds no weapon to appraise: the next fighter shows whether the aura was dropped at the mage's summon.
+    await M.dismiss(c);
+    await c.sleep(10_000);
+    await M.say(c, '/mule role fighter');
+    mule = await M.summon(ctx, c);
+    const again = await look(c, mule);
+    ctx.check('Blood Drinker did not come back', again.weapon !== null && !again.aura && again.strength > bare.strength, `next fighter: ${again.text}`);
+  },
+};

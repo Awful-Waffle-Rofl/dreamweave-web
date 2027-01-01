@@ -1,0 +1,331 @@
+/**
+ * Release check: the Fighting Mule helper (cases M-*, I-5, I-8). Setup 2 and 3 of the test plan as functions, the summon damage
+ * parser and an in-page sampler for what a chat line cannot say (where the mule stands, how many projectiles a cast released).
+ * Server facts it rests on (ACE aa9d936ae): the mule is weenie 1003160, named "<owner>'s Mule" (MuleCombatText.MuleName) and is
+ * NOT sent with a pet owner (WorldObject_Networking.SendsPetOwnerToClient), so the name is what marks your own one. Its damage line
+ * is Pet.FormatDamageMessage.
+ */
+import type { CaseContext, ReleaseClient } from './lib.ts';
+
+export const MULE_WCID = 1003160;
+export const EFFIGY_WCID = 1003152;
+/** The pre-filled Beast Effigy of the Bokrok Lugian: using it puts the stock look back (MuleFormKey). */
+export const STOCK_EFFIGY_WCID = 1003154;
+
+// ---- pure --------------------------------------------------------------------------------------------------------------------------
+
+export interface Hit { attacker: string; target: string; amount: number; critical: boolean; type: string | null }
+
+/** Pet.FormatDamageMessage: "[Critical hit! ]<pet> hits <target> for N [type ]damage!". */
+const HIT = /^(Critical hit! )?(.+?) hits (.+) for (\d+) (?:(slashing|piercing|bludgeoning|cold|fire|acid|electric|health|nether) )?damage!$/;
+
+export function parseHit(line: string): Hit | null {
+  // The page's chat lines carry their kind in front: "(combat) ...".
+  const m = HIT.exec(line.trim().replace(/^\([a-z-]+\) /, ''));
+  return m ? { critical: m[1] !== undefined, attacker: m[2]!, target: m[3]!, amount: Number(m[4]), type: m[5] ?? null } : null;
+}
+
+export const muleName = (owner: string): string => `${owner.trim()}'s Mule`;
+
+/** The hit lines this owner's mule wrote. */
+export function muleHits(lines: readonly string[], owner: string): Hit[] {
+  const name = muleName(owner);
+  return lines.map(parseHit).filter((h): h is Hit => h !== null && h.attacker === name);
+}
+
+export function tally(hits: readonly Hit[]): { count: number; targets: string[]; types: string[] } {
+  const uniq = (xs: string[]): string[] => [...new Set(xs)].sort();
+  return { count: hits.length, targets: uniq(hits.map((h) => h.target)), types: uniq(hits.map((h) => h.type ?? 'untyped')) };
+}
+
+export const hitText = (hits: readonly Hit[]): string => {
+  const t = tally(hits);
+  return `${t.count} hit line(s); targets ${t.targets.join(', ') || 'none'}; types ${t.types.join(', ') || 'none'}`;
+};
+
+/** "Health: 123/456 (26 %)", or "Health: 26 %" for a failed appraisal. */
+export function parseHealth(appraisal: string): { cur: number; max: number } | { pct: number } | null {
+  const full = /^Health: (\d+)\/(\d+)/m.exec(appraisal);
+  if (full) return { cur: Number(full[1]), max: Number(full[2]) };
+  const pct = /^Health: (\d+) ?%/m.exec(appraisal);
+  return pct ? { pct: Number(pct[1]) } : null;
+}
+
+export const healthValue = (h: ReturnType<typeof parseHealth>): number | null => (h === null ? null : 'cur' in h ? h.cur : h.pct);
+
+export function parseStat(appraisal: string, label: string): number | null {
+  const m = new RegExp(`^${label}: (\\d+)`, 'm').exec(appraisal);
+  return m ? Number(m[1]) : null;
+}
+
+/** /mule status: "Your <form> mule is level L (N XP to level L+1)." (MuleStatusText.Lines). */
+export function parseStatus(lines: readonly string[]): { form: string; level: number; toNext: number | null } | null {
+  for (const l of lines) {
+    const m = /^Your (.+) mule is level (\d+)(?: \(([\d,]+) XP to level \d+\))?/.exec(l);
+    if (m) return { form: m[1]!, level: Number(m[2]), toNext: m[3] ? Number(m[3].replace(/,/g, '')) : null };
+  }
+  return null;
+}
+
+/** `x` and `y` are GLOBAL metres (landblock column and row times 192 m, plus the local place), as the page's self() gives them. */
+export interface Place { cell: number; x: number; y: number; z: number }
+
+export const groundDistance = (a: Place, b: Place): number => Math.hypot(a.x - b.x, a.y - b.y);
+
+export const globalPlace = (cell: number, x: number, y: number, z: number): Place => ({ cell: cell >>> 0, x: ((cell >>> 24) & 0xff) * 192 + x, y: ((cell >>> 16) & 0xff) * 192 + y, z });
+
+/** The page's walk target text for a global point ("43.512N, 33.250E"): one map unit is 240 m. */
+export const coordsOf = (x: number, y: number): string => {
+  const unit = (v: number, plus: string, minus: string): string => { const m = v / 240 - 101.95; return `${Math.abs(m).toFixed(3)}${m >= 0 ? plus : minus}`; };
+  return `${unit(y, 'N', 'S')}, ${unit(x, 'E', 'W')}`;
+};
+
+export interface Seen { t: number; guid: number; name: string; wcid: number }
+
+/** Objects that appeared together (within `gapMs` of the one before): one cast's projectiles come in one burst. */
+export function bursts(seen: readonly Seen[], gapMs = 250): Array<{ t: number; name: string; count: number }> {
+  const out: Array<{ t: number; last: number; name: string; count: number }> = [];
+  for (const s of [...seen].sort((a, b) => a.t - b.t)) {
+    const open = out.find((b) => b.name === s.name && s.t - b.last <= gapMs);
+    if (open) { open.count++; open.last = s.t; } else out.push({ t: s.t, last: s.t, name: s.name, count: 1 });
+  }
+  return out.map(({ t, name, count }) => ({ t, name, count }));
+}
+
+// ---- live --------------------------------------------------------------------------------------------------------------------------
+
+export interface WorldThing extends Place { guid: number; name: string; wcid: number; wielder: number; petOwner: number; itemType: number }
+
+const OBJECTS_JS = `[...window.__ac.serverObjectManager.getAllObjects().values()].map((o) => { const p = (o.lastServerPosition && o.lastServerPosition.position) || o.position; return {
+  guid: o.guid >>> 0, name: o.name || '', wcid: o.weenieClassId || 0, wielder: o.wielderId || 0, petOwner: o.petOwner || 0, itemType: o.itemType || 0,
+  cell: p ? p.landblock >>> 0 : 0, x: p ? ((p.landblock >>> 24) & 255) * 192 + p.x : 0, y: p ? ((p.landblock >>> 16) & 255) * 192 + p.y : 0, z: p ? p.z : 0 }; })`;
+
+export const things = (c: ReleaseClient): Promise<WorldThing[]> => c.evaluate<WorldThing[]>(OBJECTS_JS);
+
+export async function me(c: ReleaseClient): Promise<Place & { guid: number; name: string; level: number; health: { current: number; max: number }; xpTotal?: number }> {
+  return c.evaluate(`(() => { const s = window.__acAgent.self(); return { guid: s.guid, name: s.name, level: s.level, health: s.health, xpTotal: s.xp && s.xp.total, cell: parseInt(s.cell, 16) >>> 0, x: s.pos.x, y: s.pos.y, z: s.pos.z }; })()`);
+}
+
+export async function findMule(c: ReleaseClient): Promise<WorldThing | null> {
+  const name = muleName((await c.self()).name);
+  return (await things(c)).find((t) => t.wcid === MULE_WCID && t.name === name && t.cell !== 0) ?? null;
+}
+
+export async function appraise(c: ReleaseClient, guid: number): Promise<{ ok: boolean; text: string; spellIds: number[]; activeSpellIds: number[] }> {
+  return c.evaluate(`(async () => { const r = await window.__acAgent.appraise(${guid >>> 0}, { quiet: true }); const d = r.data || {}; return { ok: !!r.ok, text: String(r.message || ''), spellIds: (d.spellIds || []).map((s) => s >>> 0), activeSpellIds: (d.activeSpellIds || []).map((s) => s >>> 0) }; })()`);
+}
+
+export async function health(c: ReleaseClient, guid: number): Promise<number | null> {
+  const a = await appraise(c, guid);
+  return a.ok ? healthValue(parseHealth(a.text)) : null;
+}
+
+/** Guids go to the page API as numbers: it reads a string as a name. */
+export async function useOn(c: ReleaseClient, item: number, target: number): Promise<string> {
+  return c.evaluate<string>(`(async () => (await window.__acAgent.useOn(${item >>> 0}, ${target >>> 0})).message)()`);
+}
+
+export async function useItem(c: ReleaseClient, guid: number): Promise<string> {
+  return c.evaluate<string>(`(async () => (await window.__acAgent.use(${guid >>> 0})).message)()`);
+}
+
+/** `@create`: the new objects of that weenie (the server places them in front of you). */
+export async function create(ctx: CaseContext, c: ReleaseClient, wcid: number, n = 1): Promise<WorldThing[]> {
+  const before = new Set((await things(c)).map((t) => t.guid));
+  let fresh: WorldThing[] = [];
+  const mark = await c.mark();
+  for (let i = 0; i < n; i++) {
+    await c.send(`@create ${wcid}`, { timeoutMs: 2500, quietMs: 300 });
+    await c.waitFor(async () => { fresh = (await things(c)).filter((t) => t.wcid === wcid && !before.has(t.guid) && t.cell !== 0); return fresh.length > i; }, 6000);
+  }
+  ctx.require(fresh.length >= n, `@create ${wcid} gave ${fresh.length} of ${n}: ${(await c.linesSince(mark)).slice(-4).join(' | ')}`);
+  return fresh;
+}
+
+/** `@delete` acts on the last appraised object. */
+export async function remove(c: ReleaseClient, guid: number): Promise<void> {
+  await appraise(c, guid);
+  await c.send('@delete', { timeoutMs: 2000, quietMs: 300 });
+  await c.waitFor(async () => !(await things(c)).some((t) => t.guid === guid), 5000);
+}
+
+/** A pack item of `wcid`, made with `@ci` when none is held (`fresh`: always a new one). */
+export async function ci(ctx: CaseContext, c: ReleaseClient, wcid: number, fresh = false): Promise<number> {
+  const held = new Set((await c.inventory()).filter((i) => i.wcid === wcid).map((i) => i.guid));
+  if (held.size > 0 && !fresh) return [...held][0]!;
+  await c.send(`@ci ${wcid}`, { timeoutMs: 2500, quietMs: 400 });
+  let got: number | undefined;
+  await c.waitFor(async () => { got = (await c.inventory()).find((i) => i.wcid === wcid && !held.has(i.guid))?.guid; return got !== undefined; }, 6000);
+  ctx.require(got !== undefined, `@ci ${wcid} put nothing in the pack`);
+  return got!;
+}
+
+/** Setup 2: give the account's mule the look of creature `wcid` with a Beast Effigy. Gives the chat of the last use. */
+export async function setLook(ctx: CaseContext, c: ReleaseClient, wcid: number): Promise<string[]> {
+  const effigy = await ci(ctx, c, EFFIGY_WCID, true);
+  const [donor] = await create(ctx, c, wcid);
+  let mark = await c.mark();
+  const said = await useOn(c, effigy, donor!.guid);
+  await c.sleep(1500);
+  const attune = await c.linesSince(mark);
+  await remove(c, donor!.guid);
+  const a = await appraise(c, effigy);
+  ctx.require(/Attuned to/.test(a.text), `the effigy did not attune to ${wcid} (${donor!.name}): ${[said, ...attune].join(' | ').slice(0, 300)}`);
+  await c.send('@setproperty PropertyInt.Structure 50', { timeoutMs: 2500, quietMs: 400 });
+  mark = await c.mark();
+  await useItem(c, effigy);
+  await c.sleep(2000);
+  return c.linesSince(mark);
+}
+
+/** Summon the fighting mule (`/mule`, outdoors away from the peaceful areas), waiting out the combat lockouts. */
+export async function summon(ctx: CaseContext, c: ReleaseClient): Promise<WorldThing> {
+  let lines: string[] = [];
+  for (let tries = 0; tries < 6; tries++) {
+    const old = await findMule(c);
+    lines = await c.send('/mule', { timeoutMs: 3000, quietMs: 800 });
+    const wait = /(?:Try again in|You can summon it again) (\d+) second|can fight again in (\d+) second/.exec(lines.join(' | '));
+    if (wait) { await c.sleep((Number(wait[1] ?? wait[2]) + 1) * 1000); continue; }
+    if (/summoned .* too recently|too busy/i.test(lines.join(' '))) { await c.sleep(3000); continue; }
+    let mule: WorldThing | null = null;
+    await c.waitFor(async () => { mule = await findMule(c); return mule !== null && (old === null || mule.guid !== old.guid); }, 8000);
+    if (mule) { await c.sleep(1500); return mule; }
+    await c.sleep(3000);
+  }
+  ctx.require(false, `no mule appeared after /mule: ${lines.join(' | ') || 'no answer'}`);
+  throw new Error('unreachable');
+}
+
+export async function dismiss(c: ReleaseClient): Promise<void> {
+  await c.send('/mule dismiss', { timeoutMs: 3000, quietMs: 600 });
+  await c.waitFor(async () => (await findMule(c)) === null, 5000);
+}
+
+export async function damageFeed(c: ReleaseClient, on: boolean): Promise<void> {
+  await c.send(`/summondamage ${on ? 'on' : 'off'}`, { timeoutMs: 3000, quietMs: 400 });
+}
+
+/** Wait until the mule has written `min` hit lines (or `ms` pass), then give them. */
+export async function collectHits(c: ReleaseClient, since: number, min: number, ms: number): Promise<Hit[]> {
+  const owner = (await c.self()).name;
+  let hits: Hit[] = [];
+  await c.waitFor(async () => { hits = muleHits(await c.linesSince(since), owner); return hits.length >= min; }, ms);
+  return hits;
+}
+
+/** Run to a global point (the page walks there). */
+export async function runTo(c: ReleaseClient, x: number, y: number, ms = 30_000): Promise<string> {
+  return c.evaluate<string>(`(async () => (await window.__acAgent.walkTo(${JSON.stringify(coordsOf(x, y))}, { timeoutMs: ${ms}, within: 2, avoidMonsters: false, stopOnAggro: false })).message)()`);
+}
+
+/** Dismiss first (`@smite all` would kill the mule too and start its 60 s block), then clear what is left. */
+export async function sweep(c: ReleaseClient): Promise<void> {
+  await dismiss(c);
+  await c.send('@smite all', { timeoutMs: 3000, quietMs: 600 });
+  await c.sleep(1500);
+}
+
+/** Setup 3: summon (or keep) the mule, create `count` of `wcid`, give the mule's hit lines. The crowd is left alive for the caller. */
+export async function fight(ctx: CaseContext, c: ReleaseClient, wcid: number, count: number, o: { minHits?: number; ms?: number } = {}): Promise<{ hits: Hit[]; mule: WorldThing; crowd: WorldThing[] }> {
+  await damageFeed(c, true);
+  const mule = (await findMule(c)) ?? await summon(ctx, c);
+  const mark = await c.mark();
+  const crowd = await create(ctx, c, wcid, count);
+  const hits = await collectHits(c, mark, o.minHits ?? 2, o.ms ?? 30_000);
+  return { hits, mule, crowd };
+}
+
+/** New objects (projectiles, mostly) and the mule's and your places, sampled in the page every 100 ms. */
+export async function startSampler(c: ReleaseClient, muleGuid: number): Promise<void> {
+  await c.evaluate(`(() => { clearInterval(window.__muleSampler && window.__muleSampler.id);
+    const s = { seen: [], track: [], known: new Set([...window.__ac.serverObjectManager.getAllObjects().keys()].map((k) => k >>> 0)), n: 0 };
+    s.id = setInterval(() => { const t = Math.round(performance.now()); const all = window.__ac.serverObjectManager.getAllObjects();
+      for (const o of all.values()) { const g = o.guid >>> 0; if (s.known.has(g)) continue; s.known.add(g); if (s.seen.length < 4000) s.seen.push({ t, guid: g, name: o.name || '', wcid: o.weenieClassId || 0 }); }
+      if (s.n++ % 2 === 0 && s.track.length < 3000) { const o = window.__ac.serverObjectManager.getObject(${muleGuid >>> 0}); const p = o && ((o.lastServerPosition && o.lastServerPosition.position) || o.position); const me = window.__acAgent.self();
+        s.track.push({ t, mule: p ? { cell: p.landblock >>> 0, x: ((p.landblock >>> 24) & 255) * 192 + p.x, y: ((p.landblock >>> 16) & 255) * 192 + p.y, z: p.z } : null, me: { cell: parseInt(me.cell, 16) >>> 0, x: me.pos.x, y: me.pos.y, z: me.pos.z } }); } }, 100);
+    window.__muleSampler = s; return true; })()`);
+}
+
+export async function readSampler(c: ReleaseClient): Promise<{ seen: Seen[]; track: Array<{ t: number; mule: Place | null; me: Place }> }> {
+  return c.evaluate(`(() => { const s = window.__muleSampler; if (!s) return { seen: [], track: [] }; clearInterval(s.id); return { seen: s.seen, track: s.track }; })()`);
+}
+
+/** Qinxikit Island (portal 29785's destination): no placement and no generator in the landblock or the ones beside it (ace_world_prod). */
+/** A second spot (MULE_ARENA=2), so two of these jobs do not clear each other's monsters: portal 0x1FC2's exit, no generator there. */
+export const ARENA_2 = { cell: 0x1fc20023, x: 105, y: 56, z: 80 };
+export const ARENA = { cell: 0x1048001d, x: 85.25, y: 108.1, z: 6.1 };
+
+/** To the empty spot, with the safety that goes with it. */
+export async function goToArena(ctx: CaseContext, c: ReleaseClient): Promise<void> {
+  const to = process.env.MULE_ARENA === '2' ? ARENA_2 : ARENA;
+  const lines = await c.send(`@teleloc 0x${to.cell.toString(16)} ${to.x} ${to.y} ${to.z}`, { timeoutMs: 3000, quietMs: 500 });
+  const there = await c.waitFor(async () => ((await c.self()).cell >>> 16) === (to.cell >>> 16), 25_000);
+  ctx.require(there, `@teleloc to the arena did not arrive: ${lines.join(' | ') || 'no answer'}`);
+  await c.sleep(4000);
+}
+
+// ---- case plumbing -------------------------------------------------------------------------------------------------------------------
+
+const AUDIT = /on the Audit channel/;
+
+/** A chat line or command; the answer joined to one string, the audit echo left out. */
+export async function say(c: ReleaseClient, text: string, quietMs = 1200): Promise<string> {
+  return (await c.send(text, { timeoutMs: 6000, quietMs })).filter((l) => !AUDIT.test(l)).map((l) => l.replace(/^\((system|other|channel|combat|magic)\) /, '')).join(' ');
+}
+
+/** Put the stock look back on the account's mule (the Bokrok Lugian effigy shares the default look and its progress). */
+export async function stockLook(ctx: CaseContext, c: ReleaseClient): Promise<void> {
+  const effigy = await ci(ctx, c, STOCK_EFFIGY_WCID);
+  await useItem(c, effigy);
+  await c.sleep(2000);
+  await dismiss(c);
+}
+
+export async function setMuleLevel(c: ReleaseClient, wcid: number, level: number): Promise<string> {
+  return say(c, `@mulelevel ${wcid} ${level}`, 1500);
+}
+
+/** The level `/mule status` gives the current look, or null. */
+export async function muleLevel(c: ReleaseClient): Promise<number | null> {
+  return parseStatus((await say(c, '/mule status', 1500)).split(/(?=Your )/))?.level ?? null;
+}
+
+/** Every mule case starts here: the empty spot, no mule out, the damage feed on; all of it undone afterwards, the look included. */
+export async function prepare(ctx: CaseContext, o: { changesLook?: boolean } = {}): Promise<void> {
+  const staff = ctx.staff;
+  await goToArena(ctx, staff);
+  await dismiss(staff);
+  await say(staff, '@smite all', 600);
+  if (o.changesLook) ctx.restore('the stock mule look', (r) => stockLook(ctx, r.staff));
+  ctx.restore('clear the arena', async (r) => { await sweep(r.staff); await damageFeed(r.staff, false); });
+  await damageFeed(staff, true);
+}
+
+/** Change the look and end with no mule out, at the mule level asked for (put back afterwards). */
+export async function takeLook(ctx: CaseContext, c: ReleaseClient, wcid: number, level?: number): Promise<string> {
+  const said = await setLook(ctx, c, wcid);
+  await c.sleep(1000);
+  await dismiss(c);
+  const status = await say(c, '/mule status', 1500);
+  ctx.require(!/your (form 1003150|Mule Vendor|Lugian) mule/i.test(status), `the look ${wcid} did not take: ${[...said, status].join(' | ').slice(0, 300)}`);
+  if (level !== undefined) {
+    const before = parseStatus([status])?.level;
+    const reply = await setMuleLevel(c, wcid, level);
+    ctx.require(new RegExp(`-> ${level}\\.`).test(reply), `@mulelevel ${wcid} ${level}: ${reply}`);
+    if (before !== undefined) ctx.restore(`mule level of ${wcid} back to ${before}`, async (r) => { await dismiss(r.staff); await setMuleLevel(r.staff, wcid, before); });
+  }
+  return status;
+}
+
+/** Give the monster a name of its own (the hit lines use it) and, with `resist`, make every hit on it weak so it lives. */
+export async function dress(c: ReleaseClient, guid: number, o: { name?: string; resist?: number }): Promise<void> {
+  await appraise(c, guid);
+  if (o.name !== undefined) await say(c, `@setproperty PropertyString.Name ${o.name}`, 300);
+  if (o.resist !== undefined) for (const t of ['Slash', 'Pierce', 'Bludgeon', 'Fire', 'Cold', 'Acid', 'Electric']) await say(c, `@setproperty PropertyFloat.Resist${t} ${o.resist}`, 200);
+}
+
+export interface Line { t: number; text: string }
+
+/** Chat lines with the page's clock, so a hit can be set beside the cast that made it. */
+export const timedLines = (c: ReleaseClient, since: number): Promise<Line[]> =>
+  c.evaluate<Line[]>(`window.__acAgent.events(${Number(since)}).filter((e) => e.type === 'chat').map((e) => ({ t: Math.round(e.t ?? e.at ?? 0), text: e.text }))`);

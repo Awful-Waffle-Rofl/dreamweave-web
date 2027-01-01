@@ -1,0 +1,64 @@
+/** M-7: past 46 m the mule drops its target and appears beside you, and it takes nothing that stands past 46 m (ACE #2929). */
+import type { CaseContext, ReleaseCase } from '../lib.ts';
+import * as M from '../mule.ts';
+
+const PROWLER = 192;
+const WEAK = 0.02;
+
+export const m7: ReleaseCase = {
+  id: 'M-7',
+  title: 'Mule 46 m leash',
+  needs: { clients: ['staff'] },
+  timeLimitS: 420,
+  async run(ctx: CaseContext) {
+    const c = ctx.staff;
+    await M.prepare(ctx);
+    const owner = (await c.self()).name;
+
+    let mule = await M.summon(ctx, c);
+    const [far] = await M.create(ctx, c, PROWLER);
+    await M.dress(c, far!.guid, { name: 'Leftbehind', resist: WEAK });
+    let mark = await c.mark();
+    const engaged = await M.collectHits(c, mark, 2, 30_000);
+    ctx.require(engaged.length >= 2, `the mule did not engage: ${M.hitText(engaged)}`);
+    const start = await M.me(c);
+    await M.startSampler(c, mule.guid);
+    await M.runTo(c, start.x, start.y + 60);
+    await c.sleep(6000);
+    const { track } = await M.readSampler(c);
+    const d = track.filter((s) => s.mule !== null).map((s) => ({ t: s.t, apart: M.groundDistance(s.mule!, s.me), mule: s.mule! }));
+    const jump = d.find((s, i) => i > 0 && M.groundDistance(s.mule, d[i - 1]!.mule) > 20);
+    const beforeJump = jump ? d[d.indexOf(jump) - 1]! : null;
+    const monster = (await M.things(c)).find((t) => t.guid === far!.guid);
+    const me = await M.me(c);
+    const monsterAway = monster ? M.groundDistance(monster, me) : NaN;
+    ctx.require(M.groundDistance(start, me) > 50, `the run stopped after ${Math.round(M.groundDistance(start, me))} m`);
+    ctx.check('past 46 m it appears beside you', !!jump && beforeJump!.apart > 40 && jump.apart < 6, jump ? `mule ${beforeJump!.apart.toFixed(1)} m behind, then ${jump.apart.toFixed(1)} m (jumped ${M.groundDistance(jump.mule, beforeJump!.mule).toFixed(1)} m)` : `no jump; farthest ${Math.max(...d.map((s) => s.apart)).toFixed(1)} m, at the end ${d.at(-1)?.apart.toFixed(1)} m`);
+    mark = await c.mark();
+    await c.sleep(8000);
+    const after = M.muleHits(await c.linesSince(mark), owner).filter((h) => h.target === 'Leftbehind');
+    if (monsterAway > 46) ctx.check('it drops the far target', after.length === 0, `Leftbehind is ${monsterAway.toFixed(1)} m from you; hits on it in the next 8 s: ${after.length}`);
+    else ctx.skip('it drops the far target', `the monster followed you (${monsterAway.toFixed(1)} m away), so it is inside the leash again`);
+
+    // A second monster beside the mule, and the first 60 m away: shoot the far one.
+    const [near] = await M.create(ctx, c, PROWLER);
+    await M.dress(c, near!.guid, { name: 'Closeby', resist: WEAK });
+    await M.say(c, '@addspell 27');
+    const wand = await M.ci(ctx, c, 2472);
+    await c.evaluate(`window.__acAgent.equip(${wand}).then((r) => r.message)`);
+    await c.sleep(2000);
+    mule = (await M.findMule(c)) ?? await M.summon(ctx, c);
+    await M.startSampler(c, mule.guid);
+    mark = await c.mark();
+    const casts: string[] = [];
+    for (let i = 0; i < 3; i++) { casts.push(await c.evaluate<string>(`window.__acAgent.cast(27, ${far!.guid >>> 0}).then((r) => r.message)`)); await c.sleep(5000); }
+    const shot = await c.linesSince(mark);
+    const hits = M.muleHits(shot, owner);
+    const second = (await M.readSampler(c)).track.filter((s) => s.mule !== null).map((s) => M.groundDistance(s.mule!, s.me));
+    const farNow = (await M.things(c)).find((t) => t.guid === far!.guid);
+    const away = farNow ? M.groundDistance(farNow, await M.me(c)) : NaN;
+    const landed = shot.some((l) => /Leftbehind/.test(l) && /You|Flame Bolt/.test(l) && !/'s Mule/.test(l));
+    if (!(away > 46) || !landed) ctx.skip('it ignores the monster at 60 m', `the shot did not start right: far monster ${away.toFixed(1)} m away, your spell reached it: ${landed} (${casts.join('; ').slice(0, 200)})`);
+    else ctx.check('it ignores the monster at 60 m and keeps working near you', hits.some((h) => h.target === 'Closeby') && !hits.some((h) => h.target === 'Leftbehind') && Math.max(...second) <= 46, `you hit Leftbehind ${away.toFixed(1)} m away; ${M.hitText(hits)}; mule at most ${Math.max(...second).toFixed(1)} m from you`);
+  },
+};
