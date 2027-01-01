@@ -31,17 +31,37 @@ export const i2: ReleaseCase = {
       ctx.check(`${item.name} names the Defender's Set`, set !== undefined && /Defender/i.test(set), set !== undefined ? `appraisal: "Set: ${set}"` : `no "Set:" line in the appraisal: ${r.text.replace(/\s+/g, ' ').slice(0, 300)}`);
     }
 
+    // The spell list once it has stopped changing and holds what it should; null when that does not come.
+    const settled = async (want: (s: string[]) => boolean): Promise<string[] | null> => {
+      let before = '';
+      let same = 0;
+      return plain.waitFor(async () => {
+        const now = await activeSpells(plain);
+        const text = [...now].sort().join('|');
+        same = text === before ? same + 1 : 0;
+        before = text;
+        return same >= 12 && want(now) ? now : null; // 12 polls of 250 ms unchanged
+      }, 25_000);
+    };
+    const own = (s: string): boolean => texts.some((t) => t.includes(s));
+
     const one = await plain.agent.equip(names[0]!);
     ctx.require(one.ok, `could not equip ${names[0]}: ${one.text}`);
-    await plain.sleep(2500);
-    const afterOne = await activeSpells(plain);
+    const afterOne = await settled((s) => s.some((x) => texts[0]!.includes(x)));
+    ctx.require(afterOne, `the spells of ${names[0]} never showed`);
     const two = await plain.agent.equip(names[1]!);
     ctx.require(two.ok, `could not equip ${names[1]}: ${two.text}`);
-    await plain.sleep(2500);
-    const afterTwo = await activeSpells(plain);
-    // What the second piece adds beyond the spells its own appraisal lists is the set's.
-    const bonus = afterTwo.filter((s) => !afterOne.includes(s) && !texts[1]!.includes(s));
+    const afterTwo = await settled((s) => s.some((x) => texts[1]!.includes(x) && !afterOne.includes(x)));
+    ctx.require(afterTwo, `the spells of ${names[1]} never showed`);
+    // What neither piece lists itself is the set's.
+    const bonus = afterTwo.filter((s) => !afterOne.includes(s) && !own(s));
     ctx.check('the 2-piece bonus appears with the second piece', bonus.length > 0,
-      `spells after one piece: ${afterOne.join(', ') || 'none'}; after two: ${afterTwo.join(', ') || 'none'}; not from the second piece's own spells: ${bonus.join(', ') || 'none'}`);
+      `spells after one piece: ${afterOne.join(', ') || 'none'}; after two: ${afterTwo.join(', ') || 'none'}; from neither piece's own spells: ${bonus.join(', ') || 'none'}`);
+    if (bonus.length === 0) return;
+    // A take-off that did not happen would read as a bonus that stays.
+    const off = await plain.evaluate<{ ok?: boolean; message?: string } | null>(`window.__acAgent.unequip(${JSON.stringify(names[1])})`);
+    ctx.require(off?.ok !== false, `could not take ${names[1]} off: ${off?.message ?? 'no reason given'}`);
+    const gone = await plain.waitFor(async () => { const now = await activeSpells(plain); return !bonus.some((b) => now.includes(b)) ? now : null; }, 20_000);
+    ctx.check('the bonus goes with the second piece', gone !== null, gone !== null ? `after taking ${names[1]} off: ${gone.join(', ')}` : `still active: ${(await activeSpells(plain)).filter((s) => bonus.includes(s)).join(', ')}`);
   },
 };
