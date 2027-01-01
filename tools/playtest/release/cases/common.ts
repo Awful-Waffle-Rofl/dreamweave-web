@@ -17,9 +17,28 @@ export async function teleloc(ctx: CaseContext, c: ReleaseClient, to: Spot): Pro
   await c.sleep(2500);
 }
 
-/** A recall (`/mp`, `/dn`): it takes several seconds, and it also sets the realm a later `@teleloc` stays in. */
+/**
+ * A recall (`/mp`, `/dn`): it takes several seconds, and it also sets the realm a later `@teleloc` stays in. Asked again while the server says
+ * the character is too busy. From inside the same landblock only the portal space shows that it happened: a `@teleloc` sent before that would
+ * be undone by the recall.
+ */
 export async function recall(ctx: CaseContext, c: ReleaseClient, command: string, landblock: number): Promise<void> {
-  const lines = await c.send(command, { timeoutMs: 3000, quietMs: 1000 });
+  // The server refuses `/dn` from inside landblock 0x0007, which the Town Network of the other realm shares: go out first.
+  if (command === '/dn' && landblockOf((await c.self()).cell) === landblock) await recall(ctx, c, '/mp', 0x01f5);
+  let there = false;
+  let lines: string[] = [];
+  for (let tries = 0; ; tries++) {
+    // Read before every try: a recall that an earlier step left pending can land between two of them.
+    there = landblockOf((await c.self()).cell) === landblock;
+    lines = await c.send(command, { timeoutMs: 3000, quietMs: 1000 });
+    if (tries === 6 || !lines.some((l) => /You're too busy!/.test(l))) break;
+    await c.sleep(3000);
+  }
+  if (there) {
+    // Marked after the send: this recall lands many seconds later, and a portal line before that belongs to an earlier one.
+    const portal = await c.waitLine(/In Portal Space/, await c.mark(), 35_000);
+    ctx.require(portal.line, `${command} from inside landblock ${hex(landblock, 4)} did not happen: ${[...lines, ...portal.lines].slice(-6).join(' | ') || 'no answer'}`);
+  }
   ctx.require(await waitLandblock(c, landblock, 35_000), `${command} did not arrive in landblock ${hex(landblock, 4)}: ${lines.join(' | ') || 'no answer'}`);
   await c.sleep(2500);
 }

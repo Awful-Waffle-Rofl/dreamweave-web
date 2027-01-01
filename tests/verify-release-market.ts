@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
-import { buyAnswer, closedBySale, delistAnswer, lossLines, parseBank, parseListed, parseListingIds, parseVault, raceDelayMs, raceGaps, raceOutcome, repeated, sameMaterial, siteBuild, splitLines, vaultCount, type RaceTry } from '../tools/playtest/release/market.ts';
+import { buyAnswer, closedBySale, delistAnswer, lossLines, parseBank, parseListed, parseListingIds, parseVault, nextRaceDelayMs, raceGaps, raceOutcome, repeated, sameMaterial, siteBuild, splitLines, vaultCount, type RaceTry } from '../tools/playtest/release/market.ts';
 import { realmControl } from '../tools/playtest/release/market-realm.ts';
 
 describe('release market: chat lines', () => {
@@ -61,7 +61,20 @@ describe('release market: paging and the delist race', () => {
     expect(raceOutcome(true, false)).toBe('delist-refused');
     expect(raceOutcome(false, false)).toBe('both-refused');
     expect(raceOutcome(null, true)).toBe('unclear');
-    expect(new Set([...Array(14).keys()].map(raceDelayMs)).size).toBe(7);
+  });
+  it('closes in on the moment where the purchase and the take-down meet, on a fast and on a busy PC', () => {
+    for (const edge of [15, 90, 400]) {
+      let delay = 0;
+      const won = [...Array(14).keys()].map(() => {
+        const outcome = delay >= edge ? 'both' as const : 'buy-refused' as const;
+        delay = nextRaceDelayMs(delay, outcome);
+        return outcome;
+      });
+      expect(won.filter((o) => o === 'both').length, `edge ${edge} ms`).toBeGreaterThanOrEqual(3);
+      expect(won.slice(7).filter((o) => o === 'buy-refused').length, `edge ${edge} ms`).toBeGreaterThanOrEqual(2);
+    }
+    expect(nextRaceDelayMs(40, 'unclear')).toBe(40);
+    expect(nextRaceDelayMs(1400, 'buy-refused')).toBe(1500);
   });
 });
 
