@@ -36,13 +36,19 @@ async function fireHit(ctx: CaseContext, listener: Listener, target: ReleaseClie
   await staff.evaluate(`(async () => { await window.__acAgent.appraise(${guid}); return true; })()`);
   await listener.poll();
   const from = listener.lines.length;
+  // Unable to die first, the rating off second: without it the Waffle's next blow kills a character that is still hurtable.
+  const shield = async (s: ReleaseClient): Promise<void> => {
+    await s.evaluate(`(async () => { await window.__acAgent.appraise(${guid}); return true; })()`);
+    await s.send('@setproperty PropertyBool.Invincible true', { timeoutMs: 3000, quietMs: 600 });
+  };
   ctx.restore('the damage resist rating taken off', async (c) => {
-    await c.staff.evaluate(`(async () => { await window.__acAgent.appraise(${guid}); return true; })()`);
+    await shield(c.staff);
     await c.staff.send('@setproperty PropertyInt.DamageResistRating 0', { timeoutMs: 3000, quietMs: 600 });
   });
   await staff.send('@setproperty PropertyInt.DamageResistRating 100000', { timeoutMs: 3000, quietMs: 600 });
   await staff.send('@setproperty PropertyBool.Invincible false', { timeoutMs: 3000, quietMs: 600 });
   const hit = await listener.until(ctx, () => listener.find(FIRE_HIT, from, target.name) ?? null, SPELL_MS, async () => { await clearGolems(staff); await ctx.sleep(1500); });
+  await shield(staff);
   const other = listener.lines.slice(from).filter((l) => l.who === target.name && BOSS_RE.test(l.text) && !/has arrived/.test(l.text)).map((l) => l.text);
   if (!hit && (await target.self()).dead) ctx.log(`  ${target.name} died before a fire spell hit it`);
   return { hit: hit?.text ?? null, other: [...new Set(other)].slice(0, 6) };
