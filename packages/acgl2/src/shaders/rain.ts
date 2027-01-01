@@ -18,7 +18,7 @@ import type { ProgramSource } from './index.js';
 
 /** A drop's speed factor is a multiple of 1 / RAIN_SPEED_STEPS, so the fall offset wraps with no seam at that many boxes. */
 export const RAIN_SPEED_STEPS = 20;
-/** Streak width, metres, and the floors it is widened to on screen: pixels at 1080p (scaled by the target's height), and pixels. */
+/** HALF a streak's width, metres, and the floors it is widened to on screen: pixels at 1080p (scaled by the target's height), and pixels. */
 const WIDTH_M = 0.0045, WIDTH_PX_1080 = 0.75, WIDTH_PX_MIN = 0.8;
 /** An end of a streak nearer than this (view depth, metres) drops the whole streak. */
 export const RAIN_NEAR_CUT_M = 0.35;
@@ -37,13 +37,25 @@ export const GLSL_RAIN_PCG = `uvec3 rainPcg(uvec3 v) {
   return v;
 }
 `;
-/** The two helpers tests/_harness/glslEval.ts runs: a drop's speed factor and its camera-relative head position. */
+/** The helpers tests/_harness/glslEval.ts runs: a drop's speed factor, its camera-relative head position, its light, and the colour and alpha it writes. */
 export const GLSL_RAIN_SPEED = `float rainSpeed(float qx) {
   return (17.0 + floor(qx * 7.0)) / ${f(RAIN_SPEED_STEPS)};
 }
 `;
 export const GLSL_RAIN_POS = `vec3 rainDropPos(vec3 r, float s, vec3 fall, vec3 wrap, vec3 box, vec3 centre) {
   return fract(r + s * fall / box - wrap) * box - box * 0.5 + centre;
+}
+`;
+/** A drop shows the whole sky: all of the sun on the ambient, never darker than 0.3. */
+export const GLSL_RAIN_LIGHT = `vec3 rainLight(vec3 ambient, vec3 sun) {
+  return max(min(ambient + sun, 1.0), 0.3);
+}
+`;
+/** Adds `light * k` and hides 0.75 k of what is behind; a light above 0.75 hides as much as it adds, or an 8-bit target would clip the colour. */
+export const GLSL_RAIN_OUT = `vec4 rainOut(vec3 light, float k) {
+  vec3 l = min(light, 1.0);
+  float cover = max(0.75, max(l.x, max(l.y, l.z)));
+  return vec4(l / cover, k * cover);
 }
 `;
 
@@ -56,7 +68,7 @@ uniform vec2 u_rainLook;
 out vec2 v_e; // x across the streak, -1..1; y along it, 0 head to 1 tail
 out float v_alpha;
 out vec3 v_light;
-${GLSL_RAIN_PCG}${GLSL_RAIN_SPEED}${GLSL_RAIN_POS}void main() {
+${GLSL_RAIN_PCG}${GLSL_RAIN_SPEED}${GLSL_RAIN_POS}${GLSL_RAIN_LIGHT}void main() {
   uvec3 hr = rainPcg(uvec3(uint(gl_InstanceID), 7u, 91u));
   uvec3 hq = rainPcg(uvec3(uint(gl_InstanceID), 53u, 13u));
   vec3 r = vec3(hr >> 8u) * (1.0 / 16777216.0);
@@ -83,14 +95,13 @@ ${GLSL_RAIN_PCG}${GLSL_RAIN_SPEED}${GLSL_RAIN_POS}void main() {
   vec4 clip = atTail ? ct : ch;
   float truePx = ${f(WIDTH_M)} * focal.y * 0.5 * h / clip.w;
   float drawPx = max(truePx, max(${f(WIDTH_PX_1080)} * h / 1080.0, ${f(WIDTH_PX_MIN)}));
-  clip.xy += side * (sideSign * drawPx / size) * clip.w;
+  clip.xy += side * (sideSign * 2.0 * drawPx / size) * clip.w; // the target is 2 wide in clip space
   gl_Position = clip;
   v_e = vec2(sideSign, atTail ? 1.0 : 0.0);
   vec3 d = abs(head - u_rainCentre) / (box * 0.5);
   float a = (1.0 - smoothstep(0.75, 1.0, max(d.x, max(d.y, d.z)))) * smoothstep(0.5, 1.8, length(head)) * (0.5 + 0.5 * q.z);
-  v_alpha = 0.75 * a * clamp(truePx / drawPx, 0.3, 1.0) * u_rainLook.x;
-  // Lit as a flat thing facing up: half the sun on the ambient, never darker than 0.3, plus the lamps.
-  v_light = max(min(u_ambient.rgb + 0.5 * u_sunColor.rgb, 1.0), 0.3);
+  v_alpha = a * clamp(truePx / drawPx, 0.3, 1.0) * u_rainLook.x;
+  v_light = rainLight(u_ambient.rgb, u_sunColor.rgb);
   if (u_lightCount.z != 0) v_light += glowLight(head, vec3(0.0, 1.0, 0.0));
 }
 `;
@@ -101,10 +112,10 @@ export function rainFragment(): string {
 in float v_alpha;
 in vec3 v_light;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}void main() {
-  float alpha = v_alpha * (1.0 - v_e.x * v_e.x) * (1.0 - v_e.y * v_e.y);
-  vec3 c = v_light / 0.75;
-  o_color = vec4(u_fogParams.z > 0.5 ? c : acSRGBToLinear(c), alpha);
+${GLSL_COLOR_FUNCS}${GLSL_RAIN_OUT}void main() {
+  float k = v_alpha * (1.0 - v_e.x * v_e.x) * smoothstep(0.0, 0.25, v_e.y) * (1.0 - smoothstep(0.35, 1.0, v_e.y));
+  vec4 c = rainOut(v_light, k);
+  o_color = vec4(u_fogParams.z > 0.5 ? c.rgb : acSRGBToLinear(c.rgb), c.a);
 }
 `;
 }

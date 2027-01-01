@@ -8,7 +8,7 @@ import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { RAIN_AT_AMOUNT, RAIN_AT_HEIGHT, RAIN_AT_TIME, RainPass } from '../packages/acgl2/src/rain/RainPass.js';
 import { RAIN_BOX_M, RAIN_DEFAULTS, RAIN_MAX_DROPS, type RainInput } from '../packages/acgl2/src/rain/contract.js';
 import {
-  GLSL_RAIN_PCG, GLSL_RAIN_POS, GLSL_RAIN_SPEED, rainDropRel, rainPcg, rainProgramSources, rainVertex, type RainUniforms,
+  GLSL_RAIN_LIGHT, GLSL_RAIN_OUT, GLSL_RAIN_PCG, GLSL_RAIN_POS, GLSL_RAIN_SPEED, rainDropRel, rainPcg, rainProgramSources, rainVertex, type RainUniforms,
 } from '../packages/acgl2/src/shaders/rain.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -236,6 +236,31 @@ describe('the shader and the CPU twin', () => {
       'rainPcg(uvec3(uint(gl_InstanceID), 7u, 91u))', 'rainPcg(uvec3(uint(gl_InstanceID), 53u, 13u))', 'vec3 r = vec3(hr >> 8u) * (1.0 / 16777216.0)',
       'float s = rainSpeed(q.x);', 'rainDropPos(r, s, u_rainFall, u_rainWrap, box, u_rainCentre)', 'vec3 box = vec3(32.0, 16.0, 32.0);',
     ]) expect(v).toContain(text);
+  });
+  it('the light is the approved look: a Rainy afternoon and night land by the demo values', () => {
+    const light = glslFunction(GLSL_RAIN_LIGHT, 'rainLight');
+    const near = (got: unknown, want: number[]) => (got as number[]).forEach((v, k) => expect(Math.abs(v - want[k]!)).toBeLessThan(0.16));
+    near(light([0.23, 0.21, 0.26], [0.70, 0.64, 0.49]), [0.96, 0.93, 0.90]); // day group 3 at t = 0.65
+    near(light([0.31, 0.16, 0.40], [0.22, 0.22, 0.22]), [0.50, 0.44, 0.62]); // and at t = 0
+    expect(light([0, 0, 0], [0, 0, 0])).toEqual([0.3, 0.3, 0.3]);
+    expect(light([1, 1, 1], [1, 1, 1])).toEqual([1, 1, 1]);
+  });
+  it('colour times alpha is light times k, and the colour never leaves 0..1', () => {
+    const out = glslFunction(GLSL_RAIN_OUT, 'rainOut');
+    for (const light of [[0.3, 0.3, 0.3], [0.5, 0.44, 0.62], [0.96, 0.93, 0.9], [2.1, 1.4, 0.7]]) for (const k of [0, 0.2, 0.8]) {
+      const c = out(light, k) as number[];
+      for (let i = 0; i < 3; i++) { expect(c[i]! * c[3]!).toBeCloseTo(Math.min(light[i]!, 1) * k, 6); expect(c[i]!).toBeLessThanOrEqual(1); }
+      expect(c[3]!).toBeGreaterThanOrEqual(0.75 * k - 1e-9);
+    }
+  });
+  it('the streak: trails up the way it fell, is cut close to the eye, and is two half widths wide', () => {
+    const v = rainVertex(), f = rainProgramSources()[0]!.fragment;
+    for (const text of [
+      'vec3 tail = head - u_rainStreak * (s * (0.75 + 0.5 * q.y));', 'if (ch.w < 0.35 || ct.w < 0.35) {', 'float truePx = 0.0045 * focal.y * 0.5 * h / clip.w;',
+      'float drawPx = max(truePx, max(0.75 * h / 1080.0, 0.8));', 'clip.xy += side * (sideSign * 2.0 * drawPx / size) * clip.w;', 'v_light = rainLight(u_ambient.rgb, u_sunColor.rgb);',
+    ]) expect(v).toContain(text);
+    expect(f).toContain('float k = v_alpha * (1.0 - v_e.x * v_e.x) * smoothstep(0.0, 0.25, v_e.y) * (1.0 - smoothstep(0.35, 1.0, v_e.y));');
+    expect(f).toContain('vec4 c = rainOut(v_light, k);');
   });
   it('golden hashes (a change to the constants moves every drop)', () => {
     expect([rainPcg(0, 7, 91), rainPcg(1, 7, 91), rainPcg(5999, 53, 13)]).toEqual([

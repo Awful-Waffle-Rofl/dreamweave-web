@@ -70,9 +70,9 @@ export class RainPass {
 - Speed factor `s = (17 + floor(q.x * 7)) / 20`: multiples of 1/20, so the fall offset `velocity * time` is wrapped on the CPU at `20 * box` with no seam.
 - Box centre, relative to the camera: `C = (fx * 13.5, fy * 5, fz * 13.5)` with `f` the camera's forward vector.
 - Camera-relative position: `rel = fract(r + s * fall / box - wrap) * box - box / 2 + C`, where `wrap = fract((cam + C - box / 2) / box)` is computed in f64 per axis. A drop's world position does not depend on `C`, except for which copy of the box it is in.
-- Streak: from `rel` back along `-velocity * s * shutter * (0.75 + 0.5 * q.y)`, widened in screen space to `max(0.0045 m projected, 0.75 px at 1080p scaled by target height, at least 0.8 px)`; alpha is scaled by true width over drawn width, floor 0.3.
+- Streak: from `rel` back along `-velocity * s * shutter * (0.75 + 0.5 * q.y)`, half width `max(0.0045 m projected, 0.75 px at 1080p scaled by target height, at least 0.8 px)`; alpha is scaled by true width over drawn width, floor 0.3.
 - Fade: `1 - smoothstep(0.75, 1, max(|rel - C| / (box / 2)))` times `smoothstep(0.5, 1.8, view distance)` times `0.5 + 0.5 * q.z`; discard to an off-screen vertex when either end is nearer than 0.35 m.
-- Light per vertex: `min(u_ambient.rgb + 0.5 * u_sunColor.rgb, 1)`, floor 0.3, plus the lamp glow term (`GLSL_GLOW`, as the grass reads it). Output is not premultiplied: colour `light / 0.75`, alpha `0.75 * a * brightness * (1 - e.x^2) * lengthwise fade`, blend `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, so the grade twins work on it as they do on the sky.
+- Light per vertex: `min(u_ambient.rgb + u_sunColor.rgb, 1)`, floor 0.3, plus the lamp glow term (`GLSL_GLOW`, as the grass reads it): within a few percent of the approved demo's day and night light. Output is not premultiplied: colour `light / m`, alpha `m * a * brightness * (1 - e.x^2) * smoothstep(0, 0.25, e.y) * (1 - smoothstep(0.35, 1, e.y))`, `m = max(0.75, largest light channel)`, blend `SRC_ALPHA, ONE_MINUS_SRC_ALPHA`, so the grade twins work on it as they do on the sky.
 - State: depth test `LESS`, no depth write, no cull, triangle strip of 4 vertices.
 
 - [ ] **Step 1: failing tests** in `tests/verify-acgl2-rain-pass.ts`, using the fake GL of the grass pass tests:
