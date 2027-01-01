@@ -22,16 +22,24 @@ const fillers = async (c: ReleaseClient, held: ReadonlySet<number>): Promise<num
   (await c.inventory()).filter((i) => i.wcid === FILLER && !held.has(i.guid)).map((i) => i.guid);
 
 /**
- * `@delete` up to one batch of the filler gems this case made. It acts on the staff's selection (an own item sets ManaQueryTarget), so each
- * one is selected first and must be gone after, and the first delete that leaves it there stops the batch.
+ * Take up to one batch of the filler gems this case made out of the pack. `@delete` acts on what the server holds as the target, so each
+ * is appraised and selected first and must be gone after. Where that leaves it there, it and the rest of the batch are dropped on the
+ * ground instead (this case runs on a private server only); one that survives both stops the batch.
  */
 async function deleteFillers(c: ReleaseClient, held: ReadonlySet<number>): Promise<void> {
+  let drop = false;
+  let said = '';
   for (const guid of (await fillers(c, held)).slice(0, BATCH)) {
-    const picked = await c.evaluate<{ ok?: boolean; message?: string } | null>(`window.__acAgent.select(${guid})`);
-    if (picked?.ok === false) throw new Error(`could not select filler ${guid}: ${picked.message ?? ''}`);
-    await c.sleep(300);
-    await c.raw.sendRaw('@delete');
-    if ((await c.waitFor(async () => !(await c.inventory()).some((i) => i.guid === guid), 5000)) === null) throw new Error(`@delete did not remove filler ${guid}; stopped`);
+    const gone = async (ms: number): Promise<boolean> => (await c.waitFor(async () => (!(await c.inventory()).some((i) => i.guid === guid) ? true : null), ms)) !== null;
+    if (!drop) {
+      await c.evaluate(`(async () => { await window.__acAgent.appraise(${guid}); window.__acAgent.select(${guid}); return true; })()`);
+      await c.sleep(300);
+      said = (await c.send('@delete', { timeoutMs: 2000, quietMs: 500 })).slice(-2).join(' | ');
+      if (await gone(2000)) continue;
+      drop = true;
+    }
+    const dropped = await c.evaluate<string>(`(async () => String((await window.__acAgent.drop(${guid})).message ?? ''))()`);
+    if (!(await gone(5000))) throw new Error(`filler ${guid} is still in the pack after @delete (${said || 'no reply'}) and a drop (${dropped.slice(0, 160)}); stopped`);
   }
 }
 
