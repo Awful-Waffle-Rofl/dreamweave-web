@@ -1,6 +1,6 @@
 /** W-1: Champion Rush from start to finish (ACE #2937). A new plain character fights with a staff-made weapon. Private server only. */
 import { readFileSync } from 'node:fs';
-import { arm, claimCache, claimText, findChampion, gather, healthFromAppraisal, appraiseText, championHealthFromLog, killChampion, Listener, nearby, sameChampion, startEvent, waitState } from '../event.ts';
+import { arm, claimCache, claimText, findChampion, gather, healthFromAppraisal, appraiseText, championHealthFromLog, killChampion, Listener, nearby, nextInTurn, sameChampion, startEvent, waitState } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 
 const COUNT = 6;
@@ -35,7 +35,8 @@ export const w1: ReleaseCase = {
     const gaps: number[] = [];
     let corpses = 0;
     let smitten = 0;
-    let diedAt = 0;
+    let lastAliveAt = 0;
+    const early: string[] = [];
     const numbered = (k: number) => {
       const i = listener.lines.findIndex((l) => l.text.includes(`Champion ${k} of ${COUNT}:`));
       return i < 0 ? null : listener.event('champion', i) ?? null;
@@ -46,7 +47,10 @@ export const w1: ReleaseCase = {
       const name = arrival!.name;
       names.push(name);
       lines.push(listener.say(arrival!.line, t0));
-      if (diedAt > 0) gaps.push(Math.max(0, Math.round((arrival!.line.at - diedAt) / 1000)));
+      if (lastAliveAt > 0) {
+        gaps.push(Math.round((arrival!.line.at - lastAliveAt) / 1000));
+        if (!nextInTurn(arrival!.line.at, lastAliveAt)) early.push(name);
+      }
       const champion = await findChampion(ctx, plain, name);
       ctx.require(champion, `${name} was announced but ${plain.name} does not see it`);
       const look = await appraiseText(staff, champion!.guid);
@@ -54,9 +58,10 @@ export const w1: ReleaseCase = {
       health.push(hp?.max ?? null);
       ctx.log(`champion ${k}: ${name}, health ${hp ? hp.max : `not read (${look.replace(/\s+/g, ' ').slice(0, 120)})`}`);
       // A long fight by hand first: @smite is the last resort, so that a champion's death is the game's own.
-      const by = await killChampion(ctx, listener, plain, champion!, 75_000);
+      const killed = await killChampion(ctx, listener, plain, champion!, 75_000);
+      const by = killed.by;
       if (by === 'smite') smitten++;
-      diedAt = Date.now();
+      lastAliveAt = killed.lastAliveAt;
       let seenLast: string[] = [];
       const corpse = await plain.waitFor(async () => {
         // The next champion's line is timed when it is read, so keep reading while the corpse is waited for.
@@ -70,8 +75,8 @@ export const w1: ReleaseCase = {
       if (corpse) corpses++; else ctx.log(`no corpse of ${name} in 30 s (finished by ${by}); corpses in sight: ${seenLast.join(', ') || 'none'}`);
     }
 
-    ctx.check('six champions announced in turn, the next as soon as one dies', gaps.every((g) => g <= 10),
-      `${lines.join(' || ')}; seconds from a death seen to the next announcement: ${gaps.join(', ')}`);
+    ctx.check('six champions announced in turn, the next as soon as one dies', gaps.length === COUNT - 1 && early.length === 0,
+      `${lines.join(' || ')}; seconds from the champion last seen alive to the next announcement: ${gaps.join(', ')}${early.length ? `; out of turn: ${early.join(', ')}` : ''}`);
     ctx.check('six different champions', new Set(names).size === COUNT, names.join(', '));
     const last = health[COUNT - 1];
     if (last && health.every((h) => h !== null)) {
@@ -92,5 +97,6 @@ export const w1: ReleaseCase = {
     ctx.require(await waitState(ctx, 'Rewarding', 60_000), `no reward stage after the final champion: ${listener.tail()}`);
     const claim = await claimCache(ctx, listener, plain);
     ctx.check('one Weave Cache at the end, and it pays', claim.caches === 1 && claim.gained.some((item) => /Event Crate/.test(item)), claimText(claim));
+    ctx.person('restore weapon damage: not done here, the 1,000,000 damage dagger stays on a throwaway character of the private server');
   },
 };

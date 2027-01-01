@@ -27,7 +27,8 @@ export const w10: ReleaseCase = {
     await openShop(ctx, a.monarch);
     const answer = said(await buy(ctx, listener, a.monarch, QUIET_EVENT));
     const want = `A scheduled World Event begins within ${buffer} minutes. Try again afterwards.`;
-    ctx.require(!/can call another|not have enough Favor|already running|must reach level|outdoors/.test(answer), `another refusal answered before the schedule's: ${answer}`);
+    // Only the schedule's refusal or an acceptance is a verdict; another refusal, or silence, answered in its place.
+    ctx.require(/A scheduled World Event|private World Event is (being arranged|called)/.test(answer), `neither the schedule's refusal nor an acceptance answered: ${answer}`);
     ctx.check('the purchase is refused because the daily event is near', answer.includes(want), `schedule ${at} ${zone} (${ahead} min ahead, buffer ${buffer}); said: ${answer}`);
   },
 };

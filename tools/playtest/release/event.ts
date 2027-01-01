@@ -12,6 +12,45 @@ export const FIELD: Spot = { cell: 0x977b001e, x: 73.8, y: 150, z: 0.05 };
 export const BLANK_EFFIGY = 1003152;
 export const DAGGER = 314;
 
+/** Only a private server may be changed for everyone. Every step that does so requires this first. */
+export function requirePrivate(ctx: CaseContext): void {
+  ctx.require(process.env.AC_REALM_CONTROL, 'this case changes the whole server: run it on a private server only (tools/playtest/realm)');
+}
+
+// ---- what counts ------------------------------------------------------------------------------------------------------------
+
+/** A claim paid a crate. Keys arrive with the participation payout, so "something new in the pack" says nothing about the cache. */
+export const paidACrate = (gained: readonly string[]): boolean => gained.some((name) => /Crate/.test(name));
+
+/**
+ * The next champion waited for the one before it: its line was read no earlier than one poll (3 s) before that one was last seen
+ * alive, and no later than 10 s after.
+ */
+export function nextInTurn(readAt: number, lastAliveAt: number): boolean {
+  const ms = readAt - lastAliveAt;
+  return ms >= -3000 && ms <= 10_000;
+}
+
+/** Three kinds of golem: three names seen, or two small ones and the elite's spawn in the server log. */
+export function threeGolemKinds(seen: ReadonlySet<string>, eliteSpawns: number): boolean {
+  return seen.size >= 3 || (seen.size >= 2 && !seen.has('Giant Pancake Golem') && eliteSpawns > 0);
+}
+
+/** This character's own damage on `target`: "(combat) You nick <target> for 7 points ...". Another's line, an evade, a resist are not. */
+export function ownHit(text: string, target: string): boolean {
+  return /^\(combat\) (?:[A-Z][\w' ]*!\s+)*You /.test(text) && text.includes(target) && /\d+ points?/.test(text) && !/evade|resist/i.test(text);
+}
+
+/** "[TYM]" in a server log: every warning or error, and the Defense contest that ran. */
+export function tymLogEvidence(log: string): { bad: string[]; defense: { line: string; contestants: number } | null } {
+  const lines = log.split('\n').filter((l) => l.includes('[TYM]'));
+  const running = lines.map((l) => /Defense running with (\d+) contestant/.exec(l) && l).filter((l): l is string => !!l).pop();
+  return {
+    bad: lines.filter((l) => /\b(WARN|ERROR|FATAL)\b\s*:/.test(l)),
+    defense: running ? { line: running.slice(running.indexOf('[TYM]')).trim(), contestants: Number(/running with (\d+)/.exec(running)![1]) } : null,
+  };
+}
+
 // ---- the event's lines --------------------------------------------------------------------------------------------------------
 
 export type EventLine =
@@ -66,9 +105,12 @@ export function healthFromAppraisal(text: string): { cur: number; max: number } 
  * lines, the final one from its "base health rebased" line. null when the log does not hold all of them.
  */
 export function championHealthFromLog(log: string, count: number, finalBoss: string): number[] | null {
+  // One run only: a champion missing from the last rush must not be filled in from an earlier one.
+  const run = [...log.matchAll(/run=(\d+) champion fallen boss=/g)].pop()?.[1];
+  const mine = log.split('\n').filter((l) => l.includes(`run=${run} `)).join('\n');
   const early: number[] = [];
-  for (const m of log.matchAll(/champion fallen boss=\S+ index=(\d+)\/(\d+) .*?maxHealth=(\d+)/g)) if (Number(m[2]) === count && Number(m[1]) < count) early[Number(m[1]) - 1] = Number(m[3]);
-  const last = [...log.matchAll(new RegExp(`boss '${finalBoss}' base health rebased to (\\d+)`, 'g'))].pop();
+  for (const m of mine.matchAll(/champion fallen boss=\S+ index=(\d+)\/(\d+) .*?maxHealth=(\d+)/g)) if (Number(m[2]) === count && Number(m[1]) < count) early[Number(m[1]) - 1] = Number(m[3]);
+  const last = [...mine.matchAll(new RegExp(`boss '${finalBoss}' base health rebased to (\\d+)`, 'g'))].pop();
   return last && early.filter((h) => h > 0).length === count - 1 ? [...early, Number(last[1])] : null;
 }
 
@@ -127,6 +169,7 @@ async function modifySetting(staff: ReleaseClient, s: Setting): Promise<void> {
  * The undo is registered BEFORE the change, so a change that half happens is still put back. Returns the values found.
  */
 export async function setSettings(ctx: CaseContext, settings: readonly Setting[]): Promise<Record<string, string>> {
+  requirePrivate(ctx);
   const found: Record<string, string> = {};
   for (const s of settings) {
     const old = await fetchSetting(ctx.staff, s.kind, s.key);
@@ -264,12 +307,19 @@ export async function createFor(ctx: CaseContext, plain: ReleaseClient, wcid: nu
   return made.guid;
 }
 
+/** Blocked when the character's pack has no free slot: a case run before (T-3 fills the staff pack) can leave it full. */
+export async function requireRoom(ctx: CaseContext, c: ReleaseClient): Promise<void> {
+  const free = await c.evaluate<number>('window.__acAgent.self().packSlots?.free ?? -1');
+  ctx.require(free !== 0, `${c.name}'s pack is full, so nothing can be made or handed over there: empty it (a case run before this one can leave it full) or run on a fresh server`);
+}
+
 /**
  * A dagger made by staff, given to `plain` and wielded. `offense` multiplies the attack skill of a new character so that it hits a
  * champion at all; `damage` is its hit. The weapon stays with the throwaway character. Gives its guid.
  */
 export async function arm(ctx: CaseContext, plain: ReleaseClient, damage: number, offense = 1000): Promise<number> {
   const staff = ctx.staff;
+  await requireRoom(ctx, staff);
   const before = new Set((await staff.inventory()).map((i) => i.guid));
   await staff.send(`@ci ${DAGGER}`, { timeoutMs: 3000, quietMs: 500 });
   const made = await staff.waitFor(async () => (await staff.inventory()).find((i) => i.wcid === DAGGER && !before.has(i.guid)), 8000);
@@ -305,6 +355,7 @@ export function stopAfter(ctx: CaseContext): void {
 }
 
 export async function startEvent(ctx: CaseContext, axes: EventAxes | 'random'): Promise<string> {
+  requirePrivate(ctx);
   // A contest follows an event that had qualifiers; an earlier case's must not be running into this one.
   await ctx.staff.send('@testyourmight stop', { timeoutMs: 4000, quietMs: 800 });
   const status = await ctx.staff.send('@worldevent status', { until: /World Events/, timeoutMs: 8000 });
@@ -351,16 +402,20 @@ export async function findChampion(ctx: CaseContext, c: ReleaseClient, name: str
   return c.waitFor(async () => { const s = living(await nearby(c, 120), name); if (!s) await ctx.sleep(500); return s ?? null; }, ms);
 }
 
+export interface Killed { by: 'attack' | 'smite'; lastAliveAt: number }
+
 /**
  * `fighter` attacks the champion until it is down. After `smiteAfterMs` the staff smites it, so a fight that cannot end by hand
- * still ends; the answer says which happened.
+ * still ends; the answer says which happened and when the champion was last seen alive.
  */
-export async function killChampion(ctx: CaseContext, listener: Listener, fighter: ReleaseClient, champion: Seen, smiteAfterMs = 40_000): Promise<'attack' | 'smite'> {
+export async function killChampion(ctx: CaseContext, listener: Listener, fighter: ReleaseClient, champion: Seen, smiteAfterMs = 40_000): Promise<Killed> {
   const start = Date.now();
   let by: 'attack' | 'smite' = 'attack';
+  let lastAliveAt = start;
   for (;;) {
     await listener.poll();
-    if (!living(await nearby(fighter, 150), champion.name)) return by;
+    if (!living(await nearby(fighter, 150), champion.name)) return { by, lastAliveAt };
+    lastAliveAt = Date.now();
     if (Date.now() - start > smiteAfterMs + 30_000) throw new Blocked(`${champion.name} would not die: ${listener.tail()}`);
     if (Date.now() - start > smiteAfterMs) { by = 'smite'; await smite(ctx.staff, champion.guid); }
     else await attack(fighter, champion.guid, 1);
@@ -385,12 +440,15 @@ export async function claimCache(ctx: CaseContext, listener: Listener, c: Releas
   await listener.poll();
   const from = listener.lines.length;
   const cache = [...caches!].sort((a, b) => a.dist - b.dist)[0]!;
-  await c.agent.walkTo(`#${cache.guid.toString(16)}`, { within: 2, timeoutS: 30, clear: false });
+  const walked = await c.agent.walkTo(`#${cache.guid.toString(16)}`, { within: 2, timeoutS: 30, clear: false });
+  const there = walked.ok || (await nearby(c, 80)).some((s) => s.guid === cache.guid && s.dist <= 4);
+  ctx.require(there, `${c.name} could not walk to the Weave Cache: ${walked.text}`);
   await c.evaluate(`(async () => { await window.__acAgent.use(${cache.guid}); return true; })()`);
-  await listener.until(ctx, () => listener.find(/You participated for|already taken|This cache|cache holds|did not fight|free pack slots|private allegiance/, from, c.name), 12_000);
+  const answered = await listener.until(ctx, () => listener.find(/You participated for|already taken|This cache|cache holds|did not fight|free pack slots|private allegiance/, from, c.name), 12_000);
   await ctx.sleep(2500);
   await listener.poll();
   const gained = (await c.inventory()).filter((i) => !before.has(i.guid)).map((i) => i.name);
+  ctx.require(answered || gained.length > 0, `the Weave Cache said and gave ${c.name} nothing: ${listener.tail()}`);
   return { caches: caches!.length, gained, lines: listener.lines.slice(from).filter((l) => l.who === c.name).map((l) => stripKind(l.text)) };
 }
 

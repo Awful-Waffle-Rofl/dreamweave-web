@@ -1,12 +1,65 @@
 /** Release check, World Event and Avatar helpers (tools/playtest/release/event.ts, avatar.ts): the pure parts and the settings undo. */
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clockIn } from '../tools/playtest/release/avatar.ts';
 import { spotAt } from '../tools/playtest/release/cases/w9.ts';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import {
-  championHealthFromLog, effigyCount, eliteEvidence, healthFromAppraisal, Listener, long, parseEventLine, parseFetched, sameChampion, setSettings, startCommand,
+  championHealthFromLog, effigyCount, eliteEvidence, healthFromAppraisal, Listener, long, nextInTurn, ownHit, paidACrate, parseEventLine, parseFetched,
+  requireRoom, sameChampion, setSettings, startCommand, startEvent, threeGolemKinds, tymLogEvidence,
 } from '../tools/playtest/release/event.ts';
 import type { CaseClients, CaseContext, ReleaseClient } from '../tools/playtest/release/lib.ts';
+
+describe('what counts as a pass', () => {
+  it('a claim that brought only the keys of the participation payout paid no crate', () => {
+    expect(paidACrate(['Durable Legendary Key', 'Durable Legendary Key'])).toBe(false);
+    expect(paidACrate(['Durable Legendary Key', 'Salvage Crate'])).toBe(true);
+    expect(paidACrate([])).toBe(false);
+  });
+  it('a champion announced while the one before it was alive came out of turn', () => {
+    // The death was seen 20 s after the next line: the sign is kept, not clamped to 0.
+    expect(nextInTurn(100_000, 120_000)).toBe(false);
+    expect(nextInTurn(118_000, 120_000)).toBe(true);
+    expect(nextInTurn(125_000, 120_000)).toBe(true);
+    expect(nextInTurn(131_000, 120_000)).toBe(false);
+  });
+  it('the elite spawn line does not make three kinds out of one', () => {
+    expect(threeGolemKinds(new Set(['Giant Pancake Golem']), 1)).toBe(false);
+    expect(threeGolemKinds(new Set(['Pancake Golem']), 1)).toBe(false);
+    expect(threeGolemKinds(new Set(['Pancake Golem', 'Giant Pancake Golem']), 1)).toBe(false);
+    expect(threeGolemKinds(new Set(['Pancake Golem', 'Silver Dollar Pancake Golem']), 1)).toBe(true);
+    expect(threeGolemKinds(new Set(['Pancake Golem', 'Silver Dollar Pancake Golem']), 0)).toBe(false);
+  });
+  it("only the character's own damage on the boss is its hit", () => {
+    const boss = 'Vhaleth, Matron of the Black Clutch';
+    expect(ownHit(`(combat) You nick ${boss} for 7 points of piercing damage! `, 'Vhaleth')).toBe(true);
+    expect(ownHit(`(combat) Critical hit!  You gore ${boss} for 70 points of piercing damage!`, 'Vhaleth')).toBe(true);
+    expect(ownHit(`(combat) ${boss} slashes you for 5 points.`, 'Vhaleth')).toBe(false);
+    expect(ownHit('(combat) You nick Drudge Stalker for 7 points of piercing damage!', 'Vhaleth')).toBe(false);
+    expect(ownHit(`(combat) ${boss} evaded your attack, You lost 3 points.`, 'Vhaleth')).toBe(false);
+  });
+  it('the server log: a [TYM] warning counts, and the Defense line gives its contestants', () => {
+    const running = '2026-12-31 17:22:02,477 INFO : [TYM] contest 3 Defense running with 4 contestant(s): 0x50000001';
+    expect(tymLogEvidence(running)).toEqual({ bad: [], defense: { line: '[TYM] contest 3 Defense running with 4 contestant(s): 0x50000001', contestants: 4 } });
+    const warn = '2026-12-31 17:22:03,000 WARN : [TYM] contest 3 could not be set up';
+    expect(tymLogEvidence(`${running}\n${warn}`).bad).toEqual([warn]);
+    expect(tymLogEvidence('2026-12-31 17:22:02,477 INFO : [TYM] tuning loaded').defense).toBeNull();
+  });
+});
+
+describe('the guards', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const ctx = { require: (cond: unknown, reason: string) => { if (!cond) throw new Error(reason); } } as unknown as CaseContext;
+  it('nothing server-wide happens off a private server', async () => {
+    vi.stubEnv('AC_REALM_CONTROL', '');
+    await expect(setSettings(ctx, [long('a', 1)])).rejects.toThrow(/private server only/);
+    await expect(startEvent(ctx, 'random')).rejects.toThrow(/private server only/);
+  });
+  it('a full pack is named', async () => {
+    const full = { name: 'Admin', evaluate: async () => 0 } as unknown as ReleaseClient;
+    await expect(requireRoom(ctx, full)).rejects.toThrow(/pack is full/);
+    await expect(requireRoom(ctx, { name: 'A', evaluate: async () => 12 } as unknown as ReleaseClient)).resolves.toBeUndefined();
+  });
+});
 
 describe('championHealthFromLog', () => {
   const fallen = (k: number): string => `[WORLDEVENT] run=2 champion fallen boss=b${k} index=${k}/3 spawnedAt=1s killedAt=2s maxHealth=247500 sizedPower=0.00`;
@@ -15,6 +68,9 @@ describe('championHealthFromLog', () => {
     expect(championHealthFromLog(log, 3, 'vhaleth')).toEqual([247500, 247500, 750000]);
     expect(championHealthFromLog(log.replace(fallen(2), ''), 3, 'vhaleth')).toBeNull();
     expect(championHealthFromLog(fallen(1), 3, 'vhaleth')).toBeNull();
+    // A champion missing from the last rush is not filled in from an earlier run's.
+    const later = [fallen(1).replace('run=2', 'run=7'), "[WORLDEVENT] run=7 boss 'vhaleth' base health rebased to 750000 (max=750000)"].join('\n');
+    expect(championHealthFromLog(`${log}\n${later}`, 3, 'vhaleth')).toBeNull();
   });
 });
 
@@ -97,12 +153,14 @@ function fakeServer(values: Map<string, string>, refuse: string[] = []) {
     },
   } as unknown as ReleaseClient;
   const restores: Array<(c: CaseClients) => Promise<unknown>> = [];
-  const ctx = { staff, restore: (_l: string, fn: (c: CaseClients) => Promise<unknown>) => { restores.push(fn); }, log: () => {} } as unknown as CaseContext;
+  const ctx = { staff, require: () => {}, restore: (_l: string, fn: (c: CaseClients) => Promise<unknown>) => { restores.push(fn); }, log: () => {} } as unknown as CaseContext;
   const putBack = async (): Promise<void> => { for (const fn of [...restores].reverse()) await fn({ staff } as CaseClients); };
   return { ctx, sent, restores, putBack };
 }
 
 describe('setSettings', () => {
+  beforeEach(() => vi.stubEnv('AC_REALM_CONTROL', 'test'));
+  afterEach(() => vi.unstubAllEnvs());
   it('saves, sets and puts back', async () => {
     const values = new Map([['a', '2'], ['b', '40']]);
     const s = fakeServer(values);

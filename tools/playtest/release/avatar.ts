@@ -6,7 +6,7 @@
  * can therefore wait ten minutes for its Avatar, whatever the settings say.
  */
 import { Blocked, type CaseContext, type ReleaseClient } from './lib.ts';
-import { gather, long, Listener, nearby, setSettings, type Line, type Seen, type Setting } from './event.ts';
+import { gather, long, Listener, nearby, requireRoom, setSettings, type Line, type Seen, type Setting } from './event.ts';
 
 /** Setup 6 of the plan. */
 export const SETUP_6: readonly Setting[] = [
@@ -28,9 +28,14 @@ export interface Allegiance { monarch: ReleaseClient; vassal: ReleaseClient }
 /** Every shop line that ends a purchase, good or bad. */
 export const PURCHASE_ANSWER = /private World Event is (being arranged|called)|can call another|A scheduled World Event|already running|not have enough Favor|must reach level|outdoors|Blessing adds|called down|already received the Avatar's Blessing|cannot be called|being prepared|rest before another|No arena|already under way|No Favor was spent|may not spend|not active|not available|switched off/i;
 
-/** Settings of Setup 6 (and `more`), saved and put back; then the two plain characters on the field, unable to die. */
+/**
+ * Settings of Setup 6 (and `more`), saved and put back; no contest left over from an earlier event (the Avatar calls nothing
+ * while one runs); then the two plain characters on the field, unable to die.
+ */
 export async function prepare(ctx: CaseContext, more: readonly Setting[] = []): Promise<Allegiance> {
+  await requireRoom(ctx, ctx.staff);
   await setSettings(ctx, [...SETUP_6, ...more]);
+  await ctx.staff.send('@testyourmight stop', { timeoutMs: 4000, quietMs: 800 });
   const plains = ctx.all.filter((c) => c.role === 'plain');
   ctx.require(plains.length >= 2, 'the case needs two plain characters');
   const [monarch, vassal] = plains as [ReleaseClient, ReleaseClient];

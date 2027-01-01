@@ -4,7 +4,7 @@
  */
 import { BLESSING, buy, found, GAUNTLET, openShop, prepare, QUIET_EVENT, said, type Allegiance } from '../avatar.ts';
 import { arm, attack, Listener, long, nearby, peace, stopEvent, waitState } from '../event.ts';
-import { Blocked, type CaseContext, type ReleaseCase } from '../lib.ts';
+import { Blocked, type CaseContext, type ReleaseCase, type ReleaseClient } from '../lib.ts';
 
 // A wait of 20 hours, read within two minutes of its start.
 const EVENT_LEFT = /can call another in (19h 5[89]m|20h 0m)/;
@@ -13,8 +13,21 @@ const BLESSING_LEFT = /already received the Avatar's Blessing\. It can be called
 const CRATE_GIVEN = /Gauntlet Cache gives you Gauntlet Crate|yields a Gauntlet crate/;
 const CRATE_TAKEN = /already taken a crate from a Gauntlet run that began within 20 hours of this one\./;
 
+/** Abort every Gauntlet run the server lists: twice, since the first abort leaves a run in its reward stage. */
+async function closeRuns(staff: ReleaseClient): Promise<void> {
+  for (let pass = 0; pass < 2; pass++) {
+    const lines = await staff.send('@gauntlet list', { until: /Avatar \d+|No Allegiance Gauntlet/, timeoutMs: 6000 });
+    for (const l of lines) {
+      const m = /\(id \d+\): Avatar (\d+),/.exec(l);
+      if (m) await staff.send(`@gauntlet abort ${m[1]}`, { timeoutMs: 4000, quietMs: 800 });
+    }
+  }
+}
+
 /** Buy a run, go in, land a hit in wave 1, end it, use the cache. Gives the claim's lines and what came into the pack. */
 async function gauntletRun(ctx: CaseContext, listener: Listener, { monarch }: Allegiance): Promise<{ lines: string; gained: string[] }> {
+  // Before the purchase: a run that is bought and then not found must still be closed.
+  ctx.restore('no Gauntlet run left open', async (c) => closeRuns(c.staff));
   await openShop(ctx, monarch);
   const bought = await buy(ctx, listener, monarch, GAUNTLET);
   if (!bought.some((l) => /being prepared/.test(l.text))) throw new Blocked(`no Gauntlet run was started: ${said(bought)}`);
@@ -27,7 +40,6 @@ async function gauntletRun(ctx: CaseContext, listener: Listener, { monarch }: Al
   }, 90_000);
   ctx.require(run, 'the run never reached its staging stage (@gauntlet list)');
   const abort = (): Promise<string[]> => ctx.staff.send(`@gauntlet abort ${run}`, { until: /Run |not/, timeoutMs: 8000 });
-  ctx.restore(`Gauntlet run of Avatar ${run} closed`, async (c) => { await c.staff.send(`@gauntlet abort ${run}`, { timeoutMs: 4000 }); await c.staff.send(`@gauntlet abort ${run}`, { timeoutMs: 4000 }); });
 
   const entered = await monarch.send('/avatar gauntlet enter', { timeoutMs: 15_000, quietMs: 4000 });
   await ctx.sleep(8000);

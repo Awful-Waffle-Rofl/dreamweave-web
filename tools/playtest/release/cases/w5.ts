@@ -3,7 +3,7 @@
  * `@worldevent stop fail`, which pays the consolation cache through the same claim path and counts as a reward. Private server only.
  */
 import { buy, found, openShop, prepare, QUIET_EVENT, said } from '../avatar.ts';
-import { bool, claimCache, claimText, Listener, long, startEvent, stopEvent, waitState } from '../event.ts';
+import { bool, claimCache, claimText, Listener, long, paidACrate, startEvent, stopEvent, waitState } from '../event.ts';
 import { Blocked, type CaseContext, type ReleaseCase, type ReleaseClient } from '../lib.ts';
 
 const COUNT = 'Allegiance event rewards today: 1 of 1.';
@@ -43,7 +43,9 @@ export const w5: ReleaseCase = {
 
     await buyPrivate(1);
     const first = await endAndClaim(ctx, listener, monarch);
-    ctx.check('the first private event pays and counts 1 of 1', first.gained.length > 0 && first.lines.some((l) => l.includes(COUNT)), claimText(first));
+    // The reward count is kept by address: a second run on one server has already used it.
+    if (first.lines.some((l) => /already taken/.test(l))) throw new Blocked(`this address had used today's reward before the case began (run it on a fresh server): ${claimText(first)}`);
+    ctx.check('the first private event pays and counts 1 of 1', paidACrate(first.gained) && first.lines.some((l) => l.includes(COUNT)), claimText(first));
 
     const from = listener.lines.length;
     await buyPrivate(2);
@@ -55,6 +57,7 @@ export const w5: ReleaseCase = {
 
     ctx.log(await startEvent(ctx, 'random'));
     const open = await endAndClaim(ctx, listener, monarch);
-    ctx.check('a public event still pays', open.gained.length > 0 && !open.lines.some((l) => /already taken/.test(l)), claimText(open));
+    ctx.check('a public event still pays', paidACrate(open.gained) && !open.lines.some((l) => /already taken/.test(l)), claimText(open));
+    ctx.person('a claim after a won event: here each event is ended with "@worldevent stop fail", so the claim is the consolation cache');
   },
 };

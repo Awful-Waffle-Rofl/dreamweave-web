@@ -5,7 +5,7 @@
  */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { eliteEvidence, findChampion, gather, Listener, nearby, startEvent, waitState } from '../event.ts';
+import { eliteEvidence, findChampion, gather, Listener, nearby, startEvent, threeGolemKinds, waitState } from '../event.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { teleloc } from './common.ts';
 import { spotAt } from './w9.ts';
@@ -115,11 +115,11 @@ export const w3: ReleaseCase = {
     const file = process.env.AC_REALM_LOG;
     const log = file ? eliteEvidence(readFileSync(file, 'utf8'), ELITE) : null;
     // Fewer kinds is a finding only when a wave that holds the elite has spawned and the server's log shows no elite.
-    if (golems.size >= 3 || log?.spawns.length) ctx.check('three kinds of pancake golem', true, `${seen}; server log: ${log?.spawns[0]?.trim() ?? 'not read'}`);
+    if (threeGolemKinds(golems, log?.spawns.length ?? 0)) ctx.check('three kinds of pancake golem', true, `${seen}; server log: ${log?.spawns[0]?.trim() ?? 'not read'}`);
     else if (log && log.eliteWaves.length > 0) ctx.check('three kinds of pancake golem', false, `${seen}; no spawn of ${ELITE} although these waves hold it: ${log.eliteWaves.join(' || ')}`);
     else ctx.skip('three kinds of pancake golem', `${seen}; no wave that holds the elite had spawned`);
     ctx.check('pictures taken', shots.length > 0, `${shots.length} files under ${dir}`);
-    ctx.skip('a very large blue waffle (about 9.5 m) in a war mask', 'for a person: look at the pictures');
+    ctx.person('a very large blue waffle (about 9.5 m) in a war mask: look at the pictures');
     const spell = await fireHit(ctx, listener, plain);
     const said = `other lines naming it: ${spell.other.join(' | ') || 'none'}`;
     if (spell.hit) ctx.check('it casts fire war spells', true, `"${spell.hit}"`);
