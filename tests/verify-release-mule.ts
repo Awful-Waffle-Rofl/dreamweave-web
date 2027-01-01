@@ -1,6 +1,6 @@
 /** Release check: the pure part of the Fighting Mule helper (tools/playtest/release/mule.ts). No browser, no server. */
 import { describe, expect, it } from 'vitest';
-import { afterRing, buffOutcome, bursts, choiceWord, coordsOf, createdLines, debuffOrder, enchantmentIds, isVulnerability, parseEnchantments, projectileElement, propertyValue, standstill, globalPlace, groundDistance, healthValue, muleFaults, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
+import { afterRing, buffOutcome, bursts, choiceWord, coordsOf, createdLines, debuffArrived, debuffOrder, enchantmentIds, leashVerdict, isVulnerability, parseEnchantments, projectileElement, propertyValue, standstill, globalPlace, groundDistance, healthValue, muleFaults, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
 
 describe('summon damage lines (ACE Pet.FormatDamageMessage)', () => {
   it('reads a typed, a critical, an untyped and a health line', () => {
@@ -206,5 +206,35 @@ describe('@getproperty answers', () => {
     expect(propertyValue([line('')], 0x50000001, 'PropertyBool.Invincible')).toBe('');
     expect(propertyValue([line(' True')], 0x50000002, 'PropertyBool.Invincible')).toBeNull();
     expect(propertyValue(['You have no mule summoned.'], 0x50000001, 'PropertyBool.Invincible')).toBeNull();
+  });
+});
+
+describe('M-5 activity: the debuff arriving ends a stretch', () => {
+  it('splits the start of a mule that casts its Vulnerability before it can hit', () => {
+    const readings = [{ sentT: 2000, gotT: 2200, enchantments: [] }, { sentT: 3000, gotT: 3200, enchantments: [{ name: "Swordsman's Gift", id: 2164, startTime: 0 }] }];
+    expect(debuffArrived(readings)).toBe(3200);
+    expect(standstill(900, [7400, 9900], 10_000).longest).toBe(6500);
+    expect(standstill(900, [debuffArrived(readings)!, 7400, 9900], 10_000).longest).toBe(4200);
+    expect(debuffArrived(readings.slice(0, 1))).toBeNull();
+  });
+});
+
+describe('M-7 the 46 m, walked in stops', () => {
+  const walk = (...reach: number[]) => reach.map((r) => ({ reach: r, jumped: false }));
+  const then = (reach: number) => ({ reach, jumped: true });
+
+  it('passes a jump at the first stop past the leash', () => {
+    expect(leashVerdict([...walk(40, 42, 44, 46), then(48)]).verdict).toBe('pass');
+  });
+
+  it('fails a jump inside the leash, and a mule that never comes', () => {
+    expect(leashVerdict([...walk(38), then(40)]).verdict).toBe('fail');
+    expect(leashVerdict(walk(40, 44, 48, 52)).verdict).toBe('fail');
+    expect(leashVerdict([...walk(46, 50.5), then(52)]).verdict).toBe('fail');
+  });
+
+  it('does not judge a jump at the edge or a walk that stopped short', () => {
+    expect(leashVerdict([...walk(42), then(45)]).verdict).toBe('skip');
+    expect(leashVerdict(walk(40, 44)).verdict).toBe('skip');
   });
 });

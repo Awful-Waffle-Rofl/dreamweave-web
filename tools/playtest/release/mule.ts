@@ -135,6 +135,25 @@ export function debuffOrder(firstHitT: number, readings: readonly DebuffReading[
   return { order: 'unknown', why: `${name} was first read ${ms(seen[0]!.r.gotT)} ms after the first hit line with StartTime ${seen[0]!.e.startTime}, which does not say which came first` };
 }
 
+/** When the first reading that shows a Vulnerability arrived: the debuff landing is the mule at work, though it writes no hit line. */
+export const debuffArrived = (readings: readonly DebuffReading[]): number | null => readings.find((r) => r.enchantments.some(isVulnerability))?.gotT ?? null;
+
+/** One stop of a walk away from the mule: how far you stood from the farther of the target and the mule's place, and whether the
+ * mule had jumped to you by then. */
+export interface Stop { reach: number; jumped: boolean }
+
+/** The 46 m leash judged from stops: it holds to 44 m and the mule has jumped at the first stop between 46 and 50 m. */
+export function leashVerdict(stops: readonly Stop[]): { verdict: 'pass' | 'fail' | 'skip'; why: string } {
+  const j = stops.findIndex((s) => s.jumped);
+  const held = (j < 0 ? stops : stops.slice(0, j)).at(-1)?.reach ?? 0;
+  const m = (x: number): string => `${x.toFixed(1)} m`;
+  if (j < 0) return held >= 50 ? { verdict: 'fail', why: `no jump with you ${m(held)} off` } : { verdict: 'skip', why: `the walk ended at ${m(held)} with no jump` };
+  const at = stops[j]!.reach;
+  const why = `held at ${m(held)}, jumped by the stop at ${m(at)}`;
+  if (at < 44 || held >= 50) return { verdict: 'fail', why };
+  return at >= 46 && at <= 50.5 ? { verdict: 'pass', why } : { verdict: 'skip', why: `${why}: too near the edge or too long a step to judge` };
+}
+
 /** The stretches without a hit line from `startT` to `endT`: before the first, between two, after the last. */
 export function standstill(startT: number, hitTs: readonly number[], endT: number): { first: number; between: number; last: number; longest: number } {
   const ts = hitTs.filter((t) => t >= startT && t <= endT).sort((a, b) => a - b);

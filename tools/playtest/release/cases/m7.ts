@@ -9,7 +9,7 @@ export const m7: ReleaseCase = M.watched({
   id: 'M-7',
   title: 'Mule 46 m leash',
   needs: { clients: ['staff'] },
-  timeLimitS: 420,
+  timeLimitS: 660,
   async run(ctx: CaseContext) {
     const c = ctx.staff;
     await M.ensureCaster(ctx);
@@ -33,7 +33,7 @@ export const m7: ReleaseCase = M.watched({
     const samples = async () => (await M.readSampler(c)).track.filter((s) => s.mule !== null).map((s) => ({ t: s.t, apart: M.groundDistance(s.mule!, s.me), mule: s.mule!, me: s.me }));
     const jumpIn = (d: Array<{ apart: number; mule: M.Place }>): number => d.findIndex((s, i) => i > 0 && M.groundDistance(s.mule, d[i - 1]!.mule) > 20);
 
-    // First leg: inside the leash.
+    // First the 46 m, walked in steps: a running owner's reported place trails the place the server measures from.
     await M.startSampler(c, mule.guid);
     mark = await c.mark();
     await M.runTo(c, start.x, start.y + 38);
@@ -45,9 +45,39 @@ export const m7: ReleaseCase = M.watched({
     ctx.require(leg.length > 0, 'the mule was not seen on the first leg');
     ctx.check('inside the leash it does not jump to you', jumpIn(leg) < 0, `you ran ${out.toFixed(1)} m and waited 20 s; mule up to ${Math.max(...leg.map((s) => s.apart)).toFixed(1)} m from you, no step over 20 m wanted; hit lines on the way: ${M.muleHits(await c.linesSince(mark), owner).length}`);
 
-    // Second leg: past 46 m.
+    const stops: M.Stop[] = [];
+    const seen: string[] = [];
+    let stood = await M.findMule(c);
+    ctx.require(stood, 'the mule is not seen before the walk');
+    for (let y = 40; y <= 56; y += 2) {
+      await M.runTo(c, start.x, start.y + y, 10_000, 0.4);
+      await c.sleep(1500);
+      const me = await M.me(c);
+      const now = await M.findMule(c);
+      const target = (await M.things(c)).find((t) => t.guid === far!.guid);
+      ctx.require(now && target, 'the mule or the target is not seen at a stop');
+      const jumped = M.groundDistance(now, stood!) > 20;
+      const reach = Math.max(M.groundDistance(target, me), M.groundDistance(stood!, me));
+      stops.push({ reach, jumped });
+      seen.push(`target ${M.groundDistance(target, me).toFixed(1)} / mule ${M.groundDistance(now, me).toFixed(1)} m${jumped ? ' JUMPED' : ''}`);
+      if (jumped) break;
+      stood = now;
+    }
+    const settings = `${await M.say(c, '@fetchdouble mule_combat_leash_distance')}; ${await M.say(c, '@fetchdouble pet_follow_teleport_distance')}`;
+    const verdict = M.leashVerdict(stops);
+    const walked = `${verdict.why}; stops (you to target / you to mule): ${seen.join(', ')}; server: ${settings}`;
+    ctx.log(`M-7 walked leg: ${walked}`);
+    if (verdict.verdict === 'skip') ctx.skip('walked away, it jumps to you between 46 and 50 m', walked);
+    else ctx.check('walked away, it jumps to you between 46 and 50 m', verdict.verdict === 'pass', walked);
+
+    // Then the plan's own step, running, with a fresh mule on the same target.
+    await M.dismiss(c);
+    await M.runTo(c, start.x, start.y, 30_000, 1);
+    mark = await c.mark();
+    mule = await M.summon(ctx, c);
+    const again = await M.collectHits(c, mark, 2, 30_000);
+    ctx.require(again.length >= 2, `the fresh mule did not engage: ${M.hitText(again)}`);
     await M.startSampler(c, mule.guid);
-    const ran = await c.evaluate<number>('performance.now()');
     await M.runTo(c, start.x, start.y + 60);
     await c.sleep(8000);
     const d = await samples();
@@ -59,11 +89,8 @@ export const m7: ReleaseCase = M.watched({
     const monsterAway = monster ? M.groundDistance(monster, me) : NaN;
     ctx.require(M.groundDistance(start, me) > 50, `the run stopped after ${Math.round(M.groundDistance(start, me))} m`);
     const end = d.at(-1);
-    const path = jump ? `mule ${beforeJump!.apart.toFixed(1)} m behind, jumped ${M.groundDistance(jump.mule, beforeJump!.mule).toFixed(1)} m, ${jump.apart.toFixed(1)} m from you at the next sample` : `no jump over 20 m; farthest ${Math.max(...d.map((s) => s.apart)).toFixed(1)} m`;
-    const outAtJump = jump ? M.groundDistance(start, jump.me) : NaN;
-    const where = jump ? `; ${((jump.t - ran) / 1000).toFixed(1)} s into the second run; you were ${M.groundDistance(start, beforeJump!.me).toFixed(1)} m out at the sample before and ${outAtJump.toFixed(1)} m at the jump` : '';
-    // The target stands about 2 m along the run, so past 46 m from it is about 48 m out: a jump well short of that is not the leash.
-    ctx.check('left behind, it appears beside you', !!jump && end!.apart < 6 && outAtJump >= 44, `${path}${where}; ${end?.apart.toFixed(1)} m from you 8 s after the run; the monster is ${monsterAway.toFixed(1)} m from you`);
+    const path = jump ? `jumped ${M.groundDistance(jump.mule, beforeJump!.mule).toFixed(1)} m, ${jump.apart.toFixed(1)} m from you at the next sample` : `no jump over 20 m; farthest ${Math.max(...d.map((s) => s.apart)).toFixed(1)} m`;
+    ctx.check('left behind, it appears beside you', !!jump && end!.apart < 6, `${path}; ${end?.apart.toFixed(1)} m from you 8 s after the run; the monster is ${monsterAway.toFixed(1)} m from you`);
     ctx.require(await M.findMule(c), 'no mule is out after the run, so no hit line would mean anything');
     mark = await c.mark();
     await c.sleep(8000);

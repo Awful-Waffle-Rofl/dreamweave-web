@@ -42,7 +42,9 @@ export const m5: ReleaseCase = M.watched({
     await c.sleep(20_000);
     const endT = await c.evaluate<number>('performance.now()');
     const lines = (await mine()).filter((l) => l.t <= endT);
-    const gap = M.standstill(Math.min(startT, lines[0]!.t), lines.map((l) => l.t), endT);
+    // The Vulnerability's cast writes no hit line, so its arrival ends a stretch too.
+    const arrived = M.debuffArrived(readings);
+    const gap = M.standstill(Math.min(startT, lines[0]!.t), [...lines.map((l) => l.t), ...(arrived === null ? [] : [arrived])], endT);
     const { seen } = await M.readSampler(c);
     const summary = M.bursts(seen).slice(0, 12).map((b) => `${b.name} x${b.count}`).join(', ');
     const firstLines = lines.slice(0, 4).map((l) => `${Math.round(l.t - startT)} ms: ${l.text}`).join(' | ');
@@ -56,7 +58,7 @@ export const m5: ReleaseCase = M.watched({
     const evidence = `${order.why}; ${readings.length} reading(s); first hits from the summon: ${firstLines}`;
     if (order.order === 'unknown') ctx.skip(label, evidence);
     else ctx.check(label, order.order === 'before', evidence);
-    ctx.check('it keeps fighting without standing still', lines.length >= 8 && gap.longest <= 6000, `${lines.length} mule hits in ${Math.round((endT - startT) / 1000)} s; without a hit line: ${Math.round(gap.first)} ms after the summon, ${Math.round(gap.between)} ms between two, ${Math.round(gap.last)} ms at the end; projectiles: ${summary || 'none'}`);
+    ctx.check('it keeps fighting without standing still', lines.length >= 8 && gap.longest <= 6000, `${lines.length} mule hits in ${Math.round((endT - startT) / 1000)} s; without a hit line: ${Math.round(gap.first)} ms after the summon, ${Math.round(gap.between)} ms between two (a hit line or the Vulnerability's arrival, ${arrived === null ? 'never read' : `${Math.round(arrived - startT)} ms after the summon`}), ${Math.round(gap.last)} ms at the end; projectiles: ${summary || 'none'}`);
     ctx.log(`M-5 lines: ${lines.slice(0, 12).map((l) => l.text).join(' | ')}`);
   },
 });
