@@ -59,6 +59,8 @@ export const w9: ReleaseCase = {
     const listener = await Listener.start([staff, ...plains]);
     const heard = (re: RegExp, ms: number, from = 0) => listener.until(ctx, () => listener.find(re, from) ?? null, ms);
 
+    // A contest an earlier case's event left behind would refuse this one.
+    await staff.send('@testyourmight stop', { timeoutMs: 4000, quietMs: 800 });
     await staff.send('@testyourmight start jump', { until: /starting a jump contest|not started/, timeoutMs: 8000 });
     const one = await heard(/Jump round 1: climb|Test Your Might cannot be placed|could not be set up|too few qualified/, 90_000);
     ctx.require(one && /Jump round 1/.test(one.text), `the Jump did not start: ${listener.tail()}`);
@@ -91,6 +93,8 @@ export const w9: ReleaseCase = {
     await home();
     // Nobody may die: a character with a new one's health is down in seconds, and the enemies go with the contest.
     for (const c of [...plains, staff]) await protect(ctx, c);
+    // Restores run last first, so this one stops Defense before the ones above make anyone mortal again.
+    ctx.restore('Defense stopped before anyone is mortal again', async (c) => c.staff.send('@testyourmight stop', { timeoutMs: 4000, quietMs: 800 }));
     await listener.poll();
     const from = listener.lines.length;
     await staff.send('@testyourmight start defense', { until: /starting a defense contest|not started/, timeoutMs: 8000 });

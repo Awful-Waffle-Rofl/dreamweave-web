@@ -328,6 +328,19 @@ describe('chat tabs pop-out - tabs 1-4', () => {
     expect(JSON.parse(domWindow.localStorage.getItem(chatTabsStorageKey(SCOPE))!).mainRect).toMatchObject({ h: 900 });
   });
 
+  it("Main's pop-out keeps the size chosen through a move and a close on a small screen", async () => {
+    const { ui } = await buildRig();
+    expect(ui.popOutChatTab('main')).toBe(true);
+    const main = ui.chatTabMainFloaty;
+    main.w = 400; main.h = 900; // chosen on a larger screen; this one draws it 700 high
+    main.panelEl.style.height = '700px';
+    const saved = (): any => JSON.parse(domWindow.localStorage.getItem(chatTabsStorageKey(SCOPE))!).mainRect;
+    ui.persistFloatyChatState(main.def.index, 'move'); // what the title bar drag does on release
+    expect(saved()).toMatchObject({ w: 400, h: 900 });
+    ui.dockChatTab('main'); // the close box
+    expect(saved()).toMatchObject({ w: 400, h: 900 });
+  });
+
   it('a tab popped out after the layout arrived is at its dock', async () => {
     const { ui } = await buildRig();
     const wiring = wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: () => {}, log: () => {} });

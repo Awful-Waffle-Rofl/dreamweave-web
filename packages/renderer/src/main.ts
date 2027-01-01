@@ -369,7 +369,7 @@ import { KillTaskStore } from './dreamweave/quests/killTaskStore.js';
 import { createKillTasks } from './dreamweave/quests/killTasksWiring.js';
 import { createStamps } from './dreamweave/quests/stampsWiring.js';
 import { createRandomOffer } from './dreamweave/quests/randomOfferBox.js';
-import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsGeometry, type QuestsPinsInput } from './dreamweave/quests/QuestsPinsPanel.js';
+import { QP_DEFAULT_SIZE, QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsGeometry, type QuestsPinsInput } from './dreamweave/quests/QuestsPinsPanel.js';
 import { createQuestWindowOptions } from './dreamweave/quests/questWindowOptions.js';
 import { parseQpUi } from './dreamweave/quests/questsPinsModel.js';
 import { dropLegacyTrackerPosition } from './dreamweave/quests/questsPinsStorage.js';
@@ -377,7 +377,7 @@ import { createFinishedQuestLeave } from './dreamweave/quests/finishedQuestLeave
 import { KILL_TASK_PIN_COLOR, QuestPinWatch, currentStepNpcWcid, npcHintGuids, parsePinHidden } from './dreamweave/quests/questPin.js';
 import { QuestDirections } from './dreamweave/quests/questDirections.js';
 import { KillTaskDirections } from './dreamweave/quests/killTaskDirections.js';
-import { PinsWindow, PINS_WINDOW_ROOT_ID } from './dreamweave/pins/PinsWindow.js';
+import { PINS_WINDOW_DEFAULT_SIZE, PinsWindow, PINS_WINDOW_ROOT_ID } from './dreamweave/pins/PinsWindow.js';
 import { keepClearOf, keepClearOnPage } from './dreamweave/ui/snap/snapHeight.js';
 import { QUESTS_KEEP_CLEAR_IDS, PINS_KEEP_CLEAR_IDS } from './dreamweave/ui/snap/keepClearIds.js';
 import { createRadarPinsButton, hookRadarPinsButton } from './dreamweave/pins/radarPinsButton.js';
@@ -385,7 +385,7 @@ import { KILL_TASK_DIRECTION_STYLE, QuestDirectionMarker } from './dreamweave/qu
 import { questDirectionTarget, questDirectionPlace } from './dreamweave/quests/questDirectionFrame.js';
 import { readQuestDirectionEnabled } from './dreamweave/quests/questDirectionSettings.js';
 import type { TrackerPin } from './dreamweave/quests/questTracker.js';
-import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from './dreamweave/quests/QuestLogPanel.js';
+import { QUEST_LOG_DEFAULT_SIZE, QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from './dreamweave/quests/QuestLogPanel.js';
 import { buildTrackerView, openWikiUrl, serverNowFor } from './dreamweave/quests/questTrackerPanelModel.js';
 import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
 import { parseListPrefs, serializeListPrefs } from './dreamweave/quests/questListModel.js';
@@ -10254,6 +10254,7 @@ async function main() {
     },
     saveSize: (sz) => gameUI.savePageWindowGeometry(QUEST_LOG_WINDOW_ID, sz),
     settled: () => gameUI.settleLayout(),
+    holdDrag: (element, abort) => gameUI.holdWindowDrag(element, abort),
     adjustResize: (r) => gameUI.windowSnap?.adjustResize(QUEST_LOG_WINDOW_ID, r) ?? r,
     snapHooks: () => gameUI.windowSnap,
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(QUEST_LOG_WINDOW_ID, w, h) ?? null,
@@ -10297,6 +10298,7 @@ async function main() {
     saveGeometry: (g) => gameUI.savePageWindowGeometry(QUEST_TRACKER_WINDOW_ID, g),
     dropStoredHeight: () => gameUI.dropLocalPageHeight(QUEST_TRACKER_WINDOW_ID),
     settled: () => gameUI.settleLayout(),
+    holdDrag: (element, abort) => gameUI.holdWindowDrag(element, abort),
     loadUi: () => parseQpUi(pageStorage('local').getItem(questUiKey())),
     saveUi: (s) => { try { pageStorage('local').setItem(questUiKey(), JSON.stringify(s)); } catch { /* storage disabled: the choice lasts the session */ } },
     loadPinHidden: () => { try { return parsePinHidden(pageStorage('local').getItem(`dw-quest-pin-hidden:${pinsPanelScope}`)); } catch { return false; } },
@@ -10342,6 +10344,7 @@ async function main() {
     loadPosition: () => savedWindowPos(PINS_WINDOW_ID),
     savePosition: (p) => gameUI.savePageWindowGeometry(PINS_WINDOW_ID, p),
     settled: () => gameUI.settleLayout(),
+    holdDrag: (element, abort) => gameUI.holdWindowDrag(element, abort),
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(PINS_WINDOW_ID, w, h) ?? null,
     snapHooks: () => gameUI.windowSnap,
     windowOpacity: questWindowOptions.windowOpacity,
@@ -10384,11 +10387,11 @@ async function main() {
   // The UI Options checkboxes; a slider move repaints the quest windows' and the Pins window's backgrounds.
   questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, randomOffer);
   // The standalone panels take part in window snapping (GameUI only knows the windows it is told about).
-  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID), { placed: () => questsPinsPanel.markPlaced(), resetSize: () => questsPinsPanel.resetSize(), reload: () => questsPinsPanel.reloadGeometry(), beforeSeed: () => questsPinsPanel.prepare() });
+  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID), { placed: () => questsPinsPanel.markPlaced(), resetSize: () => questsPinsPanel.resetSize(), reload: () => questsPinsPanel.reloadGeometry(), beforeSeed: () => questsPinsPanel.prepare(), defaultSize: () => QP_DEFAULT_SIZE });
   gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID), {
-    forgotten: () => questLogPanel.forgetPosition(), resetSize: () => questLogPanel.resetSize(), reload: () => questLogPanel.reloadGeometry(),
+    forgotten: () => questLogPanel.forgetPosition(), resetSize: () => questLogPanel.resetSize(), reload: () => questLogPanel.reloadGeometry(), defaultSize: () => QUEST_LOG_DEFAULT_SIZE,
   });
-  gameUI.registerSnapPagePanel(PINS_WINDOW_ID, () => document.getElementById(PINS_WINDOW_ROOT_ID), { placed: () => pinsWindow.markPlaced(), reload: () => pinsWindow.reloadGeometry() });
+  gameUI.registerSnapPagePanel(PINS_WINDOW_ID, () => document.getElementById(PINS_WINDOW_ROOT_ID), { placed: () => pinsWindow.markPlaced(), reload: () => pinsWindow.reloadGeometry(), defaultSize: () => PINS_WINDOW_DEFAULT_SIZE });
   // The radar's pin button, beside the dungeon 3D button, on each rebuilt radar.
   if (isDreamWeave()) {
     hookRadarPinsButton(gameUI, radarPinsButton, gameUI.squareRadarViewRadius() !== null ? gameUI['radarContainer'] : null);

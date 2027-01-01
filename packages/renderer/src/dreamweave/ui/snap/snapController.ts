@@ -254,7 +254,6 @@ export class SnapController implements WindowSnapHooks {
    */
   private deriveHiddenDocks(base: UiLayout): void {
     const drawn = this.deps.rects();
-    const screen = this.deps.screen();
     const all = new Map<number, Rect>();
     const hidden: number[] = [];
     for (const id of SNAPPABLE_WINDOW_IDS) {
@@ -263,12 +262,12 @@ export class SnapController implements WindowSnapHooks {
       const at = this.deps.fallback(id);
       const size = at && this.deps.sizeOf?.(id);
       if (!at || !size) continue;
-      // Where it would be drawn: a place saved on a larger screen is brought onto this one.
-      all.set(id, { x: Math.max(0, Math.min(at.x, screen.w - size.w)), y: Math.max(0, Math.min(at.y, screen.h - size.h)), w: size.w, h: size.h });
+      // A place saved on a larger screen needs no clamp: past an edge counts as flush with it, at offset 0.
+      all.set(id, { x: at.x, y: at.y, w: size.w, h: size.h });
       if (!base.windows.has(id) && !this.touched.has(id)) hidden.push(id);
     }
     if (hidden.length === 0) return;
-    const derived = deriveFromPositions(all, screen);
+    const derived = deriveFromPositions(all, this.deps.screen());
     for (const id of hidden) {
       const s = derived.windows.get(id);
       if (s && !(isFollow(s) && wouldLoop(base, id, s.to))) base.windows.set(id, s);
