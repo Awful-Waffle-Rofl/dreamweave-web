@@ -16,9 +16,9 @@ import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { login, levelXp, makeAccount, makeMule, moveOut, raiseAndSummon, type Player } from './chars.ts';
 import { fan } from './fan.ts';
-import { NAME_SUFFIX, parsePlan } from './fan-lib.ts';
+import { checkFanCommand, NAME_SUFFIX, parsePlan } from './fan-lib.ts';
 import { accountEnv, CHARACTERS, runAccountName, type CharacterSpec, type ReadyCharacter } from './lib.ts';
-import { Ace, assertPack, buildReady, CACHE, datDir, freePort, killAllNow, MySql, PACK, packDir, pruneCache, readyDir, REPO, secret, sleep, start, startBridge, startPage, stop, stopAll, tail, Timings, touch } from './stack.ts';
+import { Ace, assertPack, buildReady, CACHE, datDir, freePort, killAllNow, killByEnv, MySql, PACK, packDir, pruneCache, readyDir, REPO, secret, sleep, start, startBridge, startPage, stop, stopAll, tail, Timings, touch } from './stack.ts';
 
 const SELF = join(REPO, 'tools', 'playtest', 'realm', 'realm.ts');
 const tsx = (args: string[]): string[] => ['node_modules/.bin/tsx', ...args];
@@ -211,6 +211,7 @@ async function run(realms: number, set: Charset, command: string[], plan: Fan | 
       await sleep(3000);
       try { process.kill(-commandChild.pid, 'SIGKILL'); } catch { /* gone */ }
     }
+    killByEnv(runDir);
     mkdirSync(out, { recursive: true });
     for (const a of servers) {
       await a.kill();
@@ -378,7 +379,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (verb === 'fan') {
-    if (!command.length) throw new Error('fan needs a command after --, with {cases} and {out}');
+    checkFanCommand(command);
     const groups = parsePlan(flag('plan', ''));
     return run(groups.length, set, command, { groups, probe: flags.includes('--probe'), groupTimeoutMin: Number(flag('group-timeout', '0')) });
   }

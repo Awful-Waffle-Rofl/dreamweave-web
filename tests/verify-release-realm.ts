@@ -1,6 +1,6 @@
 /** The release realm's pure logic (tools/playtest/realm/lib.ts). */
 import { describe, expect, it } from 'vitest';
-import { groupCommand, mergeReports, parsePlan, worstExit } from '../tools/playtest/realm/fan-lib.ts';
+import { checkFanCommand, groupCommand, mergeReports, parsePlan, worstExit } from '../tools/playtest/realm/fan-lib.ts';
 import { accountEnv, choosePorts, mergeSettings, packHash, parseJsonWithComments, readyKey, renderConfig, RESERVED_PORTS, settingsSql, staleEntries, type ReadyCharacter } from '../tools/playtest/realm/lib.ts';
 
 /** Stands in for a password: this repository is public, so no literal sits beside the field name. */
@@ -113,5 +113,24 @@ describe('fan', () => {
     expect((report.cases as Array<{ id: string; status: string }>).map((c) => `${c.id}:${c.status}`)).toEqual(['A:pass', 'B:blocked', 'C:pass']);
     expect(report.exitCode).toBe(137);
     expect(summary).toContain('2 pass, 0 fail, 1 blocked');
+  });
+  it('never exits 0 on a failed case, a missing report or an empty one', () => {
+    const group = (report: { cases: Array<{ id: string; status: string }> } | null, cases = 'A') => ({ n: 1, cases, exit: 0, seconds: 1, summary: null, report });
+    const code = (...g: Parameters<typeof mergeReports>[0]) => mergeReports(g).exitCode;
+    expect(code(group({ cases: [{ id: 'A', status: 'pass' }] }))).toBe(0);
+    // No report: the planned cases are blocked and the run is not a pass.
+    expect(code(group(null, 'A,B'))).toBe(2);
+    expect(code(group(null, 'all'))).toBe(2);
+    expect(code(group({ cases: [] }, 'all'))).toBe(2);
+    expect(code(group({ cases: [{ id: 'A', status: 'fail' }] }))).toBe(1);
+    expect(code(group({ cases: [{ id: 'A', status: 'skipped' }] }))).toBe(3);
+    expect(code(group({ cases: [{ id: 'A', status: 'pass' }] }, 'A,B'))).toBe(3);
+    // One good group does not cover for a silent one.
+    expect(code(group({ cases: [{ id: 'A', status: 'pass' }] }), group(null, 'C'))).toBe(2);
+  });
+  it('refuses a fan command without {cases} or {out}', () => {
+    expect(() => checkFanCommand(['x', '--cases', '{cases}'])).toThrow(/\{out\}/);
+    expect(() => checkFanCommand(['x', '--out', '{out}'])).toThrow(/\{cases\}/);
+    expect(() => checkFanCommand(['x', '--cases={cases}', '--out={out}'])).not.toThrow();
   });
 });
