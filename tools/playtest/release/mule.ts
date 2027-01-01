@@ -353,6 +353,14 @@ export async function ensureCaster(ctx: CaseContext): Promise<void> {
   await ctx.staff.sleep(2000);
 }
 
+/** The spell ids on a creature or item, from `@getenchantments` (Admin) on the last appraised object. */
+export async function enchantments(c: ReleaseClient, guid: number): Promise<number[]> {
+  await appraise(c, guid);
+  return enchantmentIds(await say(c, '@getenchantments', 800));
+}
+
+export const enchantmentIds = (text: string): number[] => [...text.matchAll(/Spell: [^()]+?(?: \([^)]*\))?\s*\((\d+)\)/g)].map((m) => Number(m[1]));
+
 /** Casting asks for spell components, which a test character does not carry: off for the case, on again afterwards. */
 export async function noComponents(ctx: CaseContext): Promise<void> {
   const set = async (c: ReleaseClient, value: boolean): Promise<void> => {
@@ -380,8 +388,13 @@ export async function takeLook(ctx: CaseContext, c: ReleaseClient, wcid: number,
 }
 
 /** Give the monster a name of its own (the hit lines use it) and, with `resist`, make every hit on it weak so it lives. */
-export async function dress(c: ReleaseClient, guid: number, o: { name?: string; resist?: number }): Promise<void> {
+/** Drudge Protector (9850 health, level 185): a target neither a level 200 mule nor a god's bolt kills within a case. */
+export const TOUGH = 36953;
+
+export async function dress(c: ReleaseClient, guid: number, o: { name?: string; resist?: number; harmless?: boolean; still?: boolean }): Promise<void> {
   await appraise(c, guid);
+  if (o.harmless) { await say(c, '@setproperty PropertyFloat.DamageMod 0.01', 200); await say(c, '@setproperty PropertyInt.DamageRating -9900', 200); }
+  if (o.still) await say(c, '@setproperty PropertyBool.AiImmobile true', 200);
   if (o.name !== undefined) await say(c, `@setproperty PropertyString.Name ${o.name}`, 300);
   if (o.resist !== undefined) for (const t of ['Slash', 'Pierce', 'Bludgeon', 'Fire', 'Cold', 'Acid', 'Electric']) await say(c, `@setproperty PropertyFloat.Resist${t} ${o.resist}`, 200);
 }

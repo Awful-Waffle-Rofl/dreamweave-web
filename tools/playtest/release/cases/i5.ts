@@ -43,6 +43,8 @@ export const i5: ReleaseCase = {
     let piece = 0;
     for (const { wcid, buff } of RARES) {
       const item = await M.ci(ctx, staff, wcid, true);
+      await M.appraise(staff, item);
+      await M.say(staff, '@setproperty PropertyInt.Attuned 0', 600);
       const gave = await staff.evaluate<string>(`window.__acAgent.give(${item}, ${target.guid}, 1).then((r) => r.message)`);
       const got = await plain.waitFor(async () => (await plain.inventory()).find((i) => i.wcid === wcid)?.guid, 6000);
       ctx.require(got, `the staff could not hand item ${wcid} over: ${gave}`);

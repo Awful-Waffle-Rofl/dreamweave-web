@@ -2,8 +2,7 @@
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 import * as M from '../mule.ts';
 
-const PROWLER = 192;
-const WEAK = 0.02;
+const TUMEROK = 2485;
 
 export const m7: ReleaseCase = {
   id: 'M-7',
@@ -14,14 +13,15 @@ export const m7: ReleaseCase = {
     const c = ctx.staff;
     await M.ensureCaster(ctx);
     await M.noComponents(ctx);
-    await M.prepare(ctx);
+    await M.prepare(ctx, { changesLook: true });
+    await M.takeLook(ctx, c, TUMEROK, 200);
     const owner = (await c.self()).name;
     ctx.person('a mule that drops its target does not stand frozen in a cast pose');
     ctx.person('walking away from a mule during a mule duel');
 
     let mule = await M.summon(ctx, c);
-    const [far] = await M.create(ctx, c, PROWLER);
-    await M.dress(c, far!.guid, { name: 'Leftbehind', resist: WEAK });
+    const [far] = await M.create(ctx, c, M.TOUGH);
+    await M.dress(c, far!.guid, { name: 'Leftbehind', harmless: true, still: true });
     let mark = await c.mark();
     const engaged = await M.collectHits(c, mark, 2, 30_000);
     ctx.require(engaged.length >= 2, `the mule did not engage: ${M.hitText(engaged)}`);
@@ -45,8 +45,8 @@ export const m7: ReleaseCase = {
     else ctx.skip('it drops the far target', `the monster followed you (${monsterAway.toFixed(1)} m away), so it is inside the leash again`);
 
     // A second monster beside the mule, and the first 60 m away: shoot the far one.
-    const [near] = await M.create(ctx, c, PROWLER);
-    await M.dress(c, near!.guid, { name: 'Closeby', resist: WEAK });
+    const [near] = await M.create(ctx, c, M.TOUGH);
+    await M.dress(c, near!.guid, { name: 'Closeby', harmless: true });
     await M.say(c, '@addspell 27');
     const wand = await M.ci(ctx, c, 2472);
     await c.evaluate(`window.__acAgent.equip(${wand}).then((r) => r.message)`);

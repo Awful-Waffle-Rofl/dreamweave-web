@@ -7,14 +7,16 @@ const BLOOD_DRINKER = 5995; // Aura of Blood Drinker Other VI
 const STRENGTH = 1337; // Strength Other VI
 const WAND = 2472;
 
-/** What the mule holds, its Strength, and whether the weapon's appraisal lists the aura (ACE shows a wielder's auras on the weapon). */
-async function look(c: ReleaseClient, mule: M.WorldThing): Promise<{ strength: number; weapon: string | null; aura: boolean; text: string }> {
+/** What the mule holds, its Strength, and which of the two buffs are on it (`@getenchantments`; a weapon's appraisal lists a wielder's
+ * aura only with show_aura_buff on, which is off by default). */
+async function look(c: ReleaseClient, mule: M.WorldThing): Promise<{ weapon: string | null; aura: boolean; buff: boolean; strength: number; text: string }> {
   const a = await M.appraise(c, mule.guid);
   const weapon = (await M.things(c)).find((t) => t.wielder === mule.guid && (t.itemType & 0x1) !== 0) ?? null; // a melee weapon
-  const w = weapon ? await M.appraise(c, weapon.guid) : null;
-  const aura = !!w && [...w.spellIds, ...w.activeSpellIds].some((s) => (s & 0x7fffffff) === BLOOD_DRINKER);
+  const on = await M.enchantments(c, mule.guid);
+  const aura = on.includes(BLOOD_DRINKER);
+  const buff = on.includes(STRENGTH);
   const strength = M.parseStat(a.text, 'Strength') ?? NaN;
-  return { strength, weapon: weapon?.name ?? null, aura, text: `Strength ${strength}; weapon ${weapon?.name ?? 'none'}${weapon ? (aura ? ' with Blood Drinker VI on it' : ' without Blood Drinker VI') : ''}` };
+  return { weapon: weapon?.name ?? null, aura, buff, strength, text: `Strength ${strength}; weapon ${weapon?.name ?? 'none'}; Blood Drinker VI ${aura ? 'on' : 'off'}; Strength Other VI ${buff ? 'on' : 'off'}` };
 }
 
 /** Cast from the wand in hand, again after a fizzle, until `done`. */
@@ -51,9 +53,9 @@ export const m2: ReleaseCase = {
     const bare = await look(c, mule);
     ctx.require(bare.weapon !== null, `the fighter holds no weapon: ${bare.text}`);
     const onFighter = await cast(ctx, c, BLOOD_DRINKER, mule.guid, async () => (await look(c, mule)).aura)
-      && await cast(ctx, c, STRENGTH, mule.guid, async () => (await look(c, mule)).strength > bare.strength);
+      && await cast(ctx, c, STRENGTH, mule.guid, async () => (await look(c, mule)).buff);
     const buffed = await look(c, mule);
-    ctx.require(onFighter && buffed.aura && buffed.strength > bare.strength, `the two buffs are not on the fighter: before ${bare.text}; after ${buffed.text}`);
+    ctx.require(onFighter && buffed.aura && buffed.buff && buffed.strength > bare.strength, `the two buffs are not on the fighter: before ${bare.text}; after ${buffed.text}`);
     ctx.check('both buffs land on the armed fighter', true, `before: ${bare.text}; after: ${buffed.text}`);
 
     await M.dismiss(c);
@@ -61,7 +63,7 @@ export const m2: ReleaseCase = {
     await M.say(c, '/mule role mage');
     mule = await M.summon(ctx, c);
     const mage = await look(c, mule);
-    ctx.check('the mage has its Strength back', mage.strength >= buffed.strength - 2 && mage.weapon === null, `mage: ${mage.text} (fighter had ${bare.strength} unbuffed, ${buffed.strength} buffed; a level or role change moves Strength too)`);
+    ctx.check('the mage has its Strength back', mage.buff && !mage.aura && mage.weapon === null, `mage: ${mage.text} (fighter had ${bare.strength} unbuffed, ${buffed.strength} buffed; a level or role change moves Strength too)`);
 
     // A mage holds no weapon to appraise: the next fighter shows whether the aura was dropped at the mage's summon.
     await M.dismiss(c);
@@ -69,6 +71,6 @@ export const m2: ReleaseCase = {
     await M.say(c, '/mule role fighter');
     mule = await M.summon(ctx, c);
     const again = await look(c, mule);
-    ctx.check('Blood Drinker did not come back', again.weapon !== null && !again.aura && again.strength > bare.strength, `next fighter: ${again.text}`);
+    ctx.check('Blood Drinker did not come back', again.weapon !== null && !again.aura && again.buff, `next fighter: ${again.text}`);
   },
 };

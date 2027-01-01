@@ -44,8 +44,12 @@ export const m4: ReleaseCase = {
     if (!log) ctx.skip('no exception in the server log', 'the log can be read only on a private server (AC_REALM_LOG)');
     else {
       const text = readFileSync(log, 'utf8');
-      const bad = text.split('\n').filter((l) => /GetEffectiveArmorVsType|Exception/.test(l));
-      ctx.check('no exception in the server log', text.length > 0 && !bad.some((l) => /GetEffectiveArmorVsType/.test(l)), `${text.split('\n').length} log lines; GetEffectiveArmorVsType: ${bad.filter((l) => /GetEffectiveArmorVsType/.test(l)).length}; other lines naming an Exception: ${bad.filter((l) => !/GetEffectiveArmorVsType/.test(l)).length} ${bad.slice(0, 2).join(' | ').slice(0, 300)}`);
+      const all = text.split('\n');
+      const bad = all.filter((l) => /GetEffectiveArmorVsType/.test(l));
+      const ticks = all.flatMap((l, i) => (/Monster_Tick threw for .*'s Mule/.test(l) ? [all.slice(i, i + 4).join(' ')] : []));
+      ctx.require(text.length > 0, 'the server log is empty');
+      ctx.check('no GetEffectiveArmorVsType exception in the server log', bad.length === 0, `${all.length} log lines; GetEffectiveArmorVsType: ${bad.length}`);
+      ctx.check('no exception from a mule tick in the server log', ticks.length === 0, ticks.length === 0 ? 'none' : `${ticks.length}: ${ticks[0]!.slice(0, 400)}`);
     }
   },
 };

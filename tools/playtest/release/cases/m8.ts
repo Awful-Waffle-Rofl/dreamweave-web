@@ -14,7 +14,8 @@ export const m8: ReleaseCase = {
     const c = ctx.staff;
     await M.ensureCaster(ctx);
     await M.noComponents(ctx);
-    await M.prepare(ctx);
+    await M.prepare(ctx, { changesLook: true });
+    await M.takeLook(ctx, c, 2485, 200);
     await M.say(c, '/summonattackontarget on');
     await M.say(c, `@addspell ${BOLT}`);
     await M.say(c, `@addspell ${RING}`);
@@ -22,10 +23,10 @@ export const m8: ReleaseCase = {
     await c.evaluate(`window.__acAgent.equip(${wand}).then((r) => r.message)`);
     await c.sleep(2000);
     await M.summon(ctx, c);
-    const [a] = await M.create(ctx, c, 192);
-    const [b] = await M.create(ctx, c, 7340);
-    await M.dress(c, a!.guid, { name: 'Alpha', resist: 0.02 });
-    await M.dress(c, b!.guid, { name: 'Bravo', resist: 0.02 });
+    const [a] = await M.create(ctx, c, M.TOUGH);
+    const [b] = await M.create(ctx, c, M.TOUGH);
+    await M.dress(c, a!.guid, { name: 'Alpha', resist: 0.2, harmless: true });
+    await M.dress(c, b!.guid, { name: 'Bravo', resist: 0.2, harmless: true });
     const owner = (await c.self()).name;
     for (const [name, guid] of [['Alpha', a!.guid], ['Bravo', b!.guid], ['Alpha', a!.guid]] as const) {
       const said = [await c.evaluate<string>(`window.__acAgent.cast(${BOLT}, ${guid >>> 0}).then((r) => r.message)`)];

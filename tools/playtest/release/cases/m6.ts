@@ -3,7 +3,6 @@ import type { CaseContext, ReleaseCase } from '../lib.ts';
 import * as M from '../mule.ts';
 
 const SIRROCCO = 14878;
-const PROWLER = 192;
 const NPC = 3921;
 const NAMES = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'];
 const RING = 4; // projectiles in one burst that only a ring releases
@@ -31,8 +30,8 @@ export const m6: ReleaseCase = {
     await M.say(c, '/mule element fire');
 
     let mule = await M.summon(ctx, c);
-    const [one] = await M.create(ctx, c, PROWLER);
-    await M.dress(c, one!.guid, { resist: 0.02 });
+    const [one] = await M.create(ctx, c, M.TOUGH);
+    await M.dress(c, one!.guid, { resist: 0.3, harmless: true });
     await M.startSampler(c, mule.guid);
     await c.sleep(35_000);
     const single = casts((await M.readSampler(c)).seen);
@@ -44,8 +43,8 @@ export const m6: ReleaseCase = {
     const [npc] = await M.create(ctx, c, NPC);
     ctx.restore('delete the NPC', (r) => M.remove(r.staff, npc!.guid));
     const npcBefore = await M.health(c, npc!.guid);
-    const crowd = await M.create(ctx, c, PROWLER, NAMES.length);
-    for (const [i, m] of crowd.entries()) await M.dress(c, m.guid, { name: NAMES[i]!, resist: 0.02 });
+    const crowd = await M.create(ctx, c, M.TOUGH, NAMES.length);
+    for (const [i, m] of crowd.entries()) await M.dress(c, m.guid, { name: NAMES[i]!, resist: 0.3, harmless: true });
     mule = await M.summon(ctx, c);
     await M.startSampler(c, mule.guid);
     const mark = await c.mark();
@@ -73,8 +72,8 @@ export const m6: ReleaseCase = {
 
     await M.say(c, '/mule role fighter');
     mule = await M.summon(ctx, c);
-    const more = await M.create(ctx, c, PROWLER, 3);
-    for (const [i, m] of more.entries()) await M.dress(c, m.guid, { name: NAMES[i]!, resist: 0.02 });
+    const more = await M.create(ctx, c, M.TOUGH, 3);
+    for (const [i, m] of more.entries()) await M.dress(c, m.guid, { name: NAMES[i]!, resist: 0.3, harmless: true });
     await M.startSampler(c, mule.guid);
     const before = await c.mark();
     await c.sleep(30_000);

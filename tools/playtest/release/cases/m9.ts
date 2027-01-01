@@ -29,7 +29,7 @@ export const m9: ReleaseCase = {
       const at = await M.me(c);
       for (const [view, dx, dy] of [['front', 0, 3], ['side', 3, 0]] as const) {
         await M.runTo(c, mule.x + dx, mule.y + dy, 8000);
-        await c.evaluate(`window.__acAgent.turn(${mule.guid >>> 0}).then((r) => r.message)`);
+        await c.evaluate(`Promise.resolve(window.__acAgent.turn(${mule.guid >>> 0})).then(() => 1)`);
         await c.sleep(2500);
         await c.raw.screenshot(join(PICTURE_DIR, `m9-${look.name}-${view}.png`));
       }

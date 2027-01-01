@@ -9,9 +9,12 @@ import * as M from '../mule.ts';
 const TUMEROK = 2485;
 const OBSERVER = 7340;
 
+let lastEnchantments = 'never asked';
+
 async function debuffs(c: ReleaseClient, guid: number): Promise<string[] | null> {
   await M.appraise(c, guid);
   const text = await M.say(c, '@getenchantments', 600);
+  lastEnchantments = text.slice(0, 200) || 'no answer';
   const named = [...text.matchAll(/Spell: ([A-Za-z' ]+(?:Vulnerability|Yield|Imperil)[A-Za-z' ]*?) \(/g)].map((m) => m[1]!);
   if (named.length > 0 || /Spell: /.test(text)) return named;
   return c.evaluate<string[] | null>(`(() => { const s = window.__ac && window.__ac.combatOverlay && window.__ac.combatOverlay.store; const d = s && s.map.get(${guid >>> 0}); return d && d.length ? d.map((x) => 'spell ' + x.spellId) : null; })()`);
@@ -49,7 +52,7 @@ export const m5: ReleaseCase = {
     const summary = M.bursts(seen).slice(0, 12).map((b) => `${b.name} x${b.count}`).join(', ');
     ctx.require(lines.length > 0, 'the mule wrote no hit line in 30 s');
     ctx.person('after the Vulnerability, its strongest damage spell, then swings and spells mixed');
-    if (seenDebuffs === null) ctx.skip('first a Vulnerability', 'no debuff was read on the target (@getenchantments needs Admin; the client debuff feed showed none)');
+    if (seenDebuffs === null) ctx.skip('first a Vulnerability', `no debuff was read on the target; last @getenchantments answer: ${lastEnchantments}`);
     else ctx.check('a Vulnerability lands before the first damage', firstDebuff === 0, `debuffs on the target ${JSON.stringify(seenDebuffs)}; hit lines already there when first seen: ${firstDebuff}`);
     ctx.check('it keeps fighting without standing still', lines.length >= 8 && longest <= 6000, `${lines.length} mule hits in 30 s, longest gap ${longest} ms; projectiles: ${summary || 'none'}`);
     const swings = lines.filter((l) => !/\b(cold|acid|electric)\b/.test(l.text)).length;
