@@ -26,7 +26,7 @@ const row = (guide: string, step: string): string => `QuestTracker:${guide}:${st
 export const QUESTS: readonly Quest[] = [
   { label: 'Abandoned Shops 3', guide: 'AbandonedShops', steps: ['key', 'shops', 'ambrosia'], stamp: [row('AbandonedShops', 'shops')], current: 'Distillery Ambrosia', expect: { at: '32.4S, 12.7E' } },
   { label: 'Adept Test 5', guide: 'AdeptTest', steps: ['talk', 'enter', 'keys', 'doors', 'kill'], stamp: ['CelestialHandMember', row('AdeptTest', 'keys'), `${row('AdeptTest', 'doors')}:mark`], current: 'Benedino', expect: { at: '74.8N, 18.4E' } },
-  { label: "Aerbax's Prodigal Lugian 3", guide: 'AerbaxsProdigalLugian', steps: ['start', 'summons', 'lockbox'], stamp: ['BurRecall_Repeat', 'AerbaxsProdigalLugian_Start'], erase: ['AerbaxsProdigalLugian_Wait', 'AerbaxsProdigalLugian_Flag'], current: 'Lockbox', expect: { at: '77.6S, 28.0E' } },
+  { label: "Aerbax's Prodigal Lugian 3", guide: 'AerbaxsProdigalLugian', steps: ['start', 'summons', 'lockbox'], stamp: ['BurRecall_Repeat', 'AerbaxsProdigalLugian_Start', 'AerbaxsProdigalLugian_Flag'], erase: ['AerbaxsProdigalLugian_Wait'], current: 'Lockbox', expect: { at: '77.6S, 28.0E' } },
   { label: "Alfrin's Stolen Supplies 3", guide: 'AlfrinsStolenSupplies', steps: ['talk', 'hideout', 'gather'], stamp: [row('AlfrinsStolenSupplies', 'hideout')], erase: ['DrudgeHideoutCompleted_1111'], current: 'Bags of Corn', expect: { at: '41.4N, 33.3E' } },
   { label: "Amelia's Lost Toys 2", guide: 'AmeliasLostToys', steps: ['talk', 'toys'], stamp: ['AmeliaToysInProgress'], erase: ['AmeliaToysWait'], current: 'Dirt Pile', expect: { at: '64.5S, 44.1W' } },
   { label: 'Bandit Hilt 3', guide: 'BanditHilt', steps: ['idol', 'gem', 'route'], stamp: [row('BanditHilt', 'gem')], erase: ['BanditBlades'], current: 'Bandit Castle Portal', expect: { at: '42.5N, 60.5E' } },
@@ -65,7 +65,8 @@ async function one(ctx: CaseContext, c: ReleaseClient, q: Quest): Promise<void> 
   for (const s of q.stamp) await qst(c, 'stamp', s);
   ctx.restore(`erase the ${q.guide} rows`, async (raw) => {
     await raw.staff.evaluate(`window.__acAgent.select(${(await raw.staff.self()).guid})`);
-    for (const s of q.stamp) if (s.startsWith('QuestTracker:')) await qst(raw.staff, 'erase', s);
+    // Every stamp this case set, the quest's own included: the pool character keeps them otherwise.
+    for (const s of q.stamp) await qst(raw.staff, 'erase', s);
   });
   const tracked = await c.send(`/quest track ${q.guide}`, { until: /Tracking:|No quest|locked|can only|requires|not /i, timeoutMs: 6000 });
   if (!tracked.some((l) => l.includes('Tracking:'))) return ctx.skip(q.label, `could not track ${q.guide}: ${tracked.slice(-3).join(' | ') || 'no answer'}`);
@@ -75,10 +76,15 @@ async function one(ctx: CaseContext, c: ReleaseClient, q: Quest): Promise<void> 
   await c.sleep(1000);
   const steps = (await c.linesSince(since)).map((l) => l.replace(/^\([a-z]+\)\s*/i, ''));
   const current = steps.filter((l) => l.trimStart().startsWith('[>]'));
-  if (!current.some((l) => l.includes(q.current))) return ctx.skip(q.label, `not on the step: current is ${current.join(' | ') || steps.slice(-4).join(' | ') || 'nothing'}`);
+  if (!current.some((l) => l.includes(q.current))) return ctx.skip(q.label, `not on the step: current is ${current.join(' | ') || steps.slice(-4).join(' | ') || 'nothing'} (track said: ${tracked.find((l) => l.includes('Tracking:'))})`);
   await c.sleep(1200); // the quest pin follows the tracker
   const route = await directions(ctx, c);
-  if (!route.steps) return ctx.check(q.label, false, route.why);
+  if (!route.steps) {
+    // What the server itself says about the same request, and which pins it holds: tells a missing pin from a missing route.
+    const pins = await c.send('/pin list', { timeoutMs: 4000, quietMs: 900 });
+    const said = await c.send('/navto quest', { until: /Type \/navto again|route|pin|cannot|planner/i, timeoutMs: 20_000 });
+    return ctx.check(q.label, false, `${route.why}; level ${(await c.self()).level}; /navto quest: ${said.slice(-3).join(' | ') || 'no answer'}; /pin list: ${pins.slice(-4).join(' | ') || 'no answer'}`);
+  }
   const result = checkRoute(route.steps, q.expect);
   ctx.check(q.label, result.ok, `${result.evidence}; route: ${routeSummary(route.steps)}`);
 }
