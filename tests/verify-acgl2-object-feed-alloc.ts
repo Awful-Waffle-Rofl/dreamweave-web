@@ -332,18 +332,9 @@ describe('part state on the record: bytes per update (allocPerFrame)', () => {
   }
   const opts = { frames: 400, windows: 8, warmup: 20000 };
 
-  it('steady state: two translucent parts and one luminous part per creature allocate nothing once warm, and write nothing to the layer', () => {
-    const a = arm(false);
-    expect(a.drawn).toBe(M * PARTS); // drawn
-    expect(a.target.luminosity).toBeGreaterThan(0); // the script-luminous part reached the layer at the first frames
-    const t0 = a.target.translucency, l0 = a.target.luminosity;
-    const res = allocPerFrame(a.step, opts);
-    console.log(`PARTSTATE_ALLOC steady ${res.bytesPerFrame.toFixed(2)} B/frame over ${M} creatures, floor ${res.noiseFloor.toFixed(2)}`);
-    expect(a.target.translucency, 'a steady part state is not rewritten').toBe(t0);
-    expect(a.target.luminosity).toBe(l0);
-    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThanOrEqual(Math.max(res.noiseFloor, 0.5));
-  });
-
+  // Before 'steady state' on purpose: both cases share the feed's part write (syncPartsOf). In a traced failing run V8 compiled it during the steady case, where setTranslucency is
+  // almost never called, left that call out of line and did not recompile, so every later write boxed its value: 16 B a creature, 640 B/frame, the figure 4 CI runs read from
+  // 2026-12-30 to 2027-01-01. Fading frames call it for every creature on every frame. In this order 0 of 24 loaded runs of the file read 640 (6 of 28 before).
   it('fading part: one part\'s translucency changes every frame on every creature; the feed writes the layer each frame and stays under a bounded cost', () => {
     const a = arm(true);
     const t0 = a.target.translucency;
@@ -355,9 +346,21 @@ describe('part state on the record: bytes per update (allocPerFrame)', () => {
     const control = positiveControl({ frames: 400, windows: 8, warmup: 2000 });
     expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(100);
   });
+
+  it('steady state: two translucent parts and one luminous part per creature allocate nothing once warm, and write nothing to the layer', () => {
+    const a = arm(false);
+    expect(a.drawn).toBe(M * PARTS); // drawn
+    expect(a.target.luminosity).toBeGreaterThan(0); // the script-luminous part reached the layer at the first frames
+    const t0 = a.target.translucency, l0 = a.target.luminosity;
+    const res = allocPerFrame(a.step, opts);
+    console.log(`PARTSTATE_ALLOC steady ${res.bytesPerFrame.toFixed(2)} B/frame over ${M} creatures, floor ${res.noiseFloor.toFixed(2)}`);
+    expect(a.target.translucency, 'a steady part state is not rewritten').toBe(t0);
+    expect(a.target.luminosity).toBe(l0);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThanOrEqual(Math.max(res.noiseFloor, 0.5));
+  });
 });
 
-// Last in the file on purpose: a describe that runs a lit NoDraw object through the feed before 'part state on the record' makes that probe's fade write box (640 B/frame), the feed's reads having seen a second shape of object first.
+// After 'part state on the record' on purpose: a describe that runs a lit NoDraw object through the feed before 'part state on the record' makes that probe's fade write box (640 B/frame), the feed's reads having seen a second shape of object first.
 describe('server-object feed: the kept-lit path, bytes per update', () => {
   it('the kept-lit path (lit NoDraw lamps in held env cells: keepLit builds each once, then poses it undrawn every frame) allocates nothing once warm, and really runs: every lamp is created, none is drawn', () => {
     const r = build('kept');
