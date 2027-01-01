@@ -92,7 +92,7 @@ async function serverSays(c: ReleaseClient): Promise<string> {
   return `level ${(await c.self()).level}; /navto quest: ${said.slice(-3).join(' | ') || 'no answer'}; /pin list: ${pins.slice(-4).join(' | ') || 'no answer'}`;
 }
 
-interface Place { label: string; realm: number; decides: boolean; go: (ctx: CaseContext) => Promise<void> }
+export interface Place { label: string; realm: number; decides: boolean; go: (ctx: CaseContext) => Promise<void> }
 
 /**
  * From ACE f7f7ecd5e9f6526acf6fb9e2206b1799769c89db (#2964, "Directions from realm 1 reach places that name no realm") a route asked in the
@@ -142,39 +142,62 @@ export async function record(ctx: Pick<CaseContext, 'check' | 'known' | 'skip' |
 const killTaskNote = (q: Quest): string =>
   `${q.label}: a kill task. Open the Quests window's Kill Tasks tab in a town in realm 0, press Directions and check the route ends ${'at' in q.expect ? `at ${q.expect.at}` : `in landblock 0x${q.expect.endsIn.toString(16).padStart(4, '0').toUpperCase()}`}.`;
 
+/** What the case does in the game, apart from judging it. Swapped in tests. */
+export interface Q6Game {
+  /** Takes the staff and the quest character to the place. */
+  go: (ctx: CaseContext, place: Place) => Promise<void>;
+  realm: (ctx: CaseContext) => Promise<string>;
+  ask: (ctx: CaseContext, q: Quest, stamp: boolean) => ReturnType<typeof ask>;
+  said: (ctx: CaseContext) => Promise<string>;
+}
+
+const LIVE: Q6Game = {
+  go: async (ctx, place) => {
+    await place.go(ctx);
+    await summon(ctx, ctx.staff, ctx.plain);
+    await ctx.plain.sleep(1500);
+  },
+  realm: (ctx) => realmOf(ctx.plain),
+  ask,
+  said: (ctx) => serverSays(ctx.plain),
+};
+
+export async function runQ6(ctx: CaseContext, game: Q6Game = LIVE): Promise<void> {
+  ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
+  // Holtburg (realm 0) always decides. On a server without the fix the Marketplace half is reported apart, as the known fault.
+  const commit = serverCommit();
+  const fixed = hasRealmFix(commit);
+  // The build is part of every line, the known-fault ones too, so a report shows which rule it was judged by.
+  const build = `server build ${commit ?? 'not named'}`;
+  ctx.log(`  ${build}: the Marketplace half ${fixed ? 'decides' : 'is the known fault'}`);
+  if (commit === null) ctx.person('server build not named: the Marketplace half did not decide; pass --server-build <commit>');
+  const stamped = new Set<string>();
+  const killTasks = new Set<string>();
+  for (const place of places(fixed)) {
+    await game.go(ctx, place);
+    const realm = await game.realm(ctx);
+    ctx.log(`  ${place.label}: ${realm}`);
+    const there = realm.includes(`id=${place.realm} `);
+    for (const q of QUESTS) {
+      const label = `${q.label} (${place.label})`;
+      if (!there) { notChecked(ctx, label, place.decides, `not in realm ${place.realm}: ${realm}`); continue; }
+      if (killTasks.has(q.guide)) continue;
+      const got = await game.ask(ctx, q, !stamped.has(q.guide));
+      if ('killTask' in got) { killTasks.add(q.guide); continue; }
+      // Not carried to the other place: a setup that went wrong in one half must not skip the half that decides.
+      if ('unreached' in got) { notChecked(ctx, label, place.decides, got.unreached); continue; }
+      stamped.add(q.guide);
+      await record(ctx, label, place.decides, got, q.expect, isDungeonLandblock, `${build}; ${realm}`, () => game.said(ctx));
+    }
+  }
+  for (const q of QUESTS.filter((q) => killTasks.has(q.guide))) ctx.person(killTaskNote(q));
+}
+
 export const q6: ReleaseCase = {
   id: 'Q-6',
   title: 'New pins lead to the right place',
   // Level 200: two of the dungeon portals need 40 (NavPlanner.EdgeOk), and the Adept Test and Statue guides need 180 and 200.
   needs: { clients: ['staff', { role: 'plain', level: 200 }] },
   timeLimitS: 900,
-  async run(ctx: CaseContext) {
-    ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
-    // Holtburg (realm 0) always decides. On a server without the fix the Marketplace half is reported apart, as the known fault.
-    const commit = serverCommit();
-    const fixed = hasRealmFix(commit);
-    ctx.log(`  server build ${commit ?? 'not named'}: the Marketplace half ${fixed ? 'decides' : 'is the known fault'}`);
-    const stamped = new Set<string>();
-    const killTasks = new Set<string>();
-    for (const place of places(fixed)) {
-      await place.go(ctx);
-      await summon(ctx, ctx.staff, ctx.plain);
-      await ctx.plain.sleep(1500);
-      const realm = await realmOf(ctx.plain);
-      ctx.log(`  ${place.label}: ${realm}`);
-      const there = realm.includes(`id=${place.realm} `);
-      for (const q of QUESTS) {
-        const label = `${q.label} (${place.label})`;
-        if (!there) { notChecked(ctx, label, place.decides, `not in realm ${place.realm}: ${realm}`); continue; }
-        if (killTasks.has(q.guide)) continue;
-        const got = await ask(ctx, q, !stamped.has(q.guide));
-        if ('killTask' in got) { killTasks.add(q.guide); continue; }
-        // Not carried to the other place: a setup that went wrong in one half must not skip the half that decides.
-        if ('unreached' in got) { notChecked(ctx, label, place.decides, got.unreached); continue; }
-        stamped.add(q.guide);
-        await record(ctx, label, place.decides, got, q.expect, isDungeonLandblock, realm, () => serverSays(ctx.plain));
-      }
-    }
-    for (const q of QUESTS.filter((q) => killTasks.has(q.guide))) ctx.person(killTaskNote(q));
-  },
+  run: (ctx: CaseContext) => runQ6(ctx),
 };

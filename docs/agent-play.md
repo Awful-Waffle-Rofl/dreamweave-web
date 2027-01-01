@@ -20,7 +20,8 @@ Logs web-client sessions into a LOCAL or private server, runs cases of a release
 - **Status rules:** a failed check is `fail`. A case that cannot reach its starting point, makes no check, skips a part or runs out of time
   is `blocked`, never `pass`. `ctx.restore` undos run afterwards in reverse order, also after a failure or a time-out. What no script
   can check goes in `ctx.person(text)`: it is listed in the result and does not change the status. A failure that is already a known
-  fault goes in `ctx.known(text)`: listed and marked, and it does not decide the status (Q-6's Marketplace half on a server without ACE #2964).
+  fault goes in `ctx.known(text)`: listed and marked, and it does not decide the status (Q-6's Marketplace half on the two release
+  builds from before ACE #2964, and on a run that names no build).
 - **Page port:** the browser keeps the game files per origin, so Vite takes the page port of the job's own browser slot
   (`release/port.ts`: 3300 + slot, from `AC_ATTACH`), on `127.0.0.1`.
 - **Add a case:** one file under `tools/playtest/release/cases/` exporting a `ReleaseCase` (the types are in `release/lib.ts`), plus one
@@ -423,9 +424,12 @@ plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit co
 | 3 | 2 of 3 | 11 s | 69 / 95 % |
 | 4 | 1 of 4 | 16 s | 66 / 86 % |
 
-Declare `--mem 7` for 2 groups and give `--group-timeout` room (15 min or more; one case can take 5). Measured on the Linux side:
-MySQL 0.5 GB, each server 0.8 to 1.1 GB, each runner 0.4 to 0.5 GB. A later 2-group run on `midrange1` peaked at 7.3 GB for the
-browser (on the Windows side) alone and left 2.1 GB free on the Linux side, hence 7.
+Declare `--mem 5` for 2 groups and give `--group-timeout` room (15 min or more; one case can take 5). `--mem` is not a limit and not
+the whole job's memory: it is the free memory the PC's Linux side (`MemAvailable`) must have before the queue starts the job. The queue
+also counts it against that PC for the first 2 minutes, and a PC whose total is less than it plus the queue's reserve (0.5 GB by
+default) never gets the job. The browser on the Windows side is outside it. Measured peaks of a 2-group run: Linux side about 3.5 GB
+(MySQL 0.5 GB, each server 0.8 to 1.1 GB, each runner 0.4 to 0.5 GB; page server and bridges not measured), browser 7.3 GB (sum of
+working sets, `midrange1`). 5 is the 3.5 plus room for what was not measured.
 
 **Ready-made characters** (all stand in the open world at Holtburg; each in realm 0; a mule conversion that fails twice leaves `mule` false for that job and the next one builds again):
 

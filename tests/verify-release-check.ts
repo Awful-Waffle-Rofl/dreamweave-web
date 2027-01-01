@@ -2,7 +2,7 @@
 // Fakes only: the clock advances itself, so nothing waits.
 import { describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
-import { hasRealmFix, places, record, serverCommit } from '../tools/playtest/release/cases/q6.ts';
+import { hasRealmFix, places, record, runQ6, serverCommit, type Q6Game } from '../tools/playtest/release/cases/q6.ts';
 import { judgeLevelLimit } from '../tools/playtest/release/cases/q7.ts';
 import { checkRoute, type RouteStep } from '../tools/playtest/release/cases/route.ts';
 import {
@@ -366,5 +366,51 @@ describe('release check Q-6 server build', () => {
     expect(decides({}, [])).toEqual([false, true]);
     expect(decides({}, ['--server-build', 'unknown'])).toEqual([false, true]);
     expect(decides({ AC_REALM_BUILD: 'aa9d936aed843c9d520e8c95ec09b43f880d0f4b' }, ['--server-build', 'f7f7ecd5e'])).toEqual([false, true]);
+  });
+});
+
+describe('release check Q-6 wiring', () => {
+  const NOT_NAMED = 'server build not named: the Marketplace half did not decide; pass --server-build <commit>';
+  // Every quest is answered with one walk of 26 km: a fail where the place decides, the known fault where it does not.
+  const run = async (build: string | undefined): Promise<CaseResult> => {
+    let realm = -1;
+    const step: RouteStep = { cell: 0xa9b40019, x: 84, y: 7.1, z: 94, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Walk', distance: 26_000 };
+    const game: Q6Game = {
+      go: async (_ctx, place) => { realm = place.realm; },
+      realm: async () => `[REALM] id=${realm} inst=0`,
+      ask: async () => ({ steps: [step], why: '', refused: false }),
+      said: async () => '',
+    };
+    const before = process.env.AC_REALM_BUILD;
+    if (build === undefined) delete process.env.AC_REALM_BUILD; else process.env.AC_REALM_BUILD = build;
+    try {
+      return await runCase({ ...kase((ctx) => runQ6(ctx, game)), needs: { clients: ['staff', 'plain'] } }, { provider, deadline: at, clock: fakeClock() });
+    } finally {
+      if (before === undefined) delete process.env.AC_REALM_BUILD; else process.env.AC_REALM_BUILD = before;
+    }
+  };
+  const marketplace = (r: CaseResult): number => r.checks.filter((c) => c.label.includes('Marketplace')).length;
+
+  it('says in the report that no build was named, in the note and in each known-fault line', async () => {
+    const result = await run(undefined);
+    expect(marketplace(result)).toBe(0);
+    expect(result.forPerson).toContain(NOT_NAMED);
+    expect(result.knownFaults!.length).toBeGreaterThan(0);
+    expect(result.knownFaults!.filter((k) => !k.includes('server build not named'))).toEqual([]);
+    const text = summaryMarkdown(buildReport({ startedAt: 's', clientCommit: 'c', serverBuild: 'b' }, [result]));
+    expect(text).toContain(NOT_NAMED);
+  });
+
+  it('names an old build in the known-fault lines', async () => {
+    const result = await run('aa9d936ae');
+    expect(marketplace(result)).toBe(0);
+    expect(result.forPerson).not.toContain(NOT_NAMED);
+    expect(result.knownFaults![0]).toContain('server build aa9d936ae');
+  });
+
+  it('lets the Marketplace half decide when the case runs on a server with the fix', async () => {
+    const result = await run('f7f7ecd5e9f6526acf6fb9e2206b1799769c89db');
+    expect(marketplace(result)).toBeGreaterThan(0);
+    expect(result.knownFaults ?? []).toEqual([]);
   });
 });
