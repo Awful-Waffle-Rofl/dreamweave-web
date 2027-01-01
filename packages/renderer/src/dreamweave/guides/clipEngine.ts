@@ -9,7 +9,7 @@
  * A clip with `tips` never waits: only its tip card offers it (`forTip`).
  */
 import type { Clip, ClipMoment, ClipSet, ClipWindow } from './contract.js';
-import { freshClipsState, type ClipsState } from './clipStore.js';
+import { freshClipsState, type ClipsChange, type ClipsState } from './clipStore.js';
 
 /** How long a strip stays; the pointer over it stops the clock. */
 export const OFFER_MS = 15_000;
@@ -56,7 +56,8 @@ function momentMatches(when: ClipMoment, m: Moment): boolean {
 
 export const isNewPlayerClip = (clip: Clip): boolean => clip.maxLevel !== undefined;
 
-interface Waiting { clip: Clip; seq: number }
+/** `left`: the time an interrupted strip still has. */
+interface Waiting { clip: Clip; seq: number; left?: number }
 interface Current { clip: Clip; seq: number; left: number; last: number; hovered: boolean }
 
 export class ClipEngine {
@@ -75,7 +76,7 @@ export class ClipEngine {
   private inWorld = false;
   private dead = false;
 
-  constructor(init: ClipsState = freshClipsState(), private readonly persist?: (s: ClipsState) => void) {
+  constructor(init: ClipsState = freshClipsState(), private readonly persist?: (s: ClipsState, change: ClipsChange) => void) {
     this.state = { ...init, offered: [...init.offered], offeredNew: [...init.offeredNew] };
   }
 
@@ -133,6 +134,11 @@ export class ClipEngine {
     this.early = [];
   }
 
+  /** The set is on its way (again): moments from now on are kept for it. */
+  awaitSet(): void {
+    if (!this.clips) this.clips = undefined;
+  }
+
   /** The set arrived (or there is none). Moments that came while it loaded are played now, in their order. */
   setClips(set: ClipSet | null): void {
     this.clips = set?.clips ?? null;
@@ -171,7 +177,7 @@ export class ClipEngine {
       else if (env.blocked || this.dead) {
         // It waits for the end of what blocks it, behind any newer moment.
         this.current = null;
-        this.waiting.push({ clip: cur.clip, seq: cur.seq });
+        this.waiting.push({ clip: cur.clip, seq: cur.seq, left: cur.left });
       }
     }
     this.waiting = this.waiting.filter((w) => this.eligibility(w.clip, env) !== 'no');
@@ -186,7 +192,7 @@ export class ClipEngine {
     if (newest && !this.current && this.inWorld && !this.dead && !env.blocked) {
       this.waiting = this.waiting.filter((w) => w !== newest);
       this.markOffered(newest.clip);
-      this.current = { clip: newest.clip, seq: newest.seq, left: OFFER_MS, last: env.now, hovered: env.hovered };
+      this.current = { clip: newest.clip, seq: newest.seq, left: newest.left ?? OFFER_MS, last: env.now, hovered: env.hovered };
     }
     return this.shown;
   }
@@ -237,7 +243,7 @@ export class ClipEngine {
   setPatchOff(off: boolean): void {
     if (this.state.patchOff === off) return;
     this.state.patchOff = off;
-    this.persist?.(this.snapshot());
+    this.persist?.(this.snapshot(), { patchOff: off });
   }
 
   /** "Show new-player tips again": the new-player clips already offered are forgotten. */
@@ -245,13 +251,13 @@ export class ClipEngine {
     this.state.offeredNew = [];
     this.missed = this.missed.filter((c) => !isNewPlayerClip(c));
     for (const clip of this.clips ?? []) if (isNewPlayerClip(clip)) { this.onTip.delete(clip.id); this.watchedIds.delete(clip.id); }
-    this.persist?.(this.snapshot());
+    this.persist?.(this.snapshot(), { resetNew: true });
   }
 
   private markOffered(clip: Clip): void {
     if (this.wasOffered(clip)) return;
     (isNewPlayerClip(clip) ? this.state.offeredNew : this.state.offered).push(clip.id);
-    this.persist?.(this.snapshot());
+    this.persist?.(this.snapshot(), isNewPlayerClip(clip) ? { offeredNew: clip.id } : { offered: clip.id });
   }
 
   private addMissed(clip: Clip): void {

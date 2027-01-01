@@ -14,6 +14,9 @@ export function onPatchSeen(fn: () => void): () => void {
   return () => { listeners.delete(fn); };
 }
 
+/** Tests only: how many are listening. */
+export function patchSeenListeners(): number { return listeners.size; }
+
 export function newestPatch(list: GuideList | null): GuideVideo | null {
   const videos = list?.series.find((s) => s.id === 'patches')?.videos ?? [];
   return videos.reduce<GuideVideo | null>((best, v) => (!best || v.date > best.date ? v : best), null);

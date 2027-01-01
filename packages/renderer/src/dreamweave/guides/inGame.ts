@@ -17,7 +17,7 @@ import { TIP_SHOW_ME_SELECTOR } from '../tips/view.js';
 import {
   resetTips, setTipsCompanion, tipsEnabled, tipsTargetModeActive, visibleModal, type TipEvent, type TipsCompanion,
 } from '../tips/index.js';
-import { accountBestLevel } from './accountLevel.js';
+import { accountBestLevel, accountFromDoor } from './accountLevel.js';
 import { ClipEngine, type ClipEligibility, type Moment } from './clipEngine.js';
 import { loadClipSet, pageClipSet, type ClipFetch } from './clipSet.js';
 import { loadClipsState, saveClipsState } from './clipStore.js';
@@ -95,10 +95,10 @@ export class GuideHost {
   private panel: { close(): void } | null = null;
   private zone: 'academy' | 'town' | null = null;
   private timer: { handle: number; ms: number } | null = null;
-  private loadStarted = false;
+  private setState: 'none' | 'loading' | 'loaded' = 'none';
 
   constructor(private deps: GuideHostDeps) {
-    this.engine = new ClipEngine(loadClipsState(deps.storage), (s) => saveClipsState(deps.storage, s));
+    this.engine = new ClipEngine(loadClipsState(deps.storage), (_s, change) => saveClipsState(deps.storage, change));
     this.strip = new GuideStrip(deps.doc, {
       onWatch: () => { const c = this.engine.shown; if (c) this.watch(c); },
       onClose: () => { this.engine.close(); this.pump(); },
@@ -111,11 +111,14 @@ export class GuideHost {
     this.deps = { ...this.deps, game };
   }
 
-  /** The account's best level and the character's own: both known, the higher. */
+  /**
+   * The account's best level and the character's own: both known, the higher. After a sign-in on the door an account
+   * level not yet known stays unknown; only a login that skipped the door goes by the character's own.
+   */
   level(): number | null {
     const account = accountBestLevel();
     const own = this.deps.game.characterLevel();
-    if (account === null) return own;
+    if (account === null) return accountFromDoor() ? null : own;
     return own === null ? account : Math.max(account, own);
   }
 
@@ -149,11 +152,16 @@ export class GuideHost {
     this.pump();
   }
 
-  /** Once, after the world is entered; nothing waits for it. */
-  private loadSet(): void {
-    if (this.loadStarted) return;
-    this.loadStarted = true;
-    void (this.deps.loadClips?.() ?? loadClipSet(this.deps.fetchLike)).then((set) => { this.engine.setClips(set); this.pump(); });
+  /** When wired, and again at a world entry after a failure; nothing waits for it. */
+  loadSet(): void {
+    if (this.setState !== 'none') return;
+    this.setState = 'loading';
+    this.engine.awaitSet();
+    void (this.deps.loadClips?.() ?? loadClipSet(this.deps.fetchLike)).then((set) => {
+      this.setState = set ? 'loaded' : 'none';
+      this.engine.setClips(set);
+      this.pump();
+    });
   }
 
   // -- the tick --------------------------------------------------------------------------------------------
@@ -229,6 +237,8 @@ export class GuideHost {
 
   toggleHelp(anchor: HTMLElement): void {
     if (this.menu) { this.menu.close(); return; }
+    // A strip that is up goes first, so the menu lists it under "Right now".
+    this.engine.close();
     this.menu = openHelpMenu(this.deps.doc, {
       anchor,
       rightNow: this.engine.rightNow(this.eligibility()),
@@ -323,6 +333,7 @@ export function configureGuides(deps: GuideHostDeps): GuideHost {
   host?.destroy();
   host = new GuideHost(deps);
   setTipsCompanion(host.companion());
+  host.loadSet(); // when the in-game part is wired, so the first moment finds it there
   return host;
 }
 
@@ -343,8 +354,8 @@ export function wireGuides(game: GuideGame): void {
     storage: browserStorage,
     now: () => performance.now(),
     timers: { setInterval: (cb, ms) => window.setInterval(cb, ms), clearInterval: (h) => window.clearInterval(h) },
-    fetchLike: (url) => window.fetch(url),
-    loadClips: () => pageClipSet((url) => window.fetch(url)),
+    fetchLike: (url, init) => window.fetch(url, init),
+    loadClips: () => pageClipSet((url, init) => window.fetch(url, init)),
     openUrl: (url) => { window.open(url, '_blank', 'noopener,noreferrer'); },
   });
 }

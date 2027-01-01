@@ -36,14 +36,19 @@ describe('the guide list', () => {
     expect(vi.mocked(fetch).mock.calls[0][0]).toBe('https://www.example.test/api/web/guides');
   });
 
-  it('shows the cached list when the fetch fails, and fetches once per page', async () => {
+  it('shows the cached list when the fetch fails, and asks again only after a failure', async () => {
     await createGuideSource({ fetch: answer(guideList()) }).load();
     const failing: GuideFetch = vi.fn(async () => { throw new Error('down'); });
     const next = createGuideSource({ fetch: failing });
     expect(next.cached()).toEqual(guideList());
     expect(await next.load()).toEqual(guideList());
     await next.load();
-    expect(failing).toHaveBeenCalledTimes(1);
+    expect(failing).toHaveBeenCalledTimes(2);
+    const working = answer(guideList());
+    const once = createGuideSource({ fetch: working });
+    await once.load();
+    await once.load();
+    expect(working).toHaveBeenCalledTimes(1);
     expect(await createGuideSource({ fetch: answer({ v: 1, series: [] }) }).load()).toEqual(guideList());
   });
 

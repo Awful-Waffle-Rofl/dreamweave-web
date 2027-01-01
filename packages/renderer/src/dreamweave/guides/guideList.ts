@@ -15,7 +15,7 @@ export type GuideFetch = (url: string, init?: RequestInit) => Promise<Pick<Respo
 export interface GuideSource {
   /** The last good list this browser has, at once. */
   cached(): GuideList | null;
-  /** The list: fetched at most once per page, the cached one when the fetch gives nothing usable, null with neither. */
+  /** The list: fetched once per page when it succeeds, the cached one when the fetch gives nothing usable, null with neither. */
   load(): Promise<GuideList | null>;
   /** The video's thumbnail bytes, or null. The page's img-src allows no other host, so the caller shows it from a blob URL. */
   thumbnail(video: GuideVideo): Promise<Blob | null>;
@@ -25,7 +25,10 @@ const SERIES: readonly SeriesId[] = ['levels', 'features', 'patches'];
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
-const https = (v: unknown): v is string => typeof v === 'string' && /^https:\/\/[^\s]+$/.test(v);
+// The only places a video, its patch notes and its thumbnail may be.
+const youtube = (v: unknown): v is string => typeof v === 'string' && /^https:\/\/www\.youtube\.com\/\S+$/.test(v);
+const wiki = (v: unknown): v is string => typeof v === 'string' && /^https:\/\/wiki\.acdreamweave\.com\/\S+$/.test(v);
+const THUMB = /^\/api\/web\/guides\/thumb\/[A-Za-z0-9_-]+\.jpg$/;
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const level = (v: unknown): v is number | null => v === null || count(v);
 
@@ -34,9 +37,8 @@ function parseVideo(v: unknown): GuideVideo | null {
   const { id, title, levelMin, levelMax, seconds, date, thumb, url, read } = v;
   if (!text(id) || !text(title) || !level(levelMin) || !level(levelMax) || !count(seconds)) return null;
   if (typeof date !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) return null;
-  // A path on the website only: never another host ("//host/x" is one).
-  if (typeof thumb !== 'string' || !/^\/(?![/\\])/.test(thumb)) return null;
-  if (!https(url) || !(read === null || https(read))) return null;
+  if (typeof thumb !== 'string' || !THUMB.test(thumb)) return null;
+  if (!youtube(url) || !(read === null || wiki(read))) return null;
   return { id, title, levelMin, levelMax, seconds, date, thumb, url, read };
 }
 
@@ -88,7 +90,8 @@ export function createGuideSource(o: { catalogUrl?: string | null; fetch?: Guide
     load() {
       loading ??= (async () => {
         const list = parseGuideList(await request(`${origin}${GUIDES_PATH}`, (r) => r.json()));
-        if (!list) return cached();
+        // A failed try is not kept: the next load() asks again.
+        if (!list) { loading = null; return cached(); }
         fresh = list;
         writeStored(GUIDES_CACHE_KEY, JSON.stringify(list));
         return list;

@@ -3,7 +3,7 @@ import type { GuideList, GuideVideo } from '../../packages/renderer/src/dreamwea
 import type { GuideSource } from '../../packages/renderer/src/dreamweave/guides/guideList.js';
 
 export function guideVideo(id: string, over: Partial<GuideVideo> = {}): GuideVideo {
-  return { id, title: `Title ${id}`, levelMin: null, levelMax: null, seconds: 247, date: '2026-12-27', thumb: `/thumbs/${id}.jpg`, url: `https://www.youtube.com/watch?v=${id}`, read: null, ...over };
+  return { id, title: `Title ${id}`, levelMin: null, levelMax: null, seconds: 247, date: '2026-12-27', thumb: `/api/web/guides/thumb/${id}.jpg`, url: `https://www.youtube.com/watch?v=${id}`, read: null, ...over };
 }
 
 export function guideList(over: Partial<Record<'levels' | 'features' | 'patches', GuideVideo[]>> = {}): GuideList {

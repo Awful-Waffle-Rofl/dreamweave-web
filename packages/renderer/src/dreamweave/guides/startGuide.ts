@@ -15,6 +15,9 @@ export interface StartGuideDeps {
   clips(): Promise<ClipSet | null>;
   /** "All guides": the panel; `returnFocus` is the link. */
   openAll(returnFocus: HTMLElement): void;
+  /** Character select: the poster beside the text, and a close button that calls `onClose`. */
+  compact?: boolean;
+  onClose?(): void;
 }
 export interface StartGuide {
   el: HTMLElement;
@@ -40,7 +43,7 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
   let video: HTMLVideoElement | null = null;
   let gone = false;
   const el = doc.createElement('div');
-  el.className = 'dwfd-guide';
+  el.className = d.compact ? 'dwfd-guide dwfd-guide-compact' : 'dwfd-guide';
   el.hidden = true;
 
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] => {
@@ -48,6 +51,20 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
     e.className = cls;
     if (text !== undefined) e.textContent = text;
     return e;
+  };
+
+  const label = (play: HTMLElement, seconds: number): void => {
+    play.setAttribute('aria-label', C.playStart.replace('{length}', spoken(seconds)));
+    play.innerHTML = '<svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"></path></svg>';
+  };
+  /** The play button as a link to the full video. */
+  const youtube = (href: string, seconds: number): HTMLAnchorElement => {
+    const a = make('a', 'dwfd-guide-play');
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    label(a, seconds);
+    return a;
   };
 
   function show(clip: Clip | null, full: GuideVideo | null): void {
@@ -70,6 +87,15 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
         v.src = `${CLIP_BASE}${clip.file}`;
         v.volume = VOLUME;
         v.addEventListener('ended', () => guide.onEnded?.());
+        // A file that does not load leaves the way to YouTube, never a dead player.
+        v.addEventListener('error', () => {
+          if (video !== v) return;
+          video = null;
+          delete el.dataset.started;
+          frame.replaceChildren(img, youtube(`https://www.youtube.com/watch?v=${encodeURIComponent(clip.video)}`, seconds));
+          guide.onEnded?.();
+        });
+        el.dataset.started = '1';
         video = v;
         frame.replaceChildren(v);
         v.focus();
@@ -79,21 +105,28 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
       play = button;
     } else {
       thumbs.into(img, full!);
-      const a = make('a', 'dwfd-guide-play');
-      a.href = full!.url;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      play = a;
+      play = youtube(full!.url, seconds);
     }
-    play.setAttribute('aria-label', C.playStart.replace('{length}', spoken(seconds)));
-    play.innerHTML = '<svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"></path></svg>';
+    if (clip) label(play, seconds);
     frame.append(img, play, make('span', 'dwfd-guide-len', videoLength(seconds)));
     const all = make('button', 'dwfd-linkbtn dwfd-guide-all', C.allGuides);
     all.type = 'button';
     all.addEventListener('click', () => d.openAll(all));
     const foot = make('div', 'dwfd-guide-foot');
     foot.append(make('span', 'dwfd-guide-name', C.startTitle), all);
-    el.replaceChildren(make('h3', 'dwfd-guide-h', C.startHeading), frame, foot);
+    const heading = make('h3', 'dwfd-guide-h', C.startHeading);
+    if (d.compact) {
+      const x = make('button', 'dwfs-guides-x');
+      x.type = 'button';
+      x.setAttribute('aria-label', C.hideGuides);
+      x.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 6l12 12M18 6L6 18"></path></svg>';
+      x.addEventListener('click', () => d.onClose?.());
+      const head = make('div', 'dwfd-guide-head');
+      head.append(heading, x);
+      const row = make('div', 'dwfd-guide-row');
+      row.append(frame, foot);
+      el.replaceChildren(head, row);
+    } else el.replaceChildren(heading, frame, foot);
     el.hidden = false;
   }
 

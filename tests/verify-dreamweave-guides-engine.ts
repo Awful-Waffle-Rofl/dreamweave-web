@@ -180,14 +180,14 @@ describe('blocked, waiting, and "Right now"', () => {
     expect(shown(e, env(60_001))).toBe('combat');
   });
 
-  it('a stance entered while the strip is up takes it down, and it comes back with its full time', () => {
+  it('a stance entered while the strip is up takes it down, and it comes back with the time it had left', () => {
     const { e } = world([TOWN]);
     e.moment({ type: 'zone', zone: 'town' });
     expect(shown(e, env(0))).toBe('town');
     expect(shown(e, env(10_000, { blocked: true }))).toBeNull();
     expect(shown(e, env(30_000))).toBe('town');
-    expect(shown(e, env(30_000 + OFFER_MS - 1))).toBe('town');
-    expect(shown(e, env(30_000 + OFFER_MS))).toBeNull();
+    expect(shown(e, env(30_000 + OFFER_MS - 10_001))).toBe('town');
+    expect(shown(e, env(30_000 + OFFER_MS - 10_000))).toBeNull();
   });
 
   it('death holds the offer until the revive', () => {
@@ -329,13 +329,13 @@ describe('the store', () => {
   it('round-trips, and reads corrupt, foreign or blocked storage as nothing offered with patch clips on', () => {
     const storage = memory();
     const state: ClipsState = { v: 1, patchOff: true, offered: ['a'], offeredNew: ['b'] };
-    saveClipsState(storage, state);
+    for (const change of [{ patchOff: true }, { offered: 'a' }, { offeredNew: 'b' }] as const) saveClipsState(storage, change);
     expect(loadClipsState(storage)).toEqual(state);
     for (const bad of ['{', 'null', '7', '{"v":2,"offered":["a"]}']) expect(loadClipsState(memory({ [CLIPS_STORE_KEY]: bad }))).toEqual(freshClipsState());
     expect(loadClipsState(memory({ [CLIPS_STORE_KEY]: '{"v":1,"offered":"a","offeredNew":[1,"b"]}' }))).toEqual({ v: 1, patchOff: false, offered: [], offeredNew: ['b'] });
     const blocked = () => { throw new Error('blocked'); };
     expect(loadClipsState(blocked)).toEqual(freshClipsState());
-    expect(() => saveClipsState(blocked, state)).not.toThrow();
+    expect(() => saveClipsState(blocked, { offered: 'a' })).not.toThrow();
   });
 });
 
@@ -384,5 +384,20 @@ describe('the clip set', () => {
 
   it('of a repeated id the first stays', async () => {
     expect(await loadClipSet(answering({ v: 1, clips: [TOWN, { ...TOWN, lead: 'second' }] }))).toEqual(set(TOWN));
+  });
+});
+
+describe('G6: two tabs', () => {
+  it('merge: ids are added, the option changes only by its switch, the new-player list only clears by the reset', () => {
+    const storage = memory();
+    const first = new ClipEngine(loadClipsState(storage), (_s, change) => saveClipsState(storage, change));
+    const second = new ClipEngine(loadClipsState(storage), (_s, change) => saveClipsState(storage, change));
+    first.setPatchOff(true);
+    saveClipsState(storage, { offeredNew: 'a' });
+    second.watched({ id: 'b', maxLevel: 20 } as never);
+    second.watched({ id: 'k' } as never);
+    expect(loadClipsState(storage)).toEqual({ v: 1, patchOff: true, offered: ['k'], offeredNew: ['a', 'b'] });
+    second.resetNewPlayer();
+    expect(loadClipsState(storage)).toEqual({ v: 1, patchOff: true, offered: ['k'], offeredNew: [] });
   });
 });

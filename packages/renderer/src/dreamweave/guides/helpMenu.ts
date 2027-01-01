@@ -127,6 +127,9 @@ export function openHelpMenu(doc: Document, o: HelpMenuOpts): HelpMenu {
     item(REPORT_SVG, HELP_COPY.report, '', '', () => o.onReport()),
   );
 
+  // The pointer gone, nothing stays armed: Enter is the game's again.
+  root.addEventListener('pointerleave', () => highlight(-1));
+
   const onKey = (e: Event): void => {
     const k = e as KeyboardEvent;
     if (isKeyboardField(e.target as Element | null) || k.ctrlKey || k.metaKey || k.altKey) return;

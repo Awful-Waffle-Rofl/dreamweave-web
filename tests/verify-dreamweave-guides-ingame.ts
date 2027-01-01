@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CombatMode } from '@ac/shared';
 import { loadDomWindow } from './_harness/dom.js';
 import { createAutoPlayHud } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.js';
-import { setAccountBestLevel } from '../packages/renderer/src/dreamweave/guides/accountLevel.js';
+import { clearAccountLevel, setAccountBestLevel } from '../packages/renderer/src/dreamweave/guides/accountLevel.js';
 import { HELP_MENU_ROOT_ID, PLAYER_ROOT_ID, STRIP_ROOT_ID } from '../packages/renderer/src/dreamweave/guides/chrome.js';
 import { OFFER_MS } from '../packages/renderer/src/dreamweave/guides/clipEngine.js';
 import { CLIPS_STORE_KEY } from '../packages/renderer/src/dreamweave/guides/clipStore.js';
@@ -18,6 +18,9 @@ import { configureGuides, guideNameFor, resetGuidesHost, type GuideGame } from '
 import { PLAYER_FAILED } from '../packages/renderer/src/dreamweave/guides/player.js';
 import { placeStrip, type StripRect } from '../packages/renderer/src/dreamweave/guides/strip.js';
 import { configureTips, notify, notifyLevel, resetTips, resetTipsHost, setTipsEnabled, showTipsNotice } from '../packages/renderer/src/dreamweave/tips/index.js';
+import { setTipsTargetModeProbe } from '../packages/renderer/src/dreamweave/tips/index.js';
+import { REPORT_FORM_ROOT_ID } from '../packages/renderer/src/dreamweave/reportissue/ReportIssueForm.js';
+import { showWebPage } from '../packages/renderer/src/dreamweave/webpages/showWebPage.js';
 import { WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { TIPS_ROOT_ID } from '../packages/renderer/src/dreamweave/tips/view.js';
 import { TIPS_STORE_KEY } from '../packages/renderer/src/dreamweave/tips/store.js';
@@ -35,7 +38,7 @@ const WELCOME = clip('welcome-clip', { on: 'none' }, { maxLevel: 20, tips: ['wel
 const OUTSIDE = 0xa9b4;
 const ACADEMY_LB = 0x7203;
 
-afterEach(() => { resetGuidesHost(); resetTipsHost(); setAccountBestLevel(null); });
+afterEach(() => { resetGuidesHost(); resetTipsHost(); clearAccountLevel(); });
 
 function rect(el: Element, r: { left: number; top: number; width: number; height: number }): void {
   el.getBoundingClientRect = () => ({ ...r, right: r.left + r.width, bottom: r.top + r.height, x: r.left, y: r.top, toJSON: () => ({}) }) as DOMRect;
@@ -196,7 +199,7 @@ describe('the strip', () => {
     expect(p.stored().offeredNew).toEqual([]);
     expect(p.timers.size).toBe(0); // nothing left to watch for
 
-    setAccountBestLevel(null);
+    clearAccountLevel();
     const q = await page(undefined, { level: null });
     await q.enter();
     notify({ type: 'vendorOpened' });
@@ -528,5 +531,120 @@ describe('the hooks beside it', () => {
     ] };
     expect(['zero', 'drift', 'patch', 'unknown'].map((id) => guideNameFor(list, id))).toEqual(['Level 0', 'The Drift Network', 'Dec 27 patch notes', null]);
     expect(guideNameFor(null, 'zero')).toBeNull();
+  });
+});
+
+describe('review fixes in the game', () => {
+  /** A strip up for the vendor clip. */
+  async function up() {
+    const p = await page();
+    await p.enter();
+    notify({ type: 'vendorOpened' });
+    expect(p.strip()).not.toBeNull();
+    return p;
+  }
+
+  it('G2: a row lit by the mouse is not armed once the pointer has left the menu', async () => {
+    const p = await up();
+    p.help.click();
+    p.menuItem(HELP_COPY.report).dispatchEvent(new p.win.Event('pointerenter'));
+    p.menu()!.dispatchEvent(new p.win.Event('pointerleave'));
+    p.key('Enter');
+    expect(p.calls.report).toBe(0);
+    expect(p.gameDoc).toContain('Enter');
+  });
+
+  it('G3: an interrupted strip keeps the time it had left', async () => {
+    const p = await up();
+    p.tick(OFFER_MS - 2000);
+    p.game.stance = true;
+    p.tick(250);
+    expect(p.strip()).toBeNull();
+    p.game.stance = false;
+    p.tick(250);
+    expect(p.strip()).not.toBeNull();
+    p.tick(2500);
+    expect(p.strip()).toBeNull();
+  });
+
+  it('G4: a page window is reported once its panel is up, and not for a second click', async () => {
+    const order: string[] = [];
+    await showWebPage({ request: async () => ({ ok: true as const, code: 'x' }), open: () => order.push('open'), opened: () => order.push('opened') });
+    await showWebPage({ request: async () => ({ ok: false as const, why: 'busy' }), open: () => order.push('open'), opened: () => order.push('opened') });
+    expect(order).toEqual(['open', 'opened']);
+  });
+
+  it('G5: "?" with a strip up lists that offer under "Right now"', async () => {
+    const p = await up();
+    p.help.click();
+    expect(p.strip()).toBeNull();
+    expect(p.menuItems()[0]).toBe('Lead vendor');
+  });
+
+  it('G7: the set is fetched when wired, and again at a world entry only after a failure', async () => {
+    const good = await page();
+    expect(good.calls.fetch).toHaveLength(1);
+    await good.enter();
+    expect(good.calls.fetch).toHaveLength(1);
+    const bad = await page(null);
+    await bad.flush();
+    await bad.enter();
+    expect(bad.calls.fetch).toHaveLength(2);
+  });
+
+  it('target mode and the report form hold a strip back', async () => {
+    for (const block of ['target', 'report'] as const) {
+      const p = await page();
+      await p.enter();
+      let targeting = block === 'target';
+      setTipsTargetModeProbe(() => targeting);
+      const form = p.doc.createElement('div');
+      form.id = REPORT_FORM_ROOT_ID;
+      if (block === 'report') p.doc.body.append(form);
+      notify({ type: 'vendorOpened' });
+      expect(p.strip()).toBeNull();
+      targeting = false;
+      form.remove();
+      p.tick(250);
+      expect(p.strip()).not.toBeNull();
+      setTipsTargetModeProbe(() => false);
+    }
+  });
+
+  it('the menu leaves the keys of a focused text field alone', async () => {
+    const p = await up();
+    p.help.click();
+    const input = p.doc.createElement('input');
+    p.doc.body.append(input);
+    input.focus();
+    p.key('ArrowDown');
+    p.key('Enter');
+    p.key('Escape');
+    expect(p.menu()).not.toBeNull();
+    expect(p.menu()!.querySelector('.dwg-active')).toBeNull();
+    expect(p.gameDoc).toEqual(expect.arrayContaining(['ArrowDown', 'Enter', 'Escape']));
+  });
+
+  it('the player leaves no pointermove listener behind', async () => {
+    const p = await up();
+    const live = new Set<unknown>();
+    const add = p.doc.addEventListener.bind(p.doc);
+    const remove = p.doc.removeEventListener.bind(p.doc);
+    p.doc.addEventListener = ((t: string, f: never, o?: never) => { if (t === 'pointermove') live.add(f); add(t, f, o); }) as typeof p.doc.addEventListener;
+    p.doc.removeEventListener = ((t: string, f: never, o?: never) => { if (t === 'pointermove') live.delete(f); remove(t, f, o); }) as typeof p.doc.removeEventListener;
+    p.press(p.strip()!.querySelector('.dwg-watch')!);
+    expect(live.size).toBe(1);
+    notify({ type: 'worldLeft' });
+    expect(p.player()).toBeNull();
+    expect(live.size).toBe(0);
+  });
+
+  it('death takes a strip down, and it returns after the revival', async () => {
+    const p = await up();
+    notify({ type: 'died' });
+    expect(p.strip()).toBeNull();
+    notify({ type: 'revived' });
+    p.tick(250);
+    expect(p.strip()).not.toBeNull();
   });
 });

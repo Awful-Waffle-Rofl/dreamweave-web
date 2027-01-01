@@ -10,6 +10,8 @@ export type ClipFetch = (url: string, init?: RequestInit) => Promise<Pick<Respon
 
 export const CLIP_SET_URL = `${CLIP_BASE}clips.json`;
 
+export const CLIP_FETCH_TIMEOUT_MS = 10_000;
+
 const FILE = /^[0-9a-f]{64}\.mp4$/;
 const POSTER = /^[0-9a-f]{64}\.jpg$/;
 const VIDEO_ID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -66,20 +68,27 @@ export function parseClipSet(v: unknown): ClipSet | null {
 
 /** The deployed set, or null: absent, unreadable and of another version all read the same. Never throws. */
 export async function loadClipSet(fetchLike: ClipFetch): Promise<ClipSet | null> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), CLIP_FETCH_TIMEOUT_MS);
   try {
-    const res = await fetchLike(CLIP_SET_URL);
+    const res = await fetchLike(CLIP_SET_URL, { signal: abort.signal });
     if (!res.ok) return null;
     return parseClipSet(await res.json());
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 let page: Promise<ClipSet | null> | null = null;
 
-/** The one load of this page, shared by the front door and the game: the first caller asks, the rest get its answer. */
+/**
+ * The one load of this page, shared by the front door and the game: the first caller asks, the rest get its answer. A
+ * failed one is not kept: the next caller asks again.
+ */
 export function pageClipSet(fetchLike: ClipFetch): Promise<ClipSet | null> {
-  page ??= loadClipSet(fetchLike);
+  page ??= loadClipSet(fetchLike).then((set) => { if (!set) page = null; return set; });
   return page;
 }
 

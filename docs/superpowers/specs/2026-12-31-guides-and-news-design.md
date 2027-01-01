@@ -23,6 +23,7 @@ This fails if an experienced player has to dismiss new-player help, or if each u
 | Where | Who | What |
 |---|---|---|
 | Start, Game files card | while the files download from a mirror (never for a local copy, never with files saved) | "New to Asheron's Call? Start here while you wait", the Getting Started video playing in the page, "All guides" |
+| Character select, in the card's place | best level 1 at most, while a mirror download runs | the Start screen's block, compact (poster beside the text, larger once started), with the card's close button; a started video stays after the download until it ends |
 | Start and character select header | everyone | "Guides & news" link, opens the panel |
 | Character select, under the list | best character below level 20, until hidden | "Your next guide": the guide whose range holds the SELECTED character's level |
 | Character select, under the list | everyone else | one line "New patch notes, Dec 27" until opened or dismissed; back with the next patch; never for a patch older than 30 days |
@@ -31,6 +32,9 @@ This fails if an experienced player has to dismiss new-player help, or if each u
 | In the game, Help menu ("?", replaces the "!" icon) | everyone | "Right now" (offers not taken), Guides & news, Ask on Discord, Show new-player tips again, Report an issue |
 
 With the levels not known (no summaries yet), neither the guide card nor the patch line is shown.
+Characters being deleted do not count toward the best level. A started video also outlives the download on Start.
+In the game, after a sign-in on the door an account level that is not known (Play before the summaries) means no
+new-player clip until it is; only a login that skipped the door goes by the character's own level.
 
 The panel is a 560 px drawer on the right: tabs Level guides, DreamWeave features, Patch notes; the row for the
 character's level is marked "For your level"; patch rows have Read (wiki) and Watch. Links at the bottom: YouTube

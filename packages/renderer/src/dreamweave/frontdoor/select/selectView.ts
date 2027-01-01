@@ -20,6 +20,7 @@ import { buildCards, pickSelection, slotsFull, type CardVm } from './model.js';
 import { installSelectStyle } from './css.js';
 import type { SelectionMemory } from './remember.js';
 import { createZoomWarning, type ZoomWarning } from '../zoomCheck.js';
+import { bestLevel } from '../../guides/accountLevel.js';
 import { createSelectGuides, type SelectGuides, type SelectGuidesDeps } from '../../guides/selectGuides.js';
 
 /** The slice of the preview kit's LookPreview the view drives (a test passes a fake). */
@@ -368,10 +369,12 @@ class SelectView {
   private renderGuides(): void {
     const level = this.current()?.level ?? null;
     this.deps.onSelectedLevel?.(level);
-    const levels = this.state?.session?.summaries?.characters.map((c) => c.level) ?? [];
+    const session = this.state?.session;
+    const files = this.state?.files;
     this.guides?.update({
       level,
-      best: levels.length ? Math.max(...levels) : null,
+      best: session ? bestLevel(session.characters, session.summaries) : null,
+      downloading: files?.kind === 'downloading' && files.source === 'mega',
       allKnown: this.cards.every((c) => c.deleted || c.level !== null),
     });
   }

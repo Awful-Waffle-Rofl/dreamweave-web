@@ -14,6 +14,15 @@ import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontd
 import { pageClipSet, resetPageClipSet } from '../packages/renderer/src/dreamweave/guides/clipSet.js';
 import { resetGuidesHost, wireGuides, type GuideGame } from '../packages/renderer/src/dreamweave/guides/inGame.js';
 import { notify } from '../packages/renderer/src/dreamweave/tips/index.js';
+import { mountFrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/index.js';
+import { memoryBackend, setAccountBackend } from '../packages/renderer/src/dreamweave/onboarding/accountStore.js';
+import { clearAccountLevel } from '../packages/renderer/src/dreamweave/guides/accountLevel.js';
+import { CLIP_FETCH_TIMEOUT_MS, loadClipSet } from '../packages/renderer/src/dreamweave/guides/clipSet.js';
+import { createGuideSource, parseGuideList } from '../packages/renderer/src/dreamweave/guides/guideList.js';
+import { configureGuides } from '../packages/renderer/src/dreamweave/guides/inGame.js';
+import { patchSeenListeners } from '../packages/renderer/src/dreamweave/guides/seen.js';
+import { createHelpIcon } from '../packages/renderer/src/dreamweave/guides/helpMenu.js';
+import { STRIP_ROOT_ID } from '../packages/renderer/src/dreamweave/guides/chrome.js';
 import { accountBestLevel } from '../packages/renderer/src/dreamweave/guides/accountLevel.js';
 import { createStartGuide } from '../packages/renderer/src/dreamweave/guides/startGuide.js';
 import { GUIDES_PANEL_ID, closeGuidesPanel, openGuidesPanel } from '../packages/renderer/src/dreamweave/guides/panel.js';
@@ -342,5 +351,241 @@ describe('the two halves', () => {
     notify({ type: 'worldEntered' });
     await ticks();
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('review fixes on the door', () => {
+  afterEach(() => { resetGuidesHost(); resetPageClipSet(); clearAccountLevel(); vi.useRealTimers(); });
+
+  /** The select view with one low character and a clip set; `files` drives the download. */
+  async function waiting(levels: number[] = [1]) {
+    const s = await select(levels, {});
+    s.view.dispose!();
+    const openAll = vi.fn();
+    const view = createSelectView({
+      doc: s.doc, play: () => undefined, cancelPlay: () => undefined, memory: { get: () => null, set: () => undefined }, win: null, now: () => NOW,
+      guides: { source: fakeSource(guideList()), clips: async () => CLIPS, openAll, openPatches: () => undefined },
+    });
+    s.doc.body.replaceChildren(view.el);
+    const update = async (files: FilesState) => { view.update({ ...s.state, files }); await ticks(); };
+    const block = () => view.el.querySelector<HTMLElement>('.dwfd-guide:not([hidden])');
+    const card = () => view.el.querySelector<HTMLElement>('.dwfs-next');
+    return { ...s, view, update, block, card };
+  }
+
+  it('D1: a new account gets the video in the card\'s place while a mirror download runs', async () => {
+    const s = await waiting();
+    await s.update(downloading());
+    expect(s.block()!.classList.contains('dwfd-guide-compact')).toBe(true);
+    expect(s.card()).toBeNull();
+    await s.update({ kind: 'ready', persistWarning: false });
+    expect(s.block()).toBeNull();
+    expect(s.card()).not.toBeNull();
+    await s.update(downloading({ source: 'local' }));
+    expect(s.block()).toBeNull();
+    const older = await waiting([2]);
+    await older.update(downloading());
+    expect(older.block()).toBeNull();
+    expect(older.card()).not.toBeNull();
+  });
+
+  it('D1: a started video outlives the download until it ends, and the close button hides it for good', async () => {
+    const s = await waiting();
+    await s.update(downloading());
+    s.block()!.querySelector<HTMLButtonElement>('.dwfd-guide-play')!.click();
+    const video = s.block()!.querySelector('video')!;
+    const holder = video.parentElement!.parentElement!;
+    await s.update({ kind: 'ready', persistWarning: false });
+    expect(s.block()!.querySelector('video')).toBe(video);
+    expect(video.parentElement!.parentElement).toBe(holder);
+    expect(s.card()).toBeNull();
+    video.dispatchEvent(new (s.doc.defaultView as unknown as { Event: typeof Event }).Event('ended'));
+    expect(s.block()).toBeNull();
+    expect(s.card()).not.toBeNull();
+
+    const again = await waiting();
+    await again.update(downloading());
+    again.block()!.querySelector<HTMLElement>('[aria-label="Hide guides here"]')!.click();
+    expect(again.block()).toBeNull();
+    await again.update({ kind: 'ready', persistWarning: false });
+    expect(again.card()).toBeNull();
+  });
+
+  it('D2: a character being deleted does not count toward the best level', async () => {
+    const s = await select([4, 200]);
+    s.view.update({ ...s.state, session: { ...s.state.session!, characters: [{ guid: 1, name: 'C1', deleted: false }, { guid: 2, name: 'C2', deleted: true }] } });
+    expect(s.card()).not.toBeNull();
+    const d = createFrontDoor({
+      doc: (await dom()).doc, clock: instantClock(),
+      account: {
+        server: 'dreamweave', bridgeUrl: 'ws://fake', welcomeDelayMs: 0, save: async () => undefined, getStored: async () => null,
+        list: async () => ({ kind: 'listed' as const, accountName: 't', slotCount: 11, characters: [{ guid: 1, name: 'C1', deleted: true }], summaries: { enabled: true, characters: [summary(1, 200)] } }),
+      },
+      files: { client: () => ({ onProgress: () => () => undefined, readState: async () => null }) as unknown as FilesClientLike, pick: async () => [] },
+    });
+    const doc = d.root.ownerDocument;
+    await signIn(doc);
+    expect(accountBestLevel()).toBeNull();
+    d.dispose();
+  });
+
+  it('D3: a store update does not remove the patch line while its panel is open', async () => {
+    const s = await select([200]);
+    const open = s.view.el.querySelector<HTMLElement>('.dwfs-patch-open')!;
+    open.click();
+    s.view.update({ ...s.state, files: downloading() });
+    expect(open.isConnected).toBe(true);
+  });
+
+  it('D4: a failed load is tried again', async () => {
+    let up = false;
+    const source = createGuideSource({ fetch: async () => { if (!up) throw new Error('down'); return { ok: true, json: async () => guideList(), blob: async () => new Blob() }; } });
+    expect(await source.load()).toBeNull();
+    up = true;
+    expect(await source.load()).toEqual(guideList());
+  });
+
+  it('D5: only YouTube videos, wiki pages and the website\'s thumbnails are accepted', () => {
+    const bad = [
+      guideVideo('a', { url: 'https://youtube.example/watch?v=a' }), guideVideo('b', { read: 'https://example.com/Patch' }),
+      guideVideo('c', { thumb: '/thumbs/c.jpg' }), guideVideo('d', { thumb: '/api/web/guides/thumb/../x.jpg' }),
+    ];
+    const list = parseGuideList({ v: 1, series: [{ id: 'features', videos: [...bad, guideVideo('ok')] }] })!;
+    expect(list.series.find((x) => x.id === 'features')!.videos.map((v) => v.id)).toEqual(['ok']);
+  });
+
+  it('D6: the clip set fetch is given up after 10 s', async () => {
+    vi.useFakeTimers();
+    let done: unknown = 'pending';
+    void loadClipSet((_url, init) => new Promise((_r, reject) => { init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))); })).then((x) => { done = x; });
+    await vi.advanceTimersByTimeAsync(CLIP_FETCH_TIMEOUT_MS);
+    expect(done).toBeNull();
+  });
+
+  it('D6: a video that will not load leaves the YouTube link', async () => {
+    const s = await waiting();
+    await s.update(downloading());
+    s.block()!.querySelector<HTMLButtonElement>('.dwfd-guide-play')!.click();
+    const video = s.block()!.querySelector('video')!;
+    video.dispatchEvent(new (s.doc.defaultView as unknown as { Event: typeof Event }).Event('error'));
+    expect(s.block()!.querySelector('video')).toBeNull();
+    expect(s.block()!.querySelector('a.dwfd-guide-play')!.getAttribute('href')).toBe('https://www.youtube.com/watch?v=l0');
+  });
+
+  async function signIn(doc: Document): Promise<void> {
+    const win = doc.defaultView as unknown as { Event: typeof Event };
+    for (const [id, v] of [['dwfd-acct', 'tester'], ['dwfd-pw', 'password1']]) {
+      const i = doc.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new win.Event('input', { bubbles: true }));
+    }
+    doc.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
+    await ticks();
+  }
+
+  /** Sign in on the real door, press Play, then be a level 1 character in the world. */
+  async function intoTheWorld(summaries: CharacterSummary[] | null) {
+    const { win, doc } = await dom();
+    const onPlay = vi.fn();
+    const client = { start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined };
+    const d = createFrontDoor({
+      doc, clock: instantClock(), onPlay, selection: { get: () => 1, set: () => undefined },
+      account: {
+        server: 'dreamweave', bridgeUrl: 'ws://fake', welcomeDelayMs: 0, save: async () => undefined, getStored: async () => null,
+        list: async () => ({ kind: 'listed' as const, accountName: 'tester', slotCount: 11, characters: [{ guid: 1, name: 'C1', deleted: false }, { guid: 2, name: 'C2', deleted: false }], summaries: summaries && { enabled: true, characters: summaries } }),
+      },
+      files: { client: () => client as unknown as FilesClientLike, pick: async () => [] },
+    });
+    d.markFilesReady();
+    await signIn(doc);
+    doc.querySelector<HTMLButtonElement>('.dwfs-play')!.click();
+    expect(onPlay).toHaveBeenCalledTimes(1);
+    d.suspend();
+
+    const help = createHelpIcon(doc, () => undefined);
+    help.getBoundingClientRect = () => ({ left: 60, top: 36, right: 96, bottom: 72, width: 36, height: 36 }) as DOMRect;
+    doc.body.append(help);
+    const base = { lead: 'l', text: 't', file: `${HASH}.mp4`, poster: `${HASH}.jpg`, seconds: 20, video: 'x', at: 0, maxLevel: 20 };
+    const clips = [{ ...base, id: 'vendor', when: { on: 'vendor' } }, { ...base, id: 'tip', when: { on: 'none' }, tips: ['welcome'] }];
+    vi.stubGlobal('localStorage', memoryStorage());
+    const host = configureGuides({
+      doc, storage: () => memoryStorage(), now: () => 0, timers: { setInterval: () => 1, clearInterval: () => undefined },
+      fetchLike: async () => ({ ok: true, json: async () => ({ v: 1, clips }) }), openUrl: () => undefined,
+      game: { combatStance: () => false, characterLevel: () => 1, landblock: () => null, openReport: () => undefined, openGuides: () => ({ close: () => undefined }) },
+    });
+    await ticks();
+    notify({ type: 'worldEntered' });
+    notify({ type: 'vendorOpened' });
+    const result = { strip: doc.getElementById(STRIP_ROOT_ID), showMe: host.showMe('welcome') };
+    d.dispose();
+    void win;
+    return result;
+  }
+
+  it('G1: a level 200 account on the door offers a level 1 character no new-player clip', async () => {
+    const r = await intoTheWorld([summary(1, 1), summary(2, 200)]);
+    expect(r).toEqual({ strip: null, showMe: null });
+  });
+
+  it('G1: Play before the summaries leaves the level unknown, so nothing new-player is offered', async () => {
+    expect(await intoTheWorld(null)).toEqual({ strip: null, showMe: null });
+  });
+
+  it('G1: the control: a level 1 account is offered both', async () => {
+    const r = await intoTheWorld([summary(1, 1), summary(2, 1)]);
+    expect(r.strip).not.toBeNull();
+    expect(r.showMe).not.toBeNull();
+  });
+
+  it('is wired by mountFrontDoor with no override: the link, and the list from the catalog origin', async () => {
+    const { doc } = await dom();
+    const fetch = vi.fn(async () => { throw new Error('offline'); });
+    vi.stubGlobal('fetch', fetch);
+    setAccountBackend(memoryBackend());
+    const door = mountFrontDoor({
+      doc, bridgeUrl: 'wss://relay.test/relay', catalogUrl: 'https://www.mount.test/api/web/chargen',
+      client: () => ({ onProgress: () => () => undefined, readState: async () => null }) as unknown as FilesClientLike,
+      overrides: { serverStatus: null, prefill: async () => null },
+    });
+    doc.querySelector<HTMLButtonElement>('[data-role="guides-link"]')!.click();
+    await ticks();
+    expect((fetch.mock.calls as unknown as string[][]).map((c) => c[0])).toContain('https://www.mount.test/api/web/guides');
+    door.dispose();
+  });
+
+  it('suspend removes an open panel and its key listener', async () => {
+    const { win, doc } = await dom();
+    const d = createFrontDoor({
+      doc, clock: instantClock(),
+      account: { server: 'dreamweave', bridgeUrl: 'ws://fake', welcomeDelayMs: 0, save: async () => undefined, getStored: async () => null, list: async () => ({ kind: 'unreachable' as const }) },
+      files: { client: () => ({ onProgress: () => () => undefined, readState: async () => null }) as unknown as FilesClientLike, pick: async () => [] },
+      guides: { source: fakeSource(guideList()), clips: async () => null },
+    });
+    doc.querySelector<HTMLButtonElement>('[data-role="guides-link"]')!.click();
+    const heard = vi.fn();
+    doc.body.addEventListener('keydown', heard);
+    d.suspend();
+    expect(doc.getElementById(GUIDES_PANEL_ID)).toBeNull();
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    expect(heard).toHaveBeenCalledTimes(1);
+    d.dispose();
+  });
+
+  it('a disposed select view listens to nothing and holds no blob URL', async () => {
+    const made = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:x');
+    const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const { doc } = await dom();
+    const before = patchSeenListeners();
+    const view = createSelectView({
+      doc, play: () => undefined, cancelPlay: () => undefined, memory: { get: () => null, set: () => undefined }, win: null, now: () => NOW,
+      guides: { source: { ...fakeSource(guideList()), thumbnail: async () => new Blob() }, openPatches: () => undefined },
+    });
+    view.update({ ...initialState(), view: 'character', session: { username: 't', password: 'REDACTED', accountName: 't', slotCount: 11, likelyCreated: false, notice: null, characters: [{ guid: 1, name: 'C1', deleted: false }], summaries: { enabled: true, characters: [summary(1, 4)] } } });
+    await ticks();
+    expect(made).toHaveBeenCalled();
+    expect(patchSeenListeners()).toBe(before + 1);
+    view.dispose!();
+    expect(patchSeenListeners()).toBe(before);
+    expect(revoked).toHaveBeenCalledWith('blob:x');
+    made.mockRestore();
+    revoked.mockRestore();
   });
 });

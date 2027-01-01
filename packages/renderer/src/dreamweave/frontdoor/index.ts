@@ -106,7 +106,7 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
   // and shared with the game.
   const guides = o.overrides && 'guides' in o.overrides ? o.overrides.guides : {
     source: sharedGuideSource(o.catalogUrl ?? null),
-    clips: () => pageClipSet((url) => fetch(url)),
+    clips: () => pageClipSet((url, init) => fetch(url, init)),
   };
   const door = createFrontDoor({
     doc: o.doc,

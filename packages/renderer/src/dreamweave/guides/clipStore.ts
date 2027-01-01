@@ -35,6 +35,21 @@ export function loadClipsState(storage: () => Storage | null): ClipsState {
   }
 }
 
-export function saveClipsState(storage: () => Storage | null, state: ClipsState): void {
+/** One thing that happened, to be merged into what is stored: another tab may have written since this page read it. */
+export type ClipsChange =
+  | { offered: string }
+  | { offeredNew: string }
+  /** Only the option's own switch changes it. */
+  | { patchOff: boolean }
+  /** "Show new-player tips again", the only thing that empties a list. */
+  | { resetNew: true };
+
+export function saveClipsState(storage: () => Storage | null, change: ClipsChange): void {
+  const state = loadClipsState(storage);
+  const add = (list: string[], id: string): void => { if (!list.includes(id)) list.push(id); };
+  if ('offered' in change) add(state.offered, change.offered);
+  else if ('offeredNew' in change) add(state.offeredNew, change.offeredNew);
+  else if ('patchOff' in change) state.patchOff = change.patchOff;
+  else state.offeredNew = [];
   try { storage()?.setItem(CLIPS_STORE_KEY, JSON.stringify(state)); } catch { /* storage blocked: kept for this page only */ }
 }

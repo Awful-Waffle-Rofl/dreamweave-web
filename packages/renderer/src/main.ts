@@ -186,6 +186,7 @@ import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave
 import { createFarSceneryRow, createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
 import { sharedGuideSource } from './dreamweave/guides/guideList.js';
+import { showWebPage } from './dreamweave/webpages/showWebPage.js';
 import { openGuidesPanel } from './dreamweave/guides/panel.js';
 import { guidesWindowOpened, leaveGuides, toggleHelpMenu, wireGuides } from './dreamweave/guides/inGame.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, slowPromptHint, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
@@ -10555,14 +10556,15 @@ async function main() {
     // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet @weblogin code (webLaunch).
     // The market origin is the character catalog's; no icons when the config has none (or it is a same-origin path).
     const marketOrigin = (() => { try { const u = runtimeConfig.chargenCatalogUrl; return u && /^https:\/\//.test(u) ? new URL(u).origin : ''; } catch { return ''; } })();
-    const openMarketPage = async (page: WebPage): Promise<void> => {
-      guidesWindowOpened(page);
-      const r = await webLaunch.request();
-      const fallbackUrl = pageUrl(marketOrigin, page);
-      if (r.ok) { openWebPagePanelExclusive(document, document.body, { url: launchUrl(marketOrigin, r.code, page), fallbackUrl }); return; }
-      if (r.why === 'busy') return; // a sign-in request is already in flight: the second click does nothing
-      openWebPagePanelExclusive(document, document.body, { url: null, fallbackUrl, message: WEB_PAGE_FAILURE[r.why] });
-    };
+    const openMarketPage = (page: WebPage): Promise<void> => showWebPage({
+      request: () => webLaunch.request(),
+      open: (r) => {
+        const fallbackUrl = pageUrl(marketOrigin, page);
+        if (r.ok) openWebPagePanelExclusive(document, document.body, { url: launchUrl(marketOrigin, r.code, page), fallbackUrl });
+        else openWebPagePanelExclusive(document, document.body, { url: null, fallbackUrl, message: WEB_PAGE_FAILURE[r.why as keyof typeof WEB_PAGE_FAILURE] });
+      },
+      opened: () => guidesWindowOpened(page),
+    });
     // Report Issue (the Help menu, dreamweave/reportissue): a quiet @reportissue line, its [ISSUE] reply swallowed in onServerMessage.
     // Present whenever this HUD is, with or without a market origin; placed after Market.
     const openReportForm = (): void => {
@@ -10651,7 +10653,7 @@ async function main() {
     now: () => Date.now(),
     schedule: (fn, ms) => { setTimeout(fn, ms); },
   });
-  // The @reportissue request behind the "!" icon: sent quietly, the [ISSUE] reply swallowed in onServerMessage.
+  // The @reportissue request behind the Help menu's "Report an issue": sent quietly, the [ISSUE] reply swallowed in onServerMessage.
   const reportIssue = reportIssueSender = new ReportIssueSender({
     send: (text) => {
       if (!sendGameAction) return false;

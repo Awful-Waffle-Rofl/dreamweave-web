@@ -26,7 +26,7 @@ import { ACE_RELEASE_MS, type NoticeCause } from './handoff.js';
 import type { DoorSessionPort } from './doorSession.js';
 import type { DoorConnection } from './doorConnection.js';
 import { CREATOR_COPY } from '../onboarding/copy.js';
-import { setAccountBestLevel } from '../guides/accountLevel.js';
+import { bestLevel, clearAccountLevel, setAccountBestLevel } from '../guides/accountLevel.js';
 import { closeGuidesPanel, openGuidesPanel } from '../guides/panel.js';
 import type { GuideSource } from '../guides/guideList.js';
 import type { ClipSet, SeriesId } from '../guides/contract.js';
@@ -373,12 +373,15 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     });
   };
   const guideHeader = deps.guides ? (b: HTMLElement): void => openGuides(b) : undefined;
-  const selectGuides = deps.guides ? { source: deps.guides.source, openPatches: (b: HTMLElement, closed: () => void) => openGuides(b, 'patches', closed) } : undefined;
+  const selectGuides = deps.guides ? {
+    source: deps.guides.source, clips: deps.guides.clips, openAll: (b: HTMLElement) => openGuides(b),
+    openPatches: (b: HTMLElement, closed: () => void) => openGuides(b, 'patches', closed),
+  } : undefined;
   const startGuides = deps.guides ? { source: deps.guides.source, clips: deps.guides.clips, openAll: (b: HTMLElement) => openGuides(b) } : undefined;
   const unsubPlay = store.subscribe((s) => {
     // The account's best level, for the game (guides/accountLevel.ts).
-    if (!s.session) setAccountBestLevel(null);
-    else if (s.session.summaries?.characters.length) setAccountBestLevel(Math.max(...s.session.summaries.characters.map((c) => c.level)));
+    if (!s.session) clearAccountLevel();
+    else setAccountBestLevel(bestLevel(s.session.characters, s.session.summaries));
     // The first sign-in of the page may start the game-files download by itself (FilesFlow.signedIn).
     const signedIn = !!s.session;
     if (signedIn && !wasSignedIn) files.signedIn();

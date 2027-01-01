@@ -2,15 +2,23 @@
  * Guides & news under the character list (design: SelectNew.html, SelectVeteran.html). An account whose best character
  * is below level 20 gets "Your next guide" for the selected character until it is hidden; every other account gets one
  * line for a new patch until it is opened or dismissed. With the levels not known, neither.
+ *
+ * While a download runs, an account whose best level is 1 at most gets the Start screen's video in the card's place
+ * (startGuide.ts, compact): a new player is signed in before they have seen it there.
  */
 import { NEW_PLAYER_BELOW_LEVEL, guideForLevel, videoLength, type GuideList, type GuideVideo } from './contract.js';
 import { GUIDES_COPY as C } from './copy.js';
 import { createThumbs, type GuideSource } from './guideList.js';
+import { createStartGuide, type StartGuide, type StartGuideDeps } from './startGuide.js';
 import { cardHidden, hideCard, markPatchSeen, onPatchSeen, patchDate, patchForLine } from './seen.js';
 
 export interface SelectGuidesDeps {
   doc: Document;
   source: GuideSource;
+  /** The clip set, for the video beside a download; absent = no video here. */
+  clips?: StartGuideDeps['clips'];
+  /** "All guides" under the video. */
+  openAll?: StartGuideDeps['openAll'];
   /** The panel on its Patch notes tab; `returnFocus` is the line, `onClosed` runs once it has closed. */
   openPatches(returnFocus: HTMLElement, onClosed: () => void): void;
   /** The card or line was closed and took the focus with it. */
@@ -24,6 +32,8 @@ export interface SelectLevels {
   best: number | null;
   /** Every playable character's level is known. */
   allKnown: boolean;
+  /** A mirror download is running. */
+  downloading?: boolean;
 }
 export interface SelectGuides { el: HTMLElement; update(l: SelectLevels): void; dispose(): void }
 
@@ -100,8 +110,29 @@ export function createSelectGuides(d: SelectGuidesDeps): SelectGuides {
     return box;
   }
 
+  let block: StartGuide | null = null;
+  const dropBlock = (): void => { block?.dispose(); block?.el.remove(); block = null; key = ''; };
+
+  /** The video's turn: true when it has the slot, and nothing else goes there. */
+  function video(): boolean {
+    const wanted = !!d.clips && levels.best !== null && levels.best <= 1 && levels.allKnown && !cardHidden();
+    // A video the player started stays after the download, until it ends.
+    if (block && !cardHidden() && (block.holding() || (wanted && levels.downloading))) return true;
+    if (block) dropBlock();
+    if (!wanted || !levels.downloading) return false;
+    block = createStartGuide({
+      doc, source: d.source, clips: d.clips!, openAll: (link) => d.openAll?.(link),
+      compact: true, onClose: () => { hideCard(); render(); d.focusList?.(); },
+    });
+    block.onEnded = () => { if (!levels.downloading) { dropBlock(); render(); } };
+    el.replaceChildren(block.el);
+    return true;
+  }
+
   function render(): void {
-    if (gone) return;
+    // The line's own panel is open: nothing here changes under it (a download tick, a re-list).
+    if (gone || opened) return;
+    if (video()) return;
     let guide: GuideVideo | null = null;
     let patch: GuideVideo | null = null;
     if (list && levels.best !== null) {
@@ -115,12 +146,12 @@ export function createSelectGuides(d: SelectGuidesDeps): SelectGuides {
   }
 
   // Seen from anywhere (the header's panel, its Patch notes tab): the line goes.
-  const unsubscribe = onPatchSeen(() => { if (!opened) render(); });
+  const unsubscribe = onPatchSeen(() => render());
   void d.source.load().then((loaded) => { list = loaded ?? list; render(); });
 
   return {
     el,
     update(l) { levels = l; render(); },
-    dispose() { gone = true; unsubscribe(); thumbs.dispose(); },
+    dispose() { gone = true; dropBlock(); unsubscribe(); thumbs.dispose(); },
   };
 }
