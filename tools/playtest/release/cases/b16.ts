@@ -3,7 +3,7 @@
  * database, then logs in at several browser sizes: windows fit (no taller than 95%), real mouse drags move, resize and dock them, the
  * web layout is stored as record v2 on the server, docked windows stay flush in other sizes (those closed at the first copy or at
  * login too), a resize survives a game event, /resetui puts all back, and the desktop client's saved layout never changes. A staff character is the second one given the
- * desktop layout: its first login opens nothing, which is what a first copy of a closed panels window needs. It needs the private realm (tools/playtest/realm) and a server with record v2.
+ * desktop layout: its first login opens nothing, which is what a first copy of a closed panels window needs. It needs the private realm (tools/playtest/realm) and a server with record v2, and it restarts that server.
  * It opens its own pages (the runner's have no mouse and one size), after the server restart that follows the database write.
  */
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -229,7 +229,7 @@ function checkUnchanged(ctx: CaseContext, step: string, before: string, id: numb
 export const b16: ReleaseCase = {
   id: 'B-16',
   title: 'Web window layout: fit, own layout on the server, docks, desktop layout untouched',
-  needs: {},
+  needs: { clients: ['staff'] },
   timeLimitS: 1500,
   async run(ctx: CaseContext) {
     ctx.require(process.env.AC_REALM_MYSQL && process.env.AC_REALM_CONTROL && process.env.AC_BASE && process.env.AC_BRIDGE, 'this case writes to the database: it runs only inside the private realm (tools/playtest/realm/realm.ts run)');
@@ -237,6 +237,10 @@ export const b16: ReleaseCase = {
     const plain = ready.find((c) => c.key === 'plain275');
     const staff = ready.find((c) => c.key === 'admin1');
     ctx.require(plain && staff, 'the realm names no plain275 and admin1');
+    // This case restarts the server and logs the staff character in itself. The runner's staff tab would be dead after the restart and
+    // hold that character before it, so it is logged out first: the next case that needs staff gets a new client.
+    await ctx.staff.logOut();
+    await ctx.sleep(5000); // the server saves the character on logout; the layout written below must come after that
     const attach = process.env.AC_ATTACH || undefined;
 
     // Step 1: the desktop layout, written while nobody is logged in, then a restart so the server reads it.
