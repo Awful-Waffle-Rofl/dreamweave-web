@@ -2,7 +2,7 @@
  * B-16: the web client's window layout, in a real browser. A plain character is given a 1920x1080 desktop layout straight in the realm's
  * database, then logs in at several browser sizes: windows fit (no taller than 95%), real mouse drags move, resize and dock them, the
  * web layout is stored as record v2 on the server, docked windows stay flush in other sizes (those closed at the first copy or at
- * login too), /resetui puts all back, and the desktop client's saved layout never changes. A staff character is the second one given the
+ * login too), a resize survives a game event, /resetui puts all back, and the desktop client's saved layout never changes. A staff character is the second one given the
  * desktop layout: its first login opens nothing, which is what a first copy of a closed panels window needs. It needs the private realm (tools/playtest/realm) and a server with record v2.
  * It opens its own pages (the runner's have no mouse and one size), after the server restart that follows the database write.
  */
@@ -124,6 +124,35 @@ async function drag(ctx: CaseContext, page: Page, id: number, from: { x: number;
   await page.mouse.move(from.x + by.x, from.y + by.y, { steps: 5 });
   await page.mouse.up();
   await rest(page);
+}
+
+/**
+ * A resize drag with a game key used while the button is still held, then a release with no further move: the size on screen
+ * when the key was pressed must stay. `event` reads something the key must change, so a key that did nothing blocks the case.
+ */
+async function resizeThroughKey(ctx: CaseContext, page: Page, label: string, id: number, from: { x: number; y: number }, by: { x: number; y: number }, key: string, event: () => Promise<string>): Promise<Box> {
+  const before = (await measure(page)).win[id]!;
+  const hit = await js<boolean>(page, `(() => { const el = window.__ac.gameUI.snapWindowElements().get(${id}); const t = document.elementFromPoint(${from.x}, ${from.y}); return !!el && !!t && el.contains(t); })()`);
+  ctx.require(hit, `${label}: the grab point of window ${id} at ${Math.round(from.x)},${Math.round(from.y)} is covered`);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + by.x, from.y + by.y, { steps: 10 });
+  await rest(page);
+  const held = (await measure(page)).win[id]!;
+  ctx.require(held && (held.w !== before.w || held.h !== before.h), `${label}: the held drag did not resize window ${id}: ${show(before)} to ${show(held)}`);
+  const was = await event();
+  await page.keyboard.down(key);
+  await rest(page);
+  const now = await event();
+  await page.keyboard.up(key);
+  await rest(page);
+  ctx.require(now !== was, `${label}: the key changed nothing while the button was held (${was})`);
+  const during = (await measure(page)).win[id]!;
+  await page.mouse.up();
+  await rest(page);
+  const end = (await measure(page)).win[id]!;
+  ctx.check(`${label}: the new size is kept`, end.w === held.w && end.h === held.h, `was ${show(before)}, held ${show(held)}, after the key (${was} to ${now}) ${show(during)}, after release ${show(end)}`);
+  return held;
 }
 
 /** A real click in the middle of the first shown match. */
@@ -541,5 +570,26 @@ export const b16: ReleaseCase = {
     await picture(ctx, page, 'b16-cornered-panels-1900x1050');
     await logOut(ctx, page);
     checkDesktop(ctx, 'step 10', id);
+
+    // Step 11: a game event while a resize handle is held must not throw the resize away.
+    await logIn(ctx, page, url, name, SIZES.first);
+    await openPanel(ctx, page, 'inventory');
+    m = await measure(page);
+    const chat = m.win[4];
+    ctx.require(chat && m.win[9], `step 11 needs the third chat and the panels window: 4=${show(chat)}, 9=${show(m.win[9])}`);
+    const mode = (): Promise<string> => js<string>(page, `'combat mode ' + window.__ac.gameUI.hud.combatMode`);
+    const chatHeld = await resizeThroughKey(ctx, page, 'step 11, combat key while a chat is resized', 4, { x: chat.x + chat.w - 2, y: chat.y + chat.h - 2 }, { x: 100, y: 50 }, '`', mode);
+    await page.keyboard.press('`'); // back to peace
+    await rest(page);
+    const bar = async (): Promise<string> => ((await measure(page)).win[13] ? 'power bar shown' : 'power bar hidden');
+    const panel = (await measure(page)).win[9]!;
+    const panelHeld = await resizeThroughKey(ctx, page, 'step 11, jump key while the panels window is resized', 9, { x: panel.x + panel.w / 2, y: panel.y + 2 }, { x: 0, y: -100 }, ' ', bar);
+    await logOut(ctx, page);
+    const sized = parseRecord(record(id));
+    for (const [what, wid, held] of [['chat', '4', chatHeld], ['panels window', '9', panelHeld]] as const) {
+      const r = sized?.rects[wid];
+      ctx.check(`step 11: the record stores the new size of the ${what}`, r?.h === held.h && (r?.w === undefined || r.w === held.w), `held ${held.w}x${held.h}, stored ${q(r ?? null)}`);
+    }
+    checkDesktop(ctx, 'step 11', id);
   },
 };
