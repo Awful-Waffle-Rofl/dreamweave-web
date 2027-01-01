@@ -166,27 +166,35 @@ describe('release check cases', () => {
 
 describe('a recall', () => {
   const ctx = { require: (ok: unknown, why: string) => { if (!ok) throw new Blocked(why); } } as unknown as CaseContext;
-  /** A client at `cell`; each `/mp` takes the next answer, and a portal line follows the one that is not refused. */
-  const client = (cell: number, answers: string[][], portal = true) => {
+  const PORTAL = 'In Portal Space - Please Wait...';
+  /** A client at `cell`. Each `/mp` takes the next answer; `lands` says after which send a recall lands, as the wait for it begins. */
+  const client = (cell: number, answers: string[][], lands: { during?: number; after?: boolean } = { after: true }) => {
     const log: string[] = [];
     const sent: string[] = [];
+    const land = (): void => { log.push(PORTAL); cell = 0x01f50224; };
     const c = {
       self: async () => ({ cell }), mark: async () => log.length, sleep: async () => undefined,
-      send: async (command: string) => { sent.push(command); const a = answers.shift() ?? []; log.push(...a); if (portal && !a.some((l) => /too busy/.test(l))) { log.push('In Portal Space - Please Wait...'); cell = 0x01f50224; } return a; },
-      waitLine: async (re: RegExp, since: number) => { const lines = log.slice(since); return { line: lines.find((l) => re.test(l)) ?? null, lines }; },
-      waitFor: async (probe: () => Promise<unknown>) => (await probe()) || null,
+      send: async (command: string) => { sent.push(command); const a = answers.shift() ?? []; log.push(...a); if (lands.during === sent.length) land(); return a; },
+      waitLine: async (re: RegExp, since: number) => { if (lands.after) land(); const lines = log.slice(since); return { line: lines.find((l) => re.test(l)) ?? null, lines }; },
+      waitFor: async (probe: () => Promise<unknown>) => { if (lands.after) land(); return (await probe()) || null; },
     } as unknown as ReleaseClient;
     return { c, sent };
   };
+  const BUSY = ["You're too busy!"];
 
   it('is asked again while the character is too busy', async () => {
-    const { c, sent } = client(0xa9b40019, [["You're too busy!"], ["You're too busy!"], []]);
+    const { c, sent } = client(0xa9b40019, [BUSY, BUSY, []]);
     await expect(recall(ctx, c, '/mp', 0x01f5)).resolves.toBeUndefined();
     expect(sent).toHaveLength(3);
   });
   it('from inside the same landblock waits for the portal space, not for the landblock it is already in', async () => {
     await expect(recall(ctx, client(0x01f5015d, [[]]).c, '/mp', 0x01f5)).resolves.toBeUndefined();
-    await expect(recall(ctx, client(0x01f5015d, [[]], false).c, '/mp', 0x01f5)).rejects.toThrow('did not start');
+    await expect(recall(ctx, client(0x01f5015d, [[]], {}).c, '/mp', 0x01f5)).rejects.toThrow('did not happen');
+  });
+  it('does not take the landing of an earlier recall for its own', async () => {
+    // Outside and too busy: the earlier recall lands during the first send, the second send starts a new one that has not landed yet.
+    await expect(recall(ctx, client(0xa9b40019, [BUSY, []], { during: 1 }).c, '/mp', 0x01f5)).rejects.toThrow('did not happen');
+    await expect(recall(ctx, client(0x01f5015d, [[]], { during: 1 }).c, '/mp', 0x01f5)).rejects.toThrow('did not happen');
   });
 });
 
