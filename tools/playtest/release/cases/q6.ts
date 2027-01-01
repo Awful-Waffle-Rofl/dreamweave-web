@@ -69,7 +69,11 @@ async function one(ctx: CaseContext, c: ReleaseClient, q: Quest): Promise<void> 
   });
   const tracked = await c.send(`/quest track ${q.guide}`, { until: /Tracking:|No quest|locked|can only|requires|not /i, timeoutMs: 6000 });
   if (!tracked.some((l) => l.includes('Tracking:'))) return ctx.skip(q.label, `could not track ${q.guide}: ${tracked.slice(-3).join(' | ') || 'no answer'}`);
-  const steps = await c.send('/quest next', { timeoutMs: 6000, quietMs: 900 });
+  // Chat lines carry their channel ("(system) [>] ..."), and other players' lines can arrive in between: wait for the step itself.
+  const since = await c.mark();
+  await c.send('/quest next', { until: /\[>\]|not tracking/i, timeoutMs: 8000 });
+  await c.sleep(1000);
+  const steps = (await c.linesSince(since)).map((l) => l.replace(/^\([a-z]+\)\s*/i, ''));
   const current = steps.filter((l) => l.trimStart().startsWith('[>]'));
   if (!current.some((l) => l.includes(q.current))) return ctx.skip(q.label, `not on the step: current is ${current.join(' | ') || steps.slice(-4).join(' | ') || 'nothing'}`);
   await c.sleep(1200); // the quest pin follows the tracker

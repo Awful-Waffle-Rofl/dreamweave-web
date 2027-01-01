@@ -80,7 +80,12 @@ export async function handOver(ctx: CaseContext, staff: ReleaseClient, plain: Re
 
 /** Walk to a thing by name; the case is blocked when it is not there. */
 export async function walkTo(ctx: CaseContext, c: ReleaseClient, name: string, within = 2): Promise<void> {
-  const r = await c.agent.walkTo(name, { within, timeoutS: 30 });
+  // A landblock that has just loaded takes some seconds to show its objects.
+  let r = await c.agent.walkTo(name, { within, timeoutS: 30 });
+  for (let tries = 0; !r.ok && /no object matching/i.test(r.text) && tries < 8; tries++) {
+    await c.sleep(2500);
+    r = await c.agent.walkTo(name, { within, timeoutS: 30 });
+  }
   ctx.require(r.ok, `could not walk to ${name}: ${r.text}`);
 }
 
