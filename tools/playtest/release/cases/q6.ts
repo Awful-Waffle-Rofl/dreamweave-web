@@ -75,6 +75,7 @@ async function directions(ctx: CaseContext, c: ReleaseClient): Promise<{ steps: 
 /** Puts the character on the quest's step and asks for Directions. Null with a reason when the step was not reached. */
 async function ask(ctx: CaseContext, q: Quest): Promise<{ steps: RouteStep[] | null; why: string } | { unreached: string }> {
   const { staff, plain: c } = ctx;
+  await target(ctx); // the staff's selection does not survive a quest's worth of other traffic: take it again every time
   await c.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 });
   const rows = [...q.steps.flatMap((s) => [row(q.guide, s), `${row(q.guide, s)}:mark`]), ...(q.erase ?? [])];
   for (const r of rows) { const bad = await qst(staff, 'erase', r); if (bad) return { unreached: bad }; }
