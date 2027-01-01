@@ -41,9 +41,10 @@ export async function sitePlayer(site: MarketSite, c: ReleaseClient): Promise<Si
   return site.player(account, password);
 }
 
-/** Banked pyreals by `/bank`. */
+/** Banked pyreals by `/bank b`. */
 export async function bank(ctx: CaseContext, c: ReleaseClient): Promise<number> {
-  const lines = await c.send('/bank', { until: /\[BANK\] Pyreals/, timeoutMs: 10_000 });
+  // A bare /bank only prints the command help (ACE PlayerCommands.cs); the balances are on /bank b.
+  const lines = await c.send('/bank b', { until: /\[BANK\] Pyreals/, timeoutMs: 10_000 });
   const n = parseBank(lines);
   ctx.require(n !== null, `${c.name}: /bank gave no balance: ${lines.slice(-4).join(' | ')}`);
   return n;
@@ -85,7 +86,7 @@ export async function deposit(ctx: CaseContext, c: ReleaseClient, guids: readonl
   const sold = await c.waitFor(async () => {
     const left = (await c.inventory()).filter((i) => guids.includes(i.guid));
     if (left.length === 0) return true;
-    const r = await c.evaluate<{ ok: boolean; message: string }>(`(async () => { const a = window.__acAgent; const names = [${JSON.stringify(`+${vendorName}`)}, ${JSON.stringify(vendorName)}]; let last = { ok: false, message: 'no vault vendor' }; for (const n of names) { last = await a.sellAt(${JSON.stringify(ids[0])}, null, n); if (last.ok) break; } for (const id of ${JSON.stringify(ids.slice(1))}) { if (!last.ok) break; last = await a.sellAt(id, null, null); } return { ok: last.ok, message: last.message }; })()`);
+    const r = await c.evaluate<{ ok: boolean; message: string }>(`(async () => { const a = window.__acAgent; const names = [${JSON.stringify(`+${vendorName}`)}, ${JSON.stringify(vendorName)}]; let last = { ok: false, message: 'no vault vendor' }; for (const n of names) { last = await a.sell(${JSON.stringify(ids[0])}, null, n); if (last.ok) break; } for (const id of ${JSON.stringify(ids.slice(1))}) { if (!last.ok) break; last = await a.sell(id, null, null); } return { ok: last.ok, message: last.message }; })()`);
     last = r.message;
     await c.sleep(1500);
     return (await c.inventory()).every((i) => !guids.includes(i.guid));
