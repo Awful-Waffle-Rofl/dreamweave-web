@@ -509,6 +509,22 @@ describe('release check second try to open a client', () => {
     expect(p.seen.waits).toEqual([FIRST_TRY_MS, SECOND_TRY_MS]);
   });
 
+  it('retries a client stuck on "Entering World", which lies over character select', async () => {
+    const entering = { ...hung, screen: 'character-select', characters: true, dialogs: [{ text: 'Entering World', buttons: [] }] };
+    expect(refusalOf(entering, [])).toBeNull();
+    // With a line under it the client is saying something else: that stays an answer, as does character select on its own.
+    expect(refusalOf({ ...entering, dialogs: [{ text: 'Entering World Your character is still in the world', buttons: [] }] }, [])).toContain('character select');
+    const p = standIn({ state: entering, console: [] }, 'up');
+    await expect(openWithRetry('c', p.attempt)).resolves.toMatchObject({ value: 'port' });
+    expect(p.seen.waits).toEqual([FIRST_TRY_MS, SECOND_TRY_MS]);
+  });
+
+  it('takes the client giving up on enter-world as a hang, not a server answer', () => {
+    const gaveUp = 'console.warning: [AC] ACE: no answer to the enter-world request in 110 s, ServerDied';
+    expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'You have been disconnected.' }, [gaveUp])).toBeNull();
+    expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'You have been disconnected.' }, [])).toContain('disconnected');
+  });
+
   it('keeps the first hang when the second try throws', async () => {
     const p = standIn(hang);
     const failed = await openWithRetry('c', async (n, ms) => {

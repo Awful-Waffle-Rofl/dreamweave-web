@@ -19,8 +19,8 @@ export class OpenFailed extends Error {
   constructor(message: string, readonly notes: OpenNote[]) { super(message); this.name = 'OpenFailed'; }
 }
 
-/** The client's own "nothing came back" (no socket, no answer): not the server refusing. */
-const CLIENT_SIDE = /connection failure (ID_NetError_CantSocket|ID_ConnectionError_ClientTimedOutServer)\b/;
+/** The client's own "nothing came back" (no socket, no answer to the login or to enter-world): not the server refusing. */
+const CLIENT_SIDE = /connection failure (ID_NetError_CantSocket|ID_ConnectionError_ClientTimedOutServer)\b|no answer to the enter-world request/;
 
 /** The server's answer when it did answer, else null (a hang). */
 export function refusalOf(state: PageState | null, console: readonly string[]): string | null {
@@ -30,7 +30,9 @@ export function refusalOf(state: PageState | null, console: readonly string[]): 
   if (!state) return null;
   if (state.screen === 'game') return 'the client was already in the game';
   if (state.chargen) return 'the server answered: character creation is up';
-  if (state.characters) return 'the server answered: character select is up';
+  // "Entering World" lies over character select: while it is up, plain and without a button, the enter-world request is still unanswered.
+  const entering = state.dialogs.some((d) => d.buttons.length === 0 && d.text === 'Entering World');
+  if (state.characters && !entering) return 'the server answered: character select is up';
   // A dialog without a button is the client waiting ("Please Wait", "Entering World"), not the server answering.
   const shown = [state.disconnected, ...state.dialogs.filter((d) => d.buttons.length > 0).map((d) => d.text)].filter(Boolean).join(' | ');
   return shown && !console.some((l) => CLIENT_SIDE.test(l)) ? shown : null;
