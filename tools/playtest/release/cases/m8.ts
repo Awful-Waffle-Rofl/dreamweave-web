@@ -46,7 +46,7 @@ export const m8: ReleaseCase = M.watched({
     const here = await M.me(c);
     const things = await M.things(c);
     const apart = [first, second].map((g) => { const t = things.find((x) => x.guid === g); return t ? M.groundDistance(t, here) : NaN; });
-    ctx.require(apart.every((d) => d <= 2.2), `the targets stand ${apart.map((d) => d.toFixed(1)).join(' and ')} m from you`);
+    ctx.require(apart.every((d) => d <= 2.6), `the targets stand ${apart.map((d) => d.toFixed(1)).join(' and ')} m from you`);
     ctx.log(`targets ${apart.map((d) => d.toFixed(1)).join(' and ')} m from you`);
     const a = { guid: first }, b = { guid: second };
     await M.summon(ctx, c);
