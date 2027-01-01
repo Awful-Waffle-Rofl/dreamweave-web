@@ -109,8 +109,10 @@ async function assess(ctx: CaseContext, page: Page): Promise<void> {
   await rest(page, 1500);
 }
 
-/** A real press, move and release of the browser's mouse. */
-async function drag(page: Page, from: { x: number; y: number }, by: { x: number; y: number }): Promise<void> {
+/** A real press, move and release of the browser's mouse on window `id`. A grab point something else covers blocks the case. */
+async function drag(ctx: CaseContext, page: Page, id: number, from: { x: number; y: number }, by: { x: number; y: number }): Promise<void> {
+  const hit = await js<string | null>(page, `(() => { const ui = window.__ac.gameUI; const el = ${id} === 7 ? ui.examinePanel : ui.snapWindowElements().get(${id}); const t = document.elementFromPoint(${from.x}, ${from.y}); return el && t && el.contains(t) ? null : t ? t.tagName + ' ' + JSON.stringify(t.dataset) + ' in ' + JSON.stringify(t.closest('[data-chat-tab-popup],[data-floaty-chat]')?.dataset ?? {}) : 'nothing'; })()`);
+  ctx.require(hit === null, `the grab point of window ${id} at ${Math.round(from.x)},${Math.round(from.y)} is covered by ${hit}`);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(from.x + by.x / 2, from.y + by.y / 2, { steps: 5 });
@@ -131,6 +133,7 @@ async function clickOn(ctx: CaseContext, page: Page, selector: string, button: '
 async function popOut(ctx: CaseContext, page: Page, tab: number, windowId: number): Promise<Box> {
   await clickOn(ctx, page, `[data-chat-tab="${tab}"]`, 'right');
   await clickOn(ctx, page, '[data-chat-popup-pop="pop-out"]');
+  await clickOn(ctx, page, '[data-chat-popup-action="done"]'); // the popup stays open over the window it opened
   const box = (await measure(page)).win[windowId];
   ctx.require(box, `floaty chat window ${windowId} did not open from its tab`);
   return box;
@@ -255,20 +258,42 @@ export const b16: ReleaseCase = {
     checkBox(ctx, 'step 2: the assess window takes the desktop size, shrunk', m.win[7], { w: 600, h: maxHeight(800) });
     await picture(ctx, page, 'b16-1500x800');
 
+    // Logging in alone must leave the desktop layout as it was, and stores the first copy.
+    await logOut(ctx, page);
+    checkDesktop(ctx, 'step 2, after the first login alone', id);
+    const first = parseRecord(record(id));
+    ctx.check('step 2: the first login stores a v2 record', first !== null, record(id) ?? 'nothing stored');
+    ctx.log(`  first copy, panels window: rect ${q(first?.rects['9'])}, dock ${q(first?.windows['9'] ?? null)}`);
+    if (first && !first.windows['9']) ctx.person(`the first copy gives the panels window no dock although its copied place ${q(first.rects['9'])} is the top right corner: it was closed at login, so in a wider browser it stays there; decide whether it should hold the edge`);
+    await logIn(ctx, page, url, name, SIZES.first);
+    await openPanel(ctx, page, 'inventory');
+    await assess(ctx, page);
+    m = await measure(page);
+
     // Step 3: real mouse. Panels shrunk by the bottom edge.
+    // The Quests window opens by itself on the left and covers the floaty chats: the player closes it.
+    await clickOn(ctx, page, '#dw-quests-pins .dwqp-x[title="Close"]');
+    ctx.require(await until(page, "!document.querySelector('#dw-quests-pins') || document.querySelector('#dw-quests-pins').getBoundingClientRect().width === 0"), 'the Quests window did not close');
     const panels = m.win[9]!;
-    await drag(page, { x: panels.x + panels.w / 2, y: panels.y + panels.h - 2 }, { x: 0, y: 680 - panels.h });
+    await drag(ctx, page, 9, { x: panels.x + panels.w / 2, y: panels.y + panels.h - 2 }, { x: 0, y: 680 - panels.h });
     m = await measure(page);
     checkBox(ctx, 'step 3: the bottom edge shrinks the panels window to 680', m.win[9], { h: 680, w: 310, y: 0 });
+    // The panels window is docked to the right and top edges by the player: a little way down and back, by its top edge.
+    for (const dy of [30, -30]) {
+      const at = (await measure(page)).win[9]!;
+      await drag(ctx, page, 9, { x: at.x + at.w / 2, y: at.y + 2 }, { x: 0, y: dy });
+    }
+    m = await measure(page);
+    checkBox(ctx, 'step 3: the panels window is dragged back into the top right corner', m.win[9], { x: 1190, y: 0, h: 680 });
     // The assess window: moved by its title, then sized by its lower right corner.
     const title = await js<{ x: number; y: number } | null>(page, `(() => { const e = window.__ac.gameUI.examinePanel.querySelector('[data-element-id="0x1000012d"]'); if (!e) return null; const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
     ctx.require(title, 'the assess window has no title element');
     const before = m.win[7]!;
-    await drag(page, title, { x: 300 - before.x, y: 20 - before.y });
+    await drag(ctx, page, 7, title, { x: 300 - before.x, y: 20 - before.y });
     m = await measure(page);
     checkBox(ctx, 'step 3: the title moves the assess window and keeps its size', m.win[7], { x: 300, y: 20, w: before.w, h: before.h });
     const a = m.win[7]!;
-    await drag(page, { x: a.x + a.w - 2, y: a.y + a.h - 2 }, { x: 460 - a.w, y: 690 - a.h });
+    await drag(ctx, page, 7, { x: a.x + a.w - 2, y: a.y + a.h - 2 }, { x: 460 - a.w, y: 690 - a.h });
     m = await measure(page);
     checkBox(ctx, 'step 3: the lower right corner sizes the assess window', m.win[7], { x: 300, y: 20, w: 460, h: 690 });
     await clickOn(ctx, page, '[data-element-id="0x100005f3"]');
@@ -281,17 +306,17 @@ export const b16: ReleaseCase = {
     // A floaty chat to a free spot.
     m = await measure(page);
     const two = m.win[2]!;
-    await drag(page, titleOf(two), { x: 480 - two.x, y: 180 - two.y });
+    await drag(ctx, page, 2, titleOf(two), { x: 480 - two.x, y: 180 - two.y });
     m = await measure(page);
     checkBox(ctx, 'step 3: the floaty chat is dragged to a free spot', m.win[2], { x: 480, y: 180, w: 350, h: 160 });
     // The closed chat is opened and docked to the bottom edge; another is docked onto the main chat.
     const three = await popOut(ctx, page, 2, 3);
-    await drag(page, titleOf(three), { x: 760 - three.x, y: 800 - three.h - 4 - three.y });
+    await drag(ctx, page, 3, titleOf(three), { x: 760 - three.x, y: 800 - three.h - 4 - three.y });
     m = await measure(page);
     checkBox(ctx, 'step 3: the opened chat snaps to the bottom edge', m.win[3], { x: 760, y: 800 - three.h });
     const four = await popOut(ctx, page, 3, 4);
     const main = (await measure(page)).win[8]!;
-    await drag(page, titleOf(four), { x: main.x + 4 - four.x, y: main.y - four.h - 4 - four.y });
+    await drag(ctx, page, 4, titleOf(four), { x: main.x + 4 - four.x, y: main.y - four.h - 4 - four.y });
     m = await measure(page);
     checkBox(ctx, 'step 3: a second chat snaps onto the main chat', m.win[4], { x: main.x, y: main.y - four.h });
     await picture(ctx, page, 'b16-1500x800-after-drags');
@@ -315,6 +340,7 @@ export const b16: ReleaseCase = {
     has('the opened chat', rec.rects['3'], { open: true });
     has('the second opened chat', rec.rects['4'], { open: true });
     has('the bottom dock', rec.windows['3'], { v: 'bottom', dy: 0 });
+    has('the panels dock', rec.windows['9'], { h: 'right', v: 'top' });
     has('the dock onto the main chat', rec.windows['4'], { to: '8', edge: 'top', align: 'left' });
     ctx.check('step 4: the record has no window the web client does not draw', rec.rects['16'] === undefined, `rects ids ${Object.keys(rec.rects).join(',')}`);
 
@@ -356,6 +382,66 @@ export const b16: ReleaseCase = {
     checkUnchanged(ctx, 'step 6', stored, id);
     checkDesktop(ctx, 'step 6', id);
 
+    // Step 8: a docked window that is closed at login opens at its dock, not at the place it was dropped in another browser size.
+    await logIn(ctx, page, url, name, SIZES.first);
+    for (const tab of [2, 3]) await clickOn(ctx, page, `[data-chat-tab-dock="${tab}"]`);
+    m = await measure(page);
+    ctx.require(!m.win[3] && !m.win[4], `the two chats did not close: 3=${show(m.win[3])}, 4=${show(m.win[4])}`);
+    await logOut(ctx, page);
+    await logIn(ctx, page, url, name, SIZES.large);
+    m = await measure(page);
+    ctx.require(!m.win[3] && !m.win[4], `the two chats were not closed at login: 3=${show(m.win[3])}, 4=${show(m.win[4])}`);
+    const hidden = await js<string>(page, `window.__ac.gameUI.floatyChatInstances.filter((i) => i.def.windowId === 3 || i.def.windowId === 4).map((i) => i.def.windowId + ' at ' + i.panelEl.style.left + ',' + i.panelEl.style.top).join('; ')`);
+    ctx.log(`  before opening, the closed chats stand at: ${hidden}`);
+    const late3 = await popOut(ctx, page, 2, 3);
+    const late4 = await popOut(ctx, page, 3, 4);
+    m = await measure(page);
+    const bottom = flushProblem(late3, 'bottom', m.h);
+    ctx.check('step 8: a chat closed at login opens on its bottom edge dock', bottom === null, `${show(late3)}${bottom ? `; ${bottom}` : ''}; hidden before opening: ${hidden}`);
+    const onMain = m.win[8] ? [flushProblem(late4, 'bottom', m.win[8].y), flushProblem(late4, 'left', m.win[8].x)].filter((x) => x !== null).join(', ') : 'no main chat';
+    ctx.check('step 8: a chat closed at login opens on its dock to the main chat', onMain === '', `${show(late4)}, main chat ${show(m.win[8])}${onMain ? `; ${onMain}` : ''}`);
+    await picture(ctx, page, 'b16-closed-docked-chats-1900x1050');
+
+    // Step 9: a window its dock made shorter, dragged away from the dock, stays on the page.
+    await page.setViewportSize(SIZES.first);
+    await rest(page, 2500);
+    await openPanel(ctx, page, 'inventory');
+    m = await measure(page);
+    const tall = m.win[9]!;
+    await drag(ctx, page, 9, { x: tall.x + tall.w / 2, y: tall.y + 2 }, { x: 0, y: 700 - tall.h - tall.y });
+    m = await measure(page);
+    checkBox(ctx, 'step 9: the panels window is dragged onto the toolbar', m.win[9], { x: 1190, y: 700 - tall.h, h: tall.h });
+    await page.setViewportSize(SIZES.small);
+    await rest(page, 2500);
+    m = await measure(page);
+    const held = m.win[9]!;
+    checkBox(ctx, 'step 9: in a smaller browser its dock makes it shorter', held, { x: 790, y: 0, h: 550 });
+    await drag(ctx, page, 9, { x: held.x + held.w / 2, y: held.y + 2 }, { x: -360, y: 80 }); // 50 px clear of the toolbar and every other window: nothing to dock to
+    m = await measure(page);
+    checkBox(ctx, 'step 9: the panels window is dragged away to a free spot', m.win[9], { x: 430 });
+    checkFit(ctx, 'step 9, dragged away from the dock', m, [9]);
+    await picture(ctx, page, 'b16-dragged-off-dock-1100x650');
+    // The same with a floaty chat, which a refit only resizes: made tall on the main chat, then dragged off in a smaller browser.
+    await page.setViewportSize(SIZES.first);
+    await rest(page, 2500);
+    m = await measure(page);
+    const short4 = m.win[4]!;
+    await drag(ctx, page, 4, { x: short4.x + short4.w / 2, y: short4.y + 2 }, { x: 0, y: short4.h - 450 });
+    m = await measure(page);
+    checkBox(ctx, 'step 9: a chat on the main chat is sized up by its top edge', m.win[4], { x: 0, y: m.win[8]!.y - 450, h: 450 });
+    await page.setViewportSize(SIZES.small);
+    await rest(page, 2500);
+    m = await measure(page);
+    const held4 = m.win[4]!;
+    checkBox(ctx, 'step 9: in a smaller browser the main chat dock makes that chat shorter', held4, { x: 0, y: 0, h: m.win[8]!.y });
+    await drag(ctx, page, 4, { x: held4.x + 165, y: held4.y + 14 }, { x: 420, y: 280 });
+    m = await measure(page);
+    checkBox(ctx, 'step 9: that chat is dragged away to a free spot', m.win[4], { x: 420 });
+    checkFit(ctx, 'step 9, a chat dragged away from its dock', m, [4]);
+    await picture(ctx, page, 'b16-chat-dragged-off-dock-1100x650');
+    await logOut(ctx, page);
+    checkDesktop(ctx, 'step 9', id);
+
     // Step 7: /resetui, with a second character standing by.
     const other = await enterWorld({ url: urlFor(staff), attach, viewport: { width: 1280, height: 720 }, timeoutMs: 240_000 });
     opened.push(other);
@@ -393,12 +479,13 @@ export const b16: ReleaseCase = {
     else ctx.check('step 7: other players are sent nothing', leaked.length === 0 && logged.length === 0, heardNothing);
 
     m = await measure(page);
-    checkFit(ctx, 'step 7', m, [9, 8, 10, 14]);
+    checkFit(ctx, 'step 7', m, [9, 8, 2, 3, 4, 10, 14]);
     checkBox(ctx, 'step 7: the main chat is back bottom left at 410x100', m.win[8], { x: 0, y: 800 - 100, w: 410, h: 100 });
     checkBox(ctx, 'step 7: the toolbar is back bottom right', m.win[10], { x: 1500 - 310, y: 700, w: 310, h: 100 });
     checkBox(ctx, 'step 7: the panels window is back on the toolbar at its authored height', m.win[9], { x: 1500 - 310, y: 700 - 372, w: 310, h: 372 });
     checkBox(ctx, 'step 7: the radar is back top right', m.win[14], { x: m.win[14] ? 1500 - m.win[14].w : 0, y: 0 });
-    ctx.check('step 7: the floaty chats are closed', !m.win[2] && !m.win[3] && !m.win[4], `2=${show(m.win[2])}; 3=${show(m.win[3])}; 4=${show(m.win[4])}`);
+    // A reset moves and sizes the floaty chats; one that is open stays open (GameUI.resetSnapWindowSizes keeps the flag).
+    for (const [win, y] of [[2, 35], [3, 145], [4, 255]] as const) checkBox(ctx, `step 7: floaty chat window ${win} is back at its default place and size`, m.win[win], { x: 0, y, w: 250, h: 104 });
     await picture(ctx, page, 'b16-after-reset');
     await assess(ctx, page);
     m = await measure(page);
