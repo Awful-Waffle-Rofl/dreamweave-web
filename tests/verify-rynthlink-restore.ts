@@ -48,6 +48,9 @@ const left = (over: Partial<{ at: string; server: Server | null; pid: number; or
   return path;
 };
 
+/** A process that is not this one: a marker with our own pid is our own, whatever number the worker got. */
+const OTHER_PID = process.pid + 1;
+
 describe('the marker', () => {
   it('is on disk, with the command to restore by hand said, before the switch is changed; the next start restores', async () => {
     const path = fresh();
@@ -135,12 +138,12 @@ describe('a marker is acted on only from here and now', () => {
   });
 
   it('leaves a marker whose run is alive to that run, after login as before it', async () => {
-    const path = left({ pid: 4242 });
+    const path = left({ pid: OTHER_PID });
     const world = server(false);
-    const run = recover(path, world, { alive: (pid) => pid === 4242 });
+    const run = recover(path, world, { alive: (pid) => pid === OTHER_PID });
     expect(await run.done).toBe('refused');
     expect([world.s.calls, existsSync(path)]).toEqual([[], true]);
-    expect(run.said.join('\n')).toMatch(/still running \(process 4242/);
+    expect(run.said.join('\n')).toContain(`still running (process ${OTHER_PID}`);
     expect(await recover(path, world, { alive: () => false }).done).toBe('restored');
   });
 
@@ -163,8 +166,8 @@ describe('before anything logs in', () => {
     const { said, say } = lines();
     expect(startCheck(fresh(), say, () => true)).toBeNull();
     expect(said).toEqual([]);
-    const path = left({ pid: 4242 });
-    expect(startCheck(path, say, (pid) => pid === 4242)).toMatch(/still running \(process 4242/);
+    const path = left({ pid: OTHER_PID });
+    expect(startCheck(path, say, (pid) => pid === OTHER_PID)).toContain(`still running (process ${OTHER_PID}`);
     expect(said[0]).toContain('A MARKER EXISTS');
     expect(startCheck(path, say, () => false)).toBeNull();
     expect(startCheck(left({ pid: process.pid }), say, () => true)).toBeNull();
