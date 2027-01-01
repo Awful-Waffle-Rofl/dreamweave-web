@@ -145,7 +145,8 @@ export interface Stop { reach: number; jumped: boolean }
 /** The 46 m leash judged from stops: it holds to 44 m and the mule has jumped at the first stop between 46 and 50 m. */
 export function leashVerdict(stops: readonly Stop[]): { verdict: 'pass' | 'fail' | 'skip'; why: string } {
   const j = stops.findIndex((s) => s.jumped);
-  const held = (j < 0 ? stops : stops.slice(0, j)).at(-1)?.reach ?? 0;
+  // The farthest stop before the jump: a walk can step back, and what the mule has once held to stays shown.
+  const held = Math.max(0, ...(j < 0 ? stops : stops.slice(0, j)).map((s) => s.reach));
   const m = (x: number): string => `${x.toFixed(1)} m`;
   if (j < 0) return held >= 50 ? { verdict: 'fail', why: `no jump with you ${m(held)} off` } : { verdict: 'skip', why: `the walk ended at ${m(held)} with no jump` };
   const at = stops[j]!.reach;

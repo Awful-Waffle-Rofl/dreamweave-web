@@ -238,6 +238,10 @@ describe('M-7 the 46 m, walked in stops', () => {
     expect(leashVerdict([...walk(40, 44), then(48)]).verdict).toBe('pass');
   });
 
+  it('counts the farthest stop the mule held at, when the walk stepped back before the jump', () => {
+    expect(leashVerdict([...walk(39.4, 45.9, 43.6), then(48.2)]).verdict).toBe('pass');
+  });
+
   it('does not judge a jump at the edge or a walk that stopped short', () => {
     expect(leashVerdict([...walk(42), then(45)]).verdict).toBe('skip');
     expect(leashVerdict(walk(40, 44)).verdict).toBe('skip');
