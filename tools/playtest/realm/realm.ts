@@ -3,6 +3,7 @@
  *
  *   npx tsx tools/playtest/realm/realm.ts run [--realms N] [--characters all|min|mule|none] -- <command...>
  *   npx tsx tools/playtest/realm/realm.ts smoke [--realms N] [--characters all|min]
+ *   npx tsx tools/playtest/realm/realm.ts fan --plan "C-1,Q-1;M-1,M-3" [--probe] [--group-timeout <min>] -- <command with {cases} and {out}>
  *   npx tsx tools/playtest/realm/realm.ts restart [server]      (from inside the command)
  *
  * Run it through the queue (docs/agent-play.md, "The release realm"). The command gets AC_BRIDGE, AC_BASE, AC_ACCOUNT /
@@ -14,6 +15,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSyn
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { login, levelXp, makeAccount, makeMule, moveOut, raiseAndSummon, type Player } from './chars.ts';
+import { fan } from './fan.ts';
+import { NAME_SUFFIX, parsePlan } from './fan-lib.ts';
 import { accountEnv, CHARACTERS, runAccountName, type CharacterSpec, type ReadyCharacter } from './lib.ts';
 import { Ace, assertPack, buildReady, CACHE, datDir, freePort, killAllNow, MySql, PACK, packDir, pruneCache, readyDir, REPO, secret, sleep, start, startBridge, startPage, stop, stopAll, tail, Timings, touch } from './stack.ts';
 
@@ -165,7 +168,9 @@ const rssKb = (pid: number | undefined): number => {
   try { return Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? 0); } catch { return 0; }
 };
 
-async function run(realms: number, set: Charset, command: string[]): Promise<number> {
+export interface Fan { groups: string[]; probe: boolean; groupTimeoutMin: number }
+
+async function run(realms: number, set: Charset, command: string[], plan: Fan | null = null): Promise<number> {
   const t = new Timings();
   const t0 = Date.now();
   assertPack();
@@ -176,10 +181,14 @@ async function run(realms: number, set: Charset, command: string[]): Promise<num
   let control: Server | null = null;
   let sampler: ReturnType<typeof setInterval> | null = null;
   const out = join(REPO, 'out', 'realm');
+  // A PC keeps a worktree between jobs: an earlier run's reports must not come back with this one.
+  rmSync(out, { recursive: true, force: true });
+  const groupChildren: ChildProcess[] = [];
   let torndown: Promise<void> | null = null;
   const teardown = (): Promise<void> => torndown ??= (async () => {
     if (sampler) clearInterval(sampler);
     control?.close();
+    for (const c of groupChildren) if (c.pid && c.exitCode === null) { try { process.kill(-c.pid, 'SIGKILL'); } catch { /* gone */ } }
     if (commandChild?.pid && commandChild.exitCode === null) {
       try { process.kill(-commandChild.pid, 'SIGTERM'); } catch { /* gone */ }
       await sleep(3000);
@@ -222,7 +231,11 @@ async function run(realms: number, set: Charset, command: string[]): Promise<num
     for (let n = 1; n <= realms; n++) {
       // Account names of this run only: two jobs on one PC share the tools' account lock directory.
       const tag = randomBytes(2).toString('hex');
-      const mine = stored.map((c) => ({ ...c, account: runAccountName(c.account, tag) }));
+      const suffix = NAME_SUFFIX[n - 1];
+      const schema = n > 1 ? `_${n}` : '';
+      const mine = stored.map((c) => ({ ...c, account: runAccountName(c.account, tag), name: `${c.name}${suffix}` }));
+      // The ac-agent daemon finds its tab by character name, and all servers' tabs are in one browser.
+      if (suffix) mysql.exec(`UPDATE biota_properties_string s JOIN \`character\` c ON c.id = s.object_Id SET s.value = CONCAT(s.value, '${suffix}') WHERE s.type = 1; UPDATE \`character\` SET name = CONCAT(name, '${suffix}');`, [`ace_shard${schema}`]);
       for (let i = 0; i < stored.length; i++) mysql.exec(`UPDATE \`ace_auth${n > 1 ? `_${n}` : ''}\`.account SET accountName = '${mine[i].account}' WHERE accountName = '${stored[i].account}';`);
       const file = join(runDir, `characters${n}.json`);
       writeFileSync(file, JSON.stringify({ characters: mine }, null, 1), { mode: 0o600 });
@@ -259,9 +272,11 @@ async function run(realms: number, set: Charset, command: string[]): Promise<num
     // Restart on request: the command's own process cannot own the server.
     const controlPort = await freePort();
     control = createServer((req, res) => {
+      // `/s/<n>/restart` restarts that server (a fan group's own AC_REALM_CONTROL); `/restart?server=N` does too.
       const url = new URL(req.url ?? '/', 'http://realm');
-      const server = servers.find((a) => a.o.n === Number(url.searchParams.get('server') ?? 1));
-      if (req.method !== 'POST' || url.pathname !== '/restart' || !server) { res.statusCode = 404; res.end('no\n'); return; }
+      const path = /^(?:\/s\/(\d+))?\/restart$/.exec(url.pathname);
+      const server = servers.find((a) => a.o.n === Number(url.searchParams.get('server') ?? path?.[1] ?? 1));
+      if (req.method !== 'POST' || !path || !server) { res.statusCode = 404; res.end('no\n'); return; }
       void (async () => {
         try {
           await server.shutdown();
@@ -272,21 +287,41 @@ async function run(realms: number, set: Charset, command: string[]): Promise<num
     });
     await new Promise<void>((resolve) => control!.listen(controlPort, '127.0.0.1', resolve));
 
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const k of Object.keys(env)) if (/^AC_(URL|ACCOUNT|PASSWORD|CHARACTER)(_\d)?$/.test(k)) delete env[k];
-    Object.assign(env, accountEnv(characters[0] ?? []), {
-      AC_BASE: page,
-      AC_BRIDGE: info.servers[0].bridge,
-      AC_REALM: '1',
-      AC_REALM_INFO: infoFile,
-      AC_REALM_CONSOLE: info.servers[0].console,
-      AC_REALM_LOG: info.servers[0].log,
-      AC_REALM_MARKET_URL: info.servers[0].marketUrl,
-      AC_REALM_MARKET_KEY_FILE: info.servers[0].marketKeyFile,
-      AC_REALM_CHARACTERS: info.characters,
-      AC_REALM_CONTROL: `http://127.0.0.1:${controlPort}`,
-      AC_REALM_MYSQL: shell,
-    });
+    const envFor = (i: number, people: ReadyCharacter[], infoPath: string, peopleFile: string): NodeJS.ProcessEnv => {
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      for (const k of Object.keys(env)) if (/^AC_(URL|ACCOUNT|PASSWORD|CHARACTER)(_\d)?$/.test(k)) delete env[k];
+      const own = info.servers[i];
+      return Object.assign(env, accountEnv(people), {
+        AC_BASE: page,
+        AC_BRIDGE: own.bridge,
+        AC_REALM: String(own.n),
+        AC_REALM_INFO: infoPath,
+        AC_REALM_CONSOLE: own.console,
+        AC_REALM_LOG: own.log,
+        AC_REALM_MARKET_URL: own.marketUrl,
+        AC_REALM_MARKET_KEY_FILE: own.marketKeyFile,
+        AC_REALM_CHARACTERS: peopleFile,
+        AC_REALM_CONTROL: `http://127.0.0.1:${controlPort}/s/${own.n}`,
+        AC_REALM_MYSQL: shell,
+      });
+    };
+    if (plan) {
+      console.log(`[realm] up in ${Math.round((Date.now() - t0) / 1000)} s: ${realms} server(s), characters ${set}; fan of ${plan.groups.length}`);
+      return await fan({
+        page, out: join(out, 'fan'), command, groupTimeoutMin: plan.groupTimeoutMin, mysqlPid: () => mysql?.pid, onChild: (c) => groupChildren.push(c),
+        servers: servers.map((ace, i) => {
+          // The probe keeps dev2 for itself: the group does not see it.
+          const probe = plan.probe ? characters[i]?.find((c) => c.key === 'dev2') ?? null : null;
+          const people = (characters[i] ?? []).filter((c) => c !== probe);
+          const peopleFile = join(runDir, `group${i + 1}-characters.json`);
+          writeFileSync(peopleFile, JSON.stringify({ characters: people }, null, 1), { mode: 0o600 });
+          const infoPath = join(runDir, `group${i + 1}-realm.json`);
+          writeFileSync(infoPath, JSON.stringify({ ...info, characters: peopleFile, servers: [{ ...info.servers[i], characters: peopleFile }] }, null, 1), { mode: 0o600 });
+          return { ace, bridge: info.servers[i].bridge, cases: plan.groups[i], probe, env: envFor(i, people, infoPath, peopleFile) };
+        }),
+      });
+    }
+    const env = envFor(0, characters[0] ?? [], infoFile, info.characters);
     console.log(`[realm] up in ${Math.round((Date.now() - t0) / 1000)} s: ${realms} server(s), characters ${set}; running: ${command.join(' ')}`);
     return await new Promise<number>((resolve) => {
       const c = spawn(command[0], command.slice(1), { env, stdio: 'inherit', detached: true });
@@ -325,16 +360,21 @@ async function main(argv: string[]): Promise<number> {
     await buildChars(flags[0] as Charset);
     return 0;
   }
+  if (verb === 'fan') {
+    if (!command.length) throw new Error('fan needs a command after --, with {cases} and {out}');
+    const groups = parsePlan(flag('plan', ''));
+    return run(groups.length, set, command, { groups, probe: flags.includes('--probe'), groupTimeoutMin: Number(flag('group-timeout', '0')) });
+  }
   if (verb === 'restart') {
     const url = process.env.AC_REALM_CONTROL;
     if (!url) throw new Error('restart runs inside `realm.ts run` (AC_REALM_CONTROL)');
-    const r = await fetch(`${url}/restart?server=${flags[0] ?? 1}`, { method: 'POST' });
+    const r = await fetch(`${url}/restart${flags[0] ? `?server=${flags[0]}` : ''}`, { method: 'POST' });
     console.log((await r.text()).trim());
     return r.ok ? 0 : 1;
   }
   if (verb === 'smoke') return run(realms, set, ['node', ...tsx([join(REPO, 'tools', 'playtest', 'realm', 'smoke.ts')])]);
   if (verb === 'run' && command.length) return run(realms, set, command);
-  console.error('usage: realm.ts run [--realms N] [--characters all|min|mule|none] -- <command...> | smoke | restart [server]');
+  console.error('usage: realm.ts run [--realms N] [--characters all|min|mule|none] -- <command...> | fan --plan "A,B;C" [--probe] [--group-timeout <min>] -- <command with {cases} {out}> | smoke | restart [server]');
   return 64;
 }
 

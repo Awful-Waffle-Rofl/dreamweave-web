@@ -291,15 +291,26 @@ export async function startBridge(udpPort: number, log: string): Promise<string>
 /** The fixed page ports: an origin the browser has seen keeps its imported game files. */
 const PAGE_PORTS = [3310, 3311, 3312, 3313, 3314, 3315, 3316, 3317];
 
+/**
+ * The queue's own page port for the browser slot AC_ATTACH names (the rule of the release check's slotVitePort): the
+ * slot's profile already holds the game files for that origin, so no job imports 1.3 GB again.
+ */
+export function slotPagePort(attach: string | undefined): number | null {
+  const n = Number(/:(\d+)\/?$/.exec(attach ?? '')?.[1] ?? NaN) % 100;
+  if (n === 0) return 3290;
+  return n >= 1 && n <= 40 ? 3300 + n - 1 : null;
+}
+
 /** This worktree as the agent TEST build, as tools/playtest/session.ts serves it. */
 export async function startPage(log: string): Promise<string> {
-  for (const port of PAGE_PORTS) {
+  const slot = slotPagePort(process.env.AC_ATTACH);
+  for (const port of [...(slot ? [slot] : []), ...PAGE_PORTS]) {
     if (!(await tcpFree(port))) continue;
-    const child = start('node', ['node_modules/.bin/vite', '--port', String(port), '--strictPort'], {
+    const child = start('node', ['node_modules/.bin/vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
       cwd: REPO, log,
       env: { ...process.env, ACJS_VITE_NO_RELOAD: '1', ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', NODE_OPTIONS: '--max-old-space-size=2048' },
     });
-    const base = `http://localhost:${port}/`;
+    const base = `http://127.0.0.1:${port}/`;
     try {
       await waitUntil('vite', 180_000, () => fetch(base, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false), () => exited(child) ? `exited\n${tail(log)}` : null);
       return base;
