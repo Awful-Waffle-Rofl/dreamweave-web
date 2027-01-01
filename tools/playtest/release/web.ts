@@ -363,7 +363,7 @@ export const ASSESS_TEXTS = `(() => {
  */
 export const WORLD_FRAME = `(() => {
   const ui = window.__ac && window.__ac.gameUI;
-  const frames = window.acDebug.frameStats().frames;
+  const frames = window.__ac.frameStats().frames;
   const before = window.__rcFrames;
   window.__rcFrames = frames;
   return before !== undefined && frames > before && !!ui && !ui.portalSpaceCovering && !ui.worldHiddenByPortalSpace && document.visibilityState === 'visible';
