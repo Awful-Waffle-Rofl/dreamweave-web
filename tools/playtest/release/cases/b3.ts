@@ -145,10 +145,9 @@ async function vendor(ctx: CaseContext, staff: ReleaseClient, c: ReleaseClient):
       await c.evaluate(`(() => { const e = [...document.querySelectorAll('[data-item-cell]')].filter((x) => x.getBoundingClientRect().width > 0)[${i}]; if (e) e.click(); })()`);
       await c.sleep(400);
       for (const t of await visibleTexts(c, 'Foolproof')) seen.add(oneLine(t.text));
-      if (i === 0 && seen.size === 0 && !tips.some((t) => t.includes('Foolproof'))) break;
     }
     for (const t of tips) if (t.includes('Foolproof')) seen.add(t);
-    if (seen.size > 0) { shownIn = categories[row]!; cells = tips.length; }
+    if (seen.size > 0) { shownIn = categories[row]!; cells = tips.length; } // "Foolproof" gems sit behind the other gems in one category
   }
   await snap(ctx, c, 'b3-vendor');
   if (seen.size === 0) return ctx.skip('at a vendor', oneLine(`no "Foolproof" name in any category (${categories.join(', ') || 'the category menu did not open'}); ${r.message.slice(0, 160)}`));
@@ -163,7 +162,7 @@ export const b3: ReleaseCase = {
   id: 'B-3',
   title: 'Materials in item names',
   needs: { clients: ['staff', 'plain'] },
-  timeLimitS: 600,
+  timeLimitS: 900,
   async run(ctx: CaseContext) {
     const staff = ctx.staff, c = ctx.plain;
     await recall(ctx, staff, '/mp', 0x01f5);
