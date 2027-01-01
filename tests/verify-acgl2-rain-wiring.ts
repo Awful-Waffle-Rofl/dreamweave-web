@@ -58,7 +58,7 @@ describe('the sheets and the drops', () => {
     expect(seen(t.run(ON))).toEqual(RETAIL); // the first frame only starts the link
     expect(t.r.fake.created('program')).toHaveLength(programs + 1);
     expect(seen(t.run(ON))).toEqual(REPLACED);
-    expect(t.r.a.rainStats).toEqual({ drops: 6000, draws: 1, amount: 1, replacing: true });
+    expect(t.r.a.rainStats).toEqual({ drops: 6000, draws: 1, amount: 1, replacing: true, coverRecords: 0, coverDraws: 1 });
   });
   it('the drop count follows the sheets\' opacity, and a group that does not rain draws none', () => {
     const t = rainRig();
@@ -192,6 +192,8 @@ describe('when the drops are on', () => {
     expect(got).toEqual({ ...RAIN_DEFAULTS, drops: 3000 });
     expect(rainInput({ brightness: 0.5 }, true)).toBe(got);
     expect(got).toEqual({ ...RAIN_DEFAULTS, brightness: 0.5 });
+    expect(rainInput({ cover: 0 })?.cover).toBe(0);
+    expect(rainInput({ drops: 10 })?.cover).toBeUndefined(); // absent: on; a value left from the last knob must not stay
   });
   it('the program plan follows the same rule', () => {
     const plan = (rain: boolean | null, on: boolean) => programPlan({}, { grass: null, grassStyle: null, grassShadow: null, farScenery: false, rain }, false, on);

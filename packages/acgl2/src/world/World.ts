@@ -32,7 +32,7 @@ import { REC_INTS, type PartClip } from '../draw/Executor.js';
 import { PIPE_LAND, PIPE_PUNCH, PIPE_PUNCH_MARK } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
 import { PUNCH_SIDE_STRIDE, placePunchPlanes, punchSideOpen } from './PunchSides.js';
-import { CasterCursor } from './PartCaster.js';
+import { CASTER_FAR, CasterCursor } from './PartCaster.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, PART_SCENERY } from './PartFlags.js';
 import { DETAIL_FADE_S, DETAIL_FADE_SEEN_S, DETAIL_FADE_STEPS } from './DetailFade.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
@@ -859,6 +859,7 @@ export class World implements GrassTerrainSource {
     // Nothing in an env cell casts: its own mesh is the host's `envcell` kind (never a caster), and a stab (`cellobject`) is excluded by the owner (2026-12-13): its shadow
     // would land on cell floors, which do not receive. Every other object part is classified like the host's.
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
+    this.noteCover(i);
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec; this.objRad[i] = 0; this.objH[i] = 0; this.objRow[i] = i;
     if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
     if (this.partGate.size > 0) this.partGate.delete(i);
@@ -948,6 +949,7 @@ export class World implements GrassTerrainSource {
     if (i < 0) return;
     while (i >= 0) {
       const nx = this.nextInBlock[i];
+      this.noteCover(i);
       this.alive[i] = 0; this.partGen[i]++; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
       if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
       if (this.billCount > 0) this.dropBillboard(i);
@@ -1179,6 +1181,7 @@ export class World implements GrassTerrainSource {
     let i = e.head;
     while (i >= 0) {
       const nx = this.nextInBlock[i];
+      this.noteCover(i);
       this.alive[i] = 0; this.partGen[i]++; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
       if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
       if (this.billCount > 0) this.dropBillboard(i);
@@ -2317,6 +2320,9 @@ export class World implements GrassTerrainSource {
    * and `casters.flags`. See `PartCaster.ts` for the rule and what the list is (every live caster, before any frustum test).
    */
   readonly casters = new CasterCursor(this);
+  /** Bumped when a static part the rain cover would draw (PartCaster far cascade, not scenery) is added or freed (rain/RainCover.ts redraws on a change). A billboard turning is not a change. */
+  coverRevision = 0;
+  private noteCover(i: number): void { if ((this.casterFlags[i]! & CASTER_FAR) !== 0 && (this.flags[i]! & PART_SCENERY) === 0) this.coverRevision = (this.coverRevision + 1) | 0; }
   /** Highest part index in use + 1 (iterate 0..partTop and test `alive`). */
   get partLimit(): number { return this.partTop; }
 

@@ -14,7 +14,7 @@ import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { HighlightUbo } from './gl/Highlight.js';
 import { ProgramSet, LOOK_PLAIN, LOOK_GRADE, LOOK_VIVID, type LinkedProgram, type Look, type ProgramSetOptions } from './gl/ProgramSet.js';
-import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
+import { RAIN_COVER_UNIT, TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import { FramePacer, deferredLinks, linkHoldsUploads, linkInFlight, linkQueueFor, type LinkQueue } from './gl/LinkQueue.js';
 import { primeOffscreenLimits } from './world/ViewportOffscreen.js';
@@ -26,12 +26,13 @@ import { FarScenery, type FarStats } from './far/FarScenery.js';
 import type { FarInput } from './far/contract.js';
 import { rainProgramSources } from './shaders/rain.js';
 import { RAIN_AT_AMOUNT, RAIN_AT_HEIGHT, RAIN_AT_TIME, RainPass } from './rain/RainPass.js';
+import { RainCover } from './rain/RainCover.js';
 import type { RainInput } from './rain/contract.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, viewportProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeMultiPassAlphaPipelines, makeMeshPipelines, makeMultiPassAlphaDepthPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { PIPE_LAND, PIPE_PUNCH_MARK, PIPE_SHADOW, doorProbeFrom, makeA2cPipelines, makeMultiPassAlphaPipelines, makeMeshPipelines, makeMultiPassAlphaDepthPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
 import { DoorwayQueries, chooseDoorwayQueries, type QueryGL } from './draw/DoorwayQueries.js';
 export * from './draw/DoorwayQueries.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
@@ -2351,13 +2352,17 @@ export class Acgl2 {
   rainFailure: string | null = null;
   /** This frame's drops stand in for the rain sheets. */
   private rainReplacing = false;
-  private readonly rainStatsOut = { drops: 0, draws: 0, amount: 0, replacing: false };
+  private readonly rainStatsOut = { drops: 0, draws: 0, amount: 0, replacing: false, coverRecords: 0, coverDraws: 0 };
+  /** The roof cover map of the drops (rain/RainCover.ts), made when drops are first staged with it on, released with them. Its failure costs the cover only: the drops then fall everywhere. */
+  private cover: RainCover | null = null;
+  private coverFailed = false;
   /** The drops' counters (one object, refreshed on each read), or null while there are none. */
-  get rainStats(): Readonly<{ drops: number; draws: number; amount: number; replacing: boolean }> | null {
+  get rainStats(): Readonly<{ drops: number; draws: number; amount: number; replacing: boolean; coverRecords: number; coverDraws: number }> | null {
     const p = this.rain;
     if (p === null) return null;
     const s = this.rainStatsOut, ps = p.stats;
     s.drops = ps.drops; s.draws = ps.draws; s.amount = this.rainReplacing ? p.at[RAIN_AT_AMOUNT]! : 0; s.replacing = this.rainReplacing;
+    s.coverRecords = this.cover?.stats.records ?? 0; s.coverDraws = this.cover?.stats.draws ?? 0;
     return s;
   }
 
@@ -2376,15 +2381,61 @@ export class Acgl2 {
         this.rainState = 'ready';
       }
       const pass = this.rain ??= this.makeRain();
+      pass.coverShear[2] = 0;
       // Only where the after-world pass draws: indoors the back sheet still shows through the window, so nothing is replaced.
       if (sky && f.view && this.skyAfterOn && skyDrawnThisFrame(w)) {
         this.rainReplacing = true;
         sky.hideRainSheets = true;
         pass.at[RAIN_AT_AMOUNT] = sky.rainCell[0]!;
         pass.at[RAIN_AT_TIME] = f.timeSec ?? 0;
-        pass.stage(ri, f.cameraPos, f.view);
+        if (pass.stage(ri, f.cameraPos, f.view) > 0 && ri.cover !== 0 && !this.coverFailed) this.rainCoverFrame(f, w, pass, ri.cover === 2);
       } else pass.stage(null, f.cameraPos, f.view);
     } catch (e) { this.rainFail(`rain frame threw: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+
+  /**
+   * The roof cover of a frame with drops: draw the map again when it is stale, and hand the drops this frame's terms. Called from `beginFrame` (after `updateUniforms`): the Frame block and the camera are
+   * this frame's and no pass has drawn into the world target yet, and every later draw binds its own target. Nothing here may throw.
+   */
+  private rainCoverFrame(f: FrameInput, w: World, pass: RainPass, every: boolean): void {
+    if (!(pass.vel[1]! <= -0.5)) return; // barely falling or rising: there is no slant to draw along
+    try {
+      const cover = this.cover ??= new RainCover(this.gl, this.cache);
+      if (!cover.ensureMap()) { if (cover.dead) this.coverFail('no framebuffer for the cover map'); return; }
+      cover.at[0] = f.timeSec ?? Number.NaN;
+      if (cover.stale(w.coverRevision, pass.vel, this.frameCamera, every)) this.rainCoverDraw(w, cover);
+      if (cover.drawn) cover.receiver(this.frameCamera, pass.coverAt, pass.coverShear);
+    } catch (e) { this.coverFail(`cover threw: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+
+  /** Draw the cover casters depth-only into the map, with the sun shadow's caster program and the uploads `drawShadowCastersBody` makes. */
+  private rainCoverDraw(w: World, cover: RainCover): void {
+    const pl = this.standardPipelines();
+    if (!pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos) return;
+    cover.build(w, this.frameCamera);
+    cover.clear();
+    if (cover.count > 0) {
+      this.arena.upload(this.cache);
+      this.textures.flush();
+      this.parts.flush();
+      this.surfaces.flush();
+      this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
+      this.cache.bindTexture2D(TEX_UNIT_PART_UV, this.parts.uv.texture);
+      this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
+      this.ubos.bind();
+      cover.applyLight(pl[PIPE_SHADOW]!.program.handle);
+      const ctx = this.execCtx;
+      ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
+      this.executor.execute(cover.list, cover.count, ctx);
+    }
+    cover.commit();
+  }
+
+  private coverFail(why: string): void {
+    this.coverFailed = true;
+    console.warn('[acgl2] rain cover disabled:', why);
+    try { this.cover?.release(); } catch { /* gone either way */ }
+    this.cover = null;
   }
 
   /** Its own method, as `makeGrassPass`: a function holding a closure allocates its context on every call. */
@@ -2403,6 +2454,7 @@ export class Acgl2 {
     try {
       this.bindTarget(t);
       pass.at[RAIN_AT_HEIGHT] = t.height;
+      if (pass.coverShear[2]! > 0 && this.cover !== null) this.cache.bindTexture2D(RAIN_COVER_UNIT, this.cover.texture);
       return pass.draw();
     } catch (e) { this.rainFail(`rain draw threw: ${e instanceof Error ? e.message : String(e)}`); return 0; }
   }
@@ -2419,8 +2471,11 @@ export class Acgl2 {
     this.rain = null; this.rainProgs = null; this.rainReplacing = false;
     if (this.sky) this.sky.hideRainSheets = false;
     if (this.rainState !== 'failed') this.rainState = 'none';
+    const cover = this.cover;
+    this.cover = null;
     pass?.dispose();
     progs?.dispose();
+    cover?.release();
   }
 
   /**
@@ -3330,7 +3385,7 @@ export class Acgl2 {
     if (this.particles === null) this.particleStore?.contextLost(); // with no manager yet, nothing else tells it
     this.horizon?.contextLost();
     this.far?.contextLost(); this.far = null; this.farProgs = null; if (this.farState !== 'failed') this.farState = 'none';
-    this.rain?.contextLost(); this.rain = null; this.rainProgs = null; this.rainReplacing = false; if (this.rainState !== 'failed') this.rainState = 'none'; if (this.sky) this.sky.hideRainSheets = false; // no later frame clears it when the switch goes off before the first one
+    this.rain?.contextLost(); this.rain = null; this.cover = null; this.rainProgs = null; this.rainReplacing = false; if (this.rainState !== 'failed') this.rainState = 'none'; if (this.sky) this.sky.hideRainSheets = false; // no later frame clears it when the switch goes off before the first one
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
     this.grassProgs = null; this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecv = false; this.grassRecvBroken = false; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
