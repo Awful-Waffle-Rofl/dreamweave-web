@@ -11,7 +11,7 @@ import { wieldedWeapon, wornShield } from './wieldedWeapon.ts';
 export const BUFF_WAND_EXAMINE_MS = 5000;
 /** A put-back the client or server turned down waits this long (ms) before it is asked again; the fight goes on meanwhile. */
 export const PUT_BACK_RETRY_MS = 5000;
-/** After a monster on you breaks a round off, the next waits for this many quiet ms. */
+/** After a monster on you breaks a round off, the next waits for this many quiet ms (a pressing one does not). */
 export const BUFF_LULL_MS = 5000;
 /** A round waiting for mana is left for a monster in range after this long (ms), and left whatever after BUFF_MANA_ROUND_MS. */
 export const BUFF_MANA_PATIENCE_MS = 5000;
@@ -73,6 +73,11 @@ export function pickBuffWand<T extends BuffWandItem>(
 export class BuffRound {
   /** A round is under way: the assist has brought its caster out, or cast, and buffs are still due. */
   underWay = false;
+  /** The round recasts a buff with under REBUFF_S left (vtMacro.ts): no fight holds or cuts it, until it ends. */
+  pressing = false;
+  /** Such a round was left for want of mana with a monster on you: no other before this (ms). */
+  private pressAfter = -Infinity;
+  get mayPress(): boolean { return this.now() >= this.pressAfter; }
   /** A wield for the round is in flight: what is worn is between the two, and nothing is judged from it. */
   private wieldingSince: number | null = null;
   /** The caster whose wield ended with no answer, and until when it may still land. */
@@ -112,6 +117,8 @@ export class BuffRound {
   /** A new run: the casters are tried afresh. What is still to be put back stays. */
   newRun(): void {
     this.underWay = false;
+    this.pressing = false;
+    this.pressAfter = -Infinity;
     this.brokeAt = -Infinity;
     this.drySince = null;
     this.restUntil = -Infinity;
@@ -130,6 +137,7 @@ export class BuffRound {
 
   /**
    * Whether buffs wait for the fight: a monster is on you (`attacked`), or one broke a round off less than BUFF_LULL_MS ago.
+   * Not asked for a pressing round: it would end it.
    */
   lull(attacked: boolean): boolean {
     const t = this.now();
@@ -170,10 +178,20 @@ export class BuffRound {
     return true;
   }
 
+  /** A pressing round is out of mana with a monster on you: it is left at once, and the mana is let come back. */
+  pressDry(): void {
+    this.starve();
+    this.drySince = null;
+    this.pressAfter = this.now() + BUFF_MANA_REST_MS;
+  }
+
   /** A want of mana has emptied the wield under way, if there is one. */
   starve(): void { if (this.current) this.starved.add(this.current); }
   /** The round is no longer under way: its wield is judged as it stands. */
-  ended(): void { this.current = null; }
+  ended(): void {
+    this.current = null;
+    this.pressing = false;
+  }
 
   /**
    * Whether the caster may be wielded for these due families. A wield that landed nothing bars those it was for, and two of

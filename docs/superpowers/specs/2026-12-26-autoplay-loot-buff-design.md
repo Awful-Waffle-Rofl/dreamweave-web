@@ -75,20 +75,27 @@ VTank's behaviour, minus its two usual failures.
 **Which buffs (owner).** The planner's list as it stands: every attribute, every trained skill, armor, all protections and banes, regeneration
 and the weapon auras. A buff already up from gear at the same strength or better is not cast.
 
-**When.** The two thresholds are the owner's; both apply only while nothing is attacking the character.
+**When.** Changed 2027-01-01 (owner): under 10 minutes left is recast when the character is not fighting, and under 5 minutes left is recast
+whatever the character is doing. Before, no buff was cast under attack; with monsters arriving without a gap every buff ran out in a live run.
 
 | Situation | Buffs |
 |---|---|
-| A monster is attacking the character or coming at it | None, whatever is left on them |
+| A monster is attacking the character, coming at it or casting at it | Those under 5 minutes left, or not on the character; the rest wait |
 | Monsters in range, none of them on the character yet | Those under 5 minutes left, before the next attack starts |
-| Nothing in range, a corpse waiting | The corpse first, then buffs |
+| Nothing in range, a corpse waiting | A buff under 5 minutes left first, then the corpse; the other buffs after it |
 | Idle: nothing in range, no corpse waiting (patrol walking included) | Those under 10 minutes left |
 
+- A buff with under 5 minutes left is "pressing" when it can be cast now: not resting after misses, the mana for it is there, and the wand is in
+  hand or may be brought out (the empty-wield bar below). The time left counts any level: a better level just learned while a lower one is
+  still up waits for a lull.
+- A round that has a pressing buff is not held and not cut by a monster, including one that began in a lull, and it does not wait for the 5 quiet
+  seconds. It stays so until the round ends, and covers every buff with under 10 minutes left, so the wand comes out once. The fight resumes with
+  the weapon back. No attack is made while the round runs; healing and the other recharges still come first.
 - Once a round has begun, it covers every buff with under 10 minutes left, so the wand comes out once. The round must not reach past 10 minutes.
-- The first row is the owner's ruling of 2026-11-04 for the hunt loop, applied here. `fightHold` (`vtMacro.ts`) gives most of it, with two changes for
-  auto-play: its 60 second limit goes, so buffs wait for the lull however long the fight is, even if they run out; and it also holds in a Nav-only run,
-  where it is off today because it needs the combat module. The limit setting is also its on switch (0 turns it off), so "no limit" needs its own value.
-- A monster that arrives mid-round interrupts it. The fight weapon goes back in hand, and the round resumes in the next lull.
+- With nothing pressing, the owner's ruling of 2026-11-04 for the hunt loop applies: buffs wait for the lull however long the fight is, also in a
+  Nav-only run. `fightHold` (`vtMacro.ts`) keeps its 60 second limit for a routine without the assist; the limit setting is also its on switch (0
+  turns it off), so the assist's "no limit" has its own value.
+- A monster that arrives during a round with nothing pressing interrupts it. The fight weapon goes back in hand, and the round resumes in the next lull.
 - Buff gems, foods and potions are not used (call). The engine's buff-item step would otherwise eat food from the pack.
 
 **Wand.** No list to maintain. In order: a caster already in hand; the run's own wand (`WeaponChoice.wand`); any other carried caster whose wield requirements the
@@ -113,7 +120,7 @@ RynthAi's rules, on the existing loot pass.
 
 **Whose corpses.** The character's own kills. No fellowship or other corpses (call; RynthAi's default).
 
-**Order.** Fight, then loot, then idle buffs, then walk on; the 5 minute rebuff goes before a new fight (see "Buffing"). While monsters remain in range a corpse waits. Once it has waited 8 seconds it is looted
+**Order.** Fight, then loot, then idle buffs, then walk on; the 5 minute rebuff goes before the fight and a waiting corpse (see "Buffing", changed 2027-01-01). While monsters remain in range a corpse waits. Once it has waited 8 seconds it is looted
 if no monster is within 5 yards (4.6 m) and nothing is attacking the character (RynthAi's starvation rule).
 
 **Reach (owner: patrol area).**
@@ -255,13 +262,13 @@ Where this section and the text above differ, this section is what the code does
   asked again after a second, up to 3 times, and counts as no try of that corpse's.
 
 **Buffing**
-- After a monster's interruption the wand comes out again only after 5 quiet seconds; after a corpse, at once. A monster casting at the character holds buffs for 10 seconds from its last cast.
+- After a monster's interruption the wand comes out again only after 5 quiet seconds; after a corpse, at once. A monster casting at the character holds buffs for 10 seconds from its last cast. Neither holds a pressing buff (see "When").
 - A wand brought out with no cast landed bars the buffs it was for, 10 minutes; two such in 10 minutes bar all buffs until 10 minutes after the first. Rounds
   broken off by a monster, cut by the engine, or left for mana that has come back do not count.
 - A buff that keeps not landing rests 1, then 5, then 15 minutes.
 - A buff the round's own wand grants is cast anyway, so it stays when the wand goes back.
 - The shield gets no armor buffs from auto-play: the wand takes it off.
-- Out of mana: a cheaper buff first; else the round is left after 5 seconds with a monster in range, 30 without.
+- Out of mana: a cheaper buff first; else the round is left after 5 seconds with a monster in range, 30 without. A pressing round with a monster on the character is left at once, and no round is pressing again for 60 seconds.
 - No step of a round is waited on past 10 seconds. A wield the server answers late, up to 30 seconds, still has its weapon put back.
 - What is held when auto-play starts is what it fights with (owner). A wielded weapon whose skill is not yet read counts as usable; only one known to be
   untrained falls to the wand. Gear a round still owes counts as held at a restart, and the round's wand does not; a weapon the client only shows as

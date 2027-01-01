@@ -528,7 +528,8 @@ describe('auto-play with Buff and Loot, end to end', () => {
     invariants();
   });
 
-  it('2: attacked mid-round: the weapon back, the fight, the corpse, then the rest of the round with nothing recast', async () => {
+  it('2: attacked mid-round with 5 to 10 minutes left: the weapon back, the fight, the corpse, then the rest with nothing recast', async () => {
+    game.buffsAt(500);
     await start();
     await until(() => up() === 1, 30_000, 'the first buff');
     const hit = game.t;
@@ -537,7 +538,8 @@ describe('auto-play with Buff and Loot, end to end', () => {
     
     await until(() => !game.monsters.has(m), 20_000, 'the fight won');
     const dead = game.t;
-    expect([...allLines], [...allLines].join('|')).toContain(AUTO_STATUS.buffsHeld);
+    // Nothing here is due before a fight (a monster in Monster Range, all with 5 minutes or more), so the line waits for nothing.
+    expect(lines.join('|')).toMatch(/Buffs: 4 up/);
     await until(() => up() === 4 && corpsesDone() && geared(), 60_000, 'the corpse and the round');
     // The cast in flight may still go; none is begun while the monster lives.
     expect(game.log.filter((l) => l.what.startsWith('cast ') && l.at > hit + 500 && l.at < dead), trace()).toEqual([]);
@@ -548,16 +550,31 @@ describe('auto-play with Buff and Loot, end to end', () => {
     invariants();
   });
 
+  it('2: attacked mid-round with buffs not on you: the round runs through, then the fight', async () => {
+    await start();
+    await until(() => up() === 1, 30_000, 'the first buff');
+    const m = game.monster();
+    await until(() => up() === 4, 30_000, 'the round under attack');
+    expect(game.monsters.has(m)).toBe(true);
+    expect(wieldsOf(SWORD).filter((w) => w.at < game.landed.at(-1)!.at), trace()).toEqual([]);
+    await until(() => !game.monsters.has(m) && corpsesDone() && geared(), 60_000, 'the fight and the corpse');
+    expect(sorted(casts())).toEqual(sorted(BUFFS));
+    expect(wieldsOf(WAND)).toHaveLength(1);
+    armed();
+    invariants();
+  });
+
   // The step that first sees a kill's corpse has only asked for its description: the corpse is stood for, or idle work
   // (a buff round here, a patrol leg below) goes first.
-  for (const [mins, at] of [[5, 200], [10, 500]] as const) {
-    it(`3: under ${mins} minutes as a kill leaves its corpse, nothing else in range: the corpse first, then the buffs`, async () => {
+  for (const [mins, at, corpseFirst] of [[5, 200, false], [10, 500, true]] as const) {
+    it(`3: under ${mins} minutes as a kill leaves its corpse, nothing else in range: the ${corpseFirst ? 'corpse first, then the buffs' : 'buffs first, then the corpse'}`, async () => {
       game.buffsAt(1800);
       await start();
       game.monster();
       game.onKill = () => { game.buffsAt(at); };
       await until(() => up() === 4 && game.corpses.size === 1 && corpsesDone() && geared(), 60_000, 'both');
-      expect(picks().at(-1)!.at, trace()).toBeLessThan(wieldsOf(WAND)[0]!.at);
+      if (corpseFirst) expect(picks().at(-1)!.at, trace()).toBeLessThan(wieldsOf(WAND)[0]!.at);
+      else expect(picks()[0]!.at, trace()).toBeGreaterThan(game.landed.at(-1)!.at);
       expect(left([...game.corpses.keys()][0]!)).toEqual(['Stone Urn']);
       armed();
       invariants();

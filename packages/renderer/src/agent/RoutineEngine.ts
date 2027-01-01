@@ -1725,7 +1725,12 @@ export class RoutineEngine {
       // with Boost Loot Priority it comes first outright.
       if (lootDue && truthySetting(st.LootPriorityBoost) && !inRange) { /* loot first, below */ } else {
         const vt = this.vt;
-        const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: truthySetting(st.EnableBuffing) && p.modules.buffs && (vt.buffRoundUnderWay() || !(lootDue && !inRange)), idle: !inRange && !lootDue }));
+        const step = this.part(ROUTINE_PHASE.plan, () => {
+          const buffs = truthySetting(st.EnableBuffing) && p.modules.buffs;
+          // A corpse waiting with nothing in range holds the buffs; the buff assist still casts one with little time left (vtMacro.ts).
+          const corpseWaits = buffs && lootDue && !inRange && !vt.buffRoundUnderWay();
+          return vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: buffs && !corpseWaits, idle: !inRange && !lootDue, corpseWaits });
+        });
         this.watchCombatIdle(combat && inRange && !step, monsters.find((o) => o.dist <= range)?.name ?? null);
         // A route walk broken off for monsters the macro then has nothing to do about (no weapon, ...): not broken off for those again at once.
         if (yieldedFor && !step) this.ignoreYielded(yieldedFor, monsters);

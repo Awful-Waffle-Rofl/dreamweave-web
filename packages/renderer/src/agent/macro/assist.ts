@@ -8,16 +8,19 @@
  */
 export type AssistSettings = Record<string, string | number | boolean>;
 
-/** The buff assist: any carried caster, one round per lull, never under attack, the weapon put back. */
+/**
+ * The buff assist: any carried caster, one round per lull, the weapon put back. A fight holds the round, unless a buff has
+ * under REBUFF_S left (owner, 2027-01-01).
+ */
 export const BUFF_ASSIST = 'DreamWeaveBuffAssist';
 /** The caster (object id) the buff assist prefers when none is in hand; 0: none. */
 export const BUFF_ASSIST_WAND = 'DreamWeaveBuffWandId';
 /** The loot assist: own kills within a LootReach, the pack and burden limits, no mana draining, no Salvage without an Ust. */
 export const LOOT_ASSIST = 'DreamWeaveLootAssist';
 
-/** FightBeforeBuffs: the rebuff waits for the whole fight, however long, and in a run that does not fight too. */
+/** FightBeforeBuffs: a rebuff with REBUFF_S or more left waits for the whole fight, and in a run that does not fight too. */
 export const FIGHT_HOLD_NO_LIMIT = -1;
-/** Rebuff before the next fight at this many seconds left, and when idle at this many (owner rulings 2026-12-26). */
+/** Rebuff under this many seconds left whatever is going on, and when idle under this many (owner, 2026-12-26 and 2027-01-01). */
 export const REBUFF_S = 300;
 export const IDLE_REBUFF_S = 600;
 

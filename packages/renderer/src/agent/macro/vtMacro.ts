@@ -33,7 +33,7 @@ import { AgentApi } from '../AgentApi.ts';
 import { beyondSetting } from '../beyondVtank.ts';
 import type { AgentItem, AgentObject, AgentResult, AgentSelf } from '../types.ts';
 import { buffTimeText } from '../format.ts';
-import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type BuffPlanInput, type WeaponAura } from './buffPlan.ts';
+import { buildBuffFamilies, dueThreshold, planBuffs, WEAPON_AURAS, type BuffFamilies, type BuffPlanInput, type PlannedBuff, type WeaponAura } from './buffPlan.ts';
 import { blowPoints, buildCombatFamilies, casterAttackSpell, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
 import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
@@ -496,6 +496,8 @@ export class VtMacro {
   private buffsDue: number[] = [];
   /** A monster was in Monster Range at the last decision (a wait for mana gives way to it). */
   private monsterNear = false;
+  /** The last planning look found a buff that cannot wait for a fight or a corpse (buffStep). */
+  private buffUrgent = false;
   /**
    * The buff casts the server refused for want of mana: what counts as enough (what there was then plus the baseMana: the
    * server asks more than baseMana for a bane, ManaMod per worn piece), what there was, your maximum then, the maximum
@@ -629,7 +631,7 @@ export class VtMacro {
    */
   private bounded(work: Promise<AgentResult>, yields: boolean, abandon?: () => void): Promise<AgentResult> {
     const settings = this.lastSettings;
-    const threatened = (): boolean => yields && this.holdsForFight(settings, this.api.look({ radius: 80, max: MONSTER_LOOK_MAX }).nearby.filter((o) => o.kind === 'monster' && !o.dying));
+    const threatened = (): boolean => yields && this.holdsForFight(settings, this.monstersSeen());
     // One begun with the fight already on (a Force Buff round) is not ended by it.
     const already = threatened();
     return new Promise((resolve, reject) => {
@@ -1478,13 +1480,25 @@ export class VtMacro {
    */
   keepTarget?: ((o: { guid: number; dist: number; bearing: number }) => boolean) | null;
 
+  private monstersSeen(): AgentObject[] {
+    return this.api.look({ radius: 80, max: MONSTER_LOOK_MAX }).nearby.filter((o) => o.kind === 'monster' && !o.dying);
+  }
+
   /**
-   * The buff assist: no buff while any monster attacks you, comes at you (not one stuck) or has cast at you in the last
-   * BUFF_CAST_HOLD_MS, nor for the lull after one broke a round off. FightBeforeBuffs 0 turns this off.
+   * A monster attacks you, comes at you (not one stuck) or has cast at you in the last BUFF_CAST_HOLD_MS.
+   * FightBeforeBuffs 0: never.
+   */
+  private foeOnYou(settings: Record<string, string | number | boolean>, seen: AgentObject[]): boolean {
+    return Number(beyondSetting(settings, 'FightBeforeBuffs')) !== 0 && seen.some((o) => !!o.attackingYou
+      || (!!o.comingAtYou && !o.comingAtYouStuck) || (this.api.castAtYouAgoMs(o.guid) ?? Infinity) < BUFF_CAST_HOLD_MS);
+  }
+
+  /**
+   * The buff assist: no buff with a monster on you (foeOnYou), nor for the lull after one broke a round off. A pressing
+   * round (a buff under REBUFF_S left, BuffRound.pressing) is held by neither.
    */
   private holdsForFight(settings: Record<string, string | number | boolean>, seen: AgentObject[]): boolean {
-    return this.round.lull(Number(beyondSetting(settings, 'FightBeforeBuffs')) !== 0 && seen.some((o) => !!o.attackingYou
-      || (!!o.comingAtYou && !o.comingAtYouStuck) || (this.api.castAtYouAgoMs(o.guid) ?? Infinity) < BUFF_CAST_HOLD_MS));
+    return !this.round.pressing && this.round.lull(this.foeOnYou(settings, seen));
   }
 
   /**
@@ -1507,11 +1521,19 @@ export class VtMacro {
     const assist = assistOn(settings, BUFF_ASSIST);
     // What the last look left waiting is looked at afresh: buffStep sets it again while it holds.
     if (assist) this.buffHeld = null;
-    if (assist && this.holdsForFight(settings, this.api.look({ radius: 80, max: MONSTER_LOOK_MAX }).nearby.filter((o) => o.kind === 'monster' && !o.dying))) return null;
+    const held = assist && this.holdsForFight(settings, this.monstersSeen());
     const skills = this.skills();
     const barred = assist ? barredSchools(skills) : [];
     const spells = none || this.now() < this.noMagicUntil ? [] : this.spells(p.vtank.excludedScarabs).filter((s) => !barred.includes(s.school));
-    return this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, skills, me.level, stance, false);
+    const plan = (look: 'fight' | null) => this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, skills, me.level, stance, false, look);
+    if (held) {
+      plan('fight');
+      if (none || !this.buffUrgent) return null;
+      this.round.pressing = true;
+    }
+    const step = plan(null);
+    if (!step) this.round.pressing = false;
+    return step;
   }
 
   /**
@@ -1587,7 +1609,7 @@ export class VtMacro {
     return this.engagePool(settings, me, range).admits;
   }
 
-  decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean }): VtStep | null {
+  decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean; corpseWaits?: boolean }): VtStep | null {
     p = this.resolved(p);
     const fam = this.families();
     const range = num(settings.AttackDistance, vtOption('AttackDistance')!.default as number);
@@ -1630,8 +1652,8 @@ export class VtMacro {
     // Blacklisted monsters and ghosts are no targets (targetTracker.ts).
     const ts = trackerSettings(settings);
     const seen = snap.nearby.filter((o) => o.kind === 'monster' && !o.dying);
-    // DreamWeave fork, the buff assist: no buff with any monster attacking you or coming at you, a target or not, in range
-    // or not, combat on or off, and no limit to the wait (FightBeforeBuffs 0 turns this off).
+    // DreamWeave fork, the buff assist: with a monster on you, a target or not, in range or not, combat on or off, only a buff
+    // under REBUFF_S is cast; the rest wait however long it takes (FightBeforeBuffs 0 turns this off).
     const waitsForFight = assist && this.holdsForFight(settings, seen);
     this.targets.observe(seen, ts);
     const ghost = this.targets.checkHp((name) => (this.monsterFacts?.(name)?.maxHealth ?? 0) > 0, ts, (g) => this.unhitWhy(g, seen, me.indoors, range));
@@ -1777,10 +1799,18 @@ export class VtMacro {
       // Monster Range and no corpse waiting; else what is due before a fight. So the caster comes out once, and what it
       // took off is put back only when nothing is left to cast.
       this.monsterNear = monsters.length > 0;
-      const wide = !this.forced && (this.round.underWay || (ctx.idle && !this.monsterNear));
+      const plan = (look: 'fight' | 'other' | null): VtStep | null => {
+        const wide = !this.forced && (this.round.underWay || this.round.pressing || (ctx.idle && !this.monsterNear));
+        this.buffHeld = null;
+        return this.buffStep(p, settings, { buffing: true, idle: true }, fam, known.filter((s) => !barred.includes(s.school)), skills, me.level, stance, wide, look);
+      };
       const look = waitsForFight ? 'fight' : (!ctx.buffing && !this.forced) || typeof buffWand !== 'number' ? 'other' : null;
-      this.buffHeld = null;
-      const due = this.buffStep(p, settings, { buffing: true, idle: true }, fam, known.filter((s) => !barred.includes(s.school)), skills, me.level, stance, wide, look);
+      let due = plan(look);
+      // A buff under REBUFF_S goes before the fight and before a waiting corpse (owner): found by the look, planned for real.
+      if (look && this.buffUrgent && typeof buffWand === 'number' && (ctx.buffing || ctx.corpseWaits)) {
+        this.round.pressing = true;
+        due = plan(null);
+      }
       if (!due) {
         // Cut by the engine (buffing off in this call), not by the buffs: the wield is not counted against them.
         if (!ctx.buffing && this.round.underWay) this.round.cut();
@@ -1792,6 +1822,7 @@ export class VtMacro {
       // (Switched off mid-round: nothing is under way any more, and the round was cut, not wasted.)
       if (this.round.underWay) this.round.cut();
       this.round.underWay = false;
+      this.round.pressing = false;
       this.buffHeld = null;
       buff = this.fightHold(this.buffStep(p, settings, ctx, fam, spells, skills, me.level, stance, false), settings, ctx.combat, seen.filter((o) => monsters.some((m) => m.guid === o.guid)));
     }
@@ -2160,8 +2191,26 @@ export class VtMacro {
     }
     // Due and every one resting, or magic left out with buffs due: not still to cast, tried again later.
     const resting = assist && (t < this.noMagicUntil ? this.buffsDue.length > 0 : b.due.length > 0 && !open.length);
+    // The buff assist, out of mana for some: one the mana does cover goes first (cast() then has nothing to wait for).
+    const mana = this.api.self()?.mana.cur ?? 0;
+    const need = (x: { spell: PlanSpell }): number => this.manaNeed(x.spell.id, (this.manaShort?.mana ?? 0) + 1);
+    const tryable = assist ? open.filter((x) => !this.manaHeld(x.spell.id)) : open;
+    // Under REBUFF_S left, or not on you or your gear at all. Any level counts: a better one just learned can wait.
+    const lapsing = (x: PlannedBuff): boolean => {
+      const onItem = x.target === 'armor' || (x.target === 'weapon' && !x.spell.self) ? input.itemRemaining!(x.target, { ...x.spell, power: 0 }, x.aura) : null;
+      return Math.max(x.remaining ?? 0, this.familyRemaining(x.spell.category, 0) ?? 0, onItem ?? 0) < dueThreshold(REBUFF_S, x.spell.duration);
+    };
+    const late = assist ? open.filter(lapsing) : [];
+    // Those of them to be had now cannot wait (owner): mana for it, and the caster in hand or still to be brought out.
+    const paid = this.round.mayPress ? late.filter((x) => tryable.includes(x) && need(x) <= mana) : [];
+    const urgent = paid.length > 0 && (this.casterInHand() || this.round.mayWield(paid.map((x) => x.spell.category)));
     // Only looking (the buff assist: a fight or a corpse comes first, or there is no caster): nothing is said or cast.
-    if (look) { this.buffHeld = this.buffProblem !== null ? null : resting ? 'retry' : look === 'fight' && open.length > 0 ? 'fight' : null; return null; }
+    if (look) {
+      this.buffUrgent = urgent;
+      const wait = late.length && !urgent ? (paid.length ? 'retry' : 'mana') : open.length ? 'fight' : null;
+      this.buffHeld = this.buffProblem !== null ? null : resting ? 'retry' : look === 'fight' ? wait : null;
+      return null;
+    }
     // A wield left behind by its step: nothing more of the round until it has ended.
     if (assist && this.round.wielding) return null;
     // A family you know only Other spells of: said once (not every buff cycle), never cast on you.
@@ -2188,6 +2237,7 @@ export class VtMacro {
       if (!nx) this.forced = null;
       else {
         if (assist) this.round.underWay = true;
+        if (urgent) this.round.pressing = true;
         const mode = toMagicFirst(`force buff: ${nx.why}${this.levelNote(nx)}${this.leftNote(nx)}`);
         if (mode) return mode;
         const category = nx.spell.category;
@@ -2220,13 +2270,15 @@ export class VtMacro {
         } };
       }
     }
-    // The buff assist, out of mana for some: one the mana does cover goes first (cast() then has nothing to wait for).
-    const mana = this.api.self()?.mana.cur ?? 0;
-    const need = (x: { spell: PlanSpell }): number => this.manaNeed(x.spell.id, (this.manaShort?.mana ?? 0) + 1);
-    const tryable = assist ? open.filter((x) => !this.manaHeld(x.spell.id)) : open;
-    const short = assist && this.manaShort ? tryable : [];
+    const short = assist && (this.manaShort || this.round.pressing) ? tryable : [];
     const next = ctx.buffing ? short.find((x) => need(x) <= mana) ?? tryable[0] : undefined;
     if (assist) {
+      // A pressing round with no mana for any more and a monster on you: left at once, no wand in hand waiting for it.
+      if (next && this.round.pressing && need(next) > mana && this.foeOnYou(settings, this.monstersSeen())) {
+        this.round.pressDry();
+        this.buffHeld = 'mana';
+        return null;
+      }
       const dry = !!next && !!this.manaShort && need(next) > mana;
       this.buffHeld = dry || (!next && tryable.length < open.length) ? 'mana' : resting ? 'retry' : null;
       if (this.round.leaveForMana(dry, this.monsterNear, !!next && need(next) <= mana)) { this.round.ended(); return null; }
@@ -2256,6 +2308,8 @@ export class VtMacro {
         this.round.wieldingFor(categories);
       }
       this.round.underWay = true;
+      // Begun or gone on with in a lull: a monster arriving from here on does not cut it.
+      if (urgent) this.round.pressing = true;
     }
     const mode = toMagicFirst(`buff: ${next.why}${this.levelNote(next)}${this.leftNote(next)}`);
     if (mode) return { ...mode, spell: next.spell.name };
