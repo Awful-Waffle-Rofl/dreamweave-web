@@ -15,6 +15,8 @@ Logs web-client sessions into a LOCAL or private server, runs cases of a release
   `--no-page` is required: the tool serves this worktree itself as the agent TEST build. On a private realm (`tools/playtest/realm`) the realm's page and accounts are used as given.
 - **Output** (`--out`, default `verification/release-check/`): `report.json` and `summary.md`, rewritten after every case; a screenshot and
   chat tail per client for a case that did not pass. Exit 0 all pass, 1 any fail, 2 setup, 3 any blocked but no fail.
+- **The report** holds every selected case from the start (`blocked: not run` until it has run). A failed restore gives exit 3 and is
+  marked in the table, as is a case with a part for a person. Chat lines reach a case without their channel prefix.
 - **Status rules:** a failed check is `fail`. A case that cannot reach its starting point, makes no check, skips a part or runs out of time
   is `blocked`, never `pass`. `ctx.restore` undos run afterwards in reverse order, also after a failure or a time-out. What no script
   can check goes in `ctx.person(text)`: it is listed in the result and does not change the status.

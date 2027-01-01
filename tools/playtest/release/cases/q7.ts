@@ -1,45 +1,80 @@
-/** Q-7: directions respect what you may use (ACE #2925, #2957). A new character, because staff can switch portal rules off. */
+/**
+ * Q-7: directions respect what you may use (ACE #2925, #2957). The plan pins three spots inside dungeons, which the server refuses
+ * (Pins/PinPlaceRule.cs), so each place is reached by a quest step that lies in it (Content/quest-guides), asked with `/navto quest` from realm 0.
+ * A new character, because staff can switch portal rules off.
+ */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { lineEvidence, recall, summon, teleloc, type Spot } from './common.ts';
+import { firstMatch } from '../lib.ts';
+import { holtburgRealm0, qst, realmOf, row, target } from '../quests.ts';
+import { xpForLevel } from '../xp.ts';
+import { summon } from './common.ts';
 
-const AWAY: Spot = { cell: 0xa9b40019, x: 84, y: 7.1, z: 94.005 }; // Holtburg
-/** The lines that end a /navto answer: a route (its last line), or one line saying why there is none. */
-const END = /Type \/navto again|cannot use|No route found|planner|Navigation|There is no|pin/i;
+const ROUTE = /^\d+\/\d+ /;
+const NO_ROUTE = /No route found\./;
 
-async function routeTo(ctx: CaseContext, label: string, spot: Spot, expect: RegExp): Promise<void> {
-  const { staff, plain } = ctx;
-  await teleloc(ctx, staff, spot);
-  await summon(ctx, staff, plain);
-  await plain.send('/pin clear all', { timeoutMs: 3000, quietMs: 600 });
-  const pinned = await plain.send('/pin here', { timeoutMs: 4000, quietMs: 800 });
-  ctx.log(`  /pin here: ${pinned.join(' | ') || 'no answer'}`);
-  // PinPlaceRule.cs: the server pins nothing inside a dungeon, so such a destination cannot be reached this way.
-  if (pinned.some((l) => /can't be placed inside a dungeon/i.test(l))) return ctx.skip(label, `no pin can be set at ${spot.cell.toString(16)}: ${pinned.join(' | ')}`);
-  await teleloc(ctx, staff, AWAY);
-  await summon(ctx, staff, plain);
-  let lines: string[] = [];
+async function onStep(ctx: CaseContext, guide: string, stamps: string[]): Promise<string | null> {
+  await ctx.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 });
+  await target(ctx);
+  for (const s of stamps) { const bad = await qst(ctx.staff, 'stamp', s); if (bad) return bad; }
+  const tracked = await ctx.plain.send(`/quest track ${guide}`, { until: /Tracking:|No quest|locked|can only|requires|needs|not /i, timeoutMs: 6000 });
+  if (!tracked.some((l) => l.includes('Tracking:'))) return `could not track ${guide}: ${tracked.slice(-3).join(' | ') || 'no answer'}`;
+  await ctx.plain.sleep(2000); // the quest pin follows the tracker
+  return null;
+}
+
+/** The server's answer to `/navto quest`: a route's lines or a refusal; null when it gave neither. */
+async function navto(ctx: CaseContext): Promise<string[] | null> {
   for (let tries = 0; tries < 4; tries++) {
-    lines = await plain.send('/navto 1', { until: END, timeoutMs: 20_000 });
-    await plain.sleep(1500);
-    if (!lines.some((l) => /still starting|too quickly/i.test(l))) break;
+    const lines = await ctx.plain.send('/navto quest', { until: /Type \/navto again|No route found|cannot use|still starting|too quickly/i, timeoutMs: 20_000 });
+    await ctx.plain.sleep(1500);
+    if (lines.some((l) => /still starting|too quickly/i.test(l))) continue;
+    return firstMatch(lines, ROUTE) !== undefined || firstMatch(lines, /No route found|cannot use/) !== undefined ? lines : null;
   }
-  ctx.require(lines.length > 0, `${label}: /navto 1 answered nothing`);
-  const hit = lineEvidence(lines, expect);
-  ctx.check(label, hit.ok, hit.ok ? hit.evidence : `${hit.evidence}; /pin here said: ${pinned.join(' | ')}`);
+  return null;
+}
+
+async function trapDoor(ctx: CaseContext, label: string): Promise<void> {
+  // Dranith Menacet (14428) stands in landblock 0x5276, the plan's Trap Door place.
+  const why = await onStep(ctx, 'ElysasFavor', [row('ElysasFavor', 'spherule')]);
+  if (why) return ctx.skip(label, why);
+  const lines = await navto(ctx);
+  if (!lines) return ctx.skip(label, '/navto quest gave no route and no refusal');
+  const hit = firstMatch(lines, /^\d+\/\d+ .*Trap Door/i);
+  ctx.check(label, hit !== undefined, hit ?? `no Trap Door step; got: ${lines.slice(-6).join(' | ')}`);
+}
+
+async function levelLimit(ctx: CaseContext, label: string): Promise<void> {
+  const level = (await ctx.plain.self()).level;
+  if (level >= 100) return ctx.skip(label, `the character is level ${level}; the portal's limit of 100 needs one below it`);
+  // The Apostate Nexus Gateway (40810) stands in landblock 0x0110, behind a portal for level 100 and up.
+  const why = await onStep(ctx, 'NexusCrawl', ['NexusCrawlStarted0509', row('NexusCrawl', 'enter')]);
+  if (why) return ctx.skip(label, why);
+  const low = await navto(ctx);
+  if (!low) return ctx.skip(label, '/navto quest gave no route and no refusal');
+  // The control: the same request from the same spot by the same character, raised past the limit, must find a way.
+  const xp = (await xpForLevel(150)) - (await xpForLevel(level));
+  await ctx.staff.send(`@grantxp ${ctx.plain.name} ${xp}`, { until: /granted|Usage|not found/i, timeoutMs: 8000 });
+  await ctx.plain.waitFor(async () => (await ctx.plain.self()).level >= 150, 20_000);
+  await ctx.plain.sleep(2000);
+  const high = await navto(ctx);
+  if (!high || firstMatch(high, ROUTE) === undefined) return ctx.skip(label, `no route at level ${(await ctx.plain.self()).level} either, so the level limit cannot be told from another cause: ${(high ?? []).slice(-3).join(' | ')}`);
+  const hit = firstMatch(low, NO_ROUTE);
+  ctx.check(label, hit !== undefined, `at level ${level}: ${hit ?? low.slice(-4).join(' | ')}; control at level 150: ${firstMatch(high, ROUTE)}`);
 }
 
 export const q7: ReleaseCase = {
   id: 'Q-7',
   title: 'Directions respect what you may use',
-  needs: { clients: ['staff', 'plain'] },
-  timeLimitS: 240,
+  needs: { clients: ['staff', { role: 'plain', level: 50 }] },
+  timeLimitS: 300,
   async run(ctx: CaseContext) {
-    ctx.restore('clear the pins', (c) => c.plain.send('/pin clear all', { timeoutMs: 3000, quietMs: 600 }));
-    // From the Marketplace the staff is in the default realm a player routes in.
-    await recall(ctx, ctx.staff, '/mp', 0x01f5);
-    await routeTo(ctx, 'PK-only portal is named', { cell: 0x02e3015a, x: 60.4, y: -55.6, z: 12.1 }, /The only way there is Judging Station, which you cannot use: non-player killers may not use it\./);
-    await routeTo(ctx, 'a route with a Trap Door step', { cell: 0x527601cf, x: 30, y: -220, z: 12 }, /^\d+\/\d+ .*Trap Door/i);
-    // A new character is level 1; the dungeon's portal needs 100.
-    await routeTo(ctx, 'a level limit gives No route found', { cell: 0x01100133, x: 40, y: -130, z: -65.99 }, /No route found\./);
+    ctx.restore('untrack', (c) => c.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
+    await holtburgRealm0(ctx);
+    await summon(ctx, ctx.staff, ctx.plain);
+    const realm = await realmOf(ctx.plain);
+    ctx.require(realm.includes('id=0 '), `not in realm 0: ${realm}`);
+    ctx.skip('PK-only portal is named', 'no way to ask: no pin can be set in a dungeon, no quest guide step lies in landblock 0x02E3, and `/test navto` answers with a reason code only, not the planner\'s sentence (Player_AutoTest.cs AutoTestNavReason)');
+    await trapDoor(ctx, 'a route with a Trap Door step');
+    await levelLimit(ctx, 'a level limit gives No route found');
   },
 };

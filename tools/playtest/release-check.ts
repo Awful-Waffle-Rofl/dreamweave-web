@@ -16,7 +16,7 @@ import { join, resolve } from 'node:path';
 import { REPO } from '../lib/game-session.ts';
 import { runLive } from '../lib/perf-preflight.ts';
 import { CASES } from './release/cases/index.ts';
-import { buildReport, EXIT_SETUP, exitCode, runCases, selectCases, summaryMarkdown, type CaseResult, type ReleaseCase, type ReportMeta } from './release/lib.ts';
+import { buildReport, EXIT_SETUP, exitCode, realDeadline, runCases, selectCases, summaryMarkdown, withNotRun, type CaseResult, type ReleaseCase, type ReportMeta } from './release/lib.ts';
 import { LiveProvider, redact } from './release/client.ts';
 import { prepareClients } from './release/prepare.ts';
 import { xpForLevel } from './release/xp.ts';
@@ -36,12 +36,7 @@ function write(out: string, meta: ReportMeta, results: CaseResult[]): void {
   }
 }
 
-async function run(cases: ReleaseCase[], out: string): Promise<number> {
-  const meta: ReportMeta = {
-    startedAt: new Date().toISOString(),
-    clientCommit: arg('--commit') ?? commit(),
-    serverBuild: arg('--server-build') ?? 'not told by the server (no in-game version command; pass --server-build)',
-  };
+async function run(cases: ReleaseCase[], out: string, meta: ReportMeta): Promise<number> {
   const provider = new LiveProvider((line) => console.log(redact(line)));
   try {
     // A staff client that cannot open is a setup problem, not twelve blocked cases.
@@ -53,12 +48,12 @@ async function run(cases: ReleaseCase[], out: string): Promise<number> {
       prepare: (ctx, specs) => prepareClients(ctx, specs, { xpForLevel }),
       log: (line) => console.log(redact(line)),
       evidence: (id, ports) => { const dir = join(out, id); mkdirSync(dir, { recursive: true }); return provider.evidence(dir, ports); },
-    }, (done) => write(out, meta, done));
+    }, (done) => write(out, meta, withNotRun(cases, done)));
     console.log(redact(summaryMarkdown(buildReport(meta, results))));
     console.log(`release check: report in ${out}`);
     return exitCode(results);
   } finally {
-    await provider.close().catch(() => undefined);
+    await realDeadline(60_000, () => provider.close().catch(() => undefined), () => undefined);
   }
 }
 
@@ -71,10 +66,17 @@ async function main(): Promise<number> {
   try { cases = selectCases(CASES, arg('--cases') ?? ''); } catch (e) { console.error((e as Error).message); return EXIT_SETUP; }
   const out = resolve(arg('--out') ?? join(REPO, 'verification', 'release-check'));
   mkdirSync(out, { recursive: true });
-  if (!cases.some((c) => (c.needs.clients ?? []).length > 0)) return run(cases, out);
+  const meta: ReportMeta = {
+    startedAt: new Date().toISOString(),
+    clientCommit: arg('--commit') ?? commit(),
+    serverBuild: arg('--server-build') ?? 'not told by the server (no in-game version command; pass --server-build)',
+  };
+  // Before anything can fail: an earlier run's report is gone, and this one says "not run" for every case until it has run.
+  write(out, meta, withNotRun(cases, []));
+  if (!cases.some((c) => (c.needs.clients ?? []).length > 0)) return run(cases, out, meta);
   const refused = shardTargetProblem([{ label: 'AC_URL', value: process.env.AC_URL }, { label: 'AC_BASE', value: process.env.AC_BASE }, { label: 'AC_BRIDGE', value: process.env.AC_BRIDGE }]);
   if (refused) { console.error(refused); return EXIT_SETUP; }
-  return runLive(() => run(cases, out));
+  return runLive(() => run(cases, out, meta));
 }
 
 main().then((c) => process.exit(c), (e) => { console.error(redact(String((e as Error)?.stack ?? e))); process.exit(EXIT_SETUP); });

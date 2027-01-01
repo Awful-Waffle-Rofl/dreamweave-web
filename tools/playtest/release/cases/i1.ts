@@ -79,6 +79,7 @@ export const i1: ReleaseCase = {
     const next = await plain.waitLine(/I have taken nothing\./, await offer(plain), 8000);
     const hit = lineEvidence(next.lines, /That will cost (\d+) Blank Augmentation Gem/);
     const after = Number(/That will cost (\d+)/.exec(hit.evidence)?.[1] ?? NaN);
-    ctx.check('the old gem still adds one', hit.ok && after > price, `price before the old gem ${price}; after: ${hit.evidence}`);
+    // The price is a Fibonacci step, so one more gem is exactly the next one: 5 then 8.
+    ctx.check('the old gem still adds one', hit.ok && after === price + PRICES[3]!, `price before the old gem ${price}; after: ${hit.evidence}`);
   },
 };

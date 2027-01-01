@@ -88,6 +88,9 @@ export interface SendOptions {
 
 const POLL_MS = 250;
 
+/** A chat line without its channel: the page gives "(system) 1/3 Take ...", and every check reads the line itself. */
+export const unprefixed = (line: string): string => line.replace(/^\([\w-]+\)\s+/, '');
+
 /** A ClientPort with the waiting built on top. `alive` throws once the case's time is up, so an abandoned case stops driving the game. */
 export class ReleaseClient {
   constructor(private readonly port: ClientPort, private readonly clock: Clock = realClock, private readonly alive: () => void = () => {}, readonly as: string = port.role) {}
@@ -103,7 +106,9 @@ export class ReleaseClient {
   }
 
   mark(): Promise<number> { this.alive(); return this.port.mark(); }
-  linesSince(mark: number): Promise<string[]> { this.alive(); return this.port.linesSince(mark); }
+  /** Chat since `mark`, channel prefixes removed: the one place, for every reader. */
+  linesSince(mark: number): Promise<string[]> { this.alive(); return this.lines(mark); }
+  private async lines(mark: number): Promise<string[]> { return (await this.port.linesSince(mark)).map(unprefixed); }
   self(): Promise<Self> { this.alive(); return this.port.self(); }
   inventory(): Promise<Item[]> { this.alive(); return this.port.inventory(); }
   dialogs(): Promise<Dialog[]> { this.alive(); return this.port.dialogs(); }
@@ -128,7 +133,7 @@ export class ReleaseClient {
   /** The first chat line after `since` that matches, with every line seen up to then. */
   async waitLine(re: RegExp, since: number, timeoutMs = 8000): Promise<{ line: string | null; lines: string[] }> {
     let lines: string[] = [];
-    const line = await this.waitFor(async () => { lines = await this.port.linesSince(since); return firstMatch(lines, re) ?? null; }, timeoutMs);
+    const line = await this.waitFor(async () => { lines = await this.lines(since); return firstMatch(lines, re) ?? null; }, timeoutMs);
     return { line, lines };
   }
 
@@ -145,7 +150,7 @@ export class ReleaseClient {
     for (;;) {
       this.alive();
       await this.clock.sleep(POLL_MS);
-      const next = await this.port.linesSince(since);
+      const next = await this.lines(since);
       if (next.length !== lines.length) { lines = next; changed = this.clock.now(); }
       if ((lines.length > 0 && this.clock.now() - changed >= quiet) || this.clock.now() >= end) return lines;
     }
@@ -396,7 +401,10 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
   expired = true;
   closed = true;
 
-  if (caseStatus(checks, stopped).status !== 'pass' && deps.evidence) artifacts = await deps.evidence(kase.id, ports).catch((e) => { restoreErrors.push(`evidence: ${message(e)}`); return []; });
+  if (caseStatus(checks, stopped).status !== 'pass' && deps.evidence) {
+    const gather = deps.evidence;
+    artifacts = await deadline<string[]>(RESTORE_LIMIT_MS, () => gather(kase.id, ports), () => { restoreErrors.push('evidence: not finished in time'); return []; }).catch((e) => { restoreErrors.push(`evidence: ${message(e)}`); return []; });
+  }
 
   const raw = clients(() => {});
   for (const r of restores.reverse()) {
@@ -406,9 +414,12 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
     } catch (e) { restoreErrors.push(`${r.label}: ${message(e)}`); }
   }
   for (const c of raw.all) {
-    try { restoreErrors.push(...await resetClient(c)); } catch (e) { restoreErrors.push(`${c.name}: reset failed: ${message(e)}`); }
+    try { restoreErrors.push(...await deadline<string[]>(RESTORE_LIMIT_MS, () => resetClient(c), () => [`${c.name}: reset not finished in time`])); } catch (e) { restoreErrors.push(`${c.name}: reset failed: ${message(e)}`); }
   }
-  for (const p of ports) await deps.provider.done(p).catch((e) => restoreErrors.push(`${p.name}: close failed: ${message(e)}`));
+  for (const p of ports) {
+    await deadline<boolean>(RESTORE_LIMIT_MS, async () => { await deps.provider.done(p); return true; }, () => { restoreErrors.push(`${p.name}: close not finished in time`); return false; })
+      .catch((e) => restoreErrors.push(`${p.name}: close failed: ${message(e)}`));
+  }
 
   const s = caseStatus(checks, stopped);
   return { id: kase.id, title: kase.title, ...s, checks, restoreErrors, forPerson, artifacts, durationMs: clock.now() - started };
@@ -434,7 +445,15 @@ export const EXIT_BLOCKED = 3;
 export function exitCode(results: readonly CaseResult[]): number {
   if (results.length === 0) return EXIT_SETUP;
   if (results.some((r) => r.status === 'fail')) return EXIT_FAIL;
-  return results.some((r) => r.status === 'blocked') ? EXIT_BLOCKED : EXIT_PASS;
+  // A restore that failed leaves something behind in the world, so the run is not a clean pass.
+  return results.some((r) => r.status === 'blocked' || (r.restoreErrors?.length ?? 0) > 0) ? EXIT_BLOCKED : EXIT_PASS;
+}
+
+export const NOT_RUN = 'not run';
+
+/** Every selected case, in order: its result, or `blocked: not run`. The report always holds all of them, so a killed run cannot read as green. */
+export function withNotRun(selected: readonly ReleaseCase[], done: readonly CaseResult[]): CaseResult[] {
+  return selected.map((c) => done.find((r) => r.id === c.id) ?? { id: c.id, title: c.title, status: 'blocked', reason: NOT_RUN, checks: [], restoreErrors: [], forPerson: [], artifacts: [], durationMs: 0 });
 }
 
 /** `all`, or a comma list of ids (any case), in the order the case list has them. An unknown id is an error. */
@@ -463,7 +482,7 @@ export function summaryMarkdown(r: Report): string {
     '',
     '| Case | Result | Checks | Seconds | Title | Why |',
     '|---|---|---|---|---|---|',
-    ...r.cases.map((c) => `| ${c.id} | ${c.status.toUpperCase()} | ${c.checks.filter((x) => x.state === 'pass').length}/${c.checks.length} | ${Math.round(c.durationMs / 1000)} | ${cell(c.title)} | ${cell(c.reason ?? '')} |`),
+    ...r.cases.map((c) => `| ${c.id} | ${c.status.toUpperCase()}${(c.restoreErrors?.length ?? 0) > 0 ? ' + RESTORE PROBLEM' : ''}${(c.forPerson?.length ?? 0) > 0 ? ' + FOR A PERSON' : ''} | ${c.checks.filter((x) => x.state === 'pass').length}/${c.checks.length} | ${Math.round(c.durationMs / 1000)} | ${cell(c.title)} | ${cell(c.reason ?? '')} |`),
   ];
   for (const c of r.cases) {
     lines.push('', `## ${c.id} ${c.status.toUpperCase()}`, '');
