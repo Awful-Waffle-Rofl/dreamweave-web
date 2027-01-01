@@ -167,8 +167,8 @@ export class VtMacro {
   private fam: Families | null = null;
   /** Debuffs this macro cast (the Monsters tab's recast timing). */
   readonly castLog: Array<{ guid: number; category: number; at: number; duration: number }> = [];
-  /** Consumables already sent for examination (their kit / food properties). */
-  private asked = new Set<number>();
+  /** When each carried item with no record was last examined (examine below; ms, the macro's clock). */
+  private asked = new Map<number, number>();
   /** Monsters this macro attacked or cast at, by guid (their deaths are its kills, for looting). */
   private fought = new Map<number, { name: string; at: number }>();
   private eventMark = 0;
@@ -1106,10 +1106,10 @@ export class VtMacro {
     // (BUG.autowield-full-pack-spam: the refusal pair ~105 times a minute for 7+ minutes).
     return this.api.inventory().filter((i) => (!want || want.has(i.name.toLowerCase())) && (i.where === 'equipped' || !this.api.equipHeld(i.guid))).map((i) => {
       const d = this.api.itemData(i.guid);
-      // Listed items, and carried ammunition and wielded launchers (their AmmoType / DamageType pick the arrows), are examined quietly once.
+      // Listed items, and carried ammunition and wielded launchers (their AmmoType / DamageType pick the arrows), are examined quietly.
       // So are wielded melee weapons: their DamageType / AttackType / WeaponType set the power bar (attackPower.ts).
       const wantsData = want || look.has(i.name.toLowerCase()) || /MissileAmmo/.test(i.fits ?? i.slot ?? '') || ((i.itemType ?? 0) & 0x100) !== 0 || (i.where === 'equipped' && ((i.itemType ?? 0) & 0x1) !== 0);
-      if (!d && wantsData && !this.asked.has(i.guid)) { this.asked.add(i.guid); void this.api.appraise(i.guid, { quiet: true }); }
+      if (!d && wantsData) this.examine(i.guid);
       // The examination's spells by id (a weapon's cast-on-strike, a grenade's; itemDebuffs.ts). The id index is one pass over the
       // whole spell table (about 13-16 ms at 4x CPU throttle in the first decide), so it is asked for only by an item that lists spells.
       const ids = d?.spells?.length ? this.spellIdsByName() : null;
@@ -1125,6 +1125,18 @@ export class VtMacro {
       };
     });
   }
+
+  /**
+   * A quiet examination of a carried item that has no record, at most once every REEXAMINE_MS: the answer may be lost,
+   * or the client may no longer hold it, and without it the item is not known for what it is (a kit for a kit).
+   */
+  private examine(guid: number): void {
+    const t = this.now();
+    if (t - (this.asked.get(guid) ?? -Infinity) < VtMacro.REEXAMINE_MS) return;
+    this.asked.set(guid, t);
+    void this.api.appraise(guid, { quiet: true });
+  }
+  static readonly REEXAMINE_MS = 30_000;
 
   /** Spell ids by lower-case name, from the era's spell table (an examination lists spells by name). */
   private spellIdsByName(): Map<string, number> | null {
@@ -1420,7 +1432,7 @@ export class VtMacro {
         // A ring, a wand or a coat whose own spell is a dispel would be put on by a Use (useWouldPutOn), not used.
         if (i.where === 'equipped' || useWouldPutOn(i.itemType)) continue;
         const d = this.api.itemData(i.guid);
-        if (!d) { if (/gem|food|potion|misc/i.test(i.type ?? '') && !this.asked.has(i.guid)) { this.asked.add(i.guid); void this.api.appraise(i.guid, { quiet: true }); } continue; }
+        if (!d) { if (/gem|food|potion|misc/i.test(i.type ?? '')) this.examine(i.guid); continue; }
         const sid = d.did?.[28];
         // The buff items' hold (itemHeld): a refused use (mana, Arcane Lore, a wield it needs) waits 30 s, not the next
         // step; every 500 ms before (BUG.autowield-full-pack-spam sweep). Another dispel item is tried meanwhile.
