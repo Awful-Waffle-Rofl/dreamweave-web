@@ -14,6 +14,13 @@ const OUTSIDE = { cell: 0xa9b4002b, x: 139.0, y: 50.0, z: 94.01 };
 const SHOPKEEPER = 'Shopkeeper Renald the Elder';
 /** The control for the beam: outdoors at 128.5, 5 (ace_world_prod landblock_instance, cell 0xA9B40029), in view past the shop. */
 const OUTDOORS = 'Renald the Eldest';
+/** 46 m north of the shopkeeper, for a picture with more sky over the roof. */
+const FARTHER = { cell: 0xa9b4002b, x: 139.0, y: 64.0, z: 94.01 };
+/** Facing 24 degrees west of south (qw, qz): the shop is then left of the middle, not behind the health bars at the top. */
+async function look(c: ReleaseClient, at: { cell: number; x: number; y: number; z: number }): Promise<void> {
+  await c.send(`@teleloc 0x${at.cell.toString(16).toUpperCase()} ${at.x} ${at.y} ${at.z} 0.2079 0 0 0.9781`, { timeoutMs: 3000, quietMs: 600 });
+  await c.sleep(2000);
+}
 const ROWS = "[...document.querySelectorAll('#dw-pins-window .dwqp-ind-row')].map((r) => ({ label: (r.querySelector('.dwqp-label') || {}).textContent || '', where: (r.querySelector('.dwqp-where') || {}).textContent || '', slot: r.dataset.slot || '', on: !!r.querySelector('.dwqp-nav.dwqp-on') }))";
 const DOTS = "(window.__ac.gameUI.hudState.radarDots || []).filter((d) => d.edge && d.name === 'Shopkeeper Renald the Elder').map((d) => ({ name: d.name, label: d.label, color: d.color, dx: Math.round(d.dx), dz: Math.round(d.dz) }))";
 interface PinRow { label: string; where: string; slot: string; on: boolean }
@@ -45,10 +52,6 @@ export const b7: ReleaseCase = {
     ctx.restore('clear the pin', async (raw) => {
       await raw.staff.evaluate(`(() => { const row = document.querySelector('#dw-pins-window .dwqp-ind-row[data-slot="${pin.slot}"]'); if (!row) return; const b = [...row.querySelectorAll('button')].find((x) => /clear|remove|delete/i.test((x.getAttribute('aria-label') || '') + ' ' + x.title)); if (b) b.click(); })()`);
     });
-    await click(c, `#dw-pins-window .dwqp-ind-row[data-slot="${pin.slot}"] .dwqp-nav`);
-    const on = await c.waitFor(async () => (await rows(c)).find((r) => r.slot === pin.slot && r.on), 8000);
-    ctx.check('Directions turns on for the pin', on !== null, on ? `row "${on.label}" ${on.where}, Directions pressed` : 'the Directions button did not stay pressed');
-
     const other = await until<number>(c, nearbyGuid(OUTDOORS), 10_000);
     let control: PinRow | null = null;
     if (other) {
@@ -64,8 +67,13 @@ export const b7: ReleaseCase = {
       });
     }
     await teleloc(ctx, c, OUTSIDE);
-    // Face south, to the shop.
-    await c.send(`@teleloc 0x${OUTSIDE.cell.toString(16).toUpperCase()} ${OUTSIDE.x} ${OUTSIDE.y} ${OUTSIDE.z} 0 0 0 1`, { timeoutMs: 3000, quietMs: 600 });
+    await look(c, OUTSIDE);
+    // The Quests window shut, so the sky left of the middle is free for the beam.
+    await c.evaluate("(() => { const x = document.querySelector('#dw-quests-pins .dwqp-x'); if (x) x.click(); })()");
+    // Directions from out here: beside the person the client counts it as arrived and turns them off again.
+    await click(c, `#dw-pins-window .dwqp-ind-row[data-slot="${pin.slot}"] .dwqp-nav`);
+    const on = await c.waitFor(async () => (await rows(c)).find((r) => r.slot === pin.slot && r.on), 8000);
+    ctx.check('Directions turns on for the pin', on !== null, on ? `row "${on.label}" ${on.where}, Directions pressed` : 'the Directions button did not stay pressed');
     await c.sleep(10_000); // drawn frames, so the beams are up
     const row = (await rows(c)).find((r) => r.slot === pin.slot);
     const metres = /(\d+(?:\.\d+)?)\s*m\b/.exec(row?.where ?? '');
@@ -75,6 +83,10 @@ export const b7: ReleaseCase = {
     if (total === 0) ctx.skip('a dot for the pin on the radar', 'the radar holds no dot at all, so it was not computed: see the picture');
     else ctx.check('a dot for the pin on the radar', dots.length === 1, oneLine(`${dots.map((d) => `"${d.name}" ${d.label} ${d.color} at dx ${d.dx} dz ${d.dz}`).join('; ') || 'no pin dot'} (${total} radar dots)`));
     await snap(ctx, c, 'b7-outside');
-    ctx.person(`a beam over the shop (the beam is a 3D mesh with no element to read): look at b7-outside.png. ${control ? `Control: ${OUTDOORS} stands outdoors and is pinned too (${(await rows(c)).find((r) => r.slot === control.slot)?.where ?? ''}), so a second beam belongs right of the shop` : 'No control: the outdoor person could not be pinned'}`);
+    await teleloc(ctx, c, FARTHER);
+    await look(c, FARTHER);
+    await c.sleep(10_000);
+    await snap(ctx, c, 'b7-outside-farther');
+    ctx.person(`a beam over the shop (the beam is a 3D mesh with no element to read): look at b7-outside.png and b7-outside-farther.png (the shop is left of the middle, clear of the HUD bars). ${control ? `Control: ${OUTDOORS} stands outdoors and is pinned too (${(await rows(c)).find((r) => r.slot === control.slot)?.where ?? ''}), so a second beam, in its colour, belongs right of the shop` : 'No control: the outdoor person could not be pinned'}`);
   },
 };
