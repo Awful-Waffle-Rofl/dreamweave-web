@@ -17,6 +17,7 @@ export const i2: ReleaseCase = {
     const { staff, plain } = ctx;
     await recall(ctx, staff, '/mp', 0x01f5);
     await summon(ctx, staff, plain);
+    ctx.person('A player who owned one of the rares before the deploy logs in wearing it, takes it off and puts it on: the 2-piece bonus must come (works once per item, right after the update).');
     const names: string[] = [];
     const texts: string[] = [];
     for (const wcid of PIECES) {

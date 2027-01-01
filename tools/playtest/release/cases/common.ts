@@ -47,8 +47,17 @@ export async function ensureHeld(ctx: CaseContext, staff: ReleaseClient, wcid: n
 export async function giveOne(from: ReleaseClient, wcid: number, target: string): Promise<string> {
   const item = (await from.inventory()).find((i) => i.wcid === wcid);
   if (!item) return `no item ${wcid} in the pack`;
-  const r = await from.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.give(${JSON.stringify(`#${item.guid.toString(16)}`)}, ${JSON.stringify(target)}, 1)`);
+  // The page API takes a guid as a number; a "#hex" string is matched as a name.
+  const r = await from.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.give(${item.guid}, ${JSON.stringify(target)}, 1)`);
   return r.message;
+}
+
+/** An attuned item cannot be given: staff clears it on the item `giveOne` takes next (`@setproperty` acts on the last appraised object). */
+async function unbind(staff: ReleaseClient, wcid: number): Promise<void> {
+  const item = (await staff.inventory()).find((i) => i.wcid === wcid);
+  if (!item) return;
+  await staff.evaluate(`window.__acAgent.appraise(${item.guid})`);
+  await staff.send('@setproperty PropertyInt.Attuned 0', { timeoutMs: 2000, quietMs: 500 });
 }
 
 /** Staff creates `n` of `wcid` and hands them to the plain character, which must be beside it. */
@@ -60,6 +69,10 @@ export async function handOver(ctx: CaseContext, staff: ReleaseClient, plain: Re
     if (have >= start + n) return;
     await ensureHeld(ctx, staff, wcid, 1);
     last = await giveOne(staff, wcid, plain.name);
+    if (/can't be given/i.test(last)) {
+      await unbind(staff, wcid);
+      last = await giveOne(staff, wcid, plain.name);
+    }
     await plain.waitFor(async () => (await plain.count(wcid)) > have, 4000);
   }
   ctx.require(countWcid(await plain.inventory(), wcid) >= start + n, `the staff could not hand item ${wcid} to ${plain.name}: ${last}`);

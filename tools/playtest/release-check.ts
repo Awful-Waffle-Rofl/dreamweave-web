@@ -18,6 +18,8 @@ import { runLive } from '../lib/perf-preflight.ts';
 import { CASES } from './release/cases/index.ts';
 import { buildReport, EXIT_SETUP, exitCode, runCases, selectCases, summaryMarkdown, type CaseResult, type ReleaseCase, type ReportMeta } from './release/lib.ts';
 import { LiveProvider, redact } from './release/client.ts';
+import { prepareClients } from './release/prepare.ts';
+import { xpForLevel } from './release/xp.ts';
 import { shardTargetProblem } from './phase0-gate-lib.ts';
 
 const arg = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : undefined; };
@@ -44,10 +46,11 @@ async function run(cases: ReleaseCase[], out: string): Promise<number> {
   try {
     // A staff client that cannot open is a setup problem, not twelve blocked cases.
     if (cases.some((c) => (c.needs.clients ?? []).length > 0 || c.needs.market)) {
-      try { await provider.open('staff'); } catch (e) { console.error(redact(`release check: ${(e as Error).message}`)); return EXIT_SETUP; }
+      try { await provider.open({ role: 'staff', as: 'staff' }); } catch (e) { console.error(redact(`release check: ${(e as Error).message}`)); return EXIT_SETUP; }
     }
     const results = await runCases(cases, {
       provider,
+      prepare: (ctx, specs) => prepareClients(ctx, specs, { xpForLevel }),
       log: (line) => console.log(redact(line)),
       evidence: (id, ports) => { const dir = join(out, id); mkdirSync(dir, { recursive: true }); return provider.evidence(dir, ports); },
     }, (done) => write(out, meta, done));
@@ -61,7 +64,7 @@ async function run(cases: ReleaseCase[], out: string): Promise<number> {
 
 async function main(): Promise<number> {
   if (process.argv.includes('--list')) {
-    for (const c of CASES) console.log(`${c.id.padEnd(6)} ${c.title} [${(c.needs.clients ?? []).join('+') || 'no client'}, ${c.timeLimitS} s]`);
+    for (const c of CASES) console.log(`${c.id.padEnd(6)} ${c.title} [${(c.needs.clients ?? []).map((n) => (typeof n === 'string' ? n : JSON.stringify(n))).join('+') || 'no client'}, ${c.timeLimitS} s]`);
     return 0;
   }
   let cases: ReleaseCase[];
