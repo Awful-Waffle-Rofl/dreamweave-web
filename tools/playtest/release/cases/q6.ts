@@ -94,10 +94,27 @@ async function serverSays(c: ReleaseClient): Promise<string> {
 
 interface Place { label: string; realm: number; decides: boolean; go: (ctx: CaseContext) => Promise<void> }
 
-const PLACES: readonly Place[] = [
-  { label: 'asked in the Marketplace, realm 1', realm: 1, decides: false, go: (ctx) => recall(ctx, ctx.staff, '/mp', 0x01f5) },
+/**
+ * From ACE f7f7ecd5e9f6526acf6fb9e2206b1799769c89db (#2964, "Directions from realm 1 reach places that name no realm") a route asked in the
+ * Marketplace must be right too. A run has no ACE history to ask, so the release builds made before that commit are named here; any other
+ * build has to pass, and a run that cannot name its build keeps the known fault.
+ */
+const BEFORE_REALM_FIX = ['aa9d936ae', '70886d7c5'];
+
+/** The server's commit: what the realm read out of ACE.Server.dll, else the run's `--server-build` when that is a commit id. */
+export function serverCommit(env: Record<string, string | undefined> = process.env, argv: readonly string[] = process.argv): string | null {
+  const at = argv.indexOf('--server-build');
+  return [env.AC_REALM_BUILD, at >= 0 ? argv[at + 1] : undefined].find((v): v is string => !!v && /^[0-9a-f]{7,40}$/.test(v)) ?? null;
+}
+
+export const hasRealmFix = (commit: string | null): boolean => commit !== null && !BEFORE_REALM_FIX.some((old) => commit.startsWith(old) || old.startsWith(commit));
+
+/** Where each quest is asked from. Holtburg always decides; the Marketplace decides on a server that has the fix. */
+export const places = (fixed: boolean): Place[] => [
+  { label: 'asked in the Marketplace, realm 1', realm: 1, decides: fixed, go: (ctx) => recall(ctx, ctx.staff, '/mp', 0x01f5) },
   { label: 'asked in Holtburg, realm 0', realm: 0, decides: true, go: holtburgRealm0 },
 ];
+
 
 /** A part that could not be asked: blocked in the half that decides, left for a person in the other. */
 export function notChecked(ctx: Pick<CaseContext, 'skip' | 'person'>, label: string, decides: boolean, why: string): void {
@@ -133,11 +150,13 @@ export const q6: ReleaseCase = {
   timeLimitS: 900,
   async run(ctx: CaseContext) {
     ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
-    // Holtburg (realm 0) decides. The Marketplace half is reported apart: a route from realm 1 to a realm 0 place is a known server fault,
-    // whose fix is being made in ACE and is not in this build; once it is, make its `decides` true.
+    // Holtburg (realm 0) always decides. On a server without the fix the Marketplace half is reported apart, as the known fault.
+    const commit = serverCommit();
+    const fixed = hasRealmFix(commit);
+    ctx.log(`  server build ${commit ?? 'not named'}: the Marketplace half ${fixed ? 'decides' : 'is the known fault'}`);
     const stamped = new Set<string>();
     const killTasks = new Set<string>();
-    for (const place of PLACES) {
+    for (const place of places(fixed)) {
       await place.go(ctx);
       await summon(ctx, ctx.staff, ctx.plain);
       await ctx.plain.sleep(1500);
@@ -147,21 +166,15 @@ export const q6: ReleaseCase = {
       for (const q of QUESTS) {
         const label = `${q.label} (${place.label})`;
         if (!there) { notChecked(ctx, label, place.decides, `not in realm ${place.realm}: ${realm}`); continue; }
-        if (killTasks.has(q.guide)) {
-          if (place.decides) ctx.person(killTaskNote(q));
-          continue;
-        }
+        if (killTasks.has(q.guide)) continue;
         const got = await ask(ctx, q, !stamped.has(q.guide));
-        if ('killTask' in got) {
-          killTasks.add(q.guide);
-          if (place.decides) ctx.person(killTaskNote(q));
-          continue;
-        }
+        if ('killTask' in got) { killTasks.add(q.guide); continue; }
         // Not carried to the other place: a setup that went wrong in one half must not skip the half that decides.
         if ('unreached' in got) { notChecked(ctx, label, place.decides, got.unreached); continue; }
         stamped.add(q.guide);
         await record(ctx, label, place.decides, got, q.expect, isDungeonLandblock, realm, () => serverSays(ctx.plain));
       }
     }
+    for (const q of QUESTS.filter((q) => killTasks.has(q.guide))) ctx.person(killTaskNote(q));
   },
 };

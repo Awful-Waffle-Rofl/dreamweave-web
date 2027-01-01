@@ -2,7 +2,7 @@
 // Fakes only: the clock advances itself, so nothing waits.
 import { describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
-import { record } from '../tools/playtest/release/cases/q6.ts';
+import { hasRealmFix, places, record, serverCommit } from '../tools/playtest/release/cases/q6.ts';
 import { judgeLevelLimit } from '../tools/playtest/release/cases/q7.ts';
 import { checkRoute, type RouteStep } from '../tools/playtest/release/cases/route.ts';
 import {
@@ -349,5 +349,22 @@ describe('release check Q-6 known fault', () => {
     expect(await recorded(true, refused)).toEqual(['fail']);
     expect(await recorded(true, silent)).toEqual(['skip']);
     expect(await recorded(true, { steps: [step(26_000)], why: '', refused: false })).toEqual(['fail']);
+  });
+});
+
+describe('release check Q-6 server build', () => {
+  const decides = (env: Record<string, string>, argv: string[]): boolean[] => places(hasRealmFix(serverCommit(env, argv))).map((p) => p.decides);
+
+  it('lets the Marketplace half decide only on a server that has the fix', () => {
+    expect(decides({ AC_REALM_BUILD: 'f7f7ecd5e9f6526acf6fb9e2206b1799769c89db' }, [])).toEqual([true, true]);
+    expect(decides({}, ['--server-build', 'f7f7ecd5e'])).toEqual([true, true]);
+    expect(decides({ AC_REALM_BUILD: 'aa9d936aed843c9d520e8c95ec09b43f880d0f4b' }, [])).toEqual([false, true]);
+    expect(decides({}, ['--server-build', '70886d7c5'])).toEqual([false, true]);
+  });
+
+  it('keeps the known fault when no build is named, and believes the server over the command', () => {
+    expect(decides({}, [])).toEqual([false, true]);
+    expect(decides({}, ['--server-build', 'unknown'])).toEqual([false, true]);
+    expect(decides({ AC_REALM_BUILD: 'aa9d936aed843c9d520e8c95ec09b43f880d0f4b' }, ['--server-build', 'f7f7ecd5e'])).toEqual([false, true]);
   });
 });
