@@ -110,6 +110,19 @@ export function healthFromAppraisal(text: string): { cur: number; max: number } 
 }
 
 /**
+ * Whether a World Event's shelter is open at `now`, by the last shelter line of the server's log (its times are UTC). While it is, one return
+ * to a Thread is free, and an event that starts in the return window continues the same shelter (ACE Docs/WorldEvents/TECH-DESIGN.md 2.19).
+ */
+export function shelterOpen(log: string, now = Date.now()): boolean {
+  const last = log.match(/\[WORLDEVENT\] run=\d+ shelter(?: open|: event over, closes \d\d:\d\d:\d\dZ)/g)?.at(-1);
+  if (!last) return false;
+  const at = /closes (\d\d:\d\d:\d\d)Z/.exec(last)?.[1];
+  if (!at) return true; // opened, and the event is not over yet
+  const left = (Date.parse(`${new Date(now).toISOString().slice(0, 10)}T${at}Z`) - now + 86_400_000) % 86_400_000;
+  return left <= 3_600_000; // the return window is 60 minutes at most
+}
+
+/**
  * Max health of champions 1..count of the last champion rush in a server log: the first count-1 from their "champion fallen"
  * lines, the final one from its "base health rebased" line. null when the log does not hold all of them.
  */

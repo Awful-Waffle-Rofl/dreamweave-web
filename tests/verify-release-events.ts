@@ -1,11 +1,12 @@
 /** Release check, World Event and Avatar helpers (tools/playtest/release/event.ts, avatar.ts): the pure parts and the settings undo. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clockIn, openShop } from '../tools/playtest/release/avatar.ts';
+import { judgeControl } from '../tools/playtest/release/cases/w7.ts';
 import { spotAt } from '../tools/playtest/release/cases/w9.ts';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import {
   championHealthFromLog, effigyCount, eliteEvidence, healthFromAppraisal, Listener, long, nextInTurn, ownHit, paidACrate, parseEventLine, parseFetched,
-  remainsOf, requireRoom, sameChampion, setSettings, startCommand, startEvent, threeGolemKinds, tymLogEvidence,
+  remainsOf, requireRoom, sameChampion, setSettings, shelterOpen, startCommand, startEvent, threeGolemKinds, tymLogEvidence,
 } from '../tools/playtest/release/event.ts';
 import type { CaseClients, CaseContext, ReleaseClient } from '../tools/playtest/release/lib.ts';
 
@@ -34,6 +35,28 @@ describe("the Avatar's shop", () => {
     const used: number[] = [];
     await expect(openShop(ctx, monarch([{ guid: 2, dist: 1, answer: { ok: false, message: 'too far' } }, { guid: 3, dist: 2, answer: { ok: true, message: 'shop' } }], used))).rejects.toThrow(/did not open: too far/);
     expect(used).toEqual([2]);
+  });
+});
+
+describe("the free return to a Thread", () => {
+  const opened = '2026-12-31 22:11:56,652 INFO : [WORLDEVENT] run=4 shelter open audience=everyone close<=07:54:40Z\n';
+  const over = '2026-12-31 22:14:03,098 INFO : [WORLDEVENT] run=4 shelter: event over, closes 06:29:03Z\n';
+  const at = (utc: string): number => Date.parse(`2027-01-01T${utc}Z`);
+
+  it('the shelter is read from the last shelter line of the log', () => {
+    expect(shelterOpen('nothing of the kind', at('06:15:00'))).toBe(false);
+    expect(shelterOpen(opened, at('06:12:30'))).toBe(true);
+    expect(shelterOpen(opened + over, at('06:15:00'))).toBe(true);
+    expect(shelterOpen(opened + over, at('06:30:00'))).toBe(false);
+    expect(shelterOpen(over.replace('06:29:03', '00:05:00'), Date.parse('2026-12-31T23:55:00Z'))).toBe(true); // over midnight
+    expect(shelterOpen(over + opened, at('06:40:00'))).toBe(true);
+  });
+  it('a free return is blocked only while an earlier shelter is open, else it is a fault', () => {
+    const free = 'You step back into the Thread. You left it for the World Event, so this return costs you nothing.';
+    expect(judgeControl(free, 0, true)).toBe('blocked');
+    expect(judgeControl(free, 0, false)).toBe('fail');
+    expect(judgeControl("You step back into Gaerlan's Acid Ring. Entries left: 2.", 1, false)).toBe('pass');
+    expect(judgeControl("You step back into Gaerlan's Acid Ring. Entries left: 3.", 0, true)).toBe('fail');
   });
 });
 
