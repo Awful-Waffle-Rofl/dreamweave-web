@@ -15,7 +15,7 @@ import { AT_CHAR_SELECT_JS, createCharacterIfNeeded, IN_CHARGEN_JS, gameUrl, imp
 import { bootPage, neverInWorld, shardTargetProblem, waitForHttp } from '../phase0-gate-lib.ts';
 import { openBrowserHost, openPlaytestSession, playtestUrlParams, SessionResources, type BrowserHost } from '../session.ts';
 import { ReleaseClient, type ClientPort, type ClientProvider, type Dialog, type Item, type ResolvedSpec, type Role, type Self } from './lib.ts';
-import { openWithRetry, type PageState } from './open.ts';
+import { CRASHED, openWithRetry, type PageState } from './open.ts';
 import { LOCAL_PORT, refuseBusyPort, slotVitePort } from './port.ts';
 import { pickReady, readReady, READY_ENV, type ReadyCharacter } from './ready.ts';
 
@@ -54,7 +54,7 @@ function portOver(role: Role, name: string, page: Page, agent: ClientPort['agent
 const PAGE_STATE_JS = `(() => {
   const ui = window.__ac && window.__ac.gameUI;
   const shown = document.getElementById('disconnected-text');
-  let dialogs = []; try { dialogs = window.__acAgent.observe({ radius: 1, max: 1 }).dialogs.map((d) => d.text); } catch { /* not up */ }
+  let dialogs = []; try { dialogs = window.__acAgent.observe({ radius: 1, max: 1 }).dialogs.map((d) => ({ text: d.text, buttons: d.buttons })); } catch { /* not up */ }
   return { screen: String(ui && ui.uiManager && ui.uiManager.currentScreen), visibility: document.visibilityState, connecting: !!(ui && ui.connectingScreenShown === true),
     characters: ${AT_CHAR_SELECT_JS}, chargen: ${IN_CHARGEN_JS}, disconnected: shown ? (shown.textContent || '').trim().slice(0, 300) : '', dialogs };
 })()`;
@@ -63,6 +63,7 @@ const PAGE_STATE_JS = `(() => {
 function watch(page: Page, note: (line: string) => void): void {
   page.on('console', (m) => note(`console.${m.type()}: ${m.text()}`));
   page.on('pageerror', (e) => note(`pageerror: ${e.message}`));
+  page.on('crash', () => note(CRASHED));
   page.on('requestfailed', (r) => note(`request failed: ${r.url()} ${r.failure()?.errorText ?? ''}`));
   page.on('websocket', (ws) => {
     note(`websocket opened: ${ws.url()}`);

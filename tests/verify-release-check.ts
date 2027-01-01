@@ -9,7 +9,7 @@ import {
   Blocked, caseStatus, exitCode, firstMatch, ReleaseClient, runCase, selectCases,
   resetClient, resolveSpecs, RESTORE_LIMIT_MS, summaryMarkdown, buildReport, withNotRun, type CaseContext, type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase, type ResolvedSpec,
 } from '../tools/playtest/release/lib.ts';
-import { FIRST_TRY_MS, OpenFailed, openWithRetry, refusalOf, SECOND_TRY_MS, type PageState, type Tried } from '../tools/playtest/release/open.ts';
+import { CRASHED, FIRST_TRY_MS, OpenFailed, openWithRetry, refusalOf, SECOND_TRY_MS, type PageState, type Tried } from '../tools/playtest/release/open.ts';
 import { refuseBusyPort, slotVitePort } from '../tools/playtest/release/port.ts';
 import { prepareClients } from '../tools/playtest/release/prepare.ts';
 import { pickReady, readReady, type ReadyCharacter } from '../tools/playtest/release/ready.ts';
@@ -492,13 +492,52 @@ describe('release check second try to open a client', () => {
     expect(refusalOf(hung, [])).toBeNull();
     expect(refusalOf(null, [])).toBeNull();
     expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'Your account name or password is wrong.' }, [])).toContain('password is wrong');
-    expect(refusalOf({ ...hung, dialogs: ['Character error'] }, [])).toBe('Character error');
+    expect(refusalOf({ ...hung, dialogs: [{ text: 'Character error', buttons: ['OK'] }] }, [])).toBe('Character error');
     expect(refusalOf({ ...hung, characters: true }, [])).toContain('character select');
     expect(refusalOf({ ...hung, chargen: true }, [])).toContain('creation');
     expect(refusalOf({ ...hung, screen: 'game' }, [])).toContain('in the game');
     // Nothing came back at all: the client's own notice is not the server refusing.
     const silent = 'console.warn: [AC] ACE: connection failure ID_NetError_CantSocket: "Cannot connect"';
     expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'Cannot connect' }, [silent])).toBeNull();
+  });
+
+  it('retries a client stuck on a wait dialog, which has no button', async () => {
+    const waiting = { ...hung, screen: 'character-select', connecting: true, dialogs: [{ text: 'Please Wait', buttons: [] }, { text: 'Entering World', buttons: [] }] };
+    expect(refusalOf(waiting, [])).toBeNull();
+    const p = standIn({ state: waiting, console: [] }, 'up');
+    await expect(openWithRetry('c', p.attempt)).resolves.toMatchObject({ value: 'port' });
+    expect(p.seen.waits).toEqual([FIRST_TRY_MS, SECOND_TRY_MS]);
+  });
+
+  it('keeps the first hang when the second try throws', async () => {
+    const p = standIn(hang);
+    const failed = await openWithRetry('c', async (n, ms) => {
+      if (n === 2) throw new Error('page.goto: Timeout 30000ms exceeded');
+      return p.attempt(n, ms);
+    }).catch((e: unknown) => e as OpenFailed);
+    expect(failed).toBeInstanceOf(OpenFailed);
+    expect((failed as OpenFailed).message).toContain('try 2 failed: page.goto: Timeout');
+    expect((failed as OpenFailed).notes.map((n) => n.text)).toEqual([
+      'c: try 1 did not reach the world in 120 s (screen undefined, tab hidden)',
+      'c: try 2 failed: page.goto: Timeout 30000ms exceeded',
+    ]);
+    expect((failed as OpenFailed).notes[0]!.console).toEqual(hang.console);
+    // A first try that throws is not a hang: it is thrown as it is.
+    await expect(openWithRetry('c', async () => { throw new Error('wrong build'); })).rejects.not.toBeInstanceOf(OpenFailed);
+  });
+
+  it('takes the client own refusal lines as the server answering', () => {
+    for (const line of [
+      'console.warning: [AC] ACE: CharacterError 0x15 has no retail notice',
+      'console.warning: [AC] AccountBoot: You have been booted from the server.',
+      'console.warning: [AC] AccountBanned: Your account is banned.',
+    ]) expect(refusalOf(hung, [line])).toBe(line);
+  });
+
+  it('names a page crash in the report', async () => {
+    const p = standIn({ state: null, console: ['console.log: entering', CRASHED] }, 'up');
+    const got = await openWithRetry('c', p.attempt);
+    expect(got.notes[0]!.text).toBe('c: try 1 did not reach the world in 120 s (the page crashed)');
   });
 
   it('puts the second try into the report and the summary', async () => {
