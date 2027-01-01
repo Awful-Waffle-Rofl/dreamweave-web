@@ -3,37 +3,45 @@ import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { recall, summon } from './common.ts';
 
 const pane = (c: ReleaseClient): Promise<string> => c.evaluate<string>("(async () => (await window.__acAgent.fellowship('show')).message)()");
-const act = (c: ReleaseClient, action: string, arg?: string): Promise<string> =>
-  c.evaluate<string>(`(async () => (await window.__acAgent.fellowship(${JSON.stringify(action)}, ${JSON.stringify(arg ?? '')})).message)()`);
+type Answer = { ok: boolean; message: string };
+const act = (c: ReleaseClient, action: string, arg?: string): Promise<Answer> =>
+  c.evaluate<Answer>(`(async () => { const r = await window.__acAgent.fellowship(${JSON.stringify(action)}, ${JSON.stringify(arg ?? '')}); return { ok: !!r.ok, message: String(r.message ?? '') }; })()`);
 const requests = async (c: ReleaseClient): Promise<string[]> => (await c.dialogs()).filter((d) => d.buttons.length > 1).map((d) => d.text);
 
 export const i7: ReleaseCase = {
   id: 'I-7',
   title: 'New characters accept fellowship invites',
-  needs: { clients: ['staff', { role: 'plain', as: 'leader' }, { role: 'plain', as: 'recruit' }] },
+  needs: { clients: ['staff', { role: 'plain', as: 'leader' }, { role: 'plain', as: 'recruit', fresh: true }] },
   timeLimitS: 300,
   async run(ctx: CaseContext) {
     const { staff } = ctx;
     const leader = ctx.client('leader');
     const recruit = ctx.client('recruit');
+    ctx.require(!recruit.raw.ready, 'I-7 needs a character made for this run, not a ready-made one');
+    /** A setup step the page refuses leaves the starting point unreached. */
+    const must = async (c: ReleaseClient, action: string, arg?: string): Promise<void> => {
+      const a = await act(c, action, arg);
+      ctx.require(a.ok, `${c.name}: fellowship ${action} did not go through: ${a.message.slice(0, 200)}`);
+    };
     await recall(ctx, staff, '/mp', 0x01f5);
     await summon(ctx, staff, leader);
     await summon(ctx, staff, recruit);
     await leader.dismissPopups();
     await recruit.dismissPopups();
     ctx.restore('fellowship disbanded', async (c) => { await act(c.client('leader'), 'disband'); });
-    await act(leader, 'create', 'Relcheck');
+    await must(leader, 'create', 'Relcheck');
     let asked: string[] = [];
-    const answer = await act(leader, 'recruit', recruit.name);
+    const answer = (await act(leader, 'recruit', recruit.name)).message;
     const joined = await recruit.waitFor(async () => { asked = [...asked, ...await requests(recruit)]; return (await pane(recruit)).includes(leader.name) ? true : null; }, 10_000);
     const mine = await pane(leader);
     ctx.check('the new character joins at once', joined !== null && asked.length === 0 && mine.includes(recruit.name),
       `no dialog on ${recruit.name} (${asked.length} seen); leader's pane: ${mine.replace(/\s+/g, ' ').slice(0, 220)}`);
 
     // Control: the same invite with automatic accept off must ask first, so the check above can fail.
-    await act(recruit, 'quit');
+    await must(recruit, 'quit');
     await ctx.sleep(1500);
-    await act(recruit, 'auto', 'off');
+    ctx.restore('fellowship requests accepted again', async (c) => { await act(c.client('recruit'), 'auto', 'on'); });
+    await must(recruit, 'auto', 'off');
     await ctx.sleep(1500);
     await act(leader, 'recruit', recruit.name);
     const dialog = await recruit.waitFor(async () => (await requests(recruit))[0], 10_000);

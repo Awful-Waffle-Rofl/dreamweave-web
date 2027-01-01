@@ -6,13 +6,13 @@
 import { openShop, prepare, swear, waitForAvatar } from '../avatar.ts';
 import { FIELD, Listener, long, protect, stopAfter } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { allowRecalls, endAfter, enter, ensureThreads, entries, giveGem, leave, runOf, runs } from '../thread.ts';
+import { allowRecalls, endAfter, enter, ensureThreads, entries, giveGem, leave, runOf, runs, SHELTER_RETURN_LINE } from '../thread.ts';
 import { summon } from './common.ts';
 
 const ANNOUNCED_EVENT = 'Private World Event (announced)';
 const GRACE_MIN = 5;
 const MARGIN_MS = 40_000;
-const SAFE = /\[World Event\] A World Event is starting( at .+?)?\. Your Thread is safe: go and join in\./;
+const SAFE = /\[World Event\] A World Event is starting at .+?\. Your Thread is safe: go and join in\./;
 
 export const w6: ReleaseCase = {
   id: 'W-6',
@@ -58,33 +58,45 @@ export const w6: ReleaseCase = {
 
     const listener = await Listener.start([monarch, outsider]);
     stopAfter(ctx);
+    const idle = await staff.send('@worldevent status', { until: /World Events/, timeoutMs: 8000 });
+    ctx.require(idle.some((l) => /World Events: idle/.test(l)), `an event is already running, so the purchase cannot be judged: ${idle.slice(-2).join(' | ') || 'no answer'}`);
     const since = await outsider.mark();
     await openShop(ctx, monarch);
+    const bought0 = await monarch.mark();
     // Not avatar.ts's buy(): the Avatar's sale gives no item, so the page can report "has not answered" for a purchase the server took
     // ("Your private World Event is called"). The proof of the purchase is the shelter line the outsider hears.
     const pressed = await monarch.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.buy(${JSON.stringify(ANNOUNCED_EVENT)})`);
     const bought = pressed.message.split('\n').join(' | ').slice(0, 300);
     ctx.log(`the purchase answered: ${bought}`);
+    // Without an event there is nothing to be warned of, so the event is shown to exist first.
+    const called = await monarch.waitLine(/being arranged|is called/, bought0, 30_000);
+    const status = called.line === null ? await staff.send('@worldevent status', { until: /World Events/, timeoutMs: 8000 }) : [];
+    ctx.require(called.line !== null || status.some((l) => /World Events(?!: idle)/.test(l)), `the purchase started no event: ${bought}; ${status.slice(-2).join(' | ')}`);
     const warned = await outsider.waitLine(SAFE, since, 60_000);
     ctx.check('the outsider inside a Thread hears "Your Thread is safe"', warned.line !== null, warned.line ?? `not heard; the purchase answered: ${bought}`);
     ctx.require(warned.line, `no shelter line after the purchase: ${bought}`);
     await leave(ctx, outsider);
     const left = Date.now();
     await summon(ctx, staff, outsider);
-    const status: string[] = [];
+    const seen: string[] = [];
     while (Date.now() - left < GRACE_MIN * 60_000 + MARGIN_MS) {
       await listener.poll();
       await ctx.sleep(30_000);
       const s = await staff.send('@worldevent status', { until: /World Events/, timeoutMs: 5000 });
-      status.push(s.filter((l) => /World Events|state /.test(l)).join(' ').replace(/^\(\w+\) /, '').slice(0, 120));
+      seen.push(s.filter((l) => /World Events|state /.test(l)).join(' ').replace(/^\(\w+\) /, '').slice(0, 120));
     }
     const away = Math.round((Date.now() - left) / 1000);
     const run = await runOf(staff, outsider.name);
+    // A closed run is the game's answer to this case (the control showed the grace applies), so it is judged before the gem is used.
+    ctx.check('the Thread is still open after the grace', run?.instance === instance, `away ${away} s (grace ${GRACE_MIN * 60} s): @dd list shows ${run?.instance ?? 'no run'}, was ${instance}`);
+    ctx.require(run, 'no run to come back to');
     const back = await enter(ctx, outsider, gem);
     const now = await runOf(staff, outsider.name);
     const has = await entries(outsider, gem);
     ctx.check('the outsider is back in the same Thread', run?.instance === instance && now?.instance === instance,
-      `away ${away} s (grace ${GRACE_MIN * 60} s), at FIELD 0x${FIELD.cell.toString(16)}; run ${instance} before, ${now?.instance ?? 'none'} after; entries ${had} -> ${has}; "${back.line}"; event at the end of the wait: ${status.at(-1) ?? 'not read'}`);
+      `away ${away} s (grace ${GRACE_MIN * 60} s), at FIELD 0x${FIELD.cell.toString(16)}; run ${instance} before, ${now?.instance ?? 'none'} after; entries ${had} -> ${has}; "${back.line}"; event at the end of the wait: ${seen.at(-1) ?? 'not read'}`);
+    ctx.check('coming back cost no entry', has === had && SHELTER_RETURN_LINE.test(back.line), `entries ${had} -> ${has}; "${back.line}"`);
+    ctx.person('the outsider does not join the event itself: staff only summons the character to where it runs');
     ctx.person('the plan\'s own wait (over 10 minutes against prod\'s 10 minute grace) was run as over 5 minutes against a 5 minute grace');
   },
 };

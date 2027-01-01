@@ -20,6 +20,16 @@ export function paidMarks(lines: readonly string[]): string[] {
   return lines.map((l) => /Under (\d+:\d\d)\. (?:That is a mark, and marks are paid|You have stopped reading the walls|There is no line under that one)/.exec(l)?.[1]).filter((m): m is string => !!m);
 }
 
+/** Odda Cray's answer to a claimant who has had all three: silence or any other line is not it. */
+export function paidOutAnswer(lines: readonly string[]): string | null {
+  return lines.find((l) => /Odda Cray tells you, "You have taken the whole ledger/.test(l)) ?? null;
+}
+
+/** A season id ends in the UTC month it is served in (season * 1000000 + yyyyMM): is that `now`? */
+export function seasonIsNow(id: number, now: Date): boolean {
+  return id % 1_000_000 === now.getUTCFullYear() * 100 + now.getUTCMonth() + 1;
+}
+
 export async function activeSeason(staff: ReleaseClient): Promise<string> {
   const lines = await staff.send('@speedseason', { until: /Next scheduled season/, timeoutMs: 8000 });
   return lines.join('\n');
@@ -37,6 +47,7 @@ const talk = async (ctx: CaseContext, plain: ReleaseClient): Promise<string[]> =
 /** Staff and the plain character to Odda Cray; the season is shown, the claim paid once per mark, and the portal starts the clock. */
 export async function claimRun(ctx: CaseContext, season: Season): Promise<void> {
   const { staff, plain } = ctx;
+  ctx.require(seasonIsNow(season.id, new Date()), `the case expects season id ${season.id} (${season.month}, UTC); the server serves this month's`);
   await recall(ctx, staff, '/mp', 0x01f5);
   await teleloc(ctx, staff, BY_ODDA);
   await summon(ctx, staff, plain);
@@ -58,7 +69,10 @@ export async function claimRun(ctx: CaseContext, season: Season): Promise<void> 
     `paid marks said: ${paid.join(', ') || 'none'}; Trade Notes ${had} -> ${after} (+${after - had}; the tiers give 10, 25 and 100 = ${PAID_IN_ALL}); ${first.filter((l) => /Odda|mark|pay|ledger|Under|Nothing/i.test(l)).slice(0, 8).join(' | ').slice(0, 600)}`);
   const again = await talk(ctx, plain);
   const more = await plain.count(NOTE);
-  ctx.check('then he stops paying', paidMarks(again).length === 0 && more === after, `second visit: ${paidMarks(again).length} payments, Trade Notes ${after} -> ${more}; ${again.filter((l) => /Odda|says|tells/i.test(l)).slice(-2).join(' | ').slice(0, 300)}`);
+  const done = paidOutAnswer(again);
+  ctx.require(done, `Odda Cray did not give his paid-out answer the second time: ${again.slice(-4).join(' | ').slice(0, 300) || 'no line'}`);
+  ctx.check('then he stops paying', paidMarks(again).length === 0 && more === after, `second visit: ${paidMarks(again).length} payments, Trade Notes ${after} -> ${more}; ${done!.slice(0, 200)}`);
+  ctx.person('the claim and the season stamps stay on the character: on a server that is kept, undo them with "@resetspeedboard" and "/rewardclaim"');
 
   const since = await plain.mark();
   await walkTo(ctx, plain, PORTAL);

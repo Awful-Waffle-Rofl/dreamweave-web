@@ -17,6 +17,8 @@ export interface ClientSpec {
   level?: number;
   /** A mule (plain only, level 50 or below). */
   mule?: boolean;
+  /** A character made for this case, never a ready-made one (plain only): for a check of what a new character starts with. */
+  fresh?: boolean;
   /** Sworn to the client with this `as`, which is listed earlier. */
   allegianceWith?: string;
 }

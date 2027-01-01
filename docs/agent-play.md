@@ -29,7 +29,8 @@ Logs web-client sessions into a LOCAL or private server, runs cases of a release
 
 ### Clients a case asks for
 
-`needs.clients` lists them; each entry is `'staff'`, `'plain'` or `{ role, as?, level?, mule?, allegianceWith? }`.
+`needs.clients` lists them; each entry is `'staff'`, `'plain'` or `{ role, as?, level?, mule?, fresh?, allegianceWith? }`
+(`fresh`: a character made for this case, never a ready-made one).
 
 - `staff` is the queue's account, kept for the run. A second `'staff'` is named `staff2` and needs `--accounts 2`. Commands are plain
   staff commands; `@test` needs server switches.

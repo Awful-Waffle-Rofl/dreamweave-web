@@ -31,9 +31,13 @@ export const w7: ReleaseCase = {
     const instance = (await runOf(staff, plain.name))?.instance;
     ctx.require(instance, `@dd list shows no run for ${plain.name}`);
     const listener = await Listener.start([plain]);
+    const idle = await staff.send('@worldevent status', { until: /World Events/, timeoutMs: 8000 });
+    ctx.require(idle.some((l) => /World Events: idle/.test(l)), `an event is already running: ${idle.slice(-2).join(' | ') || 'no answer'}`);
     stopAfter(ctx);
     const since = await plain.mark();
     const started = await staff.send('@worldevent start random --here --teaser 60', { timeoutMs: 8000, quietMs: 1500 });
+    const now = await staff.send('@worldevent status', { until: /World Events/, timeoutMs: 8000 });
+    ctx.require(started.some((l) => /World event run \d+/.test(l)) || now.some((l) => /World Events(?!: idle)/.test(l)), `the event did not start: ${started.slice(-3).join(' | ') || 'no answer'}; ${now.slice(-2).join(' | ')}`);
     const warned = await plain.waitLine(SAFE, since, 20_000);
     await listener.poll();
     ctx.check('the "Your Thread is safe" line', warned.line !== null, warned.line ?? `not heard; staff heard: ${started.slice(-4).join(' | ')}; plain: ${listener.tail()}`);

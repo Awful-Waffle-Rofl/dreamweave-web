@@ -44,5 +44,6 @@ export const i3: ReleaseCase = {
     const rose2 = await create(ctx, ROSE);
     await tailor(round2, ROUND_NAME, rose2, ROSE_NAME);
     ctx.person('look at the two tailored shields: the model on the arm, not only the name');
+    ctx.person('the two tailored shields stay in the staff pack: delete them on a server that is kept');
   },
 };

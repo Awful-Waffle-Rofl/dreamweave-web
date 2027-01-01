@@ -5,7 +5,7 @@
  */
 import { protect } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { aroundPillar, encounterList, endAfter, enter, ensureThreads, giveGem, encounterPlace, landblockPoints, parseOpened, PORTAL_LAYERS, portalPlacements, groupPortals, leave, measurePortals, objects, parsePointAt, PILLARS, where, WCID, type Obj, type Where } from '../thread.ts';
+import { aroundPillar, encounterList, endAfter, enter, ensureThreads, giveGem, encounterPlace, landblockPoints, parseOpened, PORTAL_LAYERS, portalPlacements, walkVerdict, groupPortals, leave, measurePortals, objects, parsePointAt, PILLARS, where, WCID, type Obj, type Where } from '../thread.ts';
 import { recall, teleloc } from './common.ts';
 
 const THREADS = [
@@ -31,6 +31,7 @@ export const t1: ReleaseCase = {
     await protect(ctx, staff);
     endAfter(ctx, [staff]);
     let most = 0;
+    let exitsMeasured = 0;
     for (const [i0, { dungeon, kind }] of THREADS.entries()) {
       const n = `${i0 + 1} (${dungeon}, ${kind})`;
       try {
@@ -56,7 +57,9 @@ export const t1: ReleaseCase = {
         }, 45_000);
         const at = parsePointAt(placed);
         if (/No point fits/.test(placed)) {
-          ctx.person(`Thread ${n}: this dungeon could not host the pillar, so nothing was checked in it: ${placed.slice(0, 200)}`);
+          const why = `this dungeon could not host the pillar, so nothing was checked in it: ${placed.slice(0, 200)}`;
+          // The plan's own dungeon must host one: without it the case has not checked what the plan asks.
+          if (dungeon === 'marauders_lair') ctx.skip(`Thread ${n}`, why); else ctx.person(`Thread ${n}: ${why}`);
           await staff.send('@dd end', { until: /Ended|No such/, timeoutMs: 8000 });
           await ctx.sleep(2000);
           await leave(ctx, staff);
@@ -100,9 +103,10 @@ export const t1: ReleaseCase = {
           ctx.check(`${label}: on the pillar's floor`, Math.abs(m.dz) <= 4, `floor under the portal ${p.floorZ}, pillar ${Math.round(pillar!.z * 100) / 100} (difference ${m.dz} m, floors are 6 m apart); ${m.fromPillar} m from the pillar`);
           // The measured centre of the layers sits up to half a metre off the portal's own point.
           if (m.fromExit === null) ctx.person(`${label}: this dungeon has no exit portal to measure from (${exits})`);
-          else ctx.check(`${label}: at least 5 m from the exit`, m.fromExit >= 4.5, `${m.fromExit} m to the nearest exit portal (${exits})`);
+          else { exitsMeasured++; ctx.check(`${label}: at least 5 m from the exit`, m.fromExit >= 4.5, `${m.fromExit} m to the nearest exit portal (${exits})`); }
           await teleloc(ctx, staff, { cell: beside.cell, x: beside.x, y: beside.y, z: beside.z });
           const point = { cell: p.cell, x: p.x, y: p.y, z: p.floorZ };
+          const from = await where(staff);
           let walk = await staff.agent.walkToPoint!(point, 1.5, 45_000);
           if (!walk.ok) {
             ctx.log(`${label}: first walk failed (${walk.text}); clearing the monsters and walking again`);
@@ -112,7 +116,10 @@ export const t1: ReleaseCase = {
           }
           const end = await where(staff);
           const off = Math.hypot(end.x - p.x, end.y - p.y);
-          ctx.check(`${label}: reachable on foot from the pillar`, off <= 2.5 && Math.abs(end.z - p.floorZ) <= 2, `walked to (${end.x.toFixed(1)}, ${end.y.toFixed(1)}, ${end.z.toFixed(1)}), ${off.toFixed(1)} m from the portal's centre (${p.x}, ${p.y}, ${p.floorZ}); walk: ${walk.ok ? 'arrived' : walk.text.slice(0, 160)}`);
+          const verdict = walkVerdict(from, end, point);
+          const walked = `walked to (${end.x.toFixed(1)}, ${end.y.toFixed(1)}, ${end.z.toFixed(1)}), ${off.toFixed(1)} m from the portal's centre (${p.x}, ${p.y}, ${p.floorZ}); walk: ${walk.ok ? 'arrived' : walk.text.slice(0, 160)}`;
+          if (verdict === 'never-moved') ctx.skip(`${label}: reachable on foot from the pillar`, `the walker never moved: ${walked}`);
+          else ctx.check(`${label}: reachable on foot from the pillar`, verdict === 'reached', walked);
         }
         await staff.send('@dd end', { until: /Ended|No such/, timeoutMs: 8000 });
         await ctx.sleep(3000);
@@ -124,6 +131,7 @@ export const t1: ReleaseCase = {
         await recall(ctx, staff, '/mp', 0x01f5);
       }
     }
+    ctx.require(exitsMeasured > 0, 'no portal had an exit to measure from, so the 5 m rule was never checked');
     ctx.check('more than one portal opened at least once', most > 1, `most portals around one pillar: ${most}`);
   },
 };

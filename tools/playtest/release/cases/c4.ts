@@ -7,9 +7,9 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { long, nearby, setSettings } from '../event.ts';
+import { long, nearby } from '../event.ts';
 import { Blocked, type CaseContext, type ReleaseCase, type ReleaseClient } from '../lib.ts';
-import { create, newItem, pack } from '../thread.ts';
+import { create, newItem, pack, serverSettings } from '../thread.ts';
 import { recall } from './common.ts';
 
 const ROSE = 1007451;
@@ -53,17 +53,28 @@ function shardSchema(): string | null {
   return realm.servers.find((s) => s.console === process.env.AC_REALM_CONSOLE)?.shardSchema ?? null;
 }
 
+/** The read of the account's vault index (ShardDatabase.GetAccountVaults): not the stack ledger, the classes or the barrel. */
+export function isVaultIndexRead(statement: string): boolean {
+  return /FROM\s+`account_vault`(?!\w)/i.test(statement); // no \b: a batch-mode newline arrives as the letters \n before FROM
+}
+
+/** The store was retired and loaded again: the immediate reopen read no vault index, the reopen after the wait did. */
+export function storeReloaded(atOnce: number, later: number): boolean {
+  return atOnce === 0 && later >= 1;
+}
+
 /**
- * account_vault SELECTs run while `fn` runs, from the general log; null off a private server. The log is the whole MySQL's, so run the
- * case on a job with one server (pooled connections carry no schema to filter on).
+ * Reads of the vault index this server made while `fn` ran, from the general log; null off a private server. A fan job runs several servers
+ * on one MySQL under one user, so only connections on this server's shard schema are counted (performance_schema is off there).
  */
-async function vaultQueries(schema: string | null, fn: () => Promise<unknown>): Promise<number | null> {
+async function vaultReads(schema: string | null, fn: () => Promise<unknown>): Promise<number | null> {
   if (!schema) { await fn(); return null; }
   sql("SET GLOBAL log_output='TABLE'; TRUNCATE TABLE mysql.general_log; SET GLOBAL general_log=1");
   try {
     await fn();
-    return Number(sql(`SELECT COUNT(*) FROM mysql.general_log WHERE CONVERT(argument USING utf8mb4) LIKE 'SELECT%account_vault%'`));
-  } finally { sql('SET GLOBAL general_log=0; TRUNCATE TABLE mysql.general_log'); }
+    const out = sql(`SELECT CONVERT(argument USING utf8mb4) FROM mysql.general_log WHERE thread_id IN (SELECT ID FROM information_schema.PROCESSLIST WHERE DB='${schema}') AND CONVERT(argument USING utf8mb4) LIKE '%account%'`);
+    return (out ?? '').split('\n').filter(isVaultIndexRead).length;
+  } finally { sql('SET GLOBAL general_log=0'); }
 }
 
 export const c4: ReleaseCase = {
@@ -73,7 +84,7 @@ export const c4: ReleaseCase = {
   timeLimitS: 1020,
   async run(ctx: CaseContext) {
     const { staff } = ctx;
-    await setSettings(ctx, [long('account_vault_summon_rot_seconds', 60)]);
+    await serverSettings(ctx, [long('account_vault_summon_rot_seconds', 60)]);
     await recall(ctx, staff, '/mp', 0x01f5);
     await staff.dismissPopups();
 
@@ -124,20 +135,20 @@ export const c4: ReleaseCase = {
     await shut(ctx, staff);
 
     // A second fresh window at once: the store is still in memory.
-    const atOnce = await vaultQueries(schema, async () => { await openMule(ctx, staff); });
+    const atOnce = await vaultReads(schema, async () => { await openMule(ctx, staff); });
     const second = await find();
     ctx.check('two fresh windows show the rolled shield under one id', second.rolled?.guid === first.rolled!.guid, `"${name}": first window ${hex([first.rolled])}, second ${hex([second.rolled])}; control (count row, may change) ${ROSE_NAME}: ${hex([first.rose])} then ${hex([second.rose])}`);
     await shut(ctx, staff);
 
     const left = Date.now();
     while (Date.now() - left < WAIT_MS) await ctx.sleep(15_000);
-    const later = await vaultQueries(schema, async () => { await openMule(ctx, staff); });
+    const later = await vaultReads(schema, async () => { await openMule(ctx, staff); });
     const away = Math.round((Date.now() - left) / 1000);
     if (later === null || atOnce === null) ctx.skip('the store was retired during the wait', 'no private server MySQL to read (AC_REALM_MYSQL unset)');
     else {
       // A store that stayed in memory means the starting point was not reached (blocked), not that the game answered wrongly.
-      ctx.require(later > atOnce, `the store was not shown to have been retired: account_vault SELECTs on reopen at once ${atOnce}, after ${away} s alone ${later}`);
-      ctx.check('the idle store was retired and reloaded', true, `account_vault SELECTs on reopen: at once ${atOnce}, after ${away} s alone ${later}`);
+      ctx.require(storeReloaded(atOnce, later), `the store was not shown to have been retired: vault index reads on reopen at once ${atOnce} (must be 0), after ${away} s alone ${later} (must be at least 1)`);
+      ctx.check('the idle store was retired and reloaded', true, `this server's vault index reads on reopen: at once ${atOnce}, after ${away} s alone ${later}`);
     }
     const third = await find();
     ctx.check('after the idle time the row keeps its id', third.rolled?.guid === first.rolled!.guid, `"${name}" before ${hex([first.rolled])}, after ${away} s ${hex([third.rolled])}; control ${ROSE_NAME}: ${hex([first.rose])} then ${hex([third.rose])}`);

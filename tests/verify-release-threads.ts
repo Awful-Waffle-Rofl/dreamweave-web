@@ -1,8 +1,10 @@
 /** Release check: the pure parts of the Thread helper (tools/playtest/release/thread.ts) and of the Speed claim helper (speed.ts). */
 import { describe, expect, it } from 'vitest';
-import { paidMarks } from '../tools/playtest/release/speed.ts';
+import { isVaultIndexRead, storeReloaded } from '../tools/playtest/release/cases/c4.ts';
+import { pickReady, type ReadyCharacter } from '../tools/playtest/release/ready.ts';
+import { paidMarks, paidOutAnswer, seasonIsNow } from '../tools/playtest/release/speed.ts';
 import {
-  aroundPillar, ENTER_LINE, GEM_ANSWER, groupPortals, localOf, measurePortals, parseBankedNotes, parseEntries, parseOpened, parsePointAt, parseRuns, placeOf, REENTER_LINE,
+  aroundPillar, ENTER_LINE, lureHonoured, walkVerdict, GEM_ANSWER, groupPortals, localOf, measurePortals, parseBankedNotes, parseEntries, parseOpened, parsePointAt, parseRuns, placeOf, REENTER_LINE,
   SHELTER_RETURN_LINE, type Obj,
 } from '../tools/playtest/release/thread.ts';
 
@@ -99,5 +101,61 @@ describe('Looking for portals', () => {
   it('visits points 6 to 30 m from the pillar, nearest first, one per 3 m', () => {
     const at = (x: number, z = 0) => ({ cell: 0x01970101, x, y: 0, z });
     expect(aroundPillar([at(40), at(20), at(2), at(9), at(10), at(15, 6)], { x: 0, y: 0, z: 0 }).map((p) => p.x)).toEqual([9, 15, 20]);
+  });
+});
+
+describe('Lure rule (T-2)', () => {
+  const line = (outcome: string, row = 'defense'): string => `(broadcast) Lure: defense:plain:1008702 ${outcome} ${row} (plain Lure); prize rolls paid 0`;
+
+  it('accepts only the Lure placed on its own row', () => {
+    expect(lureHonoured(line('placed'), 1008702, 'defense')).toBe(true);
+    expect(lureHonoured(line('Returned', '-'), 1008702, 'defense')).toBe(false);
+    expect(lureHonoured(line('Lost'), 1008702, 'defense')).toBe(false);
+    expect(lureHonoured(line('placed', 'defense_taut'), 1008702, 'defense')).toBe(false);
+    expect(lureHonoured(line('placed'), 1008707, 'defense_taut')).toBe(false);
+  });
+});
+
+describe('Speed claim rules (P-1, P-2)', () => {
+  it('takes silence and an intro line as no answer to the second visit', () => {
+    expect(paidOutAnswer([])).toBeNull();
+    expect(paidOutAnswer(['Approaching Pace-Master Odda Cray', 'Pace-Master Odda Cray tells you, "Three brothers built doors that stand."'])).toBeNull();
+    expect(paidOutAnswer(['(tell) Pace-Master Odda Cray tells you, "You have taken the whole ledger from me this season."'])).not.toBeNull();
+  });
+
+  it('knows the month a season id is served in', () => {
+    expect(seasonIsNow(3202701, new Date('2027-01-31T23:00:00Z'))).toBe(true);
+    expect(seasonIsNow(3202701, new Date('2027-02-01T00:00:00Z'))).toBe(false);
+  });
+});
+
+describe('Vault reload rule (C-4)', () => {
+  it('counts only the read of the vault index', () => {
+    expect(isVaultIndexRead('SELECT `a`.`id` FROM `account_vault` AS `a` WHERE `a`.`account_Id` = 3')).toBe(true);
+    // As `mysql -B` prints a statement of several lines.
+    expect(isVaultIndexRead('SELECT `a`.`id`\\nFROM `account_vault` AS `a`')).toBe(true);
+    for (const other of ['account_vault_stack', 'account_vault_class', 'account_vault_barrel']) expect(isVaultIndexRead(`SELECT 1 FROM \`${other}\` AS \`a\``)).toBe(false);
+  });
+
+  it('needs none on the immediate reopen and at least one after the wait', () => {
+    expect(storeReloaded(0, 1)).toBe(true);
+    expect(storeReloaded(1, 4)).toBe(false);
+    expect(storeReloaded(0, 0)).toBe(false);
+  });
+});
+
+describe('Walk and client rules', () => {
+  it('tells a walk that never moved from one that stopped short', () => {
+    const to = { x: 10, y: 0, z: -6 };
+    expect(walkVerdict({ x: 0, y: 0 }, { x: 0.4, y: 0, z: -6 }, to)).toBe('never-moved');
+    expect(walkVerdict({ x: 0, y: 0 }, { x: 5, y: 0, z: -6 }, to)).toBe('short');
+    expect(walkVerdict({ x: 0, y: 0 }, { x: 9, y: 0, z: -6 }, to)).toBe('reached');
+    expect(walkVerdict({ x: 0, y: 0 }, { x: 9, y: 0, z: 0 }, to)).toBe('short');
+  });
+
+  it('hands no ready-made character to a client that must be new', () => {
+    const pool: ReadyCharacter[] = [{ key: 'plain10', account: 'a', password: 'REDACTED', name: 'Tenfold', access: 0, level: 10, mule: false }];
+    expect(pickReady(pool, { role: 'plain', as: 'recruit' })?.name).toBe('Tenfold');
+    expect(pickReady(pool, { role: 'plain', as: 'recruit', fresh: true })).toBeNull();
   });
 });

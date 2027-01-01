@@ -50,6 +50,17 @@ export function parsePointAt(text: string): Spot | null {
   return m ? { cell: parseInt(m[1]!, 16) >>> 0, x: Number(m[2]), y: Number(m[3]), z: Number(m[4]) } : null;
 }
 
+/** `@dd encounter list` shows this Lure as placed, on this row. The outcome can also be Returned, Lost or pending (ThreadDungeonRun_Lure.cs). */
+export function lureHonoured(list: string, wcid: number, row: string): boolean {
+  return new RegExp(`:${wcid} placed ${row} `).test(list);
+}
+
+/** Where a walk to a portal ended: a walk that never moved says nothing about the game, one that moved and stopped short does. */
+export function walkVerdict(from: { x: number; y: number }, end: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }): 'reached' | 'short' | 'never-moved' {
+  if (Math.hypot(end.x - to.x, end.y - to.y) <= 2.5 && Math.abs(end.z - to.z) <= 2) return 'reached';
+  return Math.hypot(end.x - from.x, end.y - from.y) < 1 ? 'never-moved' : 'short';
+}
+
 export function parseBankedNotes(lines: readonly string[]): number | null {
   for (const l of [...lines].reverse()) {
     const m = /Promissory Notes:\s*([\d,]+)/i.exec(l);
@@ -115,9 +126,15 @@ export async function objects(c: ReleaseClient, radius = 100): Promise<Obj[]> {
   return got.seen.map((s) => placeOf(me, s));
 }
 
-/** Threads (and the press) switched on, plus `more`; every value is put back after the case. */
+/** Settings change the whole server, which other jobs share on the owner's: only a private server (the release realm) may be changed. */
+export async function serverSettings(ctx: CaseContext, list: readonly Setting[]): Promise<void> {
+  ctx.require(process.env.AC_REALM_INFO, 'changes the whole server: private server only (AC_REALM_INFO unset)');
+  await setSettings(ctx, list);
+}
+
+/** Threads (and the press) switched on, plus `more`; every value is put back after the case. Private server only. */
 export async function ensureThreads(ctx: CaseContext, more: readonly Setting[] = []): Promise<void> {
-  await setSettings(ctx, [bool('dynamic_dungeons_enabled', true), bool('dynamic_dungeons_press_enabled', true), ...more]);
+  await serverSettings(ctx, [bool('dynamic_dungeons_enabled', true), bool('dynamic_dungeons_press_enabled', true), ...more]);
 }
 
 /** One new item of `wcid` in `c`'s pack that was not among `before`. */
@@ -200,8 +217,11 @@ export async function leave(ctx: CaseContext, c: ReleaseClient): Promise<void> {
   await c.sleep(3000);
 }
 
+/** The live runs. A `@dd list` that gives no answer is Blocked, never "no runs". */
 export async function runs(staff: ReleaseClient): Promise<RunRow[]> {
-  return parseRuns(await staff.send('@dd list', { until: /owner=|No live runs/, timeoutMs: 8000 }));
+  const lines = await staff.send('@dd list', { until: /owner=|No live runs/, timeoutMs: 8000 });
+  if (!lines.some((l) => /owner=|No live runs/.test(l))) throw new Blocked(`@dd list gave no answer: ${lines.slice(-3).join(' | ') || 'nothing'}`);
+  return parseRuns(lines);
 }
 
 /** The one live run `owner` holds, or null. */

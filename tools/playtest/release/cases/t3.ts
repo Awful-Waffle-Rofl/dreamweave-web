@@ -4,16 +4,45 @@
  */
 import { bool, protect } from '../event.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { endAfter, enter, ensureThreads, leave, parseBankedNotes, pressGem, toPress } from '../thread.ts';
+import { endAfter, enter, ensureThreads, leave, pack, parseBankedNotes, pressGem, toPress } from '../thread.ts';
 
 const LURE = 1008703;
 /** A Blank Augmentation Gem takes one slot each. */
 const FILLER = 29295;
+/** Deletes per restore: each restore has 60 s, and a pack with side packs holds under 300. */
+const BATCH = 25;
+const BATCHES = 12;
 const RETURNED = /The Skyward Trial could not find room in this thread\. Your Lure is returned to you\./;
 const REFUNDED = /The Skyward Trial could not find room in this thread\. (\d+) Promissory Notes are returned to your bank for the Lure\./;
 
 const freeSlots = (c: ReleaseClient): Promise<number> => c.evaluate<number>('window.__acAgent.self().packSlots?.free ?? -1');
 const banked = async (c: ReleaseClient): Promise<number | null> => parseBankedNotes(await c.send('/b', { until: /Promissory Notes/i, timeoutMs: 8000 }));
+
+const fillers = async (c: ReleaseClient, held: ReadonlySet<number>): Promise<number[]> =>
+  (await c.inventory()).filter((i) => i.wcid === FILLER && !held.has(i.guid)).map((i) => i.guid);
+
+/**
+ * `@delete` up to one batch of the filler gems this case made. It acts on the staff's selection (an own item sets ManaQueryTarget), so each
+ * one is selected first and must be gone after, and the first delete that leaves it there stops the batch.
+ */
+async function deleteFillers(c: ReleaseClient, held: ReadonlySet<number>): Promise<void> {
+  for (const guid of (await fillers(c, held)).slice(0, BATCH)) {
+    const picked = await c.evaluate<{ ok?: boolean; message?: string } | null>(`window.__acAgent.select(${guid})`);
+    if (picked?.ok === false) throw new Error(`could not select filler ${guid}: ${picked.message ?? ''}`);
+    await c.sleep(300);
+    await c.raw.sendRaw('@delete');
+    if ((await c.waitFor(async () => !(await c.inventory()).some((i) => i.guid === guid), 5000)) === null) throw new Error(`@delete did not remove filler ${guid}; stopped`);
+  }
+}
+
+/** Registered before the first filler is made. Restores run last first, so the check is registered first and runs after the deletes. */
+function removeFillersAfter(ctx: CaseContext, held: ReadonlySet<number>): void {
+  ctx.restore('no filler gem left in the staff pack', async (c) => {
+    const left = await fillers(c.staff, held);
+    if (left.length) throw new Error(`${left.length} filler gem(s) are still in the staff pack`);
+  });
+  for (let n = 1; n <= BATCHES; n++) ctx.restore(`delete the filler gems (${n} of ${BATCHES})`, async (c) => deleteFillers(c.staff, held));
+}
 
 export const t3: ReleaseCase = {
   id: 'T-3',
@@ -41,6 +70,7 @@ export const t3: ReleaseCase = {
 
     press = await toPress(ctx);
     const second = await pressGem(ctx, press, LURE);
+    removeFillersAfter(ctx, await pack(staff));
     for (let i = 0; i < 300 && (await freeSlots(staff)) > 0; i++) { await staff.raw.sendRaw(`@ci ${FILLER}`); await ctx.sleep(200); }
     await ctx.sleep(1500);
     const free = await freeSlots(staff);
