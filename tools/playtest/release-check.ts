@@ -19,7 +19,7 @@ import { CASES } from './release/cases/index.ts';
 import { buildReport, EXIT_SETUP, exitCode, realDeadline, runCases, selectCases, summaryMarkdown, withNotRun, type CaseResult, type ReleaseCase, type ReportMeta } from './release/lib.ts';
 import { LiveProvider, redact } from './release/client.ts';
 import { prepareClients } from './release/prepare.ts';
-import { xpForLevel } from './release/xp.ts';
+import { xpForLevel } from './release/dat.ts';
 import { shardTargetProblem } from './phase0-gate-lib.ts';
 
 const arg = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : undefined; };

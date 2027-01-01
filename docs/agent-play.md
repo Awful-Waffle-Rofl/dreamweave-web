@@ -19,7 +19,8 @@ Logs web-client sessions into a LOCAL or private server, runs cases of a release
   marked in the table, as is a case with a part for a person. Chat lines reach a case without their channel prefix.
 - **Status rules:** a failed check is `fail`. A case that cannot reach its starting point, makes no check, skips a part or runs out of time
   is `blocked`, never `pass`. `ctx.restore` undos run afterwards in reverse order, also after a failure or a time-out. What no script
-  can check goes in `ctx.person(text)`: it is listed in the result and does not change the status.
+  can check goes in `ctx.person(text)`: it is listed in the result and does not change the status. A failure that is already a known
+  fault goes in `ctx.known(text)`: listed and marked, and it does not decide the status (Q-6's Marketplace half until the ACE fix is in).
 - **Page port:** the browser keeps the game files per origin, so Vite takes the page port of the job's own browser slot
   (`release/port.ts`: 3300 + slot, from `AC_ATTACH`), on `127.0.0.1`.
 - **Add a case:** one file under `tools/playtest/release/cases/` exporting a `ReleaseCase` (the types are in `release/lib.ts`), plus one

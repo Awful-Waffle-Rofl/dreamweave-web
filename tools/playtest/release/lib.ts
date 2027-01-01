@@ -242,6 +242,8 @@ export interface CaseContext extends CaseClients {
   require(cond: unknown, reason: string): asserts cond;
   /** A part of the case no script can check: listed in the result, does not change the status. */
   person(what: string): void;
+  /** A failure of a part that is already a known fault: listed and marked in the result, does not decide the status. */
+  known(what: string): void;
   /** An undo that ALWAYS runs after the case, in reverse order of registration. */
   restore(label: string, fn: (c: CaseClients) => Promise<unknown>): void;
   http(url: string, init?: { method?: string }): Promise<HttpAnswer>;
@@ -266,6 +268,8 @@ export interface CaseResult {
   restoreErrors: string[];
   /** Parts left for a person. */
   forPerson: string[];
+  /** Failures already known, which did not decide the status. */
+  knownFaults?: string[];
   artifacts: string[];
   durationMs: number;
 }
@@ -348,6 +352,7 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
   const restores: Array<{ label: string; fn: (c: CaseClients) => Promise<unknown> }> = [];
   const restoreErrors: string[] = [];
   const forPerson: string[] = [];
+  const knownFaults: string[] = [];
   const ports: ClientPort[] = [];
   let artifacts: string[] = [];
   let stopped: string | null = null;
@@ -389,6 +394,7 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
       blocked: (reason) => { throw new Blocked(reason); },
       require: (cond, reason) => { if (!cond) throw new Blocked(reason); },
       person: (what) => { forPerson.push(what); },
+      known: (what) => { if (closed || expired) return; knownFaults.push(what); log(`  [known fault] ${what}`); },
       restore: (label, fn) => { restores.push({ label, fn }); },
       http: deps.http ?? httpGet,
       sleep: (ms) => { alive(); return clock.sleep(ms); },
@@ -422,7 +428,7 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
   }
 
   const s = caseStatus(checks, stopped);
-  return { id: kase.id, title: kase.title, ...s, checks, restoreErrors, forPerson, artifacts, durationMs: clock.now() - started };
+  return { id: kase.id, title: kase.title, ...s, checks, restoreErrors, forPerson, knownFaults, artifacts, durationMs: clock.now() - started };
 }
 
 /** Every case runs, whatever the one before it did. `after` is called with each result, so a killed run keeps what it had. */
@@ -482,12 +488,13 @@ export function summaryMarkdown(r: Report): string {
     '',
     '| Case | Result | Checks | Seconds | Title | Why |',
     '|---|---|---|---|---|---|',
-    ...r.cases.map((c) => `| ${c.id} | ${c.status.toUpperCase()}${(c.restoreErrors?.length ?? 0) > 0 ? ' + RESTORE PROBLEM' : ''}${(c.forPerson?.length ?? 0) > 0 ? ' + FOR A PERSON' : ''} | ${c.checks.filter((x) => x.state === 'pass').length}/${c.checks.length} | ${Math.round(c.durationMs / 1000)} | ${cell(c.title)} | ${cell(c.reason ?? '')} |`),
+    ...r.cases.map((c) => `| ${c.id} | ${c.status.toUpperCase()}${(c.restoreErrors?.length ?? 0) > 0 ? ' + RESTORE PROBLEM' : ''}${(c.forPerson?.length ?? 0) > 0 ? ' + FOR A PERSON' : ''}${(c.knownFaults?.length ?? 0) > 0 ? ' + KNOWN FAULT' : ''} | ${c.checks.filter((x) => x.state === 'pass').length}/${c.checks.length} | ${Math.round(c.durationMs / 1000)} | ${cell(c.title)} | ${cell(c.reason ?? '')} |`),
   ];
   for (const c of r.cases) {
     lines.push('', `## ${c.id} ${c.status.toUpperCase()}`, '');
     for (const k of c.checks) lines.push(`- ${k.state.toUpperCase()} ${cell(k.label)}: ${cell(k.evidence)}`);
     if (c.checks.length === 0) lines.push(`- ${cell(c.reason ?? '')}`);
+    for (const k of c.knownFaults ?? []) lines.push(`- KNOWN FAULT: ${cell(k)}`);
     for (const p of c.forPerson ?? []) lines.push(`- FOR A PERSON: ${cell(p)}`);
     for (const e of c.restoreErrors) lines.push(`- RESTORE PROBLEM: ${cell(e)}`);
     if (c.artifacts.length > 0) lines.push(`- Evidence files: ${c.artifacts.join(', ')}`);

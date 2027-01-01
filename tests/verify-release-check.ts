@@ -116,6 +116,9 @@ describe('release check waiting', () => {
   });
 });
 
+/** Landblock 0x0159 is the test's dungeon; everything else is on the map. */
+const dungeons = (lb: number): boolean => lb === 0x0159;
+
 describe('release check cases', () => {
   it('has unique ids, sorted, and every plain case names staff first', () => {
     const ids = CASES.map((c) => c.id);
@@ -137,23 +140,23 @@ describe('release check cases', () => {
     const lby = Math.floor(gy / 192);
     const cell = ((lbx << 24) | (lby << 16) | 1) >>> 0;
     const portal: RouteStep = { cell, x: gx - lbx * 192, y: gy - lby * 192, z: 0, toCell: 0x01590100, toX: 0, toY: 0, toZ: 0, label: 'Take Shops', distance: 0 };
-    expect(checkRoute([portal], { at: '32.4S, 12.7E' }).ok).toBe(true);
-    expect(checkRoute([portal], { at: '32.4S, 13.7E' }).ok).toBe(false);
-    expect(checkRoute([portal], { endsIn: 0x0159 }).ok).toBe(true);
-    expect(checkRoute([], { endsIn: 0x0159 }).ok).toBe(false);
+    expect(checkRoute([portal], { at: '32.4S, 12.7E' }, dungeons).ok).toBe(true);
+    expect(checkRoute([portal], { at: '32.4S, 13.7E' }, dungeons).ok).toBe(false);
+    expect(checkRoute([portal], { endsIn: 0x0159 }, dungeons).ok).toBe(true);
+    expect(checkRoute([], { endsIn: 0x0159 }, dungeons).ok).toBe(false);
     // A portal inside a building (an indoor cell at a real map position) is the place; a dungeon cell far off the map is not.
     const town: RouteStep = { ...portal, x: portal.x + 500, toCell: 0, label: 'Take Portal' };
     const inBuilding: RouteStep = { ...portal, cell: (cell & 0xffff0000 | 0x0102) >>> 0, label: 'Take Shops' };
     const inDungeon: RouteStep = { ...portal, cell: 0x01590100, x: 10, y: -20, toCell: 0, label: 'Find it' };
-    expect(checkRoute([town, inBuilding, inDungeon], { at: '32.4S, 12.7E' }).ok).toBe(true);
+    expect(checkRoute([town, inBuilding, inDungeon], { at: '32.4S, 12.7E' }, dungeons).ok).toBe(true);
     // The server's own lengths decide the walks: a lone walk of 26 km ends at the right spot and is still no route to it.
     const walk: RouteStep = { ...portal, toCell: 0, label: 'Walk to it', distance: 26_000 };
     const at = { at: '32.4S, 12.7E' };
-    expect(checkRoute([walk], at).ok).toBe(false);
-    expect(checkRoute([walk], at).evidence).toContain('final walk 26.00 km');
-    expect(checkRoute([{ ...walk, distance: 2000 }], at).ok).toBe(true);
-    expect(checkRoute([{ ...walk, distance: undefined }], at).ok).toBe(false);
-    expect(checkRoute([{ ...portal, distance: 26_000 }, { ...walk, distance: 100 }], at).ok).toBe(false);
+    expect(checkRoute([walk], at, dungeons).ok).toBe(false);
+    expect(checkRoute([walk], at, dungeons).evidence).toContain('final walk 26.00 km');
+    expect(checkRoute([{ ...walk, distance: 2000 }], at, dungeons).ok).toBe(true);
+    expect(checkRoute([{ ...walk, distance: undefined }], at, dungeons).ok).toBe(false);
+    expect(checkRoute([{ ...portal, distance: 26_000 }, { ...walk, distance: 100 }], at, dungeons).ok).toBe(false);
   });
 });
 
@@ -283,5 +286,15 @@ describe('release check never says pass wrongly', () => {
     // Only 3300 is busy: a helper that moved on to the next port would pass this one silently.
     await expect(refuseBusyPort(3300, async (p) => p !== 3300)).rejects.toThrow('3300');
     await expect(refuseBusyPort(3300, async () => true)).resolves.toBeUndefined();
+  });
+});
+
+describe('release check known faults', () => {
+  it('a known fault is listed and marked but does not decide the status', async () => {
+    const result = await runCase(kase(async (ctx) => { ctx.check('town', true, 'x'); ctx.known('marketplace: no route'); }), { provider, deadline: at, clock: fakeClock() });
+    expect(result.status).toBe('pass');
+    const text = summaryMarkdown(buildReport({ startedAt: 's', clientCommit: 'c', serverBuild: 'b' }, [result]));
+    expect(text).toContain('| T-1 | PASS + KNOWN FAULT |');
+    expect(text).toContain('- KNOWN FAULT: marketplace: no route');
   });
 });

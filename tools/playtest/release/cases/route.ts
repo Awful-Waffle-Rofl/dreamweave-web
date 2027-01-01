@@ -12,16 +12,17 @@ export const TOLERANCE_UNITS = 0.3;
 
 export const outdoor = (cell: number): boolean => { const low = cell & 0xffff; return low >= 1 && low <= 0x40; };
 
+/** Whether a landblock is a dungeon (./../dat.ts isDungeonLandblock). */
+export type IsDungeon = (landblock: number) => boolean;
+
 /**
- * Global metres of every point of the route that is on the map, in order: each step's start, and where it lands. A portal inside a building has
- * an indoor cell but a real map position, so an indoor point counts when it lies near the point before it; a dungeon's landblock is far off.
+ * Global metres of every point of the route that is on the map, in order: each step's start, and where it lands. A dungeon is a property of the
+ * landblock, not of the cell (ACE PinPlaceRule.IsDungeonCell): a portal inside a building has an indoor cell and a real map position.
  */
-export function outdoorPoints(steps: readonly RouteStep[]): Array<{ x: number; y: number }> {
+export function outdoorPoints(steps: readonly RouteStep[], isDungeon: IsDungeon): Array<{ x: number; y: number }> {
   const out: Array<{ x: number; y: number }> = [];
   const take = (s: { cell: number; x: number; y: number; z: number }): void => {
-    const p = globalOf(s);
-    const last = out.at(-1);
-    if (outdoor(s.cell) || (last !== undefined && Math.hypot(p.x - last.x, p.y - last.y) <= MAX_FINAL_WALK_M)) out.push(p);
+    if (outdoor(s.cell) || !isDungeon(s.cell >>> 16)) out.push(globalOf(s));
   };
   for (const s of steps) {
     take(s);
@@ -63,10 +64,10 @@ export function walkCheck(steps: readonly RouteStep[]): { ok: boolean; text: str
   };
 }
 
-function checkEnd(steps: readonly RouteStep[], expect: Expected): { ok: boolean; evidence: string } {
+function checkEnd(steps: readonly RouteStep[], expect: Expected, isDungeon: IsDungeon): { ok: boolean; evidence: string } {
   if (steps.length === 0) return { ok: false, evidence: 'the route has no step' };
   if ('at' in expect) {
-    const points = outdoorPoints(steps);
+    const points = outdoorPoints(steps, isDungeon);
     const last = points.at(-1);
     if (!last) return { ok: false, evidence: `expected ${expect.at}, but the route has no outdoor point` };
     const want = parseCoords(expect.at);
@@ -81,8 +82,8 @@ function checkEnd(steps: readonly RouteStep[], expect: Expected): { ok: boolean;
 }
 
 /** The route ends at the named place AND none of its walks is too long. */
-export function checkRoute(steps: readonly RouteStep[], expect: Expected): { ok: boolean; evidence: string } {
-  const end = checkEnd(steps, expect);
+export function checkRoute(steps: readonly RouteStep[], expect: Expected, isDungeon: IsDungeon): { ok: boolean; evidence: string } {
+  const end = checkEnd(steps, expect, isDungeon);
   const walk = walkCheck(steps);
   return { ok: end.ok && walk.ok, evidence: `${end.evidence}; ${walk.text}` };
 }

@@ -6,7 +6,7 @@
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 import { firstMatch } from '../lib.ts';
 import { holtburgRealm0, qst, realmOf, row, target } from '../quests.ts';
-import { xpForLevel } from '../xp.ts';
+import { xpForLevel } from '../dat.ts';
 import { summon } from './common.ts';
 
 const ROUTE = /^\d+\/\d+ /;
