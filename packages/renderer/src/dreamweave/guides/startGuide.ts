@@ -1,0 +1,115 @@
+/**
+ * Guides & news on the Start screen: the "Getting started" video inside the Game files card while the files download
+ * (design: Main.html). The clip set's video plays in the page; with no set the list's Level 0 video opens on YouTube.
+ * With neither there is no block. The files panel builds it once per download and disposes it, which stops the video.
+ */
+import { CLIP_BASE, START_CLIP_ID, videoLength, type Clip, type ClipSet, type GuideList, type GuideVideo } from './contract.js';
+import { GUIDES_COPY as C } from './copy.js';
+import { createThumbs, type GuideSource } from './guideList.js';
+
+const VOLUME = 0.6;
+
+export interface StartGuideDeps {
+  doc: Document;
+  source: GuideSource;
+  clips(): Promise<ClipSet | null>;
+  /** "All guides": the panel; `returnFocus` is the link. */
+  openAll(returnFocus: HTMLElement): void;
+}
+export interface StartGuide { el: HTMLElement; dispose(): void }
+
+function levelZero(list: GuideList | null): GuideVideo | null {
+  return list?.series.find((s) => s.id === 'levels')?.videos.find((v) => v.levelMin === 0 && v.levelMax === 0) ?? null;
+}
+
+const spoken = (seconds: number): string => {
+  const [n, unit] = seconds < 60 ? [Math.round(seconds), 'second'] : [Math.round(seconds / 60), 'minute'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+};
+
+export function createStartGuide(d: StartGuideDeps): StartGuide {
+  const { doc } = d;
+  const thumbs = createThumbs(d.source);
+  let video: HTMLVideoElement | null = null;
+  let gone = false;
+  const el = doc.createElement('div');
+  el.className = 'dwfd-guide';
+  el.hidden = true;
+
+  const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] => {
+    const e = doc.createElement(tag);
+    e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+
+  function show(clip: Clip | null, full: GuideVideo | null): void {
+    if (!clip && !full) return;
+    const seconds = clip ? clip.seconds : full!.seconds;
+    const frame = make('div', 'dwfd-guide-frame');
+    const img = make('img', 'dwfd-guide-poster');
+    img.alt = C.videoAlt;
+    let play: HTMLElement;
+    if (clip) {
+      img.src = `${CLIP_BASE}${clip.poster}`;
+      const button = make('button', 'dwfd-guide-play');
+      button.type = 'button';
+      button.addEventListener('click', () => {
+        const v = make('video', 'dwfd-guide-video');
+        v.controls = true;
+        v.preload = 'none';
+        v.setAttribute('playsinline', '');
+        v.poster = `${CLIP_BASE}${clip.poster}`;
+        v.src = `${CLIP_BASE}${clip.file}`;
+        v.volume = VOLUME;
+        video = v;
+        frame.replaceChildren(v);
+        v.focus();
+        // The player's own click: sound is allowed. A refusal leaves the controls.
+        void Promise.resolve(v.play()).catch(() => undefined);
+      });
+      play = button;
+    } else {
+      thumbs.into(img, full!);
+      const a = make('a', 'dwfd-guide-play');
+      a.href = full!.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      play = a;
+    }
+    play.setAttribute('aria-label', C.playStart.replace('{length}', spoken(seconds)));
+    play.innerHTML = '<svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"></path></svg>';
+    frame.append(img, play, make('span', 'dwfd-guide-len', videoLength(seconds)));
+    const all = make('button', 'dwfd-linkbtn dwfd-guide-all', C.allGuides);
+    all.type = 'button';
+    all.addEventListener('click', () => d.openAll(all));
+    const foot = make('div', 'dwfd-guide-foot');
+    foot.append(make('span', 'dwfd-guide-name', C.startTitle), all);
+    el.replaceChildren(make('h3', 'dwfd-guide-h', C.startHeading), frame, foot);
+    el.hidden = false;
+  }
+
+  // The clip set first: the list is only the stand-in for a missing set.
+  void d.clips().catch(() => null).then(async (set) => {
+    if (gone) return;
+    const clip = set?.clips.find((c) => c.id === START_CLIP_ID) ?? null;
+    if (clip) { show(clip, null); return; }
+    const full = levelZero(d.source.cached()) ?? levelZero(await d.source.load());
+    if (!gone) show(null, full);
+  });
+
+  return {
+    el,
+    dispose() {
+      gone = true;
+      thumbs.dispose();
+      if (video) {
+        // Stop, and release the source: a detached video element keeps playing.
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        video = null;
+      }
+    },
+  };
+}

@@ -10,12 +10,15 @@ import { ICONS, button, card, checkbox, h, message, setButtonBusy, textField, ti
 import type { FrontDoorState } from './state.js';
 import { createFilesPanel } from './filesPanel.js';
 import type { ViewHandle } from './frontDoor.js';
+import { createStartGuide, type StartGuideDeps } from '../guides/startGuide.js';
 import { createZoomWarning, type WidthSource } from './zoomCheck.js';
 
 export interface StartDeps {
   doc: Document; account: AccountFlow; files: FilesFlow;
   /** The window the zoom check reads; absent = the document's own. A test passes a fake. */
   win?: (WidthSource & Pick<Window, 'addEventListener' | 'removeEventListener'>) | null;
+  /** Guides & news: the video in the files card while it downloads. Absent = none. */
+  guides?: Omit<StartGuideDeps, 'doc'>;
 }
 
 export function createStartView(d: StartDeps): ViewHandle {
@@ -69,7 +72,8 @@ export function createStartView(d: StartDeps): ViewHandle {
   // -- files card --
   const files = card(doc, { step: '2', headingId: 'dwfd-files-h', heading: C.filesHeading, tip: tips[2] });
   grid.append(acct.section, files.section);
-  const filesPanel = createFilesPanel(doc, d.files);
+  const guides = d.guides;
+  const filesPanel = createFilesPanel(doc, d.files, guides && (() => createStartGuide({ doc, ...guides })));
   files.body.append(filesPanel.el);
 
   // -- patching --
@@ -103,6 +107,6 @@ export function createStartView(d: StartDeps): ViewHandle {
   return {
     el: root,
     update(s) { syncAccount(s); syncFiles(s); },
-    dispose() { zoom.dispose(); for (const t of tips) t.dispose(); },
+    dispose() { zoom.dispose(); filesPanel.dispose(); for (const t of tips) t.dispose(); },
   };
 }

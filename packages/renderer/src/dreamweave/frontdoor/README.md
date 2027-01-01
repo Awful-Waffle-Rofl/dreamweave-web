@@ -399,3 +399,9 @@ flag off it runs unchanged.
     down answer before (a blip; the value left from before the world is not an answer) change nothing. The marker ends
     on any other notice, on Play, on suspend and on swap. The swap only edits text: it never starts a session.
 - **URL login / era reload.** Not the door's: `abandon()` disposes it and the page runs as before.
+
+## Guides & news
+
+`deps.guides` (the list source and the clip set) turns on the header's "Guides & news" link, the Start screen's video beside a
+download, and the card or patch line on character select. The code is in `../guides/`, which the in-game part shares; who
+sees what: `docs/superpowers/specs/2026-12-31-guides-and-news-design.md`.

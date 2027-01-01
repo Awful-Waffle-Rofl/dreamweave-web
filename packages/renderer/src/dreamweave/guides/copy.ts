@@ -27,7 +27,7 @@ export const GUIDES_COPY = {
   startHeading: "New to Asheron's Call? Start here while you wait",
   startTitle: 'Getting started',
   allGuides: 'All guides',
-  playStart: 'Play Getting started, {minutes} minutes',
+  playStart: 'Play Getting started, {length}',
   videoAlt: "Video: Asheron's Call Level 0, Getting Started",
   // Character select.
   nextGuide: 'Your next guide',
