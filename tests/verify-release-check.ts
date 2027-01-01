@@ -2,6 +2,8 @@
 // Fakes only: the clock advances itself, so nothing waits.
 import { describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
+import { record } from '../tools/playtest/release/cases/q6.ts';
+import { judgeLevelLimit } from '../tools/playtest/release/cases/q7.ts';
 import { checkRoute, type RouteStep } from '../tools/playtest/release/cases/route.ts';
 import {
   Blocked, caseStatus, exitCode, firstMatch, ReleaseClient, runCase, selectCases,
@@ -296,5 +298,56 @@ describe('release check known faults', () => {
     const text = summaryMarkdown(buildReport({ startedAt: 's', clientCommit: 'c', serverBuild: 'b' }, [result]));
     expect(text).toContain('| T-1 | PASS + KNOWN FAULT |');
     expect(text).toContain('- KNOWN FAULT: marketplace: no route');
+  });
+});
+
+describe('release check Q-7 level control', () => {
+  const xp = async (level: number): Promise<bigint> => BigInt(level);
+  const control = async (levelAfter: number): Promise<CaseResult> => {
+    const leveled = {
+      ...provider,
+      open: async (spec: ResolvedSpec) => ({ ...fakePort(spec.role), self: async () => ({ guid: 1, name: spec.role, level: levelAfter, cell: 0, dead: false, combatMode: 'peace' }) }),
+    };
+    return runCase({ ...kase((ctx) => judgeLevelLimit(ctx, 'limit', 50, ['No route found.'], async () => ['1/2 Take Portal'], xp)), needs: { clients: ['staff', 'plain'] } }, { provider: leveled, deadline: at, clock: fakeClock() });
+  };
+
+  it('judges nothing when the level stays 50', async () => {
+    const result = await control(50);
+    expect(result.status).toBe('blocked');
+    expect(result.checks.map((c) => c.state)).toEqual(['blocked']);
+    expect(result.checks[0]!.evidence).toContain('it is level 50');
+  });
+
+  it('passes with a control that reached the level, and names that level', async () => {
+    const result = await control(160);
+    expect(result.status).toBe('pass');
+    expect(result.checks[0]!.evidence).toContain('control at level 160');
+  });
+});
+
+describe('release check Q-6 known fault', () => {
+  const cell = 0x01590100;
+  const step = (distance: number): RouteStep => ({ cell: 0xa9b40019, x: 84, y: 7.1, z: 94, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Walk', distance });
+  const recorded = async (decides: boolean, got: { steps: RouteStep[] | null; why: string; refused: boolean }): Promise<string[]> => {
+    const seen: string[] = [];
+    await record({
+      check: (_l, ok) => { seen.push(ok ? 'pass' : 'fail'); },
+      known: () => { seen.push('known'); },
+      skip: () => { seen.push('skip'); },
+      person: () => { seen.push('person'); },
+    }, 'q', decides, got, { endsIn: cell >>> 16 }, dungeons, 'realm', async () => '');
+    return seen;
+  };
+
+  it('puts only a refusal or a far last walk down to the fault in the half that does not decide', async () => {
+    const refused = { steps: null, why: 'no route', refused: true };
+    const silent = { steps: null, why: 'no answer', refused: false };
+    expect(await recorded(false, refused)).toEqual(['known']);
+    expect(await recorded(false, { steps: [step(26_000)], why: '', refused: false })).toEqual(['known']);
+    expect(await recorded(false, { steps: [step(20)], why: '', refused: false })).toEqual(['fail']);
+    expect(await recorded(false, silent)).toEqual(['person']);
+    expect(await recorded(true, refused)).toEqual(['fail']);
+    expect(await recorded(true, silent)).toEqual(['skip']);
+    expect(await recorded(true, { steps: [step(26_000)], why: '', refused: false })).toEqual(['fail']);
   });
 });
