@@ -12,7 +12,7 @@ const FILLER = 29295;
 const RETURNED = /The Skyward Trial could not find room in this thread\. Your Lure is returned to you\./;
 const REFUNDED = /The Skyward Trial could not find room in this thread\. (\d+) Promissory Notes are returned to your bank for the Lure\./;
 
-const freeSlots = (c: ReleaseClient): Promise<number> => c.evaluate<number>('window.__acAgent.host.freePackSlots()');
+const freeSlots = (c: ReleaseClient): Promise<number> => c.evaluate<number>('window.__acAgent.self().packSlots?.free ?? -1');
 const banked = async (c: ReleaseClient): Promise<number | null> => parseBankedNotes(await c.send('/b', { until: /Promissory Notes/i, timeoutMs: 8000 }));
 
 export const t3: ReleaseCase = {

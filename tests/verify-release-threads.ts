@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { paidMarks } from '../tools/playtest/release/speed.ts';
 import {
-  ENTER_LINE, GEM_ANSWER, groupPortals, measurePortals, parseBankedNotes, parseEntries, parsePointAt, parseRuns, REENTER_LINE,
+  ENTER_LINE, GEM_ANSWER, groupPortals, localOf, measurePortals, parseBankedNotes, parseEntries, parsePointAt, parseRuns, placeOf, REENTER_LINE,
   SHELTER_RETURN_LINE, type Obj,
 } from '../tools/playtest/release/thread.ts';
 
@@ -71,5 +71,21 @@ describe('Pillar portal measurement', () => {
     const rows = measurePortals({ x: 10, y: 0, z: -6 }, groupPortals(two), [{ x: 10.2, y: 13.1, z: -6 }, { x: 90, y: 90, z: -6 }]);
     expect(rows.map((r) => [r.dz, r.fromExit])).toEqual([[0, 3], [0, 20.5]]);
     expect(measurePortals({ x: 10, y: 0, z: 0 }, groupPortals(two), []).map((r) => [r.dz, r.fromExit])).toEqual([[-6, null], [-6, null]]);
+  });
+});
+
+describe('Positions', () => {
+  it('turns global metres into landblock-local ones', () => {
+    expect(localOf({ cell: 0x01f50257, x: 192 + 26.4, y: 245 * 192 - 123.3, z: 6 })).toMatchObject({ cell: 0x01f50257, z: 6 });
+    const p = localOf({ cell: 0x01f50257, x: 192 + 26.4, y: 245 * 192 - 123.3, z: 6 });
+    expect([p.x, p.y].map((n) => Math.round(n * 10) / 10)).toEqual([26.4, -123.3]);
+  });
+
+  it('places what is seen by compass bearing, 0 north and 90 east', () => {
+    const me = { cell: 0x01500101, x: 10, y: -20, z: -6 };
+    const at = (bearing: number): number[] => { const o = placeOf(me, { guid: 1, name: 'x', dist: 5, bearing, dz: 1.5 }); return [o.x, o.y, o.z].map((n) => Math.round(n * 10) / 10); };
+    expect(at(0)).toEqual([10, -15, -4.5]);
+    expect(at(90)).toEqual([15, -20, -4.5]);
+    expect(at(180)).toEqual([10, -25, -4.5]);
   });
 });

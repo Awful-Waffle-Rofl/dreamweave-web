@@ -5,7 +5,7 @@
  */
 import { Blocked, type CaseContext, type CaseClients, type ReleaseClient } from './lib.ts';
 import { recall, teleloc, type Spot } from './cases/common.ts';
-import { bool, setSettings, useOn, type Setting } from './event.ts';
+import { appraiseText, bool, setSettings, useOn, type Setting } from './event.ts';
 
 export const WCID = { gem: 1003600, fragment: 1003615, press: 1003614, tradeNote: 20630, exitPortal: 1003601 } as const;
 export const PILLARS: readonly number[] = [1007951, 1007952, 1007953, 1007954, 1007955];
@@ -90,13 +90,29 @@ export function measurePortals(pillar: { x: number; y: number; z: number }, port
 
 export interface Where { cell: number; x: number; y: number; z: number }
 
-export const where = (c: ReleaseClient): Promise<Where> =>
-  c.evaluate<Where>('(() => { const s = window.__acAgent.host.self(); return { cell: s.cell >>> 0, x: s.x, y: s.y, z: s.z }; })()');
+/** The page's `where` is global map metres (192 m per landblock column and row); everything here is landblock-local. */
+export function localOf(g: Where): Where {
+  const cell = g.cell >>> 0;
+  return { cell, x: g.x - ((cell >>> 24) & 0xff) * 192, y: g.y - ((cell >>> 16) & 0xff) * 192, z: g.z };
+}
 
-/** What is in view within `radius` metres, with landblock-local positions. */
-export const objects = (c: ReleaseClient, radius = 100): Promise<Obj[]> =>
-  c.evaluate<Obj[]>(`(() => { const a = window.__acAgent; const near = new Set(a.observe({ radius: ${radius}, max: 500 }).nearby.map((o) => o.guid >>> 0));
-    return [...a.host.objects()].filter((o) => near.has(o.guid >>> 0) && o.cell).map((o) => ({ guid: o.guid >>> 0, name: o.name, wcid: o.wcid, cell: o.cell >>> 0, x: o.x, y: o.y, z: o.z })); })()`);
+export const where = async (c: ReleaseClient): Promise<Where> => localOf(await c.evaluate<Where>('window.__acAgent.where()'));
+
+export interface Seen { guid: number; name: string; wcid?: number; dist: number; bearing: number; dz: number }
+
+/** An observed object's position from where the character stands: compass bearing (0 = +y, 90 = +x), ground distance, height. */
+export function placeOf(me: Where, s: Seen): Obj {
+  const a = (s.bearing * Math.PI) / 180;
+  return { guid: s.guid >>> 0, name: s.name, ...(s.wcid !== undefined ? { wcid: s.wcid } : {}), cell: me.cell, x: me.x + s.dist * Math.sin(a), y: me.y + s.dist * Math.cos(a), z: me.z + s.dz };
+}
+
+/** What is in view within `radius` metres, placed to about 0.2 m (the bearing is whole degrees). `cell` is the observer's. */
+export async function objects(c: ReleaseClient, radius = 100): Promise<Obj[]> {
+  const got = await c.evaluate<{ me: Where; seen: Seen[] }>(`(() => { const a = window.__acAgent; const me = a.where();
+    return { me, seen: a.observe({ radius: ${radius}, max: 500 }).nearby.map((o) => ({ guid: o.guid, name: o.name, wcid: o.wcid, dist: o.dist, bearing: o.bearing, dz: o.dz })) }; })()`);
+  const me = localOf(got.me);
+  return got.seen.map((s) => placeOf(me, s));
+}
 
 /** Threads (and the press) switched on, plus `more`; every value is put back after the case. */
 export async function ensureThreads(ctx: CaseContext, more: readonly Setting[] = []): Promise<void> {
@@ -132,13 +148,10 @@ export async function giveGem(ctx: CaseContext, to: ReleaseClient, ask: GemAsk):
   return gem.guid;
 }
 
-export const appraiseGuid = (c: ReleaseClient, guid: number): Promise<string> =>
-  c.evaluate<string>(`(async () => { const h = window.__acAgent.host; h.appraise(${guid}); for (let i = 0; i < 40; i++) { const t = h.appraisal(${guid}); if (t) return t; await new Promise((r) => setTimeout(r, 250)); } return ''; })()`);
-
 /** The entries left on a gem, from a fresh appraisal. */
 export async function entries(c: ReleaseClient, gem: number): Promise<number> {
   await c.sleep(600);
-  const e = parseEntries(await appraiseGuid(c, gem));
+  const e = parseEntries(await appraiseText(c, gem));
   if (!e) throw new Blocked(`${c.name}'s gem shows no "Entries: N of M"`);
   return e.have;
 }

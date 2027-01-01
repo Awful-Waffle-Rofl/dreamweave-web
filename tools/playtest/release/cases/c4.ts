@@ -14,10 +14,10 @@ const ROSE_NAME = 'Shield of the Rose';
 const WAIT_MS = 690_000;
 
 interface Row { guid: number; name: string }
-const rows = (c: ReleaseClient): Promise<Row[]> => c.evaluate<Row[]>('(() => (window.__acAgent.host.vendor()?.items ?? []).map((i) => ({ guid: i.guid >>> 0, name: i.name })))()');
+const rows = (c: ReleaseClient): Promise<Row[]> => c.evaluate<Row[]>('(() => (window.__acAgent.vendorData()?.items ?? []).map((i) => ({ guid: i.guid >>> 0, name: i.name })))()');
 
 const spellsOf = (c: ReleaseClient, guid: number): Promise<number[] | null> =>
-  c.evaluate<number[] | null>(`(async () => { const h = window.__acAgent.host; h.appraise(${guid}); for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 250)); const d = h.appraisalData(${guid}); if (d && d.spellIds && d.spellIds.length) return d.spellIds; } return null; })()`);
+  c.evaluate<number[] | null>(`(async () => { const r = await window.__acAgent.appraise(${guid}); const ids = r.ok ? r.data?.spellIds : null; return ids && ids.length ? ids : null; })()`);
 
 /** `/mule` and open the vendor it brings. */
 async function openMule(ctx: CaseContext, c: ReleaseClient): Promise<number> {
@@ -32,7 +32,7 @@ async function openMule(ctx: CaseContext, c: ReleaseClient): Promise<number> {
   return vendor.guid;
 }
 
-const shut = async (c: ReleaseClient): Promise<void> => { await c.evaluate('(() => { window.__acAgent.closeWindow("all"); return true; })()'); };
+const shut = async (c: ReleaseClient): Promise<void> => { await c.evaluate('(() => { window.__acAgent.close("all"); return true; })()'); };
 
 /** account_vault SELECTs the server runs while `fn` runs, from the private MySQL's general log; null off a private server. */
 async function vaultQueries(fn: () => Promise<unknown>): Promise<number | null> {
