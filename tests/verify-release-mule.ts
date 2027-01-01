@@ -233,6 +233,11 @@ describe('M-7 the 46 m, walked in stops', () => {
     expect(leashVerdict([...walk(46, 50.5), then(52)]).verdict).toBe('fail');
   });
 
+  it('does not pass a jump when the mule was not seen to hold at 44 m', () => {
+    expect(leashVerdict([...walk(40), then(48)]).verdict).toBe('skip');
+    expect(leashVerdict([...walk(40, 44), then(48)]).verdict).toBe('pass');
+  });
+
   it('does not judge a jump at the edge or a walk that stopped short', () => {
     expect(leashVerdict([...walk(42), then(45)]).verdict).toBe('skip');
     expect(leashVerdict(walk(40, 44)).verdict).toBe('skip');

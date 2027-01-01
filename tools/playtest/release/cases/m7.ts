@@ -9,7 +9,7 @@ export const m7: ReleaseCase = M.watched({
   id: 'M-7',
   title: 'Mule 46 m leash',
   needs: { clients: ['staff'] },
-  timeLimitS: 660,
+  timeLimitS: 900,
   async run(ctx: CaseContext) {
     const c = ctx.staff;
     await M.ensureCaster(ctx);
@@ -49,7 +49,7 @@ export const m7: ReleaseCase = M.watched({
     const seen: string[] = [];
     let stood = await M.findMule(c);
     ctx.require(stood, 'the mule is not seen before the walk');
-    for (let y = 40; y <= 56; y += 2) {
+    for (let y = 39; y <= 56; y += 1) { // short steps: a step can cover twice its length or nothing
       await M.runTo(c, start.x, start.y + y, 10_000, 0.4);
       await c.sleep(1500);
       const me = await M.me(c);
@@ -103,41 +103,56 @@ export const m7: ReleaseCase = M.watched({
     if (monsterAway > 50) ctx.check('it drops the far target', after.length === 0, `Leftbehind is ${monsterAway.toFixed(1)} m from you; in the next 8 s: ${M.hitText(after)}`);
     else ctx.skip('it drops the far target', `the monster followed you (${monsterAway.toFixed(1)} m away), so it is inside the leash again`);
 
-    // A second monster beside the mule, and the first 60 m away: shoot the far one.
-    const [near] = await M.create(ctx, c, M.TOUGH);
-    await M.dress(c, near!.guid, { name: 'Closeby', harmless: true });
-    await named(near!.guid, 'Closeby');
+    // The far monster 60 m away and a second one beside you: shoot the far one. The ground can take the arc from one side, so spots
+    // all round it are tried, and the first cast is the test for an open line.
+    const LABEL = 'it ignores the monster at 60 m and keeps working near you';
     await M.say(c, `@addspell ${ARC}`);
     const wand = await M.ci(ctx, c, 2472);
     await c.evaluate(`window.__acAgent.equip(${wand}).then((r) => r.message)`);
     await c.sleep(2000);
-    mule = (await M.findMule(c)) ?? await M.summon(ctx, c);
-    await M.startSampler(c, mule.guid);
-    mark = await c.mark();
+    const shoot = (): Promise<string> => c.evaluate<string>(`window.__acAgent.cast(${ARC}, ${far!.guid >>> 0}).then((r) => r.message)`);
+    const farAt = async (): Promise<M.WorldThing> => {
+      const t = (await M.things(c)).find((x) => x.guid === far!.guid);
+      ctx.require(t, 'the far monster is not seen');
+      return t;
+    };
+    const tried: string[] = [];
     const casts: string[] = [];
-    // The plan's 60 m. The ground can take the arc from one spot, so a few spots at that range are tried.
-    let range = NaN;
-    for (const off of [0, -10, 10, -18]) {
-      const at = (await M.things(c)).find((t) => t.guid === far!.guid);
-      if (!at) break;
-      await M.runTo(c, at.x + off, at.y + Math.sqrt(60 * 60 - off * off), 30_000, 1);
-      const stood = (await M.things(c)).find((t) => t.guid === far!.guid);
-      range = stood ? M.groundDistance(stood, await M.me(c)) : NaN;
-      if (!(range >= 58 && range <= 62)) continue;
-      await M.startSampler(c, mule.guid);
-      mark = await c.mark();
-      casts.length = 0;
-      for (let i = 0; i < 3; i++) { casts.push(await c.evaluate<string>(`window.__acAgent.cast(${ARC}, ${far!.guid >>> 0}).then((r) => r.message)`)); await c.sleep(5000); }
-      if ((await c.linesSince(mark)).some((l) => /Flame Arc/.test(l) && /Leftbehind/.test(l) && !/not cast/.test(l))) break;
+    let spot: number | null = null;
+    for (const bearing of [0, 45, 90, 135, 180, 225, 270, 315]) {
+      const at = await farAt();
+      await M.runTo(c, at.x + 60 * Math.sin((bearing * Math.PI) / 180), at.y + 60 * Math.cos((bearing * Math.PI) / 180), 30_000, 1);
+      const range = M.groundDistance(await farAt(), await M.me(c));
+      let answer = 'no cast: not at the range';
+      if (range >= 58 && range <= 62) {
+        mule = (await M.findMule(c)) ?? await M.summon(ctx, c);
+        await M.startSampler(c, mule.guid);
+        mark = await c.mark();
+        answer = await shoot();
+        if (!/not cast|no line of fire/i.test(answer)) { spot = bearing; casts.push(answer); }
+      }
+      const line = `bearing ${bearing}: ${range.toFixed(1)} m, ${answer.replace(/\s+/g, ' ').slice(0, 110)}`;
+      tried.push(line);
+      ctx.log(`M-7 60 m spot, ${line}`);
+      if (spot !== null) break;
     }
-    ctx.require(range >= 58 && range <= 62, `the far monster is ${range.toFixed(1)} m from you, not the plan's 60`);
+    if (spot === null) { ctx.skip(LABEL, `no spot round the far monster gave an open line: ${tried.join('; ')}`); return; }
+
+    // Made with your back to the far monster, so that it does not stand in the line.
+    await c.evaluate(`Promise.resolve(window.__acAgent.turn(${spot})).then(() => 1)`);
+    await c.sleep(500);
+    const [near] = await M.create(ctx, c, M.TOUGH);
+    await M.dress(c, near!.guid, { name: 'Closeby', harmless: true });
+    await named(near!.guid, 'Closeby');
+    for (let i = 0; i < 3; i++) { await c.sleep(5000); casts.push(await shoot()); }
+    await c.sleep(5000);
     const shot = await c.linesSince(mark);
     const hits = M.muleHits(shot, owner);
     const second = (await M.readSampler(c)).track.filter((s) => s.mule !== null).map((s) => M.groundDistance(s.mule!, s.me));
-    const farNow = (await M.things(c)).find((t) => t.guid === far!.guid);
-    const away = farNow ? M.groundDistance(farNow, await M.me(c)) : NaN;
+    const away = M.groundDistance(await farAt(), await M.me(c));
     const landed = shot.some((l) => /^(\([a-z]+\) )?(With |You )/.test(l) && /Leftbehind/.test(l) && /Flame Arc/.test(l));
-    if (!(away > 50) || !landed) ctx.skip('it ignores the monster at 60 m', `the shot did not start right: far monster ${away.toFixed(1)} m away, your spell reached it: ${landed} (${casts.join('; ').slice(0, 200)})`);
-    else ctx.check('it ignores the monster at 60 m and keeps working near you', hits.some((h) => h.target === 'Closeby') && !hits.some((h) => h.target === 'Leftbehind') && Math.max(...second) <= 46, `you hit Leftbehind ${away.toFixed(1)} m away; ${M.hitText(hits)}; mule at most ${Math.max(...second).toFixed(1)} m from you`);
+    const where = `spot at bearing ${spot} (${tried.length} tried)`;
+    if (!(away > 50) || !landed) ctx.skip(LABEL, `the shot did not start right: ${where}, far monster ${away.toFixed(1)} m away, your spell reached it: ${landed} (${casts.join('; ').slice(0, 200)})`);
+    else ctx.check(LABEL, hits.some((h) => h.target === 'Closeby') && !hits.some((h) => h.target === 'Leftbehind') && Math.max(...second) <= 46, `${where}: you hit Leftbehind ${away.toFixed(1)} m away; ${M.hitText(hits)}; mule at most ${Math.max(...second).toFixed(1)} m from you`);
   },
 });

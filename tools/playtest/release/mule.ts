@@ -151,6 +151,8 @@ export function leashVerdict(stops: readonly Stop[]): { verdict: 'pass' | 'fail'
   const at = stops[j]!.reach;
   const why = `held at ${m(held)}, jumped by the stop at ${m(at)}`;
   if (at < 44 || held >= 50) return { verdict: 'fail', why };
+  // A shorter leash would look the same unless a stop at 44 m or more saw the mule still holding.
+  if (held < 44) return { verdict: 'skip', why: `${why}: too long a step to judge` };
   return at >= 46 && at <= 50.5 ? { verdict: 'pass', why } : { verdict: 'skip', why: `${why}: too near the edge or too long a step to judge` };
 }
 
