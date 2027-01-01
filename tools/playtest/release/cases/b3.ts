@@ -5,13 +5,13 @@
  */
 import { MATERIAL_NAMES } from '../../../../packages/shared/src/loot/MaterialTypes.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { handOver, recall, teleloc } from './common.ts';
+import { handOver, recall, summon, teleloc } from './common.ts';
 import { countOf, createMonster, FAR_SPOT, hookText, nearbyGuid, hoverItem, materialName, materialNameProblem, press, select, snap, staffTargets, until, visibleTexts } from '../web.ts';
 
 const LINEN_WCID = 20987;
 const MONSTER_WCID = 4212;
 const MONSTER = 'Tremendous Monouga';
-/** Colosseum Coin Collector (ace_world_prod landblock_instance: 0x00AF0139 at 53, -10): sells "Foolproof <material>" gems. */
+/** Colosseum Coin Collector (ace_world_prod landblock_instance: 0x00AF0139 at 53, -10): sells "Foolproof" gems that carry a material. */
 const VENDOR = { name: 'Colosseum Coin Collector', cell: 0x00af0139, x: 53, y: -13, z: 0.01 };
 const MATERIALS = Object.values(MATERIAL_NAMES).filter((m) => m !== 'Unknown');
 
@@ -98,6 +98,7 @@ async function vendor(ctx: CaseContext, staff: ReleaseClient, c: ReleaseClient):
   await staff.send(`@teletome ${c.name}`, { timeoutMs: 3000, quietMs: 500 });
   if (!(await c.waitFor(async () => ((await c.self()).cell >>> 16) === (VENDOR.cell >>> 16), 25_000))) return ctx.skip('at a vendor', 'the plain character did not arrive at the vendor');
   await c.sleep(5000);
+  if (!(await until(c, nearbyGuid(VENDOR.name), 15_000))) return ctx.skip('at a vendor', `the ${VENDOR.name} is not there for the plain character`);
   const r = await c.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.vendorAt(${JSON.stringify(VENDOR.name)})`);
   await c.sleep(4000);
   const texts = [...new Set([...(await tooltips(c, 'Foolproof')), ...(await visibleTexts(c, 'Foolproof')).map((s) => s.text)])];
@@ -117,6 +118,8 @@ export const b3: ReleaseCase = {
   timeLimitS: 600,
   async run(ctx: CaseContext) {
     const staff = ctx.staff, c = ctx.plain;
+    await recall(ctx, staff, '/mp', 0x01f5);
+    await summon(ctx, staff, c);
     await staffTargets(ctx, staff, c);
     await hookText(c);
 
@@ -144,7 +147,7 @@ export const b3: ReleaseCase = {
     await corpse(ctx, staff);
     await vendor(ctx, staff, c);
     ctx.restore('staff back to the Marketplace', (raw) => raw.staff.send('/mp', { timeoutMs: 3000, quietMs: 800 }));
-    ctx.skip('a loot filter with a name rule picks the same items as before', 'not driven: the auto-play .utl filter needs a file chosen in the panel; only the stored names it matches on were read');
+    ctx.skip('a loot filter with a name rule picks the same items as before', 'for a person: the panel picks the .utl file through an input that is never put in the page, and the case runner hands a case no Playwright page; only the stored names the rules match on were read');
     await until(c, 'true', 100);
   },
 };
