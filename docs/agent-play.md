@@ -356,7 +356,23 @@ plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit co
 - Restart server 1 on the same database: `npx tsx tools/playtest/realm/realm.ts restart` (or `POST $AC_REALM_CONTROL/restart?server=1`).
   Pages logged in to it are disconnected.
 
-**Ready-made characters** (all stand in the open world at Holtburg; the mule is converted):
+**Several servers in one job (`fan`).** One job slot can run several case groups at once, each on a private server of its own:
+
+```
+... -- npx tsx tools/playtest/realm/realm.ts fan --plan "C-1,Q-1;M-1,M-3" --probe --group-timeout 10 -- npx tsx tools/playtest/release-check.ts --cases {cases} --out {out} --server-build aa9d936ae
+```
+
+- `--plan`: groups split by `;`, at most 8. `{cases}` and `{out}` are replaced in the command's words; keep them as their own words.
+- Each group gets its own server, bridge, database copy, console, log, market port and characters (the environment above, for its
+  server). The page server and the browser are shared. Character names differ per server (`Realmadmin`, `Realmadmin Two`, ...), so
+  read them from `AC_REALM_CHARACTERS`. `realm.ts restart` inside a group restarts that group's server.
+- Output lines start with `[gN]`. `--pull out/realm` brings `out/realm/fan/`: a merged `summary.md` and `report.json`, and `gN/`
+  with each group's own report, evidence and `runner.log`. A planned case no group reported is listed as blocked.
+- The exit code is the worst of the groups': fail (1), then a crash or time limit, then setup (2), blocked (3), pass (0).
+- `--group-timeout <min>` ends one hung group without losing the others. `--probe` keeps dev2 of each server logged in, sends
+  `@test ping` every few seconds and writes round trips, memory and CPU to `fan/measure.json`.
+
+**Ready-made characters** (all stand in the open world at Holtburg; check the mule's `mule` field, false when the conversion failed):
 
 | key | character | access | level |
 |---|---|---|---|
