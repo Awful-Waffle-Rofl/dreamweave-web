@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import { huntRow } from '../tools/playtest/release/cases/q2.ts';
 import { MANSION_REFUSAL } from '../tools/playtest/release/cases/q3.ts';
+import { boltEffect, CLIENT_REFUSED } from '../tools/playtest/release/cases/i6.ts';
 import { navtoReply } from '../tools/playtest/release/cases/q8.ts';
+import type { CaseContext, CaseClients, ReleaseClient } from '../tools/playtest/release/lib.ts';
 import { solveSeconds } from '../tools/playtest/release/cases/q9.ts';
-import { found, guidArg, isPrivateServer, MULE_LINE, outdoorCell, questSteps, realmId } from '../tools/playtest/release/quest-kit.ts';
+import { calm, found, guidArg, isPrivateServer, MULE_LINE, outdoorCell, questSteps, realmId } from '../tools/playtest/release/quest-kit.ts';
 
 describe('outdoorCell', () => {
   it('gives the 24 m cell of a landblock-local point', () => {
@@ -82,6 +84,45 @@ describe('isPrivateServer', () => {
   it('needs the variable only the realm sets, not the ready-made character list', () => {
     expect(isPrivateServer({ AC_REALM_CONTROL: 'http://127.0.0.1:1/s/1' })).toBe(true);
     expect(isPrivateServer({ AC_REALM_CHARACTERS: '/x.json' })).toBe(false);
+  });
+});
+
+describe("I-6's bolt", () => {
+  const SPOT = 0x4fc30025;
+  it('counts its hit or resist line', () => {
+    expect(boltEffect('Drudge Skulker resists your spell', true, { dead: false, cell: SPOT }, SPOT)).toBe('Drudge Skulker resists your spell');
+  });
+  it('counts a drudge out of view only while the mage is alive and still there', () => {
+    expect(boltEffect(null, false, { dead: false, cell: SPOT }, SPOT)).toBe('the Drudge Skulker is dead');
+    expect(boltEffect(null, false, { dead: true, cell: SPOT }, SPOT)).toBeNull();
+    expect(boltEffect(null, false, { dead: false, cell: 0x01f50257 }, SPOT)).toBeNull();
+    expect(boltEffect(null, true, { dead: false, cell: SPOT }, SPOT)).toBeNull();
+  });
+});
+
+describe("I-6's blocked rule", () => {
+  it("matches every refusal of the client's own, and not the line that follows a server refusal", () => {
+    expect(CLIENT_REFUSED.test('cast: Flame Bolt I not cast: no line of fire to Drudge Skulker (4.9 m away): Life Stone 0.9 m from you')).toBe(true);
+    expect(CLIENT_REFUSED.test('cast: Flame Bolt I not cast: out of range: Drudge Skulker is 90 m away')).toBe(true);
+    expect(CLIENT_REFUSED.test('cast: Flame Bolt I not cast at Drudge Skulker')).toBe(false);
+  });
+});
+
+describe('the restore of @attackable', () => {
+  /** calm() against a server that answers `@attackable on` with `answer`; gives the restore's outcome. */
+  const restore = async (answer: string[]): Promise<unknown> => {
+    let undo: ((c: CaseClients) => Promise<unknown>) | undefined;
+    const staff = { send: async (text: string) => (text === '@attackable off' ? ['Monsters will only attack you if provoked by you first.'] : answer) } as unknown as ReleaseClient;
+    const ctx = { restore: (_label: string, fn: (c: CaseClients) => Promise<unknown>) => { undo = fn; }, require: () => {} } as unknown as CaseContext;
+    await calm(ctx, staff);
+    return undo!({ staff } as unknown as CaseClients);
+  };
+  it('passes on the server sentence', async () => {
+    await expect(restore(['Monsters will attack you normally.'])).resolves.toBeUndefined();
+  });
+  it('fails without an answer, also on the sentence of the other state', async () => {
+    await expect(restore([])).rejects.toThrow('was not answered');
+    await expect(restore(['Monsters will only attack you if provoked by you first.'])).rejects.toThrow('was not answered');
   });
 });
 

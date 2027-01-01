@@ -2,13 +2,14 @@
 // Fakes only: the clock advances itself, so nothing waits.
 import { describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
-import { record } from '../tools/playtest/release/cases/q6.ts';
+import { hasRealmFix, places, record, runQ6, serverCommit, type Q6Game } from '../tools/playtest/release/cases/q6.ts';
 import { judgeLevelLimit } from '../tools/playtest/release/cases/q7.ts';
 import { checkRoute, type RouteStep } from '../tools/playtest/release/cases/route.ts';
 import {
   Blocked, caseStatus, exitCode, firstMatch, ReleaseClient, runCase, selectCases,
-  resolveSpecs, summaryMarkdown, buildReport, withNotRun, type CaseContext, type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase, type ResolvedSpec,
+  resetClient, resolveSpecs, RESTORE_LIMIT_MS, summaryMarkdown, buildReport, withNotRun, type CaseContext, type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase, type ResolvedSpec,
 } from '../tools/playtest/release/lib.ts';
+import { CRASHED, FIRST_TRY_MS, OpenFailed, openWithRetry, refusalOf, SECOND_TRY_MS, type PageState, type Tried } from '../tools/playtest/release/open.ts';
 import { refuseBusyPort, slotVitePort } from '../tools/playtest/release/port.ts';
 import { prepareClients } from '../tools/playtest/release/prepare.ts';
 import { pickReady, readReady, type ReadyCharacter } from '../tools/playtest/release/ready.ts';
@@ -349,5 +350,227 @@ describe('release check Q-6 known fault', () => {
     expect(await recorded(true, refused)).toEqual(['fail']);
     expect(await recorded(true, silent)).toEqual(['skip']);
     expect(await recorded(true, { steps: [step(26_000)], why: '', refused: false })).toEqual(['fail']);
+  });
+});
+
+describe('release check Q-6 server build', () => {
+  const decides = (env: Record<string, string>, argv: string[]): boolean[] => places(hasRealmFix(serverCommit(env, argv))).map((p) => p.decides);
+
+  it('lets the Marketplace half decide only on a server that has the fix', () => {
+    expect(decides({ AC_REALM_BUILD: 'f7f7ecd5e9f6526acf6fb9e2206b1799769c89db' }, [])).toEqual([true, true]);
+    expect(decides({}, ['--server-build', 'f7f7ecd5e'])).toEqual([true, true]);
+    expect(decides({ AC_REALM_BUILD: 'aa9d936aed843c9d520e8c95ec09b43f880d0f4b' }, [])).toEqual([false, true]);
+    expect(decides({}, ['--server-build', '70886d7c5'])).toEqual([false, true]);
+  });
+
+  it('keeps the known fault when no build is named, and believes the server over the command', () => {
+    expect(decides({}, [])).toEqual([false, true]);
+    expect(decides({}, ['--server-build', 'unknown'])).toEqual([false, true]);
+    expect(decides({ AC_REALM_BUILD: 'aa9d936aed843c9d520e8c95ec09b43f880d0f4b' }, ['--server-build', 'f7f7ecd5e'])).toEqual([false, true]);
+  });
+});
+
+describe('release check Q-6 wiring', () => {
+  const NOT_NAMED = 'server build not named: the Marketplace half did not decide; pass --server-build <commit>';
+  // Every quest is answered with one walk of 26 km: a fail where the place decides, the known fault where it does not.
+  const run = async (build: string | undefined): Promise<CaseResult> => {
+    let realm = -1;
+    const step: RouteStep = { cell: 0xa9b40019, x: 84, y: 7.1, z: 94, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Walk', distance: 26_000 };
+    const game: Q6Game = {
+      go: async (_ctx, place) => { realm = place.realm; },
+      realm: async () => `[REALM] id=${realm} inst=0`,
+      ask: async () => ({ steps: [step], why: '', refused: false }),
+      said: async () => '',
+    };
+    const before = process.env.AC_REALM_BUILD;
+    if (build === undefined) delete process.env.AC_REALM_BUILD; else process.env.AC_REALM_BUILD = build;
+    try {
+      return await runCase({ ...kase((ctx) => runQ6(ctx, game)), needs: { clients: ['staff', 'plain'] } }, { provider, deadline: at, clock: fakeClock() });
+    } finally {
+      if (before === undefined) delete process.env.AC_REALM_BUILD; else process.env.AC_REALM_BUILD = before;
+    }
+  };
+  const marketplace = (r: CaseResult): number => r.checks.filter((c) => c.label.includes('Marketplace')).length;
+
+  it('says in the report that no build was named, in the note and in each known-fault line', async () => {
+    const result = await run(undefined);
+    expect(marketplace(result)).toBe(0);
+    expect(result.forPerson).toContain(NOT_NAMED);
+    expect(result.knownFaults!.length).toBeGreaterThan(0);
+    expect(result.knownFaults!.filter((k) => !k.includes('server build not named'))).toEqual([]);
+    const text = summaryMarkdown(buildReport({ startedAt: 's', clientCommit: 'c', serverBuild: 'b' }, [result]));
+    expect(text).toContain(NOT_NAMED);
+  });
+
+  it('names an old build in the known-fault lines', async () => {
+    const result = await run('aa9d936ae');
+    expect(marketplace(result)).toBe(0);
+    expect(result.forPerson).not.toContain(NOT_NAMED);
+    expect(result.knownFaults![0]).toContain('server build aa9d936ae');
+  });
+
+  it('lets the Marketplace half decide when the case runs on a server with the fix', async () => {
+    const result = await run('f7f7ecd5e9f6526acf6fb9e2206b1799769c89db');
+    expect(marketplace(result)).toBeGreaterThan(0);
+    expect(result.knownFaults ?? []).toEqual([]);
+  });
+});
+
+describe('release check restores that load a page or log out', () => {
+  it('gives a restore its own time limit, else the usual one', async () => {
+    const limits: number[] = [];
+    const record: Deadline = (ms, fn) => { limits.push(ms); return fn(); };
+    await runCase(kase(async (ctx) => {
+      ctx.restore('long', async () => {}, 210_000);
+      ctx.restore('usual', async () => {});
+      ctx.check('start', true, 'x');
+    }), { provider, deadline: record, clock: fakeClock() });
+    const at210 = limits.indexOf(210_000);
+    expect(at210).toBeGreaterThan(0);
+    // Restores run last first: the usual one comes right before the long one.
+    expect(limits[at210 - 1]).toBe(RESTORE_LIMIT_MS);
+  });
+  it('does not reset a character the case logged out, and reports no problem for it', async () => {
+    const port = { ...fakePort('staff'), self: async () => { throw new Error('not in the world'); } };
+    port.evaluate = (async (js: string) => (js.includes('currentScreen') ? 'character-select' : undefined)) as ClientPort['evaluate'];
+    const client = new ReleaseClient(port, fakeClock());
+    await expect(resetClient(client)).rejects.toThrow('not in the world');
+    await client.logOut();
+    expect(port.gone).toBe(true);
+    expect(await resetClient(client)).toEqual([]);
+  });
+  it('says so when the logout never reaches character select', async () => {
+    const port = fakePort('staff');
+    port.evaluate = (async () => 'game') as ClientPort['evaluate'];
+    await expect(new ReleaseClient(port, fakeClock()).logOut()).rejects.toThrow('did not reach character select');
+  });
+});
+
+describe('release check second try to open a client', () => {
+  const hung: PageState = { screen: 'undefined', visibility: 'hidden', connecting: false, characters: false, chargen: false, disconnected: '', dialogs: [] };
+  // A stand-in page: one entry per try, 'up' or what the page showed when the wait ran out.
+  const standIn = (...tries: Array<'up' | { state: PageState | null; console: string[] }>) => {
+    const seen = { waits: [] as number[], closed: 0 };
+    const attempt = async (_n: 1 | 2, worldMs: number): Promise<Tried<string>> => {
+      seen.waits.push(worldMs);
+      const t = tries[seen.waits.length - 1]!;
+      return t === 'up' ? { ok: true, value: 'port' } : { ok: false, ...t, files: ['shot.png'], close: async () => { seen.closed++; } };
+    };
+    return { seen, attempt };
+  };
+  const hang = { state: hung, console: ['console.log: [dw] booting'] };
+
+  it('opens once more after a hang, and says so with what the page showed', async () => {
+    const p = standIn(hang, 'up');
+    const got = await openWithRetry('the ready-made client plain10', p.attempt);
+    expect(got.value).toBe('port');
+    expect(p.seen).toEqual({ waits: [FIRST_TRY_MS, SECOND_TRY_MS], closed: 1 });
+    expect(got.notes.map((n) => n.text)).toEqual([
+      'the ready-made client plain10: try 1 did not reach the world in 120 s (screen undefined, tab hidden)',
+      'the ready-made client plain10 opened on the second try',
+    ]);
+    expect(got.notes[0]).toMatchObject({ console: hang.console, files: ['shot.png'] });
+  });
+
+  it('gives up after two hangs', async () => {
+    const p = standIn(hang, hang);
+    const failed = await openWithRetry('c', p.attempt).catch((e: unknown) => e as OpenFailed);
+    expect(failed).toBeInstanceOf(OpenFailed);
+    expect((failed as OpenFailed).message).toContain('either try');
+    expect((failed as OpenFailed).notes).toHaveLength(2);
+    expect(p.seen.closed).toBe(2);
+  });
+
+  it('does not retry a refusal by the server, and shows its words', async () => {
+    const line = 'console.warn: [AC] ACE: connection failure ID_ConnectionError_PlayerAlreadyLoggedOn: "That account is in use."';
+    const p = standIn({ state: { ...hung, screen: 'disconnected' }, console: [line] }, 'up');
+    await expect(openWithRetry('c', p.attempt)).rejects.toThrow('That account is in use.');
+    expect(p.seen.waits).toEqual([FIRST_TRY_MS]);
+  });
+
+  it('tells a server answer from a hang', () => {
+    expect(refusalOf(hung, [])).toBeNull();
+    expect(refusalOf(null, [])).toBeNull();
+    expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'Your account name or password is wrong.' }, [])).toContain('password is wrong');
+    expect(refusalOf({ ...hung, dialogs: [{ text: 'Character error', buttons: ['OK'] }] }, [])).toBe('Character error');
+    expect(refusalOf({ ...hung, characters: true }, [])).toContain('character select');
+    expect(refusalOf({ ...hung, chargen: true }, [])).toContain('creation');
+    expect(refusalOf({ ...hung, screen: 'game' }, [])).toContain('in the game');
+    // Nothing came back at all: the client's own notice is not the server refusing.
+    const silent = 'console.warn: [AC] ACE: connection failure ID_NetError_CantSocket: "Cannot connect"';
+    expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'Cannot connect' }, [silent])).toBeNull();
+  });
+
+  it('retries a client stuck on a wait dialog, which has no button', async () => {
+    const waiting = { ...hung, screen: 'character-select', connecting: true, dialogs: [{ text: 'Please Wait', buttons: [] }, { text: 'Entering World', buttons: [] }] };
+    expect(refusalOf(waiting, [])).toBeNull();
+    const p = standIn({ state: waiting, console: [] }, 'up');
+    await expect(openWithRetry('c', p.attempt)).resolves.toMatchObject({ value: 'port' });
+    expect(p.seen.waits).toEqual([FIRST_TRY_MS, SECOND_TRY_MS]);
+  });
+
+  it('retries a client stuck on "Entering World", which lies over character select', async () => {
+    const entering = { ...hung, screen: 'character-select', characters: true, dialogs: [{ text: 'Entering World', buttons: [] }] };
+    expect(refusalOf(entering, [])).toBeNull();
+    // With a line under it the client is saying something else: that stays an answer, as does character select on its own.
+    expect(refusalOf({ ...entering, dialogs: [{ text: 'Entering World Your character is still in the world', buttons: [] }] }, [])).toContain('character select');
+    const p = standIn({ state: entering, console: [] }, 'up');
+    await expect(openWithRetry('c', p.attempt)).resolves.toMatchObject({ value: 'port' });
+    expect(p.seen.waits).toEqual([FIRST_TRY_MS, SECOND_TRY_MS]);
+  });
+
+  it('takes the client giving up on enter-world as a hang, not a server answer', () => {
+    const gaveUp = 'console.warning: [AC] ACE: no answer to the enter-world request in 110 s, ServerDied';
+    expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'You have been disconnected.' }, [gaveUp])).toBeNull();
+    expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'You have been disconnected.' }, [])).toContain('disconnected');
+  });
+
+  it('keeps the first hang when the second try throws', async () => {
+    const p = standIn(hang);
+    const failed = await openWithRetry('c', async (n, ms) => {
+      if (n === 2) throw new Error('page.goto: Timeout 30000ms exceeded');
+      return p.attempt(n, ms);
+    }).catch((e: unknown) => e as OpenFailed);
+    expect(failed).toBeInstanceOf(OpenFailed);
+    expect((failed as OpenFailed).message).toContain('try 2 failed: page.goto: Timeout');
+    expect((failed as OpenFailed).notes.map((n) => n.text)).toEqual([
+      'c: try 1 did not reach the world in 120 s (screen undefined, tab hidden)',
+      'c: try 2 failed: page.goto: Timeout 30000ms exceeded',
+    ]);
+    expect((failed as OpenFailed).notes[0]!.console).toEqual(hang.console);
+    // A first try that throws is not a hang: it is thrown as it is.
+    await expect(openWithRetry('c', async () => { throw new Error('wrong build'); })).rejects.not.toBeInstanceOf(OpenFailed);
+  });
+
+  it('takes the client own refusal lines as the server answering', () => {
+    for (const line of [
+      'console.warning: [AC] ACE: CharacterError 0x15 has no retail notice',
+      'console.warning: [AC] AccountBoot: You have been booted from the server.',
+      'console.warning: [AC] AccountBanned: Your account is banned.',
+    ]) expect(refusalOf(hung, [line])).toBe(line);
+  });
+
+  it('names a page crash in the report', async () => {
+    const p = standIn({ state: null, console: ['console.log: entering', CRASHED] }, 'up');
+    const got = await openWithRetry('c', p.attempt);
+    expect(got.notes[0]!.text).toBe('c: try 1 did not reach the world in 120 s (the page crashed)');
+  });
+
+  it('puts the second try into the report and the summary', async () => {
+    const note = { text: 'plain opened on the second try', console: ['console.log: x'], files: [] };
+    const withNote = { ...provider, open: async (spec: ResolvedSpec) => ({ ...fakePort(spec.role), openNotes: [note] }) };
+    const result = await runCase(kase(async (ctx) => { ctx.check('ok', true, 'x'); }), { provider: withNote, deadline: at, clock: fakeClock() });
+    const report = buildReport({ startedAt: 's', clientCommit: 'c', serverBuild: 'b' }, [result]);
+    expect(report.cases[0]!.notes).toEqual([note]);
+    expect(summaryMarkdown(report)).toContain('| T-1 | PASS + SECOND TRY |');
+    expect(summaryMarkdown(report)).toContain('- NOTE: plain opened on the second try');
+  });
+
+  it('keeps the notes of a client that never opened on the blocked case', async () => {
+    const note = { text: 'c: try 2 did not reach the world', console: [], files: [] };
+    const never = { ...provider, open: async (): Promise<ClientPort> => { throw new OpenFailed('c did not open', [note]); } };
+    const result = await runCase(kase(async () => {}), { provider: never, deadline: at, clock: fakeClock() });
+    expect(result.status).toBe('blocked');
+    expect(result.notes).toEqual([note]);
   });
 });
