@@ -389,8 +389,8 @@ export async function takeLook(ctx: CaseContext, c: ReleaseClient, wcid: number,
 }
 
 /** Give the monster a name of its own (the hit lines use it) and, with `resist`, make every hit on it weak so it lives. */
-/** Drudge Protector (9850 health, level 185): a target neither a level 200 mule nor a god's bolt kills within a case. */
-export const TOUGH = 36953;
+/** Monstrous Mite (4800+ health, level 135, no spell book): it lasts, and no projectile near it is anybody's but the mule's or yours. */
+export const TOUGH = 25871;
 
 export async function dress(c: ReleaseClient, guid: number, o: { name?: string; resist?: number; harmless?: boolean; still?: boolean }): Promise<void> {
   await appraise(c, guid);

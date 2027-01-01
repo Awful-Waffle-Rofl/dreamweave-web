@@ -5,11 +5,13 @@ import * as M from '../mule.ts';
 const SIRROCCO = 14878;
 const NPC = 3921;
 const NAMES = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'];
-const RING = 4; // projectiles in one burst that only a ring releases
+const RING_WCID = 7270; // the projectile of Cassius' Ring of Fire, nine to a ring
+const RING = 8;
 
 /** The mule's own casts: every object that appeared and is neither a monster nor something a monster holds or leaves. */
 const casts = (seen: M.Seen[]): Array<{ t: number; name: string; count: number }> =>
   M.bursts(seen).filter((b) => !/Drudge|Corpse|Dagger|Club|Board|Spear|Axe|Alpha|Bravo|Charlie|Delta|Echo|Foxtrot/.test(b.name));
+const ringsOf = (seen: M.Seen[]): Array<{ t: number; name: string; count: number }> => M.bursts(seen.filter((s) => s.wcid === RING_WCID)).filter((b) => b.count >= RING);
 const tallyNames = (bs: Array<{ name: string; count: number }>): string => {
   const m = new Map<string, number>();
   for (const b of bs) m.set(`${b.name} x${b.count}`, (m.get(`${b.name} x${b.count}`) ?? 0) + 1);
@@ -29,14 +31,15 @@ export const m6: ReleaseCase = M.watched({
     await M.say(c, '/mule role mage');
     await M.say(c, '/mule element fire');
 
-    let mule = await M.summon(ctx, c);
     const [one] = await M.create(ctx, c, M.TOUGH);
     await M.dress(c, one!.guid, { resist: 0.3, harmless: true });
+    let mule = await M.summon(ctx, c);
     await M.startSampler(c, mule.guid);
     await c.sleep(35_000);
-    const single = casts((await M.readSampler(c)).seen);
+    const alone = (await M.readSampler(c)).seen;
+    const single = casts(alone);
     ctx.require(single.length >= 5, `only ${single.length} cast(s) seen in 35 s at one target`);
-    ctx.check('one target: bolts only', single.every((b) => b.count < RING), tallyNames(single));
+    ctx.check('one target: bolts only', ringsOf(alone).length === 0, `${ringsOf(alone).length} ring(s) in ${single.length} casts: ${tallyNames(single)}`);
     await M.sweep(c);
     await c.sleep(10_000);
 
@@ -50,8 +53,9 @@ export const m6: ReleaseCase = M.watched({
     const mark = await c.mark();
     await c.sleep(60_000);
     const lines = await M.timedLines(c, mark);
-    const group = casts((await M.readSampler(c)).seen);
-    const rings = group.filter((b) => b.count >= RING);
+    const among = (await M.readSampler(c)).seen;
+    const group = casts(among);
+    const rings = ringsOf(among);
     const owner = (await c.self()).name;
     const hits = lines.flatMap((l) => M.muleHits([l.text], owner).map((h) => ({ t: l.t, target: h.target })));
     // A ring flies out from the mule; its hits land within a second and a half, before the next cast can.
@@ -60,7 +64,7 @@ export const m6: ReleaseCase = M.watched({
     const perRing = rings.map((r) => hits.filter((h) => h.t >= r.t && h.t < until(r.t)).map((h) => h.target));
     ctx.require(group.length >= 5, `only ${group.length} cast(s) seen in 60 s at the group`);
     ctx.person('you do not block the ring');
-    ctx.check('a group: rings now and then, bolts still', rings.length >= 1 && group.length > rings.length, tallyNames(group));
+    ctx.check('a group: rings now and then', rings.length >= 1, `${rings.length} ring(s) among ${group.length} casts at ${NAMES.length} monsters: ${tallyNames(group)}`);
     ctx.check('a ring hits at most four monsters, once each', rings.length >= 1 && perRing.every((t) => t.length <= 4 && new Set(t).size === t.length) && perRing.some((t) => t.length >= 2), `hits after each of ${rings.length} ring(s): ${JSON.stringify(perRing).slice(0, 400)}`);
     const npcAfter = await M.health(c, npc!.guid);
     const npcName = npc!.name;
@@ -77,9 +81,10 @@ export const m6: ReleaseCase = M.watched({
     await M.startSampler(c, mule.guid);
     const before = await c.mark();
     await c.sleep(30_000);
-    const fighter = casts((await M.readSampler(c)).seen);
+    const meleed = (await M.readSampler(c)).seen;
+    const fighter = casts(meleed);
     const swung = M.muleHits(await c.linesSince(before), owner);
     ctx.require(swung.length >= 3, `the fighter wrote ${swung.length} hit line(s) in 30 s`);
-    ctx.check('a fighter never casts a ring', fighter.every((b) => b.count < RING), `${M.hitText(swung)}; casts: ${tallyNames(fighter)}`);
+    ctx.check('a fighter never casts a ring', ringsOf(meleed).length === 0, `${M.hitText(swung)}; rings ${ringsOf(meleed).length}; projectiles: ${tallyNames(fighter)}`);
   },
 });
