@@ -11,7 +11,8 @@ export const w1: ReleaseCase = {
   id: 'W-1',
   title: 'Champion Rush, start to finish',
   needs: { clients: ['staff', 'plain'] },
-  timeLimitS: 900,
+  // A new character rarely hits, so each champion can take the full 75 s before the @smite: 697 s measured on a level 10.
+  timeLimitS: 1200,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
     await gather(ctx, [plain]);
