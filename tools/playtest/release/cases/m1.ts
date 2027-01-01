@@ -38,11 +38,11 @@ export const m1: ReleaseCase = M.watched({
     const cast = await M.collectHits(c, mark, 4, 40_000);
     const { seen } = await M.readSampler(c);
     const spells = [...new Set(seen.map((s) => s.name).filter((n) => M.projectileElement(n) !== null))];
-    const elements = [...new Set(spells.map((n) => M.projectileElement(n)))];
+    const seenElements = [...new Set(spells.map((n) => M.projectileElement(n)))];
     const evidence = `${M.hitText(cast)}; war projectiles seen: ${spells.join(', ') || 'none'}`;
     ctx.require(cast.length >= 4, `the mage wrote too few hit lines to judge: ${evidence}`);
-    if (elements.length === 0) ctx.skip('the mage casts fire only', `no war projectile was seen: ${evidence}`);
-    else ctx.check('the mage casts fire only', elements.join() === 'fire' && cast.every((h) => h.type === 'fire'), evidence);
+    if (seenElements.length === 0) ctx.skip('the mage casts fire only', `no war projectile was seen: ${evidence}`);
+    else ctx.check('the mage casts fire only', seenElements.join() === 'fire' && cast.every((h) => h.type === 'fire'), evidence);
 
     const changed = await M.say(c, '/mule role fighter');
     ctx.check('a change with the mule out says it does not change', changed.includes('Your summoned mule does not change.'), changed);
