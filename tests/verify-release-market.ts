@@ -1,11 +1,11 @@
 // The pure parts of the release check's market cases (tools/playtest/release/market*.ts): chat and log parsing, the race tally and the
 // realm hold read from the environment. The lines are the server's own texts (ACE aa9d936ae); no server, browser or site is used.
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
-import { lossLines, parseBank, parseListed, parseListingIds, parseVault, raceDelayMs, raceOutcome, repeated, sameMaterial, splitLines, vaultCount } from '../tools/playtest/release/market.ts';
+import { buyAnswer, closedBySale, delistAnswer, lossLines, parseBank, parseListed, parseListingIds, parseVault, raceDelayMs, raceGaps, raceOutcome, repeated, sameMaterial, siteBuild, splitLines, vaultCount, type RaceTry } from '../tools/playtest/release/market.ts';
 import { realmControl } from '../tools/playtest/release/market-realm.ts';
 
 describe('release market: chat lines', () => {
@@ -44,7 +44,7 @@ describe('release market: chat lines', () => {
   });
 
   it('finds lost money in a server log and nothing in a clean one', () => {
-    expect(lossLines('a\n2026 ERROR [MARKET] CREDIT LOST on fill 3\n[MARKET] REFUND LOST closing order 1\n[MARKET] listing 2 expired')).toHaveLength(2);
+    expect(lossLines('a\n2026 ERROR [MARKET] CREDIT LOST on fill 3\n[MARKET] REFUND LOST closing order 1\n[MARKET] LOST ITEM RISK on fill 4\n[MARKET] listing 2 expired')).toHaveLength(3);
     expect(lossLines('[MARKET] listing 2 expired')).toEqual([]);
   });
 });
@@ -65,9 +65,54 @@ describe('release market: paging and the delist race', () => {
   });
 });
 
+describe('release market: the verdict on the race', () => {
+  const tries = (n: number, t: RaceTry): RaceTry[] => Array.from({ length: n }, () => t);
+  const labels = (t: RaceTry[]): string[] => raceGaps(t).map((g) => g.label);
+
+  it('does not pass a race in which no purchase ever went through', () => {
+    expect(labels(tries(14, { bought: false, delisted: true }))).toEqual(['a purchase went through in the race']);
+  });
+
+  it('passes a race with purchases and refusals, every answer counted', () => {
+    expect(raceGaps([...tries(9, { bought: false, delisted: true }), ...tries(5, { bought: true, delisted: true })])).toEqual([]);
+  });
+
+  it('does not count a try whose buy or take-down was not answered', () => {
+    const good = tries(3, { bought: true, delisted: true });
+    expect(labels([...good, { bought: null, delisted: true }])).toEqual(['every Buy was answered with "Bought" or "no longer available"']);
+    expect(labels([...good, { bought: false, delisted: null }])).toEqual(['every take-down was answered the first time']);
+  });
+
+  it('takes only "no longer available" for a refused buy', () => {
+    expect(buyAnswer({ success: 'Bought 1 x Prismatic Taper for 1 MMD.', error: null })).toBe(true);
+    expect(buyAnswer({ success: null, error: 'That listing is no longer available. Someone else may have bought it.' })).toBe(false);
+    expect(buyAnswer({ success: null, error: 'You are doing that too quickly. Wait 1 second(s) and try again.' })).toBeNull();
+    expect(buyAnswer({ success: null, error: 'Please sign in again.' })).toBeNull();
+    expect(buyAnswer({ success: null, error: null })).toBeNull();
+  });
+
+  it('tells a refused take-down from an unanswered one', () => {
+    expect(delistAnswer(['(system) [MARKET] Listing #7 taken down.'], 7)).toBe(true);
+    expect(delistAnswer(['(system) [MARKET] That is not your listing.'], 7)).toBe(false);
+    expect(delistAnswer(['(system) [MARKET] You are using market commands too quickly.'], 7)).toBeNull();
+    expect(delistAnswer([], 7)).toBeNull();
+  });
+
+  it('counts the raced listings the server closed under a sale, each once', () => {
+    const line = (id: number): string => `INFO : [MARKET] listing ${id} was already closed when a sale of 1 finished; the count is recorded`;
+    expect(closedBySale([line(10), line(10), line(16), line(99)].join('\n'), [10, 16, 17])).toEqual([10, 16]);
+  });
+
+  it('reads the commit a published site was built from', () => {
+    expect(siteBuild('\0junk1.0.0+9ab927198003a08627c9f4d0ceb0d25aa0b621a0\0')).toBe('9ab927198003a08627c9f4d0ceb0d25aa0b621a0');
+    expect(siteBuild('\0junk1.0.0\0/work/release-9ab9271/obj')).toBeNull();
+  });
+});
+
 describe('release market: the private server', () => {
   const dir = mkdtempSync(join(tmpdir(), 'release-market-'));
   const file = (name: string, text: string): string => { writeFileSync(join(dir, name), text); return join(dir, name); };
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const env = {
     AC_REALM_MARKET_URL: 'http://127.0.0.1:1', AC_REALM_MARKET_KEY_FILE: file('key', 'k\n'), AC_REALM_CONTROL: 'http://127.0.0.1:2',
     AC_REALM_MYSQL: '/bin/echo', AC_REALM_INFO: file('realm.json', JSON.stringify({ servers: [{ shardSchema: 'ace_shard' }] })), AC_REALM_LOG: file('ace.log', 'x\n'),

@@ -3,8 +3,8 @@
  * seller types /market delist in game, many times over, with the delist sent at sweeping offsets; then a restart. Private server only.
  */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { MMD, raceDelayMs, raceOutcome, splitLines, type RaceOutcome } from '../market.ts';
-import { bank, create, deposit, fund, held, list, market, mmd, needRealm, openSite, rejoin, sitePlayer, TAPER, toMarketplace } from '../market-steps.ts';
+import { buyAnswer, closedBySale, delistAnswer, MMD, raceDelayMs, raceGaps, raceOutcome, splitLines, type RaceOutcome, type RaceTry } from '../market.ts';
+import { bank, checkNoLoss, create, deposit, fund, held, list, market, mmd, needRealm, openSite, rejoin, sitePlayer, TAPER, toMarketplace } from '../market-steps.ts';
 
 const NAME = 'Prismatic Taper';
 const TRIES = 14; // the site allows 15 writes a minute for one session
@@ -26,6 +26,7 @@ export const k4: ReleaseCase = {
     const site = await openSite(ctx, realm);
     const buyer = await sitePlayer(site, plain);
     const ids: number[] = [];
+    const tries: Array<RaceTry & { id: number }> = [];
     const counts: Record<RaceOutcome, number> = { both: 0, 'buy-refused': 0, 'delist-refused': 0, 'both-refused': 0, unclear: 0 };
     const samples: string[] = [];
     const b0 = await bank(ctx, plain);
@@ -45,16 +46,28 @@ export const k4: ReleaseCase = {
       await staff.sleep(1100); // the market command cooldown
       const since = await staff.mark();
       const delay = raceDelayMs(i);
-      const [flash] = await Promise.all([press(), (async () => { await new Promise((r) => setTimeout(r, delay)); await staff.raw.sendRaw(`/market delist ${id}`); })()]);
+      const pressed = () => press().catch((e: Error) => ({ success: null, error: `no answer: ${e.message.split('\n')[0]}` }));
+      const [flash] = await Promise.all([pressed(), (async () => { await new Promise((r) => setTimeout(r, delay)); await staff.raw.sendRaw(`/market delist ${id}`); })()]);
       const answer = await staff.waitLine(/\[MARKET\]/, since, 8000);
-      const bought = flash.success ? /Bought/.test(flash.success) : flash.error ? false : null;
-      const delisted = answer.line === null ? null : new RegExp(`Listing #${id} taken down`).test(answer.line);
+      const bought = buyAnswer(flash);
+      const delisted = delistAnswer(answer.line === null ? [] : [answer.line], id);
+      tries.push({ id, bought, delisted });
       const outcome = raceOutcome(bought, delisted);
       counts[outcome]++;
       samples.push(`#${id} +${delay}ms ${outcome}${flash.error ? ` (${flash.error})` : ''}`);
       await ctx.sleep(1500);
     }
     ctx.log(`race: ${samples.join('; ')}`);
+
+    // A take-down that was not answered is sent again, so that the checks below do not blame the game for it; those tries do not count (raceGaps).
+    const refused = tries.filter((t) => t.delisted === false).map((t) => `#${t.id}`);
+    for (const t of tries.filter((x) => x.delisted === null)) {
+      const again = delistAnswer(await market(staff, `/market delist ${t.id}`, /\[MARKET\]/), t.id);
+      const active = realm.sql(`SELECT id FROM market_listing WHERE id = ${t.id} AND status = 0`).length > 0;
+      if (active && again === false) refused.push(`#${t.id}`);
+      else if (again === null) ctx.require(!active, `listing ${t.id}: the take-down was sent twice and never answered`);
+    }
+    ctx.check('no take-down was refused', refused.length === 0, refused.length === 0 ? `${ids.length} tries` : `refused: ${refused.join(', ')}; ${samples.join('; ')}`);
 
     const rows = realm.sql(`SELECT id, status FROM market_listing WHERE id IN (${ids.join(',')}) AND status = 0`);
     ctx.check('no raced listing is left Active in the database', rows.length === 0, rows.length === 0 ? `${ids.length} listings, none Active; answers: ${JSON.stringify(counts)}` : `still Active: ${rows.map((r) => r[0]).join(', ')}`);
@@ -67,10 +80,13 @@ export const k4: ReleaseCase = {
     const theirs1 = await held(ctx, staff, NAME);
     ctx.check('money adds up over the race: the buyer paid and the seller got exactly the recorded sales', b0 - b1 === paid * MMD && s1 - s0 === paid * MMD, `${n} recorded sales for ${paid} MMD; buyer ${mmd(b0)} -> ${mmd(b1)}, seller ${mmd(s0)} -> ${mmd(s1)}`);
     ctx.check('tapers add up: each recorded unit moved once, none lost, none doubled', mine1 - mine0 === units && theirs0 - theirs1 === units, `${units} units recorded; vault: buyer ${mine0} -> ${mine1}, seller ${theirs0} -> ${theirs1}`);
-    // An answer that never came is the script's or the network's, not a wrong answer of the game: that part is not checked then.
-    if (counts.unclear > 0) ctx.skip('the site told the buyer of exactly the recorded sales', `${counts.unclear} tries had no answer in time: ${JSON.stringify(counts)}`);
-    else ctx.check('the site told the buyer of exactly the recorded sales', counts.both + counts['delist-refused'] === n, `answers ${JSON.stringify(counts)}; ${n} recorded sales`);
-    ctx.person('whether a try landed inside the sub-second window cannot be seen from outside');
+    const gaps = raceGaps(tries);
+    for (const g of gaps) ctx.skip(g.label, `${g.reason}: ${samples.join('; ')}`);
+    const purchases = tries.filter((t) => t.bought === true).length;
+    if (tries.every((t) => t.bought !== null)) ctx.check('the site told the buyer of exactly the recorded sales', purchases === n, `${purchases} "Bought" answers, ${n} recorded sales; ${JSON.stringify(counts)}`);
+    const closed = closedBySale(realm.log(), ids);
+    checkNoLoss(ctx, realm, `; ${closed.length} raced listing(s) logged "was already closed when a sale"${closed.length > 0 ? `: ${closed.map((i) => `#${i}`).join(', ')}` : ''}`);
+    if (closed.length === 0) ctx.person('the server logged no sale finishing after a take-down: whether a try landed inside the window cannot be told');
 
     await realm.restart();
     await rejoin(ctx, staff);

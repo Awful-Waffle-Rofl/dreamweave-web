@@ -64,10 +64,19 @@ export function parseListingIds(lines: readonly string[]): number[] {
   return splitLines(lines).flatMap((l) => { const m = /^(?:\[MARKET\] )?#(\d+)\s/.exec(l); return m ? [Number(m[1])] : []; });
 }
 
-/** The server log lines that say money went missing. */
+/** The server log lines that say money or an item went missing. */
 export function lossLines(log: string): string[] {
-  return log.split('\n').filter((l) => /(CREDIT|REFUND) LOST/.test(l));
+  return log.split('\n').filter((l) => /(CREDIT|REFUND) LOST|LOST ITEM/.test(l));
 }
+
+/** Of the listings `ids`, those the server closed before a sale of them had finished (ACE MarketManager.cs): the race hit its window. */
+export function closedBySale(log: string, ids: readonly number[]): number[] {
+  const hit = [...log.matchAll(/\[MARKET\] listing (\d+) was already closed when a sale of/g)].map((m) => Number(m[1]));
+  return [...new Set(hit)].filter((id) => ids.includes(id));
+}
+
+/** The commit a published ACE.Market.dll was built from (`-p:SourceRevisionId=` puts it in the version text), or null. */
+export const siteBuild = (dll: string): string | null => /\d+\.\d+\.\d+\+([0-9a-f]{7,40})/.exec(dll)?.[1] ?? null;
 
 /** What appears in `after` that was not in `before`, comparing whole rows (a row repeated across two pages is a repeat). */
 export function repeated(before: readonly string[], after: readonly string[]): string[] {
@@ -77,6 +86,34 @@ export function repeated(before: readonly string[], after: readonly string[]): s
 
 /** One side of the race of K-4, from the two answers: what each player was told. */
 export type RaceOutcome = 'both' | 'buy-refused' | 'delist-refused' | 'both-refused' | 'unclear';
+
+/** What the site told the buyer: true bought, false refused because the listing was gone, null anything else (no answer, too quickly, ...). */
+export function buyAnswer(flash: { success: string | null; error: string | null }): boolean | null {
+  if (/Bought/.test(flash.success ?? '')) return true;
+  return /no longer available/i.test(flash.error ?? '') ? false : null;
+}
+
+/** What `/market delist` told the seller: true taken down, false refused, null not answered (silence, or "too quickly"). */
+export function delistAnswer(lines: readonly string[], id: number): boolean | null {
+  const text = splitLines(lines).filter((l) => /\[MARKET\]/.test(l)).join(' ');
+  if (new RegExp(`Listing #${id} taken down`).test(text)) return true;
+  return text === '' || /too quickly/i.test(text) ? null : false;
+}
+
+/** One try of the race: each side's FIRST answer. */
+export interface RaceTry { bought: boolean | null; delisted: boolean | null }
+
+/** What the tries of a race cannot prove, one line per part; empty when every answer counts and at least one purchase went through. */
+export function raceGaps(tries: readonly RaceTry[]): Array<{ label: string; reason: string }> {
+  const gaps: Array<{ label: string; reason: string }> = [];
+  const of = `of ${tries.length} tries`;
+  if (!tries.some((t) => t.bought === true)) gaps.push({ label: 'a purchase went through in the race', reason: `no Buy succeeded in ${tries.length} tries` });
+  const buys = tries.filter((t) => t.bought === null).length;
+  if (buys > 0) gaps.push({ label: 'every Buy was answered with "Bought" or "no longer available"', reason: `${buys} ${of} had another answer or none` });
+  const delists = tries.filter((t) => t.delisted === null).length;
+  if (delists > 0) gaps.push({ label: 'every take-down was answered the first time', reason: `${delists} ${of} had no answer or "too quickly"` });
+  return gaps;
+}
 
 export function raceOutcome(bought: boolean | null, delisted: boolean | null): RaceOutcome {
   if (bought === null || delisted === null) return 'unclear';

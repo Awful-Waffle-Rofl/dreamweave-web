@@ -1,7 +1,7 @@
 /** K-3: the bank of both sides is right after an order fill, a cancel and a listing sale (ACE #2959). Private server only. */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { lossLines, MMD, sameMaterial } from '../market.ts';
-import { bank, create, deposit, fund, held, list, market, mmd, needRealm, openSite, settled, sitePlayer, toMarketplace } from '../market-steps.ts';
+import { MMD, sameMaterial } from '../market.ts';
+import { bank, checkNoLoss, create, deposit, fund, held, list, market, mmd, needRealm, openSite, settled, sitePlayer, toMarketplace } from '../market-steps.ts';
 
 const MATERIAL = 'Green Garnet';
 const BAG = 'Salvage (100)';
@@ -55,9 +55,6 @@ export const k3: ReleaseCase = {
     ctx.check('money adds up: what the buyer lost, the seller got (no market fee)', b0 - b3 === 8 * MMD && s2 - s0 === 8 * MMD, `buyer ${mmd(b0)} -> ${mmd(b3)}, seller ${mmd(s0)} -> ${mmd(s2)}`);
     ctx.person('the refund to a deleted character is covered by unit tests only');
 
-    const log = realm.log();
-    const lost = lossLines(log);
-    const seen = log.split('\n').filter((l) => l.includes('[MARKET]')).length;
-    ctx.check('no CREDIT LOST or REFUND LOST in the server log', lost.length === 0 && seen > 0, lost.length > 0 ? lost.slice(0, 3).join(' | ') : `none in ${log.split('\n').length} log lines, of which ${seen} carry [MARKET]`);
+    checkNoLoss(ctx, realm);
   },
 };

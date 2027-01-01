@@ -1,6 +1,7 @@
 /** K-1: listings close by age, the item stays in the vault and can be listed again (ACE #2953, market #204). Private server only. */
-import type { ReleaseCase } from '../lib.ts';
-import { list, needRealm, openSite, rejoin, settled, sitePlayer, stock, toMarketplace, vault } from '../market-steps.ts';
+import type { CaseContext, ReleaseCase } from '../lib.ts';
+import { parseListed, vaultCount } from '../market.ts';
+import { list, market, needRealm, openSite, rejoin, settled, sitePlayer, stock, toMarketplace, vault } from '../market-steps.ts';
 
 const OLD = { wcid: 296, name: 'Crown' };
 const NEW = { wcid: 350, name: 'Broad Sword' };
@@ -10,7 +11,7 @@ export const k1: ReleaseCase = {
   title: 'Listings close, items stay',
   needs: { clients: ['staff'], market: true },
   timeLimitS: 600,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     const { staff } = ctx;
     const realm = needRealm(ctx);
     await stock(ctx, staff, [`@ci ${OLD.wcid}`, `@ci ${NEW.wcid}`]);
@@ -47,10 +48,19 @@ export const k1: ReleaseCase = {
     await toMarketplace(ctx, staff);
     await staff.send('/mule', { timeoutMs: 5000, quietMs: 1500 });
     await ctx.sleep(4000);
-    const entry = (await vault(ctx, staff)).find((e) => e.name === OLD.name);
-    ctx.check('the item is still in the vault, unlisted', !!entry && entry.listing === null && entry.count === 1, entry ? `/market vault: ${entry.entry}. ${entry.count} x ${entry.name}${entry.listing ? ` [listed #${entry.listing}]` : ''}` : `no ${OLD.name} in /market vault`);
-    const again = await list(ctx, staff, OLD.name, 1);
-    ctx.check('it can be listed again', again !== oldId, `listed again as #${again} (was #${oldId})`);
+    const entries = await vault(ctx, staff);
+    const crowns = entries.filter((e) => e.name === OLD.name);
+    const shown = crowns.map((e) => `${e.entry}. ${e.count} x ${e.name}${e.listing ? ` [listed #${e.listing}]` : ''}`).join('; ') || `no ${OLD.name}`;
+    ctx.check('the item is still in the vault, unlisted', vaultCount(entries, OLD.name) === 1 && crowns.every((e) => e.listing === null), `/market vault: ${shown}`);
+    const entry = crowns.find((e) => e.listing === null);
+    if (!entry) ctx.skip('it can be listed again', `no unlisted ${OLD.name} to list`);
+    else {
+      // A refusal here is the game's answer to the very thing under test; only silence or the cooldown leaves it untested.
+      const answer = await market(staff, `/market list ${entry.entry} 1`, /\[MARKET\]/);
+      ctx.require(answer.some((l) => l.includes('[MARKET]')) && !/too quickly/i.test(answer.join(' ')), `/market list got no answer: ${answer.join(' | ') || 'nothing'}`);
+      const again = parseListed(answer);
+      ctx.check('it can be listed again', again !== null, again === null ? answer.join(' | ') : `listed again as #${again} (was #${oldId})`);
+    }
     ctx.person('the listing is aged in the database, not waited for: nobody has seen one reach 60 days by the calendar');
   },
 };

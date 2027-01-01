@@ -4,7 +4,7 @@
  */
 import { recall } from './cases/common.ts';
 import type { CaseContext, ReleaseClient } from './lib.ts';
-import { MMD, parseBank, parseListed, parseVault, splitLines, vaultCount, type VaultEntry } from './market.ts';
+import { lossLines, MMD, parseBank, parseListed, parseVault, splitLines, vaultCount, type VaultEntry } from './market.ts';
 import { realmControl, type RealmControl } from './market-realm.ts';
 import { MarketSite, type SiteOptions, type SitePlayer } from './market-site.ts';
 
@@ -16,7 +16,7 @@ export const BAG_NAME = 'Salvage (100)';
 /** The private server this case runs on; blocked when there is none. */
 export function needRealm(ctx: CaseContext): RealmControl {
   const realm = realmControl();
-  ctx.require(realm, 'this case needs a private server (release realm): no MARKET_API_URL and control in the environment');
+  ctx.require(realm, 'this case needs a private server (release realm): no AC_REALM_MARKET_URL and control in the environment');
   return realm;
 }
 
@@ -24,7 +24,18 @@ export function needRealm(ctx: CaseContext): RealmControl {
 export async function openSite(ctx: CaseContext, realm: RealmControl, o: Partial<SiteOptions> = {}): Promise<MarketSite> {
   const site = await MarketSite.start({ apiUrl: realm.apiUrl, key: realm.apiKey, log: ctx.log, ...o });
   ctx.restore('stop the market site', () => site.stop());
+  ctx.check('the market site under test', true, `dreamweave-market ${site.build}`);
   return site;
+}
+
+/** No loss line in the server log. A log with no [MARKET] line at all was not read, and proves nothing. */
+export function checkNoLoss(ctx: CaseContext, realm: RealmControl, note = ''): void {
+  const label = 'no CREDIT LOST, REFUND LOST or LOST ITEM line in the server log';
+  const log = realm.log();
+  const seen = log.split('\n').filter((l) => l.includes('[MARKET]')).length;
+  if (seen === 0) return ctx.skip(label, 'the server log holds no [MARKET] line');
+  const lost = lossLines(log);
+  ctx.check(label, lost.length === 0, `${lost.length > 0 ? lost.slice(0, 3).join(' | ') : `none in ${log.split('\n').length} log lines, of which ${seen} carry [MARKET]`}${note}`);
 }
 
 /** The account and password this client's page signed in with (its login URL). Never log them. */

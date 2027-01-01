@@ -1,7 +1,7 @@
 /** K-2: add more units to an open Wanted order (ACE #2951, market #203). Private server only; drives the market pages. */
 import { Blocked, type CaseContext, type ReleaseCase } from '../lib.ts';
 import { MMD, sameMaterial } from '../market.ts';
-import { BAG_NAME, bank, deposit, create, fund, held, mmd, needRealm, openSite, settled, sitePlayer, toMarketplace } from '../market-steps.ts';
+import { BAG_NAME, checkNoLoss, bank, deposit, create, fund, held, mmd, needRealm, openSite, settled, sitePlayer, toMarketplace } from '../market-steps.ts';
 
 const MATERIAL = 'Green Garnet';
 const TOO_MANY = 'That is more than one order may have open at once. Nothing was charged. Try a smaller number.';
@@ -105,5 +105,6 @@ export const k2: ReleaseCase = {
       if (!(e instanceof Blocked)) throw e;
       ctx.skip('the owner\'s size (100, 85, 85)', e.message);
     }
+    checkNoLoss(ctx, realm);
   },
 };

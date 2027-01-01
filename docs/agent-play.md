@@ -447,6 +447,18 @@ them, then `market_enabled`, `market_buy_orders_enabled`, `autotest_commands_ena
 **Cache.** Each PC keeps `~/.cache/dw-release-realm/`: the pack (by content hash, at most two), the loaded database and the
 characters. The first job on a PC builds the database (about 2.5 minutes) and the characters (about 5 minutes); later jobs copy it.
 
+**Market cases (K-1 to K-5)** also need the market web site, which is not part of this repo. Publish it from `dreamweave-market` at the
+commit the release runs (2026-12-31 release: `9ab927198003a08627c9f4d0ceb0d25aa0b621a0`), stamped with that commit; a site with no stamp
+leaves the cases blocked, and the stamp is written into each case's evidence:
+
+```
+dotnet publish Source/ACE.Market -c Release -o <dir> -p:SourceRevisionId=$(git rev-parse HEAD)
+```
+
+The cases look in `MARKET_SITE_DIR`, else `<repo>/.market-site` (ignored by git). `sim` sends only files git does not ignore, so for a queue
+job publish into `market-site-publish/` inside the worktree, add `--env MARKET_SITE_DIR=market-site-publish` to `sim submit`, and never
+commit that folder.
+
 **A new release** (new server commit or world backup): build ACE with `dotnet publish Source/ACE.Server -c Release -p:Platform=x64`
 in a sim job, with `Database/` and `Content/` beside the DLL in a folder `ace-server/`, packed as `ace-server-<sha>.tar.xz`; put it
 in a folder with the MySQL tarball (`mysql-8.0.x-linux-glibc2.17-x86_64-minimal.tar.xz`, cdn.mysql.com) and the world dump

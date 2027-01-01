@@ -2,18 +2,19 @@
  * Release check, market cases: the market web site (repo dreamweave-market), started beside a PRIVATE server and driven by clicks.
  *
  * Start: `startSite({ apiUrl, key })` runs the published app (`MARKET_SITE_DIR`, default `<repo>/.market-site`; publish it with
- * `dotnet publish Source/ACE.Market -c Release -o <dir>`) on a free loopback port. ASPNETCORE_ENVIRONMENT=Development is what lets its
+ * `dotnet publish Source/ACE.Market -c Release -o <dir> -p:SourceRevisionId=<commit>`, docs/agent-play.md) on a free loopback port. ASPNETCORE_ENVIRONMENT=Development is what lets its
  * session cookie work over plain http. A player signs in with the game account (`SitePlayer.login`). `stop()` kills the process.
  * `window` sets Market__MaxResultWindow, the page size of Browse (the released value is the default, 200).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { launchBrowser, REPO } from '../../lib/game-session.ts';
 import { Blocked } from './lib.ts';
+import { siteBuild } from './market.ts';
 
 export interface SiteOptions { apiUrl: string; key: string; window?: number; dir?: string; log?: (line: string) => void }
 
@@ -35,11 +36,13 @@ const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms)
 
 export class MarketSite {
   private readonly contexts: BrowserContext[] = [];
-  private constructor(readonly url: string, private readonly child: ChildProcess, private readonly browser: Browser, private readonly tail: string[]) {}
+  private constructor(readonly url: string, readonly build: string, private readonly child: ChildProcess, private readonly browser: Browser, private readonly tail: string[]) {}
 
   static async start(o: SiteOptions): Promise<MarketSite> {
     const dir = o.dir ?? process.env.MARKET_SITE_DIR ?? join(REPO, '.market-site');
     if (!existsSync(join(dir, 'ACE.Market.dll'))) throw new Blocked(`no published market site in ${dir} (set MARKET_SITE_DIR)`);
+    const build = siteBuild(readFileSync(join(dir, 'ACE.Market.dll'), 'latin1'));
+    if (!build) throw new Blocked(`the market site in ${dir} does not say which commit it was built from: publish it with -p:SourceRevisionId=<commit>`);
     const root = process.env.DOTNET_ROOT ?? join(homedir(), '.dotnet');
     const dotnet = existsSync(join(root, 'dotnet')) ? join(root, 'dotnet') : 'dotnet';
     const port = await freePort();
@@ -64,10 +67,12 @@ export class MarketSite {
       if (child.exitCode !== null) throw new Blocked(`the market site exited with ${child.exitCode}: ${tail.slice(-8).join(' | ')}`);
       const up = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false);
       if (up) {
-        o.log?.(`market site up on ${url}${o.window === undefined ? '' : ` (page size ${o.window})`}`);
+        o.log?.(`market site ${build} up on ${url}${o.window === undefined ? '' : ` (page size ${o.window})`}`);
         // A queue job's browser is the one AC_ATTACH names (a spare PC has no Chromium of its own); a context there is ours alone.
-        const browser = process.env.AC_ATTACH ? await chromium.connectOverCDP(process.env.AC_ATTACH) : await launchBrowser({});
-        return new MarketSite(url, child, browser, tail);
+        try {
+          const browser = process.env.AC_ATTACH ? await chromium.connectOverCDP(process.env.AC_ATTACH) : await launchBrowser({});
+          return new MarketSite(url, build, child, browser, tail);
+        } catch (e) { kill(); throw e; }
       }
       await wait(500);
     }
