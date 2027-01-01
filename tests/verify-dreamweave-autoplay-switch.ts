@@ -3,6 +3,7 @@
  *
  * - `autoPlayAllowed()` is on exactly in the DreamWeave edition, whatever `features.automation` says.
  * - `guardStartAutoPlay` starts the agent runtime without the page API (exposeApi false), DreamWeave only.
+ * - `withWorkerTimers`: the first turn-on moves the page's timers to a worker's clock, once the worker answers (a hidden tab slows page timers).
  * - `pluginSurfacesAllowed()` keeps UB / VTank / Mag-Tools / GoArrow / Splitpea / maps off in DreamWeave
  *   even with auto-play on: it follows `automationAllowed()`, not the auto-play switch.
  * - `automationChatHandled` (main.ts's /ub, /vt, /mt, /goarrow, /automation routing) asks no handler while
@@ -12,6 +13,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { autoPlayAllowed, resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { agentChatConsoleLine, automationChatHandled, guardStartAutoPlay, pluginSurfacesAllowed } from '../packages/renderer/src/dreamweave/automationEntry.js';
+import { withWorkerTimers } from '../packages/renderer/src/dreamweave/autoplay/hiddenPace.js';
+import type { TimerHost } from '../packages/renderer/src/scene/workerTimers.js';
 import { agentApiEnabled } from '../packages/renderer/src/agent/AgentApi.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 
@@ -31,6 +34,56 @@ describe('auto-play switch', () => {
     const calls: unknown[] = [];
     setEdition(DW); guardStartAutoPlay((x) => calls.push(x))(); expect(calls).toEqual([false]);
     setEdition(WEBAC); guardStartAutoPlay((x) => calls.push(x))(); expect(calls).toEqual([false]);
+  });
+
+  describe('withWorkerTimers (auto-play in a hidden tab)', () => {
+    /** A page whose own timers only note their calls, and the workers made for it. */
+    function page() {
+      const native: number[] = [], posted: Array<{ ms?: number }> = [];
+      const host = {
+        setTimeout: (_fn: unknown, ms?: number) => { native.push(ms ?? 0); return 1; },
+        setInterval: (_fn: unknown, ms?: number) => { native.push(ms ?? 0); return 2; },
+        clearTimeout: () => {}, clearInterval: () => {},
+      } as unknown as TimerHost;
+      const workers: Array<{ postMessage(m: { ms?: number }): void; onmessage: ((e: MessageEvent<number>) => void) | null; onerror?: (() => void) | null }> = [];
+      const makeWorker = () => { const w = { postMessage: (m: { ms?: number }) => { posted.push(m); }, onmessage: null }; workers.push(w); return w; };
+      return { host, native, posted, makeWorker, workers, answer: (i: number) => workers[i].onmessage?.({ data: 0 } as MessageEvent<number>) };
+    }
+
+    it('the first turn-on moves the timers once its worker answers; later ones keep that worker', () => {
+      setEdition(DW);
+      const p = page(); let starts = 0;
+      const start = guardStartAutoPlay(withWorkerTimers(() => { starts++; }, p.host, p.makeWorker));
+      p.host.setTimeout(() => {}, 50); // auto-play never used: the browser's own timers
+      expect(p.native).toEqual([50]); expect(p.workers).toHaveLength(0);
+      start();
+      expect(p.posted).toMatchObject([{ op: 'set', id: 0, ms: 0 }]); // what the real worker answers at once
+      p.answer(0); start();
+      expect(starts).toBe(2); expect(p.workers).toHaveLength(1);
+      p.host.setTimeout(() => {}, 200);
+      expect(p.native).toEqual([50]); // the run's wait was not left on the slowed clock
+      expect(p.posted.at(-1)).toMatchObject({ op: 'set', ms: 200, repeat: false });
+    });
+
+    it('a worker that never loads loses no timer, and the next turn-on asks for another', () => {
+      setEdition(DW);
+      const p = page(); let starts = 0;
+      const start = guardStartAutoPlay(withWorkerTimers(() => { starts++; }, p.host, p.makeWorker));
+      start(); p.host.setTimeout(() => {}, 200);
+      expect(starts).toBe(1); expect(p.native).toEqual([200]);
+      start(); expect(p.workers).toHaveLength(1); // still waiting for the first one's answer
+      p.workers[0].onerror?.();
+      start(); p.answer(1); p.host.setTimeout(() => {}, 300);
+      expect(p.workers).toHaveLength(2); expect(p.native).toEqual([200]);
+    });
+
+    it('auto-play not allowed: the timers stay the browser\'s; no workers: the runtime still starts', () => {
+      const p = page(); let starts = 0;
+      setEdition(WEBAC); guardStartAutoPlay(withWorkerTimers(() => { starts++; }, p.host, p.makeWorker))();
+      expect(starts).toBe(0); expect(p.workers).toHaveLength(0);
+      setEdition(DW); guardStartAutoPlay(withWorkerTimers(() => { starts++; }, p.host, () => { throw new Error('no workers'); }))();
+      expect(starts).toBe(1); p.host.setTimeout(() => {}, 9); expect(p.native).toEqual([9]);
+    });
   });
 
   it('pluginSurfacesAllowed is false in DreamWeave even with auto-play on', () => {
