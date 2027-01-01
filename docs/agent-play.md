@@ -453,7 +453,9 @@ them, then `market_enabled`, `market_buy_orders_enabled`, `autotest_commands_ena
 characters. The first job on a PC builds the database (about 2.5 minutes) and the characters (about 5 minutes); later jobs copy it.
 
 **A new release** (new server commit or world backup): build ACE with `dotnet publish Source/ACE.Server -c Release -p:Platform=x64`
-in a sim job, with `Database/` and `Content/` beside the DLL in a folder `ace-server/`, packed as `ace-server-<sha>.tar.xz`; put it
+in a sim job submitted with `--source commit:<sha>` (the realm reads the commit from the build path inside `ACE.Server.dll`, and
+refuses a server built from a worktree), with `Database/` and `Content/` beside the DLL in a folder `ace-server/`, packed as
+`ace-server-<sha>.tar.xz`; put it
 in a folder with the MySQL tarball (`mysql-8.0.x-linux-glibc2.17-x86_64-minimal.tar.xz`, cdn.mysql.com) and the world dump
 (`*ace_world*.sql.gz`, no USE or CREATE DATABASE), refresh `settings.json`, then from the main PC:
 

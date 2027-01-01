@@ -42,6 +42,25 @@ export async function login(l: Login, create?: string, timeoutMs = 420_000): Pro
   return { browser, page, chat, close: async () => { await page.close().catch(() => {}); await browser.close().catch(() => {}); } };
 }
 
+/**
+ * The realm this client stands in, asked with `@realm`. ACE sends `[REALM]` by itself only at login and on a change,
+ * and the login line can be printed before the chat listener is on. Null when no answer comes.
+ */
+export async function askRealm(p: Player, ms = 20_000): Promise<number | null> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const mark = p.chat.length;
+    await chatLine(p.page, '@realm');
+    const answer = Math.min(end, Date.now() + 5000);
+    while (Date.now() < answer) {
+      const id = lastRealmId(p.chat.slice(mark));
+      if (id !== null) return id;
+      await sleep(100);
+    }
+  }
+  return null;
+}
+
 export interface Self { name: string; level: number; cell: string; guid: number }
 export const self = (p: Player): Promise<Self | null> => p.page.evaluate('window.__acAgent && window.__acAgent.self()') as Promise<Self | null>;
 
@@ -134,7 +153,7 @@ export async function returnHome(helper: Player, others: ReadonlyArray<{ player:
     await waitSelf(o.player, `${o.name} back at Holtburg`, (s) => block(s.cell) === HOLTBURG_BLOCK, 45_000);
   }
   for (const [who, p] of [['the helper', helper] as const, ...others.map((o) => [o.name, o.player] as const)]) {
-    await waitUntil(`${who} in the base world ([REALM] id=0)`, 20_000, () => lastRealmId(p.chat) === 0)
-      .catch((e) => { throw new Error(`${(e as Error).message}; last realm id ${lastRealmId(p.chat)}`); });
+    const realm = await askRealm(p);
+    if (realm !== 0) throw new Error(`${who} is not in the base world ([REALM] id=${realm})`);
   }
 }
