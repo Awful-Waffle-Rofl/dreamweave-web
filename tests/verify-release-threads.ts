@@ -1,6 +1,6 @@
 /** Release check: the pure parts of the Thread helper (tools/playtest/release/thread.ts) and of the Speed claim helper (speed.ts). */
 import { describe, expect, it } from 'vitest';
-import { isVaultIndexRead, storeReloaded } from '../tools/playtest/release/cases/c4.ts';
+import { isVaultIndexRead, ownIndexReads, parseLogged, storeReloaded } from '../tools/playtest/release/cases/c4.ts';
 import { pickReady, type ReadyCharacter } from '../tools/playtest/release/ready.ts';
 import { paidMarks, paidOutAnswer, seasonIsNow } from '../tools/playtest/release/speed.ts';
 import {
@@ -135,6 +135,12 @@ describe('Vault reload rule (C-4)', () => {
     // As `mysql -B` prints a statement of several lines.
     expect(isVaultIndexRead('SELECT `a`.`id`\\nFROM `account_vault` AS `a`')).toBe(true);
     for (const other of ['account_vault_stack', 'account_vault_class', 'account_vault_barrel']) expect(isVaultIndexRead(`SELECT 1 FROM \`${other}\` AS \`a\``)).toBe(false);
+  });
+
+  it('counts only this server\'s index reads', () => {
+    const rows = parseLogged('7\tace_shard_2\tSELECT 1 FROM `account_vault` AS `a`\n9\tace_shard\tSELECT 1 FROM `account_vault` AS `a`\n9\tNULL\tSELECT 1 FROM `account_vault` AS `a`\n7\tace_shard_2\tSELECT 1 FROM `account_vault_stack` AS `a`');
+    expect(ownIndexReads(rows, 'ace_shard_2').count).toBe(1);
+    expect(ownIndexReads(rows.slice(1), 'ace_shard_2').count).toBe(0);
   });
 
   it('needs none on the immediate reopen and at least one after the wait', () => {

@@ -15,7 +15,8 @@ import { recall } from './common.ts';
 const ROSE = 1007451;
 const ROSE_NAME = 'Shield of the Rose';
 const ROUND = 93;
-const WAIT_MS = 690_000;
+/** Worst case before the store is retired: about 65 s for the summoned vendor to go, 600 s idle, then up to 60 s for the next sweep. */
+const WAIT_MS = 780_000;
 
 interface Row { guid: number; name: string }
 const rows = (c: ReleaseClient): Promise<Row[]> => c.evaluate<Row[]>('(() => (window.__acAgent.vendorData()?.items ?? []).map((i) => ({ guid: i.guid >>> 0, name: i.name })))()');
@@ -63,17 +64,36 @@ export function storeReloaded(atOnce: number, later: number): boolean {
   return atOnce === 0 && later >= 1;
 }
 
+/** One logged statement: the connection's thread, the schema that connection is on ('' when unknown) and the text. */
+export interface Logged { thread: string; schema: string; statement: string }
+
+/** `mysql -N -B` rows of thread, schema and statement. */
+export function parseLogged(out: string): Logged[] {
+  return out.split('\n').filter(Boolean).map((l) => { const [thread, schema, ...rest] = l.split('\t'); return { thread: thread ?? '', schema: !schema || schema === 'NULL' ? '' : schema, statement: rest.join('\t') }; });
+}
+
+/** This server's reads of the vault index, and a line saying what every index read in the log belonged to. */
+export function ownIndexReads(rows: readonly Logged[], own: string): { count: number; seen: string } {
+  const index = rows.filter((r) => isVaultIndexRead(r.statement));
+  const by = new Map<string, number>();
+  for (const r of index) by.set(`${r.schema || 'unknown schema'} (thread ${r.thread})`, (by.get(`${r.schema || 'unknown schema'} (thread ${r.thread})`) ?? 0) + 1);
+  return { count: index.filter((r) => r.schema === own).length, seen: `${rows.length} statement(s) naming account_vault, ${index.length} of them index reads${[...by].map(([k, n]) => `; ${n} on ${k}`).join('')}` };
+}
+
 /**
  * Reads of the vault index this server made while `fn` ran, from the general log; null off a private server. A fan job runs several servers
- * on one MySQL under one user, so only connections on this server's shard schema are counted (performance_schema is off there).
+ * on one MySQL under one user (performance_schema off), so a read counts only when its connection is on this server's shard schema: what the
+ * process list says now, else what the log says the connection was opened on.
  */
-async function vaultReads(schema: string | null, fn: () => Promise<unknown>): Promise<number | null> {
+async function vaultReads(ctx: CaseContext, schema: string | null, label: string, fn: () => Promise<unknown>): Promise<number | null> {
   if (!schema) { await fn(); return null; }
   sql("SET GLOBAL log_output='TABLE'; TRUNCATE TABLE mysql.general_log; SET GLOBAL general_log=1");
   try {
     await fn();
-    const out = sql(`SELECT CONVERT(argument USING utf8mb4) FROM mysql.general_log WHERE thread_id IN (SELECT ID FROM information_schema.PROCESSLIST WHERE DB='${schema}') AND CONVERT(argument USING utf8mb4) LIKE '%account%'`);
-    return (out ?? '').split('\n').filter(isVaultIndexRead).length;
+    const out = sql(`SELECT g.thread_id, COALESCE(p.DB, (SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(CONVERT(c.argument USING utf8mb4), ' on ', -1), ' using', 1) FROM mysql.general_log c WHERE c.thread_id = g.thread_id AND c.command_type = 'Connect' LIMIT 1)), CONVERT(g.argument USING utf8mb4) FROM mysql.general_log g LEFT JOIN information_schema.PROCESSLIST p ON p.ID = g.thread_id WHERE CONVERT(g.argument USING utf8mb4) LIKE '%account\\_vault%' AND g.command_type IN ('Query', 'Execute') AND CONVERT(g.argument USING utf8mb4) NOT LIKE '%general\\_log%'`);
+    const got = ownIndexReads(parseLogged(out ?? ''), schema);
+    ctx.log(`vault index reads, ${label}: ${got.count} on ${schema}; ${got.seen}`);
+    return got.count;
   } finally { sql('SET GLOBAL general_log=0'); }
 }
 
@@ -81,7 +101,7 @@ export const c4: ReleaseCase = {
   id: 'C-4',
   title: 'Vault rows keep their id and spell order',
   needs: { clients: ['staff'] },
-  timeLimitS: 1020,
+  timeLimitS: 1140,
   async run(ctx: CaseContext) {
     const { staff } = ctx;
     await serverSettings(ctx, [long('account_vault_summon_rot_seconds', 60)]);
@@ -102,7 +122,10 @@ export const c4: ReleaseCase = {
     ctx.require(rolled, `no shield with two spells in ${tried} rolls of @lootgen ${ROUND} 8`);
     const rose = await create(ctx, ROSE);
 
-    await openMule(ctx, staff);
+    // Positive control: the first `/mule` on this server loads the vault, so the counter must see that read or it cannot judge the later ones.
+    const schema = shardSchema();
+    const cold = await vaultReads(ctx, schema, 'first open', async () => { await openMule(ctx, staff); });
+    ctx.require(cold === null || cold >= 1, `the counter saw no vault index read on the first open, so it cannot judge the reload`);
     const deposit = async (item: number): Promise<Row> => {
       const had = new Set((await rows(staff)).map((r) => r.guid));
       const sold = await staff.evaluate<string>(`(async () => (await window.__acAgent.sell(${item})).message)()`);
@@ -115,7 +138,6 @@ export const c4: ReleaseCase = {
     await deposit(rose);
     await shut(ctx, staff);
 
-    const schema = shardSchema();
     if (schema) {
       await ctx.sleep(5000);
       const own = sql(`SELECT COUNT(*) FROM \`${schema}\`.biota WHERE id=${rolled}`);
@@ -135,14 +157,14 @@ export const c4: ReleaseCase = {
     await shut(ctx, staff);
 
     // A second fresh window at once: the store is still in memory.
-    const atOnce = await vaultReads(schema, async () => { await openMule(ctx, staff); });
+    const atOnce = await vaultReads(ctx, schema, 'immediate reopen', async () => { await openMule(ctx, staff); });
     const second = await find();
     ctx.check('two fresh windows show the rolled shield under one id', second.rolled?.guid === first.rolled!.guid, `"${name}": first window ${hex([first.rolled])}, second ${hex([second.rolled])}; control (count row, may change) ${ROSE_NAME}: ${hex([first.rose])} then ${hex([second.rose])}`);
     await shut(ctx, staff);
 
     const left = Date.now();
     while (Date.now() - left < WAIT_MS) await ctx.sleep(15_000);
-    const later = await vaultReads(schema, async () => { await openMule(ctx, staff); });
+    const later = await vaultReads(ctx, schema, 'reopen after the wait', async () => { await openMule(ctx, staff); });
     const away = Math.round((Date.now() - left) / 1000);
     if (later === null || atOnce === null) ctx.skip('the store was retired during the wait', 'no private server MySQL to read (AC_REALM_MYSQL unset)');
     else {
