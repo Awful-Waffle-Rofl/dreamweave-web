@@ -58,7 +58,9 @@ export const i2: ReleaseCase = {
     ctx.check('the 2-piece bonus appears with the second piece', bonus.length > 0,
       `spells after one piece: ${afterOne.join(', ') || 'none'}; after two: ${afterTwo.join(', ') || 'none'}; from neither piece's own spells: ${bonus.join(', ') || 'none'}`);
     if (bonus.length === 0) return;
-    await plain.evaluate(`window.__acAgent.unequip(${JSON.stringify(names[1])})`);
+    // A take-off that did not happen would read as a bonus that stays.
+    const off = await plain.evaluate<{ ok?: boolean; message?: string } | null>(`window.__acAgent.unequip(${JSON.stringify(names[1])})`);
+    ctx.require(off?.ok !== false, `could not take ${names[1]} off: ${off?.message ?? 'no reason given'}`);
     const gone = await plain.waitFor(async () => { const now = await activeSpells(plain); return !bonus.some((b) => now.includes(b)) ? now : null; }, 20_000);
     ctx.check('the bonus goes with the second piece', gone !== null, gone !== null ? `after taking ${names[1]} off: ${gone.join(', ')}` : `still active: ${(await activeSpells(plain)).filter((s) => bonus.includes(s)).join(', ')}`);
   },
