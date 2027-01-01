@@ -353,6 +353,10 @@ plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit co
   in `AC_REALM_LOG` (read from the size the file had before the command).
 - `AC_REALM_MARKET_URL` and `AC_REALM_MARKET_KEY_FILE`: the server's Market API and its shared key.
 - `AC_REALM_MYSQL`: a script that opens the private MySQL (`"$AC_REALM_MYSQL" ace_shard -e 'SELECT ...'`).
+- `AC_REALM_BUILD`: the commit the server was built from, read out of `ACE.Server.dll`. The realm refuses to start when it is not
+  the pack's `aceCommit`, or not the commit id the command passes as `--server-build`.
+- Temporary files: the job's own folder under `~/.cache/dw-release-realm/run/` is every child's `TMPDIR` and holds the MySQL
+  socket. The realm puts nothing in `/tmp` (on some PCs that is memory), and teardown removes the folder.
 - Restart server 1 on the same database: `npx tsx tools/playtest/realm/realm.ts restart` (or `POST $AC_REALM_CONTROL/restart?server=1`).
   Pages logged in to it are disconnected.
 
@@ -368,7 +372,8 @@ plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit co
   read them from `AC_REALM_CHARACTERS`. `realm.ts restart` inside a group restarts that group's server.
 - Output lines start with `[gN]`. `--pull out/realm` brings `out/realm/fan/`: a merged `summary.md` and `report.json`, and `gN/`
   with each group's own report, evidence and `runner.log`. A planned case no group reported is listed as blocked.
-- The exit code is the worst of the groups': fail (1), then a crash or time limit, then setup (2), blocked (3), pass (0).
+- The exit code counts the cases as well as the groups: 1 on any failed case, else a crash or time limit, else 2 when a group ended
+  badly or reported no case, else 3 when a case is blocked, else 0. A command without `{cases}` or `{out}` is refused.
 - `--group-timeout <min>` ends one hung group without losing the others. `--probe` keeps dev2 of each server logged in, sends
   `@test ping` every few seconds and writes round trips, memory and CPU to `fan/measure.json`.
 
@@ -383,7 +388,7 @@ plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit co
 Declare `--mem 6` for 2 groups and give `--group-timeout` room (15 min or more; one case can take 5). Measured on the Linux side:
 MySQL 0.5 GB, each server 0.8 to 1.1 GB, each runner 0.4 to 0.5 GB. The browser (on the Windows side) was not measured.
 
-**Ready-made characters** (all stand in the open world at Holtburg; check the mule's `mule` field, false when the conversion failed):
+**Ready-made characters** (all stand in the open world at Holtburg; each in realm 0; a mule conversion that fails twice leaves `mule` false for that job and the next one builds again):
 
 | key | character | access | level |
 |---|---|---|---|

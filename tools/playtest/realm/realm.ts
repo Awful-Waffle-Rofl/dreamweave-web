@@ -14,11 +14,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
-import { login, levelXp, makeAccount, makeMule, moveOut, raiseAndSummon, type Player } from './chars.ts';
+import { HOLTBURG_BLOCK, login, levelXp, makeAccount, makeMule, moveOut, raiseAndSummon, returnHome, type Player } from './chars.ts';
 import { fan } from './fan.ts';
 import { checkFanCommand, NAME_SUFFIX, parsePlan } from './fan-lib.ts';
-import { accountEnv, CHARACTERS, runAccountName, type CharacterSpec, type ReadyCharacter } from './lib.ts';
-import { Ace, assertPack, buildReady, CACHE, datDir, freePort, killAllNow, killByEnv, MySql, PACK, packDir, pruneCache, readyDir, REPO, secret, sleep, start, startBridge, startPage, stop, stopAll, tail, Timings, touch } from './stack.ts';
+import { accountEnv, buildCommit, buildMismatch, CHARACTERS, realmOfInstance, runAccountName, type CharacterSpec, type ReadyCharacter } from './lib.ts';
+import { Ace, assertPack, buildReady, CACHE, datDir, freePort, holdCache, killAllNow, killByEnv, MySql, newRunDir, PACK, packDir, pruneCache, readyDir, REPO, secret, sleep, start, startBridge, startPage, stopAll, tail, Timings, touch, watch } from './stack.ts';
 
 const SELF = join(REPO, 'tools', 'playtest', 'realm', 'realm.ts');
 const tsx = (args: string[]): string[] => ['node_modules/.bin/tsx', ...args];
@@ -27,14 +27,8 @@ type Charset = 'all' | 'min' | 'mule' | 'none';
 const SUBSETS: Record<Exclude<Charset, 'all' | 'none'>, string[]> = { min: ['admin1', 'plain275'], mule: ['admin1', 'mule'] };
 const specsFor = (set: Charset): CharacterSpec[] => set === 'none' ? [] : set === 'all' ? [...CHARACTERS] : CHARACTERS.filter((c) => SUBSETS[set].includes(c.key));
 /** Bump when the way characters are made changes, so the PCs build them again. */
-const CHARS_REVISION = 3;
+const CHARS_REVISION = 4;
 const charsDir = (set: Charset): string => join(readyDir(), 'chars', createHash('sha256').update(`${CHARS_REVISION}${JSON.stringify(specsFor(set))}`).digest('hex').slice(0, 16));
-
-const newRunDir = (): string => {
-  const dir = join(CACHE, 'run', `${process.pid}-${randomBytes(3).toString('hex')}`);
-  mkdirSync(dir, { recursive: true });
-  return dir;
-};
 
 /** A MySQL on a copy of `from`'s database. */
 async function mysqlCopy(from: string, runDir: string): Promise<MySql> {
@@ -113,33 +107,56 @@ async function buildChars(set: Charset): Promise<void> {
     }
     // A character that left the Training Academy by command keeps its recall block until this is gone.
     mysql.exec('DELETE b FROM biota_properties_bool b JOIN `character` c ON c.id = b.object_Id WHERE b.type = 107;', ['ace_shard']);
-    // Second pass, now that recalls work: the mule. One that cannot be made must not cost the other characters, so it
-    // is cached as a plain one (mule false).
+    // Second pass, now that recalls work: the mule, tried twice. A conversion cannot be half done, so the second try
+    // goes on in the same database.
     const mule = specsFor(set).find((s) => s.mule);
+    let muleMade = false;
     if (mule) {
-      await t.run('chars: mule conversion', async () => {
-        const who = (key: string): ReadyCharacter => made.find((c) => c.key === key)!;
-        await ace!.start();
-        const helper = await login({ base, bridge, account: who('admin1').account, password: who('admin1').password });
-        open.push(helper);
-        const target = await login({ base, bridge, account: who(mule.key).account, password: who(mule.key).password });
-        open.push(target);
-        await makeMule(helper, target, mule);
+      const who = (key: string): ReadyCharacter => made.find((c) => c.key === key)!;
+      const count = (): number => Number(mysql!.exec('SELECT COUNT(*) FROM biota_properties_bool WHERE type = 9023 AND value = 1;', ['ace_shard']).trim());
+      let home = false;
+      for (let attempt = 1; attempt <= 2 && !(muleMade && home); attempt++) {
+        home = false;
+        await t.run(`chars: mule conversion, try ${attempt}`, async () => {
+          await ace!.start();
+          const helper = await login({ base, bridge, account: who('admin1').account, password: who('admin1').password });
+          open.push(helper);
+          const target = await login({ base, bridge, account: who(mule.key).account, password: who(mule.key).password });
+          open.push(target);
+          // A first try that converted and then failed leaves a mule: do not ask the porter again.
+          try { if (count() !== 1) await makeMule(helper, target, mule); }
+          finally {
+            await returnHome(helper, [{ player: target, name: mule.name }]);
+            home = true;
+          }
+        }).catch((e) => console.warn(`[realm] WARNING: mule try ${attempt}: ${(e as Error).message}`));
         for (const p of open.splice(0)) await p.close();
         await ace!.shutdown();
-        const done = mysql!.exec(`SELECT COUNT(*) FROM biota_properties_bool WHERE type = 9023 AND value = 1;`, ['ace_shard']).trim();
-        if (done !== '1') throw new Error(`the shard holds ${done} mules, wanted 1`);
-        who(mule.key).mule = true;
-      }).catch((e) => console.warn(`[realm] WARNING: no mule character: ${(e as Error).message}`));
-      for (const p of open.splice(0)) await p.close();
-      await ace!.shutdown();
+        muleMade = count() === 1;
+        if (!muleMade) console.warn(`[realm] WARNING: mule try ${attempt} left no mule in the database`);
+      }
+      who(mule.key).mule = muleMade;
+      if (!muleMade) console.warn('[realm] WARNING: no mule character for this job; this build is not kept, so the next job builds again');
     }
+    // Everyone stands at Holtburg in the base world, whatever the steps above did.
+    const where = mysql.exec(`SELECT c.name, HEX(p.obj_Cell_Id), COALESCE(p.instance, 0) FROM ace_shard.\`character\` c
+      JOIN ace_shard.biota_properties_position p ON p.object_Id = c.id AND p.position_Type = 1;`).trim().split('\n').map((l) => l.split('\t'));
+    const astray = where.filter(([, cell, instance]) => !`0X${cell.padStart(8, '0')}`.startsWith(HOLTBURG_BLOCK) || realmOfInstance(Number(instance)) !== 0);
+    if (where.length !== made.length || astray.length) throw new Error(`characters not at Holtburg in realm 0: ${astray.map(([n, c, i]) => `${n} cell ${c} realm ${realmOfInstance(Number(i))}`).join('; ') || `${where.length} positions for ${made.length}`}`);
+    console.log(`[realm] all ${where.length} characters at Holtburg, realm 0`);
     await mysql.stop();
     const part = `${final}.part`;
     rmSync(part, { recursive: true, force: true });
     mkdirSync(part, { recursive: true });
     renameSync(join(runDir, 'datadir'), join(part, 'datadir'));
     writeFileSync(join(part, 'characters.json'), JSON.stringify({ characters: made }, null, 1), { mode: 0o600 });
+    if (mule && !muleMade) {
+      // Not cached as good: it goes where only the job that asked for it looks.
+      const only = process.env.DW_REALM_ONLY;
+      if (!only) throw new Error('no mule character, and no place for a build that is not kept');
+      renameSync(part, only);
+      return;
+    }
     writeFileSync(join(part, 'ok'), new Date().toISOString());
     rmSync(final, { recursive: true, force: true });
     renameSync(part, final);
@@ -161,6 +178,7 @@ async function locked(args: string[], env: NodeJS.ProcessEnv): Promise<void> {
   const code = await new Promise<number>((resolve) => {
     const c = spawn('flock', [join(CACHE, 'build.lock'), 'node', ...tsx([SELF, ...args])], { cwd: REPO, env, stdio: 'inherit', detached: true });
     commandChild = c;
+    watch(c.pid); // a build outlives a killed job otherwise, holding this lock
     c.once('exit', (x, sig) => resolve(x ?? (sig ? 1 : 0)));
   });
   commandChild = null;
@@ -190,16 +208,22 @@ export interface Fan { groups: string[]; probe: boolean; groupTimeoutMin: number
 async function run(realms: number, set: Charset, command: string[], plan: Fan | null = null): Promise<number> {
   const t = new Timings();
   const t0 = Date.now();
+  const out = join(REPO, 'out', 'realm');
+  // First of all: a PC keeps a worktree between jobs, and an earlier run's reports must not come back with this one,
+  // not even from a run that stops here.
+  rmSync(out, { recursive: true, force: true });
+  await holdCache(); // before the checks below, so no other job's prune takes these away
   assertPack();
+  const actual = buildCommit(readFileSync(join(packDir(), 'ace-server', 'ACE.Server.dll'), 'latin1'));
+  const wrong = buildMismatch(actual, PACK.aceCommit, command);
+  if (wrong) throw new Error(wrong);
+  console.log(`[realm] server build ${actual!.slice(0, 9)}, as asked`);
   pruneCache();
   const runDir = newRunDir();
   let mysql: MySql | null = null;
   const servers: Ace[] = [];
   let control: Server | null = null;
   let sampler: ReturnType<typeof setInterval> | null = null;
-  const out = join(REPO, 'out', 'realm');
-  // A PC keeps a worktree between jobs: an earlier run's reports must not come back with this one.
-  rmSync(out, { recursive: true, force: true });
   const groupChildren: ChildProcess[] = [];
   let torndown: Promise<void> | null = null;
   const teardown = (): Promise<void> => torndown ??= (async () => {
@@ -232,10 +256,13 @@ async function run(realms: number, set: Charset, command: string[], plan: Fan | 
     if (!existsSync(join(readyDir(), 'ready.ok'))) await t.run('build the ready database (once per PC)', () => locked(['build-ready'], process.env));
     touch(readyDir());
     const page = await t.run('page', () => startPage(join(runDir, 'vite.log')));
-    if (set !== 'none' && !existsSync(join(charsDir(set), 'ok'))) {
-      await t.run('build the characters (once per PC)', () => locked(['build-chars', set], { ...process.env, DW_REALM_PAGE: page }));
+    let chars = set === 'none' ? '' : charsDir(set);
+    if (chars && !existsSync(join(chars, 'ok'))) {
+      const only = join(runDir, 'chars-of-this-job');
+      await t.run('build the characters (once per PC)', () => locked(['build-chars', set], { ...process.env, DW_REALM_PAGE: page, DW_REALM_ONLY: only }));
+      if (existsSync(only)) chars = only;
     }
-    const source = set === 'none' ? join(readyDir(), 'datadir') : join(charsDir(set), 'datadir');
+    const source = chars ? join(chars, 'datadir') : join(readyDir(), 'datadir');
     mysql = await t.run('database copy', () => mysqlCopy(source, runDir));
     const db = secret();
     mysql.grant('ace', db);
@@ -243,7 +270,7 @@ async function run(realms: number, set: Charset, command: string[], plan: Fan | 
       mysql.clone('ace_auth', `ace_auth_${n}`);
       mysql.clone('ace_shard', `ace_shard_${n}`);
     }
-    const stored: ReadyCharacter[] = set === 'none' ? [] : (JSON.parse(readFileSync(join(charsDir(set), 'characters.json'), 'utf8')) as { characters: ReadyCharacter[] }).characters;
+    const stored: ReadyCharacter[] = set === 'none' ? [] : (JSON.parse(readFileSync(join(chars, 'characters.json'), 'utf8')) as { characters: ReadyCharacter[] }).characters;
     const characterFiles: string[] = [];
     const characters: ReadyCharacter[][] = [];
     for (let n = 1; n <= realms; n++) {
@@ -321,12 +348,13 @@ async function run(realms: number, set: Charset, command: string[], plan: Fan | 
         AC_REALM_CHARACTERS: peopleFile,
         AC_REALM_CONTROL: `http://127.0.0.1:${controlPort}/s/${own.n}`,
         AC_REALM_MYSQL: shell,
+        AC_REALM_BUILD: actual!,
       });
     };
     if (plan) {
       console.log(`[realm] up in ${Math.round((Date.now() - t0) / 1000)} s: ${realms} server(s), characters ${set}; fan of ${plan.groups.length}`);
       return await fan({
-        page, out: join(out, 'fan'), command, groupTimeoutMin: plan.groupTimeoutMin, mysqlPid: () => mysql?.pid, onChild: (c) => groupChildren.push(c),
+        page, out: join(out, 'fan'), command, groupTimeoutMin: plan.groupTimeoutMin, mysqlPid: () => mysql?.pid, onChild: (c) => { groupChildren.push(c); watch(c.pid); },
         servers: servers.map((ace, i) => {
           // The probe keeps dev2 for itself: the group does not see it.
           const probe = plan.probe ? characters[i]?.find((c) => c.key === 'dev2') ?? null : null;
@@ -344,6 +372,7 @@ async function run(realms: number, set: Charset, command: string[], plan: Fan | 
     return await new Promise<number>((resolve) => {
       const c = spawn(command[0], command.slice(1), { env, stdio: 'inherit', detached: true });
       commandChild = c;
+      watch(c.pid);
       c.once('error', (e) => { console.error(`[realm] ${command[0]}: ${e.message}`); resolve(127); });
       c.once('exit', (code, sig) => resolve(code ?? (sig ? 1 : 0)));
     });
@@ -361,7 +390,13 @@ async function main(argv: string[]): Promise<number> {
   const dash = rest.indexOf('--');
   const flags = dash < 0 ? rest : rest.slice(0, dash);
   const command = dash < 0 ? [] : rest.slice(dash + 1);
-  const flag = (name: string, fallback: string): string => { const i = flags.indexOf(`--${name}`); return i >= 0 ? flags[i + 1] : fallback; };
+  const flag = (name: string, fallback: string): string => {
+    const i = flags.findIndex((f) => f === `--${name}` || f.startsWith(`--${name}=`));
+    if (i < 0) return fallback;
+    const value = flags[i].includes('=') ? flags[i].slice(flags[i].indexOf('=') + 1) : flags[i + 1];
+    if (!value) throw new Error(`--${name} needs a value`);
+    return value;
+  };
   const realms = Number(flag('realms', '1'));
   const set = flag('characters', 'all') as Charset;
   if (!['all', 'min', 'mule', 'none'].includes(set) || !Number.isInteger(realms) || realms < 1 || realms > 8) throw new Error('bad --characters or --realms');
@@ -381,7 +416,9 @@ async function main(argv: string[]): Promise<number> {
   if (verb === 'fan') {
     checkFanCommand(command);
     const groups = parsePlan(flag('plan', ''));
-    return run(groups.length, set, command, { groups, probe: flags.includes('--probe'), groupTimeoutMin: Number(flag('group-timeout', '0')) });
+    const groupTimeoutMin = Number(flag('group-timeout', '0'));
+    if (!Number.isFinite(groupTimeoutMin) || groupTimeoutMin < 0) throw new Error('--group-timeout is a number of minutes');
+    return run(groups.length, set, command, { groups, probe: flags.includes('--probe'), groupTimeoutMin });
   }
   if (verb === 'restart') {
     const url = process.env.AC_REALM_CONTROL;

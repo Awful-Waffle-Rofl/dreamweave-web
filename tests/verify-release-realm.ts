@@ -1,7 +1,8 @@
 /** The release realm's pure logic (tools/playtest/realm/lib.ts). */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { checkFanCommand, groupCommand, mergeReports, parsePlan, worstExit } from '../tools/playtest/realm/fan-lib.ts';
-import { accountEnv, choosePorts, mergeSettings, packHash, parseJsonWithComments, readyKey, renderConfig, RESERVED_PORTS, settingsSql, staleEntries, type ReadyCharacter } from '../tools/playtest/realm/lib.ts';
+import { accountEnv, buildCommit, buildMismatch, childEnv, choosePorts, lastRealmId, mergeSettings, mysqlNetworkArgs, realmOfInstance, viteReady, packHash, parseJsonWithComments, readyKey, renderConfig, RESERVED_PORTS, settingsSql, staleEntries, type ReadyCharacter } from '../tools/playtest/realm/lib.ts';
 
 /** Stands in for a password: this repository is public, so no literal sits beside the field name. */
 const FAKE = 'x';
@@ -20,6 +21,8 @@ describe('pack and cache keys', () => {
     const entries = [{ name: 'old', usedAt: 1 }, { name: 'mid', usedAt: 2 }, { name: 'new', usedAt: 3 }];
     expect(staleEntries(entries, [])).toEqual(['old']);
     expect(staleEntries(entries, ['old'])).toEqual(['mid']);
+    // A folder being built or filled is neither deleted by age nor counted as one of the two kept.
+    expect(staleEntries([...entries, { name: 'k.part', usedAt: 0 }, { name: 'j.part', usedAt: 9 }], [])).toEqual(['old']);
   });
 });
 
@@ -30,6 +33,14 @@ describe('ports', () => {
     const got = await choosePorts(1, 2, async (p) => p !== 20001, () => draws.shift() ?? 0.9);
     expect(got).toEqual([20000 + Math.floor(0.5 * 9998)]);
   });
+  it('stays in a range that holds none of the owner\'s ports', async () => {
+    const lowest = (await choosePorts(1, 1, async () => true, () => 0))[0];
+    const highest = (await choosePorts(1, 2, async () => true, () => 0.999999))[0] + 1;
+    expect(lowest).toBeGreaterThanOrEqual(20000);
+    expect(highest).toBeLessThan(30000);
+    for (const port of RESERVED_PORTS) expect(port < lowest || port > highest).toBe(true);
+    expect(RESERVED_PORTS).toEqual(expect.arrayContaining([3306, 9000, 9001, 9090, 5090]));
+  });
   it('never hands out one port twice', async () => {
     const taken = new Set<number>();
     const draws = [0.1, 0.1, 0.2];
@@ -37,7 +48,6 @@ describe('ports', () => {
     const a = await choosePorts(1, 1, async () => true, rng, taken);
     const b = await choosePorts(1, 1, async () => true, rng, taken);
     expect(a[0]).not.toBe(b[0]);
-    expect(RESERVED_PORTS).toContain(3306);
   });
 });
 
@@ -45,7 +55,7 @@ const EXAMPLE = `{
   // a comment
   "Server": { "WorldName": "ACEmulator", "Network": { "Host": "0.0.0.0", "Port": 9000 }, "Accounts": { "AllowAutoAccountCreation": true },
     "DatFilesDirectory": "c:\\\\ACE\\\\Dats\\\\" /* block */ },
-  "MySql": { "Authentication": { "Port": 3306 }, "Shard": { "Port": 3306 }, "World": { "Port": 3306 } },
+  "MySql": { "Authentication": { "Host": "db.example", "Port": 3306 }, "Shard": { "Host": "db.example", "Port": 3306 }, "World": { "Host": "db.example", "Port": 3306 } },
   "Offline": { "AutoUpdateWorldDatabase": true },
   "Market": { "Enabled": false, "ListenUrl": "http://127.0.0.1:5090" },
 }`;
@@ -62,6 +72,9 @@ describe('Config.js', () => {
     }));
     expect([c.MySql.Authentication, c.MySql.Shard, c.MySql.World].map((d) => `${d.Port}/${d.Database}`)).toEqual(['22000/ace_auth_2', '22000/ace_shard_2', '22000/ace_world']);
     expect(c.Server.Network.Port).toBe(21000);
+    // Loopback only, whatever the example says: a login with a new name creates an account.
+    expect(c.Server.Network.Host).toBe('127.0.0.1');
+    expect([c.MySql.Authentication, c.MySql.Shard, c.MySql.World].map((d) => d.Host)).toEqual(['127.0.0.1', '127.0.0.1', '127.0.0.1']);
     expect(c.Server.AutoTestCommandsAllowed).toBe(true);
     // A new plain character logs in with an account that does not exist yet.
     expect(c.Server.Accounts.AllowAutoAccountCreation).toBe(true);
@@ -132,5 +145,48 @@ describe('fan', () => {
     expect(() => checkFanCommand(['x', '--cases', '{cases}'])).toThrow(/\{out\}/);
     expect(() => checkFanCommand(['x', '--out', '{out}'])).toThrow(/\{cases\}/);
     expect(() => checkFanCommand(['x', '--cases={cases}', '--out={out}'])).not.toThrow();
+  });
+});
+
+describe('what the realm must never allow', () => {
+  it('keeps the shipped settings from reaching outside', () => {
+    const table = mergeSettings(JSON.parse(readFileSync(new URL('../tools/playtest/realm/settings.json', import.meta.url), 'utf8')));
+    expect(table.bool?.discord_relay_enabled).toBe(false);
+  });
+  it('keeps MySQL on loopback and root off TCP', () => {
+    expect(mysqlNetworkArgs()).toContain('--bind-address=127.0.0.1');
+    expect(mysqlNetworkArgs()).toContain('--skip-name-resolve');
+  });
+  it('drops the variables that would reconfigure the server or the bridge', () => {
+    const env = { PATH: '/bin', ACE_CONFIG_DIR: '/x', BRIDGE_HOST: 'h' };
+    expect(childEnv(env, 'ACE_')).toEqual({ PATH: '/bin', BRIDGE_HOST: 'h' });
+    expect(childEnv(env, 'BRIDGE_')).toEqual({ PATH: '/bin', ACE_CONFIG_DIR: '/x' });
+  });
+});
+
+describe('the build, the page and the realm', () => {
+  const sha = 'aa9d936aed843c9d520e8c95ec09b43f880d0f4b';
+  it('reads the commit the assembly was built from and refuses another one', () => {
+    expect(buildCommit(`junk/work/ACE/sha-${sha}/Source/ACE.Server/obj/x.pdb`)).toBe(sha);
+    expect(buildCommit('565535623dfc032a0e6605ce3ac041bcf7e36c61')).toBeNull();
+    expect(buildMismatch(sha, 'aa9d936ae', [])).toBeNull();
+    expect(buildMismatch(null, 'aa9d936ae', [])).toMatch(/names no commit/);
+    expect(buildMismatch(sha, 'bbbbbbbbb', [])).toMatch(/pack\.json says/);
+    expect(buildMismatch(sha, 'aa9d936ae', ['x', '--server-build', 'bbbbbbbbb'])).toMatch(/asks for/);
+    expect(buildMismatch(sha, 'aa9d936ae', ['x', '--server-build=aa9d936'])).toBeNull();
+    expect(buildMismatch(sha, 'aa9d936ae', ['x', '--server-build', 'last night'])).toBeNull();
+  });
+  it('takes only its own Vite on its own port', () => {
+    const log = '  \u001b[32m\u279c\u001b[39m  Local:   http://127.0.0.1:3311/\n';
+    expect(viteReady(log, 3311)).toBe(true);
+    expect(viteReady(log, 3310)).toBe(false);
+    expect(viteReady('Error: Port 3311 is already in use', 3311)).toBe(false);
+  });
+  it('reads the realm from the last [REALM] line and from a saved instance', () => {
+    expect(lastRealmId(['(broadcast) [REALM] id=0 inst=0 eph=0 name=x', 'hello', '[REALM] id=1 inst=0 eph=0 name=y'])).toBe(1);
+    expect(lastRealmId(['hello'])).toBeNull();
+    expect(realmOfInstance(0)).toBe(0);
+    expect(realmOfInstance(0x00010000)).toBe(1);
+    expect(realmOfInstance(0x80020007)).toBe(2);
   });
 });

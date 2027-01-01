@@ -4,6 +4,7 @@
  * Prints the server build, the quest guide count, the timings and the peak memory.
  */
 import { execFileSync } from 'node:child_process';
+import { lastRealmId } from './lib.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { adminCommand, chatLine } from '../../lib/game-session.ts';
 import { login, self, type Player } from './chars.ts';
@@ -41,6 +42,9 @@ async function main(): Promise<void> {
       const p = await login({ base: info.page, bridge: s.bridge, account: c.account, password: c.password });
       open.push(p);
       console.log(`[smoke] server ${s.n}: ${c.name} in the world after ${Math.round((Date.now() - t) / 1000)} s: ${JSON.stringify(await self(p))}`);
+      // The ready characters stand in the base world, by the server's own line.
+      await waitUntil('[REALM] id=0', 20_000, () => lastRealmId(p.chat) === 0)
+        .catch(() => { failures.push(`server ${s.n}: ${c.name} is not in realm 0 ([REALM] id=${lastRealmId(p.chat)})`); });
       return p;
     };
     const a = await enter(admin);

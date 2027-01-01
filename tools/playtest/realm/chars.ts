@@ -12,7 +12,7 @@ import { DatReader } from '../../../packages/dat-parser/src/DatReader.ts';
 import { FileDatBytes } from '../../../packages/dat-parser/src/node/FileDatBytes.ts';
 import { XpTable } from '../../../packages/dat-parser/src/file-types/XpTable.ts';
 import { adminCommand, chatLine, enterWorld, gameUrl, sessionArgs } from '../../lib/game-session.ts';
-import { type CharacterSpec } from './lib.ts';
+import { type CharacterSpec, lastRealmId } from './lib.ts';
 import { sleep, waitUntil, type Ace } from './stack.ts';
 
 /** `accountcreate`: 0 Player, 1 Advocate, 2 Sentinel, 3 Envoy, 4 Developer, 5 Admin. */
@@ -64,6 +64,7 @@ export function levelXp(datDir: string): bigint[] {
 }
 
 const HOLTBURG = 'Holtburg';
+export const HOLTBURG_BLOCK = '0XA9B4';
 /** Porter-Master Ozawa Nen's landblock cell and place (Content/placements/marketplace_mule_conversion.sql). */
 const PORTER = { name: 'Porter-Master Ozawa Nen', loc: '0x01F50257 [26.4 -123.3 6.005] -0.9077 0 0 0.4195' };
 const block = (cell: string): string => cell.slice(0, 6).toUpperCase();
@@ -116,5 +117,24 @@ export async function makeMule(helper: Player, target: Player, spec: CharacterSp
     return answered >= 2;
   }).catch((e) => { throw new Error(`${(e as Error).message}; chat: ${target.chat.slice(-8).join(' | ')}`); });
   await sleep(5000);
+}
+
+/**
+ * The helper and `others` back to Holtburg in the base world, checked by the server's own [REALM] line. A Marketplace
+ * recall leaves a character in realm 1, where `@telepoi` keeps it and the old world's people are absent.
+ */
+export async function returnHome(helper: Player, others: ReadonlyArray<{ player: Player; name: string }>): Promise<void> {
+  await adminCommand(helper.page, '@telerealm 0');
+  await sleep(5000);
   await adminCommand(helper.page, `@telepoi ${HOLTBURG}`);
+  await waitSelf(helper, 'the helper back at Holtburg', (s) => block(s.cell) === HOLTBURG_BLOCK, 45_000);
+  await sleep(3000);
+  for (const o of others) {
+    await adminCommand(helper.page, `@teletome ${o.name}`);
+    await waitSelf(o.player, `${o.name} back at Holtburg`, (s) => block(s.cell) === HOLTBURG_BLOCK, 45_000);
+  }
+  for (const [who, p] of [['the helper', helper] as const, ...others.map((o) => [o.name, o.player] as const)]) {
+    await waitUntil(`${who} in the base world ([REALM] id=0)`, 20_000, () => lastRealmId(p.chat) === 0)
+      .catch((e) => { throw new Error(`${(e as Error).message}; last realm id ${lastRealmId(p.chat)}`); });
+  }
 }

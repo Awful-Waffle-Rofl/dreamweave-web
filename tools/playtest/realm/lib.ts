@@ -26,7 +26,8 @@ export function readyKey(pack: Pick<Pack, 'files'>, settingsText: string, format
 
 /** Which cache entries to delete: all but the `keep` most recently used, never one in `inUse`. */
 export function staleEntries(entries: ReadonlyArray<{ name: string; usedAt: number }>, inUse: ReadonlyArray<string>, keep = 2): string[] {
-  const ordered = [...entries].sort((a, b) => (inUse.includes(b.name) ? 1 : 0) - (inUse.includes(a.name) ? 1 : 0) || b.usedAt - a.usedAt);
+  // A `.part` is being built or filled: it neither counts as a kept version nor goes by age.
+  const ordered = entries.filter((e) => !e.name.includes('.part')).sort((a, b) => (inUse.includes(b.name) ? 1 : 0) - (inUse.includes(a.name) ? 1 : 0) || b.usedAt - a.usedAt);
   return ordered.slice(keep).map((e) => e.name).filter((n) => !inUse.includes(n));
 }
 
@@ -54,6 +55,60 @@ export async function choosePorts(count: number, width: number, isFree: (port: n
   }
   return out;
 }
+
+// ---- the server build ----
+
+/**
+ * The commit ACE.Server.dll was built from: the queue builds a commit in a folder named `sha-<commit>`, and the
+ * compiler writes that path into the assembly. Null when the assembly names none. (ACE's own ServerBuildInfo is a
+ * committed file and does not follow the build.)
+ */
+export const buildCommit = (dll: string): string | null => /\/sha-([0-9a-f]{40})\//.exec(dll)?.[1] ?? null;
+
+/** Why this server must not be used, or null. `asked` is the command's own `--server-build`, when it is a commit id. */
+export function buildMismatch(actual: string | null, packed: string, command: readonly string[]): string | null {
+  if (!actual) return `ACE.Server.dll names no commit, so it cannot be shown to be ${packed} (build it through the queue with --source commit:<sha>)`;
+  if (!actual.startsWith(packed)) return `the server was built from ${actual.slice(0, 9)}, but pack.json says ${packed}`;
+  const i = command.findIndex((w) => w === '--server-build' || w.startsWith('--server-build='));
+  const asked = i < 0 ? '' : command[i].includes('=') ? command[i].slice(command[i].indexOf('=') + 1) : command[i + 1] ?? '';
+  if (/^[0-9a-f]{7,40}$/.test(asked) && !actual.startsWith(asked)) return `the command asks for server build ${asked}, the pack holds ${actual.slice(0, 9)}`;
+  return null;
+}
+
+// ---- the page server ----
+
+/** Vite printed its own address on this port: some other server answering there is not ours. */
+export const viteReady = (log: string, port: number): boolean =>
+  new RegExp(`Local:\\s+http://127\\.0\\.0\\.1:${port}/`).test(log.replace(/\u001b\[[0-9;]*m/g, ''));
+
+// ---- realms ----
+
+/** The realm of a saved position: ACE keeps it in the instance id's upper bits; no instance is the base world. */
+export const realmOfInstance = (instance: number): number => (instance >>> 16) & 0x7fff;
+
+/** The realm of the last `[REALM] id=N ...` line ACE sent this client, or null when it sent none. */
+export function lastRealmId(chat: readonly string[]): number | null {
+  for (let i = chat.length - 1; i >= 0; i--) {
+    const m = /\[REALM\] id=(\d+)/.exec(chat[i]);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+// ---- what children get ----
+
+/** The environment without the variables that would reconfigure a child (ACE reads ACE_*, the bridge BRIDGE_*). */
+export function childEnv(env: NodeJS.ProcessEnv, prefix: 'ACE_' | 'BRIDGE_'): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (const k of Object.keys(out)) if (k.startsWith(prefix)) delete out[k];
+  return out;
+}
+
+/**
+ * MySQL listens on loopback only, and matches a TCP client by address, never by name: so the password-less
+ * `root@localhost` exists over the instance's own socket alone.
+ */
+export const mysqlNetworkArgs = (): string[] => ['--bind-address=127.0.0.1', '--mysqlx=OFF', '--skip-name-resolve'];
 
 // ---- Config.js ----
 
