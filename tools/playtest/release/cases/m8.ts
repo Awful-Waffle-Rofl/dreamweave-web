@@ -29,29 +29,23 @@ export const m8: ReleaseCase = M.watched({
     // A fighter: a caster mule's own ring would name the other monster by design.
     ctx.restore('role auto', (r) => M.say(r.staff, '/mule role auto'));
     await M.say(c, '/mule role fighter');
-    const still = async (wcid: number, name: string): Promise<number> => {
-      await c.evaluate('Promise.resolve(window.__acAgent.turn(90)).then(() => 1)'); // it appears east of you
+    // Made east and west of you, both walk up to you; once they are beside you they are made to stand.
+    const put = async (wcid: number, name: string, bearing: number): Promise<number> => {
+      await c.evaluate(`Promise.resolve(window.__acAgent.turn(${bearing})).then(() => 1)`);
+      await c.sleep(500);
       const [m] = await M.create(ctx, c, wcid);
-      await M.appraise(c, m!.guid);
-      await M.say(c, '@setproperty PropertyBool.AiImmobile true', 300);
       await M.dress(c, m!.guid, { name, resist: 0.02, harmless: true });
+      ctx.require((await M.things(c)).some((t) => t.guid === m!.guid && t.name === name), `the target did not take the name ${name}, so its other settings are not to be trusted`);
       return m!.guid;
     };
-    const where = async (guid: number): Promise<M.WorldThing> => {
-      const t = (await M.things(c)).find((x) => x.guid === guid);
-      ctx.require(t, 'a target is gone');
-      return t!;
-    };
-    const from = await M.me(c);
-    const first = await still(FIRST.wcid, FIRST.name);
-    const one = await where(first);
-    // The second appears as far ahead of you as the first did, so stand that much further west of where it belongs.
-    await M.standAt(c, one.x - 3 - (one.x - from.x), one.y);
-    const second = await still(SECOND.wcid, SECOND.name);
-    const other = await where(second);
-    await M.standAt(c, (one.x + other.x) / 2, (one.y + other.y) / 2);
+    const first = await put(FIRST.wcid, FIRST.name, 90);
+    const second = await put(SECOND.wcid, SECOND.name, 270);
+    await c.sleep(5000);
+    for (const g of [first, second]) { await M.appraise(c, g); await M.say(c, '@setproperty PropertyBool.AiImmobile true', 300); }
+    await c.sleep(1500);
     const here = await M.me(c);
-    const apart = [M.groundDistance(await where(first), here), M.groundDistance(await where(second), here)];
+    const things = await M.things(c);
+    const apart = [first, second].map((g) => { const t = things.find((x) => x.guid === g); return t ? M.groundDistance(t, here) : NaN; });
     ctx.require(apart.every((d) => d <= 2.2), `the targets stand ${apart.map((d) => d.toFixed(1)).join(' and ')} m from you`);
     ctx.log(`targets ${apart.map((d) => d.toFixed(1)).join(' and ')} m from you`);
     const a = { guid: first }, b = { guid: second };

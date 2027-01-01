@@ -396,7 +396,11 @@ export async function dress(c: ReleaseClient, guid: number, o: { name?: string; 
   await appraise(c, guid);
   if (o.harmless) { await say(c, '@setproperty PropertyFloat.DamageMod 0.01', 200); await say(c, '@setproperty PropertyInt.DamageRating -9900', 200); }
   if (o.still) await say(c, '@setproperty PropertyBool.AiImmobile true', 200);
-  if (o.name !== undefined) await say(c, `@setproperty PropertyString.Name ${o.name}`, 300);
+  for (let tries = 0; o.name !== undefined && tries < 3; tries++) {
+    if (tries > 0) await appraise(c, guid);
+    await say(c, `@setproperty PropertyString.Name ${o.name}`, 300);
+    if ((await c.waitFor(async () => (await things(c)).some((t) => t.guid === guid && t.name === o.name), 3000)) !== null) break;
+  }
   if (o.resist !== undefined) for (const t of ['Slash', 'Pierce', 'Bludgeon', 'Fire', 'Cold', 'Acid', 'Electric']) await say(c, `@setproperty PropertyFloat.Resist${t} ${o.resist}`, 200);
 }
 
