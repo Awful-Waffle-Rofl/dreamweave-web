@@ -85,15 +85,20 @@ export async function found(ctx: CaseContext, a: Allegiance): Promise<void> {
 /** `/avatar summon`, then open the Avatar's shop. A summon lasts 600 s, so call this before each purchase. */
 export async function openShop(ctx: CaseContext, monarch: ReleaseClient): Promise<string> {
   const said = await monarch.send('/avatar summon', { timeoutMs: 6000, quietMs: 1500 });
-  const avatar = await monarch.waitFor(async () => {
-    const seen = (await nearby(monarch, 20)).filter((s: Seen) => s.kind === 'vendor').sort((x, y) => x.dist - y.dist);
-    if (seen.length === 0) await ctx.sleep(1000);
-    return seen[0] ?? null;
-  }, 15_000);
-  if (!avatar) throw new Blocked(`/avatar summon put no vendor beside ${monarch.name}: ${said.join(' | ') || 'no answer'}`);
-  const view = await monarch.evaluate<{ ok: boolean; message: string }>(`(async () => await window.__acAgent.vendorAt(${avatar.guid}))()`);
-  if (!view.ok) throw new Blocked(`the Avatar's shop did not open: ${view.message}`);
-  return view.message;
+  // The Avatar that an earlier case on this server summoned for its own allegiance can still stand here: pass over it.
+  const foreign = new Set<number>();
+  for (;;) {
+    const avatar = await monarch.waitFor(async () => {
+      const seen = (await nearby(monarch, 20)).filter((s: Seen) => s.kind === 'vendor' && !foreign.has(s.guid)).sort((x, y) => x.dist - y.dist);
+      if (seen.length === 0) await ctx.sleep(1000);
+      return seen[0] ?? null;
+    }, 15_000);
+    if (!avatar) throw new Blocked(`/avatar summon put no vendor beside ${monarch.name}${foreign.size ? ` but ${foreign.size} Avatar(s) of another allegiance` : ''}: ${said.join(' | ') || 'no answer'}`);
+    const view = await monarch.evaluate<{ ok: boolean; message: string }>(`(async () => await window.__acAgent.vendorAt(${avatar.guid}))()`);
+    if (view.ok) return view.message;
+    if (!/serves another allegiance/.test(view.message)) throw new Blocked(`the Avatar's shop did not open: ${view.message}`);
+    foreign.add(avatar.guid);
+  }
 }
 
 /**

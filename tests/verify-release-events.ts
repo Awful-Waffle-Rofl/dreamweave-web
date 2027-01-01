@@ -1,6 +1,6 @@
 /** Release check, World Event and Avatar helpers (tools/playtest/release/event.ts, avatar.ts): the pure parts and the settings undo. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clockIn } from '../tools/playtest/release/avatar.ts';
+import { clockIn, openShop } from '../tools/playtest/release/avatar.ts';
 import { spotAt } from '../tools/playtest/release/cases/w9.ts';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import {
@@ -8,6 +8,34 @@ import {
   remainsOf, requireRoom, sameChampion, setSettings, startCommand, startEvent, threeGolemKinds, tymLogEvidence,
 } from '../tools/playtest/release/event.ts';
 import type { CaseClients, CaseContext, ReleaseClient } from '../tools/playtest/release/lib.ts';
+
+describe("the Avatar's shop", () => {
+  const ctx = { sleep: async () => undefined } as unknown as CaseContext;
+  const monarch = (avatars: ReadonlyArray<{ guid: number; dist: number; answer: { ok: boolean; message: string } }>, used: number[]): ReleaseClient => ({
+    name: 'M',
+    send: async () => ['Your Avatar answers.'],
+    waitFor: async (probe: () => Promise<unknown>) => probe(),
+    evaluate: async (js: string) => {
+      const at = /vendorAt\((\d+)\)/.exec(js);
+      if (!at) return avatars.map((a) => ({ guid: a.guid, name: 'Allegiance Avatar', kind: 'vendor', dist: a.dist }));
+      used.push(Number(at[1]));
+      return avatars.find((a) => a.guid === Number(at[1]))!.answer;
+    },
+  }) as unknown as ReleaseClient;
+  const other = { guid: 1, dist: 1, answer: { ok: false, message: 'This Avatar serves another allegiance.' } };
+
+  it('passes over the nearer Avatar of another allegiance', async () => {
+    const used: number[] = [];
+    await expect(openShop(ctx, monarch([other, { guid: 2, dist: 3, answer: { ok: true, message: 'shop' } }], used))).resolves.toBe('shop');
+    expect(used).toEqual([1, 2]);
+  });
+  it('is blocked when only the other Avatar is there, and when its own shop stays shut', async () => {
+    await expect(openShop(ctx, monarch([other], []))).rejects.toThrow(/1 Avatar\(s\) of another allegiance/);
+    const used: number[] = [];
+    await expect(openShop(ctx, monarch([{ guid: 2, dist: 1, answer: { ok: false, message: 'too far' } }, { guid: 3, dist: 2, answer: { ok: true, message: 'shop' } }], used))).rejects.toThrow(/did not open: too far/);
+    expect(used).toEqual([2]);
+  });
+});
 
 describe('what counts as a pass', () => {
   it('a claim that brought only the keys of the participation payout paid no crate', () => {
