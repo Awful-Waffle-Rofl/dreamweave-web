@@ -192,8 +192,8 @@ describe('when the drops are on', () => {
     expect(got).toEqual({ ...RAIN_DEFAULTS, drops: 3000 });
     expect(rainInput({ brightness: 0.5 }, true)).toBe(got);
     expect(got).toEqual({ ...RAIN_DEFAULTS, brightness: 0.5 });
-    expect(rainInput({ cover: 0 })?.cover).toBe(0);
-    expect(rainInput({ drops: 10 })?.cover).toBeUndefined(); // absent: on; a value left from the last knob must not stay
+    expect(rainInput({ cover: 0 }, false)?.cover).toBe(0);
+    expect(rainInput({ drops: 10 }, false)?.cover).toBeUndefined(); // absent: on; a value left from the last knob must not stay
   });
   it('the program plan follows the same rule', () => {
     const plan = (rain: boolean | null, on: boolean) => programPlan({}, { grass: null, grassStyle: null, grassShadow: null, farScenery: false, rain }, false, on);
