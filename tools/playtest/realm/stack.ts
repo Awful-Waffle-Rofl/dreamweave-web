@@ -5,7 +5,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createSocket } from 'node:dgram';
-import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -83,12 +83,26 @@ export async function waitUntil(what: string, ms: number, probe: () => Promise<b
 
 const children = new Set<ChildProcess>();
 
+// A job killed outright (SIGKILL) runs no teardown, and children in their own groups outlive it: a small shell
+// watches this process and then kills every group it ever started.
+let groupsFile: string | null = null;
+function watch(pid: number): void {
+  if (!groupsFile) {
+    groupsFile = join(mkdtempSync(join(tmpdir(), 'dwr-watch-')), 'groups');
+    writeFileSync(groupsFile, '');
+    // bash, not sh: dash's kill does not take a negative process group.
+    spawn('bash', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 2; done; while read -r g; do kill -KILL -- "-$g" 2>/dev/null; done < "$2"; rm -rf "$(dirname "$2")"', 'bash', String(process.pid), groupsFile], { stdio: 'ignore', detached: true }).unref();
+  }
+  appendFileSync(groupsFile, `${pid}\n`);
+}
+
 /** Every child in its own process group, so teardown takes its grandchildren too. */
 export function start(cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv; log: string; stdin?: number | 'ignore' }): ChildProcess {
   const fd = openSync(opts.log, 'a');
   const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: [opts.stdin ?? 'ignore', fd, fd], detached: true });
   closeSync(fd);
   children.add(child);
+  if (child.pid !== undefined) watch(child.pid);
   child.once('exit', () => children.delete(child));
   child.on('error', (e) => console.error(`[realm] ${cmd}: ${e.message}`));
   return child;

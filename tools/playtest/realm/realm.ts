@@ -1,7 +1,7 @@
 /**
  * The release realm: a private, throwaway MySQL + ACE server + bridge inside one job on a spare PC, for release tests.
  *
- *   npx tsx tools/playtest/realm/realm.ts run [--realms N] [--characters all|min|none] -- <command...>
+ *   npx tsx tools/playtest/realm/realm.ts run [--realms N] [--characters all|min|mule|none] -- <command...>
  *   npx tsx tools/playtest/realm/realm.ts smoke [--realms N] [--characters all|min]
  *   npx tsx tools/playtest/realm/realm.ts restart [server]      (from inside the command)
  *
@@ -20,9 +20,12 @@ import { Ace, assertPack, buildReady, CACHE, datDir, freePort, killAllNow, MySql
 const SELF = join(REPO, 'tools', 'playtest', 'realm', 'realm.ts');
 const tsx = (args: string[]): string[] => ['node_modules/.bin/tsx', ...args];
 
-type Charset = 'all' | 'min' | 'none';
-const specsFor = (set: Charset): CharacterSpec[] => set === 'none' ? [] : set === 'min' ? CHARACTERS.filter((c) => c.key === 'admin1' || c.key === 'plain275') : [...CHARACTERS];
-const charsDir = (set: Charset): string => join(readyDir(), 'chars', createHash('sha256').update(JSON.stringify(specsFor(set))).digest('hex').slice(0, 16));
+type Charset = 'all' | 'min' | 'mule' | 'none';
+const SUBSETS: Record<Exclude<Charset, 'all' | 'none'>, string[]> = { min: ['admin1', 'plain275'], mule: ['admin1', 'mule'] };
+const specsFor = (set: Charset): CharacterSpec[] => set === 'none' ? [] : set === 'all' ? [...CHARACTERS] : CHARACTERS.filter((c) => SUBSETS[set].includes(c.key));
+/** Bump when the way characters are made changes, so the PCs build them again. */
+const CHARS_REVISION = 2;
+const charsDir = (set: Charset): string => join(readyDir(), 'chars', createHash('sha256').update(`${CHARS_REVISION}${JSON.stringify(specsFor(set))}`).digest('hex').slice(0, 16));
 
 const newRunDir = (): string => {
   const dir = join(CACHE, 'run', `${process.pid}-${randomBytes(3).toString('hex')}`);
@@ -70,6 +73,7 @@ async function buildChars(set: Charset): Promise<void> {
     const xp = levelXp(datDir());
     const made: ReadyCharacter[] = [];
     let helper: Player | null = null;
+    let muleFailed = '';
     for (const spec of specsFor(set)) {
       await t.run(`chars: ${spec.key}`, async () => {
         const password = secret();
@@ -83,13 +87,14 @@ async function buildChars(set: Charset): Promise<void> {
           await raiseAndSummon(p, p, spec, xp).catch((e) => { throw new Error(`helper: ${(e as Error).message}`); });
         } else {
           await raiseAndSummon(helper, p, spec, xp);
-          if (spec.mule) await makeMule(helper, p, spec);
+          // A mule that cannot be made must not cost the other characters: it is cached as a plain one, mule false.
+          if (spec.mule) await makeMule(helper, p, spec).catch((e) => { muleFailed = (e as Error).message; console.warn(`[realm] WARNING: no mule character: ${muleFailed}`); });
           await sleep(2000);
           await p.close();
           open.splice(open.indexOf(p), 1);
           ace!.send(`boot account ${spec.account}`);
         }
-        made.push({ key: spec.key, account: spec.account, password, name: spec.name, access: spec.access, level: spec.level, mule: !!spec.mule });
+        made.push({ key: spec.key, account: spec.account, password, name: spec.name, access: spec.access, level: spec.level, mule: !!spec.mule && !muleFailed });
       });
     }
     for (const p of open.splice(0)) await p.close();
@@ -306,7 +311,7 @@ async function main(argv: string[]): Promise<number> {
   const flag = (name: string, fallback: string): string => { const i = flags.indexOf(`--${name}`); return i >= 0 ? flags[i + 1] : fallback; };
   const realms = Number(flag('realms', '1'));
   const set = flag('characters', 'all') as Charset;
-  if (!['all', 'min', 'none'].includes(set) || !Number.isInteger(realms) || realms < 1 || realms > 8) throw new Error('bad --characters or --realms');
+  if (!['all', 'min', 'mule', 'none'].includes(set) || !Number.isInteger(realms) || realms < 1 || realms > 8) throw new Error('bad --characters or --realms');
   if (verb === 'build-ready') {
     const runDir = newRunDir();
     process.on('exit', killAllNow);
@@ -329,7 +334,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if (verb === 'smoke') return run(realms, set, ['node', ...tsx([join(REPO, 'tools', 'playtest', 'realm', 'smoke.ts')])]);
   if (verb === 'run' && command.length) return run(realms, set, command);
-  console.error('usage: realm.ts run [--realms N] [--characters all|min|none] -- <command...> | smoke | restart [server]');
+  console.error('usage: realm.ts run [--realms N] [--characters all|min|mule|none] -- <command...> | smoke | restart [server]');
   return 64;
 }
 

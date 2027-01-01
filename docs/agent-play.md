@@ -327,6 +327,70 @@ Every report names the commit, whether the tree was clean, when the server start
 is enabled. Past `--max-minutes` (default 40) no further step starts, so keep
 the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
 
+## The release realm (a private server inside one queue job)
+
+`tools/playtest/realm/` brings up, inside one sim job on a spare PC, a throwaway MySQL 8.0, one or more ACE servers (the release's
+build and world data) and a websocket bridge each, serves this worktree as the agent TEST build, runs a command and removes it all.
+Use it for release tests. It never touches the local server, stage or prod; everything listens on loopback ports chosen at run time.
+
+**Run a tool in it** (the command after `--` runs at the worktree root):
+
+```
+sim submit --class batch --no-page --accounts 0 --no-staff --mem 4 --source worktree:<abs worktree path> --repo dreamweave-web --label <short> --budget 25m --pull out/realm -- npx tsx tools/playtest/realm/realm.ts run -- npx tsx tools/playtest/<your tool>.ts
+```
+
+`run` options: `--realms N` (N servers on one MySQL, one shared world database), `--characters all|min|none` (`min` = admin1 and
+plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit code is the job's. Server logs come back with
+`--pull out/realm` (`sim artifacts <job>`).
+
+**What the command gets** (server 1; every server is listed in the JSON file `AC_REALM_INFO`):
+
+- `AC_BASE` (this worktree, agent TEST build) and `AC_BRIDGE` (the private server), so the live tools work unchanged.
+- `AC_ACCOUNT` / `AC_PASSWORD` / `AC_CHARACTER`: admin1. `_2`: plain275. `_3`: plain80. `_4`: admin2.
+- `AC_REALM_CHARACTERS`: JSON with every ready-made character, its account and password (made at run time; read them from this file,
+  never print them). Account names end in a per-run tag, so read them, do not type them.
+- `AC_REALM_CONSOLE`: the server console, a FIFO. `echo "modifybool world_events_enabled true" > "$AC_REALM_CONSOLE"`; the answer is
+  in `AC_REALM_LOG` (read from the size the file had before the command).
+- `AC_REALM_MARKET_URL` and `AC_REALM_MARKET_KEY_FILE`: the server's Market API and its shared key.
+- `AC_REALM_MYSQL`: a script that opens the private MySQL (`"$AC_REALM_MYSQL" ace_shard -e 'SELECT ...'`).
+- Restart server 1 on the same database: `npx tsx tools/playtest/realm/realm.ts restart` (or `POST $AC_REALM_CONTROL/restart?server=1`).
+  Pages logged in to it are disconnected.
+
+**Ready-made characters** (all stand in the open world at Holtburg; the mule is converted):
+
+| key | character | access | level |
+|---|---|---|---|
+| admin1 | Realmadmin | Admin | 275 |
+| admin2 | Realmwarden | Admin | 275 |
+| dev1 | Realmsmith | Developer | 275 |
+| dev2 | Realmtinker | Developer | 275 |
+| plain10 | Tenfold | Player | 10 |
+| plain50 | Fiftyfold | Player | 50 |
+| plain80 | Eightyfold | Player | 80 |
+| plain150 | Onefiftyfold | Player | 150 |
+| plain225 | Twotwentyfold | Player | 225 |
+| plain275 | Capstone | Player | 275 |
+| mule | Packbearer | Player (mule) | 50 |
+
+For another character use `chars.ts`: `makeAccount`, `login(..., name)` and `raiseAndSummon` with a staff helper in the world.
+
+**Settings** are prod's (`settings.json`, names and values only), seeded before the first boot so the release's migrations act on
+them, then `market_enabled`, `market_buy_orders_enabled`, `autotest_commands_enabled` on and `discord_relay_enabled` off.
+
+**Cache.** Each PC keeps `~/.cache/dw-release-realm/`: the pack (by content hash, at most two), the loaded database and the
+characters. The first job on a PC builds the database (about 2.5 minutes) and the characters (about 5 minutes); later jobs copy it.
+
+**A new release** (new server commit or world backup): build ACE with `dotnet publish Source/ACE.Server -c Release -p:Platform=x64`
+in a sim job, with `Database/` and `Content/` beside the DLL in a folder `ace-server/`, packed as `ace-server-<sha>.tar.xz`; put it
+in a folder with the MySQL tarball (`mysql-8.0.x-linux-glibc2.17-x86_64-minimal.tar.xz`, cdn.mysql.com) and the world dump
+(`*ace_world*.sql.gz`, no USE or CREATE DATABASE), refresh `settings.json`, then from the main PC:
+
+```
+npx tsx tools/playtest/realm/push-pack.ts --from <folder>
+```
+
+It rewrites `pack.json` (commit it) and fills `alt` and `midrange1`. A job that lands on a PC without the pack says so and exits 2.
+
 ## How to play (any Claude Code session in this repo)
 
 Say "go play" (or `/play`). The skill (`.claude/skills/play/SKILL.md`) does this:
