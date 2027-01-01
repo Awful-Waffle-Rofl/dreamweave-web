@@ -5,7 +5,7 @@ import { recall, summon } from './common.ts';
 const pane = (c: ReleaseClient): Promise<string> => c.evaluate<string>("(async () => (await window.__acAgent.fellowship('show')).message)()");
 const act = (c: ReleaseClient, action: string, arg?: string): Promise<string> =>
   c.evaluate<string>(`(async () => (await window.__acAgent.fellowship(${JSON.stringify(action)}, ${JSON.stringify(arg ?? '')})).message)()`);
-const requests = async (c: ReleaseClient): Promise<string[]> => (await c.dialogs()).filter((d) => /fellowship/i.test(d.text)).map((d) => d.text);
+const requests = async (c: ReleaseClient): Promise<string[]> => (await c.dialogs()).filter((d) => d.buttons.length > 1).map((d) => d.text);
 
 export const i7: ReleaseCase = {
   id: 'I-7',

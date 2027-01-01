@@ -41,7 +41,8 @@ export const t3: ReleaseCase = {
 
     press = await toPress(ctx);
     const second = await pressGem(ctx, press, LURE);
-    for (let i = 0; i < 200 && (await freeSlots(staff)) > 0; i++) await staff.send(`@ci ${FILLER}`, { timeoutMs: 1500, quietMs: 150 });
+    for (let i = 0; i < 300 && (await freeSlots(staff)) > 0; i++) { await staff.raw.sendRaw(`@ci ${FILLER}`); await ctx.sleep(200); }
+    await ctx.sleep(1500);
     const free = await freeSlots(staff);
     ctx.require(free === 0, `the pack could not be filled: ${free} slot(s) still free`);
     const before = await banked(staff);

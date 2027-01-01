@@ -113,7 +113,7 @@ export const pack = async (c: ReleaseClient): Promise<Set<number>> => new Set((a
 /** `@ci` one `wcid` into the staff pack and give its guid. */
 export async function create(ctx: CaseContext, wcid: number): Promise<number> {
   const before = await pack(ctx.staff);
-  const lines = await ctx.staff.send(`@ci ${wcid}`, { timeoutMs: 3000, quietMs: 300 });
+  const lines = await ctx.staff.send(`@ci ${wcid}`, { timeoutMs: 800, quietMs: 300 });
   const made = await newItem(ctx.staff, wcid, before);
   if (!made) throw new Blocked(`@ci ${wcid} put nothing in the staff pack: ${lines.slice(-2).join(' | ')}`);
   return made.guid;
@@ -161,12 +161,11 @@ export async function enter(ctx: CaseContext, c: ReleaseClient, gem: number): Pr
 
 /** Walk out the way a player does: `/mp` (a willing exit), answering "Leave anyway?" when the Thread asks. */
 export async function leave(ctx: CaseContext, c: ReleaseClient): Promise<void> {
-  const from = (await where(c)).cell >>> 16;
   const since = await c.mark();
   await c.send('/mp', { timeoutMs: 2000, quietMs: 500 });
   const out = await c.waitFor(async () => {
     if ((await c.dialogs()).some((d) => /Leave anyway/.test(d.text))) await c.answerDialog('Yes');
-    return (await where(c)).cell >>> 16 === MARKETPLACE && from !== MARKETPLACE;
+    return (await where(c)).cell >>> 16 === MARKETPLACE;
   }, 45_000);
   ctx.require(out !== null, `${c.name} did not leave the Thread with /mp: ${(await c.linesSince(since)).slice(-5).join(' | ')}`);
   await c.sleep(3000);

@@ -8,7 +8,7 @@ import { recall, summon, teleloc, walkTo, type Spot } from './cases/common.ts';
 
 export const ODDA = 'Pace-Master Odda Cray';
 export const PORTAL = 'Proving Grounds (Speed)';
-export const BY_ODDA: Spot = { cell: 0x01f5015d, x: 96.6, y: -86.35, z: -30 };
+export const BY_ODDA: Spot = { cell: 0x01f5015d, x: 99.5, y: -88.5, z: -30 };
 const NOTE = 20630;
 
 export interface Season { id: number; name: string; marks: [string, string, string]; timeCenti: number }
