@@ -27,6 +27,7 @@ export function readReady(path: string | undefined, read: (path: string) => stri
  */
 export function pickReady(pool: readonly ReadyCharacter[], spec: ResolvedSpec): ReadyCharacter | null {
   if (spec.role === 'staff') return pool.find((c) => c.access >= STAFF_ACCESS) ?? null;
+  if (spec.fresh) return null;
   const fit = pool.filter((c) => c.access < STAFF_ACCESS && !!c.mule === !!spec.mule && c.level >= (spec.level ?? 1));
   return fit.sort((a, b) => a.level - b.level)[0] ?? null;
 }
