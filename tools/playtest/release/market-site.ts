@@ -128,6 +128,8 @@ export class SitePlayer {
     const box = this.page.locator('.confirm-action');
     if ((await box.count()) === 0) return null;
     const asked = ((await box.first().innerText()) ?? '').replace(/\s+/g, ' ').trim();
+    // A player reads the question first. Wanted's Sell also counts the asking click against the 1 s write cooldown.
+    await wait(1500);
     await Promise.all([this.page.waitForLoadState('load'), box.first().locator('button[type=submit]').click()]);
     await this.page.waitForFunction(() => !document.querySelector('.confirm-action') || !!document.querySelector('p.success, p.error'), undefined, { timeout: 15_000 });
     return asked;

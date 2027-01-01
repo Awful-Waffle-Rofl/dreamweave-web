@@ -1,5 +1,5 @@
 /** K-2: add more units to an open Wanted order (ACE #2951, market #203). Private server only; drives the market pages. */
-import type { CaseContext, ReleaseCase } from '../lib.ts';
+import { Blocked, type CaseContext, type ReleaseCase } from '../lib.ts';
 import { MMD, sameMaterial } from '../market.ts';
 import { BAG_NAME, bank, deposit, create, fund, held, mmd, needRealm, openSite, settled, sitePlayer, toMarketplace } from '../market-steps.ts';
 
@@ -10,7 +10,7 @@ export const k2: ReleaseCase = {
   id: 'K-2',
   title: 'Add more to a Wanted order',
   needs: { clients: ['staff', 'plain'], market: true },
-  timeLimitS: 600,
+  timeLimitS: 900,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
     const realm = needRealm(ctx);
@@ -70,6 +70,40 @@ export const k2: ReleaseCase = {
     ctx.check('an order for 501 is refused with the plan\'s words', big.error === TOO_MANY && b5 === b4 && !none, `page: "${big.error ?? big.success}"; bank ${mmd(b4)} -> ${mmd(b5)}; order row ${none ? none.remaining : 'none'}; ${cap}`);
     const s2 = await bank(ctx, staff);
     ctx.check('money adds up: what the buyer lost, the seller got (no market fee)', b0 - b5 === 8 * MMD && s2 - s0 === 8 * MMD, `buyer ${mmd(b0)} -> ${mmd(b5)}, seller ${mmd(s0)} -> ${mmd(s2)}`);
-    ctx.person('the owner\'s size (order 100, sell 85, add 85) was not run');
+
+    // The size in the owner's own case: order 100, sell 85, add 85. A set-up that cannot be reached skips this part only.
+    try {
+      await fund(ctx, staff, plain, 185);
+      await toMarketplace(ctx, staff);
+      for (const batch of [43, 42]) {
+        const made: number[] = [];
+        for (let i = 0; i < batch; i++) made.push(await create(ctx, staff, '@cisalvage GreenGarnet'));
+        await deposit(ctx, staff, made);
+      }
+      const B0 = await bank(ctx, plain);
+      const S0 = await bank(ctx, staff);
+      const bagsB0 = await held(ctx, plain, BAG_NAME);
+      const bagsS0 = await held(ctx, staff, BAG_NAME);
+      const big100 = await buyer.postOrder(MATERIAL, 100, 1);
+      ctx.require(big100.success, `the order for 100 was not posted: ${big100.error}`);
+      const sold85 = await seller.sellInto(plain.name, MATERIAL, 85);
+      ctx.require(sold85.success, `the seller could not sell 85: ${sold85.error}`);
+      const left15 = await settled(plain, order, (o) => o?.remaining === '15 of 100');
+      const B1 = await bank(ctx, plain);
+      const more = await buyer.addToOrder(MATERIAL, 85);
+      const open100 = await settled(plain, order, (o) => o?.remaining === '100 of 185');
+      const B2 = await bank(ctx, plain);
+      ctx.check('owner\'s size: after 85 of 100 are sold, adding 85 makes 100 open of 185 and holds 85 MMD more', left15?.remaining === '15 of 100' && open100?.remaining === '100 of 185' && B1 - B2 === 85 * MMD, `"${sold85.success}"; "${more.success ?? more.error}"; row ${left15?.remaining} -> ${open100?.remaining}; buyer ${mmd(B1)} -> ${mmd(B2)}`);
+      const end = await buyer.cancelOrder(MATERIAL);
+      await settled(plain, order, (o) => !o);
+      const B3 = await bank(ctx, plain);
+      const S1 = await bank(ctx, staff);
+      const bagsB1 = await held(ctx, plain, BAG_NAME);
+      const bagsS1 = await held(ctx, staff, BAG_NAME);
+      ctx.check('owner\'s size: money and bags add up (buyer -85, seller +85, 85 bags moved)', B0 - B3 === 85 * MMD && S1 - S0 === 85 * MMD && bagsB1 - bagsB0 === 85 && bagsS0 - bagsS1 === 85, `"${end.success ?? end.error}"; buyer ${mmd(B0)} -> ${mmd(B3)}, seller ${mmd(S0)} -> ${mmd(S1)}; bags: buyer ${bagsB0} -> ${bagsB1}, seller ${bagsS0} -> ${bagsS1}`);
+    } catch (e) {
+      if (!(e instanceof Blocked)) throw e;
+      ctx.skip('the owner\'s size (100, 85, 85)', e.message);
+    }
   },
 };

@@ -115,11 +115,16 @@ export async function deposit(ctx: CaseContext, c: ReleaseClient, guids: readonl
 /** `@ci <wcid>` and give back the guid of the new pack item. */
 export async function create(ctx: CaseContext, staff: ReleaseClient, command: string): Promise<number> {
   const had = new Set((await staff.inventory()).map((i) => i.guid));
-  const lines = await staff.send(command, { timeoutMs: 2000, quietMs: 300 });
+  let lines: string[] = [];
   // The exact thing asked for, not any new item: the wcid of `@ci <wcid>`, a salvage bag of `@cisalvage`.
   const wcid = Number(/^@ci (\d+)/.exec(command)?.[1] ?? NaN);
   const wanted = (i: { name: string; wcid?: number }): boolean => (Number.isNaN(wcid) ? i.name.startsWith('Salvage') : i.wcid === wcid);
-  const made = await staff.waitFor(async () => (await staff.inventory()).find((i) => !had.has(i.guid) && wanted(i)), 6000);
+  let made: { guid: number } | null = null;
+  // A command sent while the character is still busy is dropped without an answer: ask again. An extra item only stays in the pack.
+  for (let i = 0; !made && i < 3; i++) {
+    lines = await staff.send(command, { timeoutMs: 2000, quietMs: 300 });
+    made = await staff.waitFor(async () => (await staff.inventory()).find((x) => !had.has(x.guid) && wanted(x)), 5000);
+  }
   ctx.require(made, `${command} put no such item in the pack: ${lines.join(' | ') || 'no answer'}`);
   return made.guid;
 }
