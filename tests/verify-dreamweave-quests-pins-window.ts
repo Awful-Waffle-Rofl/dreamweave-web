@@ -404,12 +404,16 @@ describe('Quests window DOM', () => {
     expect(r.querySelector('.dwqp-ind')).toBeNull();
   });
   it('a window height saved while the Indicators section was in it is dropped once (the section moved out); a migrated one keeps its height', async () => {
-    const old = await make({ ui: { ...DEFAULT_QP_UI }, loadGeometry: () => ({ x: 10, y: 20, w: 400, h: 500 }) }); // heightRev 0: saved before the move
+    let drops = 0;
+    const dropStoredHeight = (): void => { drops++; };
+    const old = await make({ ui: { ...DEFAULT_QP_UI }, loadGeometry: () => ({ x: 10, y: 20, w: 400, h: 500 }), dropStoredHeight }); // heightRev 0: saved before the move
     old.panel.update(0, 1, 0, () => input(null));
-    expect(old.geoms).toEqual([{ x: 10, y: 20, w: 400, h: undefined }]);
+    expect(drops).toBe(1);
+    expect(old.geoms).toEqual([]); // the drop is this browser's own storage, never a layout write
     expect(old.saves.at(-1)).toMatchObject({ heightRev: 1 });
-    const kept = await make({ ui: { ...DEFAULT_QP_UI, heightRev: 1 }, loadGeometry: () => ({ x: 10, y: 20, w: 400, h: 500 }) });
+    const kept = await make({ ui: { ...DEFAULT_QP_UI, heightRev: 1 }, loadGeometry: () => ({ x: 10, y: 20, w: 400, h: 500 }), dropStoredHeight });
     kept.panel.update(0, 1, 0, () => input(null));
+    expect(drops).toBe(1);
     expect(kept.geoms).toEqual([]);
   });
   it('footer: Source wiki (http link, attribution as its tooltip), Untrack, Random, List; no wiki button without a safe link', async () => {

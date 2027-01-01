@@ -31,6 +31,7 @@ Named places where the client deliberately differs from the decompiled retail cl
   deployment `ACJS_EARLY_PROGRAMS=0`. Without parallel compile one link blocks every GL answer on the page, so the front door preview asks its
   context only under a lease (`dreamweave/frontdoor/doorLinks.ts`; no game link is dispatched while one is held) and stands still, under "Loading
   game assets", until the links are done. A new GL call path of the preview must take a turn too.
+- **Auto Target (2026-12-31).** Retail's pick after a lost target is the last attacker if recent, else the nearest attackable compass item (ClientCombatSystem::AutoTarget @ 0056bc80). Ours passes over the Allegiance Avatar fighting beside the player, which the server sends as attackable only so it can be healed (`autoTargetPick`, `dreamweave/combat/friendlyFighter.ts`). Click and the select keys still reach it.
 - **Raise buttons (2026-12-26).** Retail frees them on the first quality change of any kind (m_bAwaitingRaise, gmStatManagementUI::ListenToElementMessage @ 004efbe0),
   so a fast second press could pay the old price into part of the next rank. In the DreamWeave edition they stay off until the server's answer to that raise shows (`dreamweave/ui/raiseInFlight.ts`).
 - **XP for next level (2026-12-26).** Retail reads "Infinity!" from level 275. The DreamWeave edition extends the dat's level chart as the server does (`dreamweave/levelChart.ts`), so it does so only at the server's ceiling.

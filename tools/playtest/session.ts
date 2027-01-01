@@ -24,7 +24,7 @@ import { DEVTOOLS_PORT_ARG, devToolsUrl, waitForDevToolsPort } from './devtools-
 import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity, type ShopView, type WalkHooks } from './runner-core.ts';
 import { PortBusyError } from './bundle.ts';
 import type { FightScene, LootPhases } from './fight.ts';
-import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp } from './phase0-gate-lib.ts';
+import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp, neverInWorld } from './phase0-gate-lib.ts';
 import { PageLog } from './evidence.ts';
 import { acDebugSender, FileChatTail, PageConsoleChatSource, ShardControl, type ChatSource } from './shard-control.ts';
 
@@ -494,6 +494,10 @@ export function playtestUrlParams(sessions: number, render: boolean | null): Arr
 export interface Viewport { width: number; height: number }
 
 export interface PlaytestSessionOptions {
+  /** How long to wait for the world (bootPage's default when unset). */
+  worldMs?: number;
+  /** The tab, before anything is loaded in it: for the caller's own listeners and screenshot. */
+  onPage?: (page: Page) => void;
   /** First port to try for Vite (a free one at or above it is used). Unused when `base` is given. */
   port: number;
   /** A CDP URL of a browser to attach to, or undefined to launch one. */
@@ -556,7 +560,7 @@ export interface PageOnlySession extends PlaytestSessionBase {
   chatLog: '';
 }
 
-export type OpenResult<S = PlaytestSession | PageOnlySession> = { ok: true; session: S } | { ok: false; exit: number };
+export type OpenResult<S = PlaytestSession | PageOnlySession> = { ok: true; session: S } | { ok: false; exit: number; /** The page opened but the character never got into the world. */ noWorld?: boolean };
 
 /**
  * A browser for one or several sessions. `cdp` is the endpoint the daemons attach to. Each `openTab` is one more tab of it: a launched browser opens a page in its
@@ -676,6 +680,7 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
   resources.tab = tab.close;
   const cdp = host.cdp;
   const page = tab.page;
+  o.onPage?.(page);
   // Page errors and agent lines, kept for a failed daemon attach (see daemonAttachDiagnostics).
   const pageNotes: string[] = [];
   const note = (t: string): void => { pageNotes.push(redactSecrets(t.slice(0, 400))); if (pageNotes.length > 60) pageNotes.shift(); };
@@ -701,8 +706,8 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
     importFiles: () => importDreamWeaveFilesIfRequested(page, { attached: !!o.attach }),
     inWorld: () => isTrue(page, IN_WORLD_JS),
     log: (l) => say(l),
-  });
-  if (boot) { console.error(boot.exit === EXIT.WRONG_BUILD ? boot.message + buildHint : boot.message); return fail(boot.exit); }
+  }, o.worldMs);
+  if (boot) { console.error(boot.exit === EXIT.WRONG_BUILD ? boot.message + buildHint : boot.message); return { ...fail(boot.exit), noWorld: neverInWorld(boot.message) }; }
 
   // The character the daemon drives: the one asked for, else the one this tab is in the world as.
   const character = o.character ?? await readSelfName(page);

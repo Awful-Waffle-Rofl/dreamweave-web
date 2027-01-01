@@ -78,7 +78,9 @@ function useEveryWindow(wiring: WindowSnapWiring): void {
   H.ui.toggleFloatyChatWindow(1, true);
   H.drag(part(1, FLOATY_TITLE_BAR_ID), 15, 10);
   H.drag(part(1, CHAT_CORNER), 30, 30);
+  const small = rectOf(H.ui.chatContainer);
   H.ui.handleMainChatMaximize();
+  expect(rectOf(H.ui.chatContainer).h).toBeGreaterThan(small.h);
   H.ui.toggleFloatyChatWindow(1, false);
   H.ui.toggleFloatyChatWindow(1, true);
   // Dock the panels window onto the toolbar's top edge.

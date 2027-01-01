@@ -2,7 +2,7 @@
  * DreamWeave: /resetui puts every window back at its default place and size, as the Options page's window layout reset
  * does. A client command: nothing is sent to the server as chat.
  */
-import type { CommandEntry } from '../../../chat/commands/CommandSystem.ts';
+import { CHAT_TYPE_DEFAULT, type CommandEntry } from '../../../chat/commands/CommandSystem.ts';
 
 export const RESET_UI_COMMAND = 'resetui';
 export const RESET_UI_DONE = 'Window layout reset.';
@@ -17,7 +17,7 @@ export function registerResetUiCommand<C>(
     description: DESCRIPTION,
     handler: (run) => {
       reset();
-      run.reply(RESET_UI_DONE);
+      run.reply(RESET_UI_DONE, CHAT_TYPE_DEFAULT); // a plain confirmation: the command type prints red
       return true;
     },
   };

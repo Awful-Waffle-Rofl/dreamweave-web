@@ -79,6 +79,8 @@ export interface QuestLogPanelDeps {
   snapHooks?(): WindowSnapHooks | null;
   /** Where the snap layout puts this window at this size, or null when it has no layout entry. Read once, when the window opens. */
   placeFor?(w: number, h: number): { x: number; y: number } | null;
+  /** After an open, close, drag or resize: fit, docks and the screen clamp. */
+  settled?(): void;
   /** The window opened or a redraw changed its height: whatever is docked to it has to follow. */
   resized?(): void;
   /** The shared window-opacity options (the two chat opacity options, present once set). Absent: fully opaque. */
@@ -243,6 +245,7 @@ export class QuestLogPanel {
     this.lastHeight = root.offsetHeight;
     this.deps.resized?.();
     this.syncAmounts();
+    this.deps.settled?.();
   }
 
   /** The order in force: below wire v11 a saved amount order acts as Suggested (and stays saved). */
@@ -273,7 +276,8 @@ export class QuestLogPanel {
   }
 
   close(): void {
-    if (this.root) this.deps.onClose?.();
+    const was = this.root !== null;
+    if (was) this.deps.onClose?.();
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
     this.closeFilters(false);
     this.rowCache.clear(); // detached row trees would otherwise stay referenced until the next open
@@ -286,6 +290,7 @@ export class QuestLogPanel {
     this.mode = null;
     this.grip = null;
     this.syncAmounts();
+    if (was) this.deps.settled?.();
   }
 
   /** The stored position was forgotten: an open window goes back to the stylesheet's centred place. */
@@ -1045,6 +1050,7 @@ export class QuestLogPanel {
         this.deps.saveSize?.({ w: last.w, h: last.h === Math.round(r.height) && stored ? stored.h : last.h });
         const b = root.getBoundingClientRect();
         this.deps.savePosition({ x: Math.round(b.left), y: Math.round(b.top) });
+        this.deps.settled?.();
       };
       w.addEventListener('mousemove', move);
       w.addEventListener('mouseup', up);
@@ -1057,7 +1063,7 @@ export class QuestLogPanel {
     wireSnapPanelDrag({
       doc: this.doc, handle, root: () => this.root, windowId: 22, hooks: () => this.deps.snapHooks?.() ?? null,
       ignore: (t) => t.classList.contains('dwql-x'),
-      moved: (r) => this.deps.savePosition({ x: r.x, y: r.y }),
+      moved: (r) => { this.deps.savePosition({ x: r.x, y: r.y }); this.deps.settled?.(); },
     });
   }
 }

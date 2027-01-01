@@ -315,7 +315,7 @@ import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
-import { isAutomationTarget } from './dreamweave/combat/friendlyFighter.js';
+import { autoTargetPick, isAutomationTarget } from './dreamweave/combat/friendlyFighter.js';
 import { healthFeedCovers } from './dreamweave/combat/healthBars.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
 import { applyMatrix4Point, worldToNdcInto, worldToViewInto, type CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
@@ -488,7 +488,7 @@ import { headingForYaw, yawForHeading } from './world/Heading.js';
 import { LocalPlayerSticky, applyStickStep } from './player/LocalSticky.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
 import {
-  selectNextCompassItem, selectCycle, fellowIterationOrder, selectNextFellow, selectPreviousFellow,
+  selectCycle, fellowIterationOrder, selectNextFellow, selectPreviousFellow,
   SelectionType, type SelectCycle, type SelectNextCandidate, type SelectNextContext, type SelectNextReference, selectNextReference} from './controllers/SelectNext.js';
 import { CombatController, shouldClearMeleeChainOnModeChange, clearAutoAttackChain, resetMeleeChain, getMeleeCylinderDistance, serializeTargetedMissileAttack } from './controllers/CombatController.js';
 import {
@@ -7539,11 +7539,11 @@ async function main() {
   // CORE.3.f — retail force-saves the PlayerModule on exit
   // (CPlayerModule::SaveToServer(true)); the browser equivalent is a
   // best-effort flush when the page is being hidden/unloaded.
-  window.addEventListener('pagehide', () => { gameUI.flushChatOptionsSave(); gameUI.flushAutomationSave(); });
+  window.addEventListener('pagehide', () => { gameUI.flushChatOptionsSave(); gameUI.flushAutomationSave(); windowSnapWiring?.flush(); });
   // TELEMETRY.refusal-events — every spew line the client raises goes to the refusal reporter.
   gameUI.refusalTap = (text) => refusalReporter?.clientSpew(text);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') gameUI.flushChatOptionsSave();
+    if (document.visibilityState === 'hidden') { gameUI.flushChatOptionsSave(); windowSnapWiring?.flush(); }
   });
 
   // DreamWeave perf (HUD build split, PR 5): warm the HUD's caches while character select is up (null layouts = no dats yet: skipped).
@@ -10253,6 +10253,7 @@ async function main() {
       return typeof s.w === 'number' && typeof s.h === 'number' ? { w: s.w, h: s.h } : null;
     },
     saveSize: (sz) => gameUI.savePageWindowGeometry(QUEST_LOG_WINDOW_ID, sz),
+    settled: () => gameUI.settleLayout(),
     adjustResize: (r) => gameUI.windowSnap?.adjustResize(QUEST_LOG_WINDOW_ID, r) ?? r,
     snapHooks: () => gameUI.windowSnap,
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(QUEST_LOG_WINDOW_ID, w, h) ?? null,
@@ -10294,6 +10295,8 @@ async function main() {
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     loadGeometry: qpGeometry,
     saveGeometry: (g) => gameUI.savePageWindowGeometry(QUEST_TRACKER_WINDOW_ID, g),
+    dropStoredHeight: () => gameUI.dropLocalPageHeight(QUEST_TRACKER_WINDOW_ID),
+    settled: () => gameUI.settleLayout(),
     loadUi: () => parseQpUi(pageStorage('local').getItem(questUiKey())),
     saveUi: (s) => { try { pageStorage('local').setItem(questUiKey(), JSON.stringify(s)); } catch { /* storage disabled: the choice lasts the session */ } },
     loadPinHidden: () => { try { return parsePinHidden(pageStorage('local').getItem(`dw-quest-pin-hidden:${pinsPanelScope}`)); } catch { return false; } },
@@ -10338,6 +10341,7 @@ async function main() {
     saveOpen: (open) => { try { pageStorage('local').setItem(pinsOpenKey(), open ? '1' : '0'); } catch { /* storage disabled: the choice lasts the session */ } },
     loadPosition: () => savedWindowPos(PINS_WINDOW_ID),
     savePosition: (p) => gameUI.savePageWindowGeometry(PINS_WINDOW_ID, p),
+    settled: () => gameUI.settleLayout(),
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(PINS_WINDOW_ID, w, h) ?? null,
     snapHooks: () => gameUI.windowSnap,
     windowOpacity: questWindowOptions.windowOpacity,
@@ -10380,7 +10384,7 @@ async function main() {
   // The UI Options checkboxes; a slider move repaints the quest windows' and the Pins window's backgrounds.
   questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, randomOffer);
   // The standalone panels take part in window snapping (GameUI only knows the windows it is told about).
-  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID), { placed: () => questsPinsPanel.markPlaced(), resetSize: () => questsPinsPanel.resetSize(), reload: () => questsPinsPanel.reloadGeometry() });
+  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID), { placed: () => questsPinsPanel.markPlaced(), resetSize: () => questsPinsPanel.resetSize(), reload: () => questsPinsPanel.reloadGeometry(), beforeSeed: () => questsPinsPanel.prepare() });
   gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID), {
     forgotten: () => questLogPanel.forgetPosition(), resetSize: () => questLogPanel.resetSize(), reload: () => questLogPanel.reloadGeometry(),
   });
@@ -16226,7 +16230,7 @@ async function main() {
       selectNextCompassItem: () => {
         const inputs = selectNextInputs();
         if (!inputs) return;
-        const guid = selectNextCompassItem(inputs.candidates, inputs.ctx);
+        const guid = autoTargetPick(inputs.candidates, inputs.ctx, (g) => serverObjectManager?.getObject(g)?.weenieClassId);
         if (guid) rynthSelection.host(guid);
       },
       // GAP.client-busy-cursor-count — HandleCommenceAttackEvent / HandleAttackDoneEvent.
@@ -16492,6 +16496,7 @@ async function main() {
         exitToLauncherAfterLogOff = true;
         sessionLifecycle.noteLoggedOut();
         releaseGroundObject(); // CleanUpGameUI → SetGroundObject(0, true)
+        windowSnapWiring?.flush(); // a held window layout save goes before the logoff too
         logOffCharacter(gameUI, aceConnection); // SaveToServer, then the logoff
         return;
       }
@@ -16562,7 +16567,7 @@ async function main() {
         ...requestLogOffDeps(),
         onGround: !isPlayerAirborne,
         spew: (text) => gameUI.displayErrorText(text),
-        save: () => gameUI.flushChatOptionsSave(),
+        save: () => { gameUI.flushChatOptionsSave(); windowSnapWiring?.flush(); },
         requestPending: inventoryRequests.pending !== null,
         defer: () => deferredLogOff.defer(),
       });

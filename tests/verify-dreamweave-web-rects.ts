@@ -244,3 +244,57 @@ describe('SnapController with web rects', () => {
     expect(t.last().rects).toEqual({});
   });
 });
+
+describe('a held save', () => {
+  const session = () => {
+    const sent: Uint8Array[] = [];
+    let now = 1000;
+    const s = wireUiLayout({
+      send: (b) => { sent.push(b); }, log: () => {}, onLoaded: () => {}, now: () => now, setTimer: () => 1, clearTimer: () => {},
+    });
+    const answer = (): void => {
+      s.request();
+      const payload = new Uint8Array(12);
+      new DataView(payload.buffer).setUint32(0, 2, true);
+      new DataView(payload.buffer).setUint32(4, 1, true);
+      s.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: UI_LAYOUT_UPDATE, payload } });
+    };
+    const saved = (): string[] => sent.slice(1).map((b) => new TextDecoder().decode(b.slice(12)));
+    return { s, answer, saved };
+  };
+
+  it('goes out on flush, once; with nothing held a flush sends nothing', () => {
+    const t = session();
+    t.s.flush();
+    t.answer();
+    t.s.flush();
+    t.s.save('{"a":1}');
+    t.s.save('{"a":2}');
+    expect(t.saved()).toEqual(['{"a":1}']);
+    t.s.flush();
+    t.s.flush();
+    expect(t.saved()).toEqual(['{"a":1}', '{"a":2}']);
+  });
+
+  it('is dropped by teardown: nothing of it reaches the next character', () => {
+    const t = session();
+    t.answer();
+    t.s.save('{"a":1}');
+    t.s.save('{"a":2}');
+    t.s.teardown();
+    t.s.flush();
+    expect(t.saved()).toEqual(['{"a":1}']);
+  });
+});
+
+describe('the radar size migration', () => {
+  it('runs for a first copy and never for a record that has rects', () => {
+    for (const [json, calls] of [[null, 1], [V1, 1], [STORED, 0]] as const) {
+      const t = make(DESKTOP);
+      let adopted = 0;
+      (t.c as unknown as { deps: SnapControllerDeps }).deps.adoptRadarDefaultSize = () => { adopted++; };
+      t.c.onLayoutLoaded(json, 2);
+      expect(adopted).toBe(calls);
+    }
+  });
+});

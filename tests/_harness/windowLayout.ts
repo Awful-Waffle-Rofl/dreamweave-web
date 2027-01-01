@@ -109,6 +109,7 @@ export async function mountLayout(size: { w: number; h: number }): Promise<Layou
   // happy-dom does no layout: the HUD fills the window, which the resize drags read.
   Object.defineProperty(ui.hudContainer, 'offsetWidth', { get: () => H.win.innerWidth, configurable: true });
   Object.defineProperty(ui.hudContainer, 'offsetHeight', { get: () => H.win.innerHeight, configurable: true });
+  ui.hudContainer.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, width: H.win.innerWidth, height: H.win.innerHeight, right: H.win.innerWidth, bottom: H.win.innerHeight });
   ui.layoutRenderer = stubRenderer(H.win);
   ui.vitaePanelSource = () => ({ vitaePenalty: 0.95, vitaeXpPool: 0, level: 10 });
   const sent: Uint8Array[] = [];
@@ -122,6 +123,15 @@ export async function mountLayout(size: { w: number; h: number }): Promise<Layou
       Object.assign(chat.style, { position: 'absolute', left: '0px', top: `${H.win.innerHeight - 100}px`, width: '410px', height: '100px' });
       ui.hudContainer.appendChild(chat);
       ui.chatContainer = chat;
+      // Enough of the chat window's handle for maximize; the floaty chats stay untabbed windows.
+      ui.chatTabsFlag = false;
+      const els = new Map<number, HTMLElement>();
+      ui.chatHandle = {
+        root: chat,
+        elements: { get: (id: number) => els.get(id) ?? els.set(id, H.win.document.createElement('div')).get(id), set: () => {} },
+        setState() {}, resizeSubtree() {}, setText() {}, setVisible() {}, setInteractive() {}, setFill() {}, setPalette() {},
+        setTexture() {}, onClick() {}, setScrollable: () => ({ contentEl: chat, setPosition() {}, scrollToBottom() {}, appendContent() {} }),
+      };
       return chat;
     },
     login: () => {
@@ -139,6 +149,7 @@ export async function mountLayout(size: { w: number; h: number }): Promise<Layou
     wire: () => wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: (b) => { sent.push(b); }, log: () => {} }),
     resizeScreen: (w, h) => {
       H.win.happyDOM.setWindowSize({ width: w, height: h });
+      ui.reanchorVitalsCluster(); // the game's resize handler: vitals, then the floaty reclamp, then the docks
       ui.reclampFloatyWindowsToScreen();
       ui.windowSnap?.screenResized();
     },
