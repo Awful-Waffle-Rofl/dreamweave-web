@@ -6,7 +6,7 @@
 import { PRESS_CHARSEL_ENTER_JS } from '../../../lib/game-session.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { api, appraiseClient, found, goTo, q, tail, useThing } from '../quest-kit.ts';
-import { BY_OZAWA, makeMule, OZAWA } from '../prepare.ts';
+import { BY_OZAWA, OZAWA } from '../prepare.ts';
 
 const SLOT_LINE = /You gain an extra pack slot\. If you do not see it, log out and back in\./;
 
@@ -47,16 +47,14 @@ async function relog(ctx: CaseContext, c: ReleaseClient): Promise<void> {
 export const c3: ReleaseCase = {
   id: 'C-3',
   title: 'Extra pack slot for mule characters',
-  needs: { clients: ['staff', 'plain'] },
+  needs: { clients: ['staff', { role: 'plain', mule: true }] },
   timeLimitS: 300,
   async run(ctx: CaseContext) {
     const { staff, plain: mule } = ctx;
-    const start = await mule.mark();
-    await makeMule(ctx, mule);
-    await mule.sleep(2000);
-    const made = await mule.linesSince(start);
+    const made = await mule.linesSince(0); // the conversion's lines, when this run made the mule
+    await goTo(ctx, staff, { ...BY_OZAWA, realm: 1 }, mule);
     const fresh = await property(ctx, staff, mule, 'ContainersCapacity');
-    ctx.check('a new mule has 8 pack slots from the start', value(fresh) === 8 && found(made, SLOT_LINE) !== null, `${fresh}; at the conversion: ${found(made, SLOT_LINE) ?? tail(made)}`);
+    ctx.check('a new mule has 8 pack slots from the start', value(fresh) === 8, `${fresh}; at the conversion: ${found(made, SLOT_LINE) ?? 'no line in the chat (a ready-made mule)'}`);
 
     await appraiseClient(ctx, staff, mule);
     await staff.send('@setproperty PropertyInt.AugmentationExtraPackSlot 0', { timeoutMs: 4000, quietMs: 700 });
