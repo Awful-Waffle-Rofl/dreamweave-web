@@ -1,6 +1,6 @@
 /** Release check: the pure part of the Fighting Mule helper (tools/playtest/release/mule.ts). No browser, no server. */
 import { describe, expect, it } from 'vitest';
-import { afterRing, buffOutcome, bursts, choiceWord, coordsOf, createdLines, debuffOrder, enchantmentIds, isVulnerability, parseEnchantments, projectileElement, standstill, globalPlace, groundDistance, healthValue, muleFaults, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
+import { afterRing, buffOutcome, bursts, choiceWord, coordsOf, createdLines, debuffOrder, enchantmentIds, isVulnerability, parseEnchantments, projectileElement, propertyValue, standstill, globalPlace, groundDistance, healthValue, muleFaults, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
 
 describe('summon damage lines (ACE Pet.FormatDamageMessage)', () => {
   it('reads a typed, a critical, an untyped and a health line', () => {
@@ -192,5 +192,15 @@ describe('role, element and projectile names', () => {
 
   it('names the element of a war projectile and of nothing else', () => {
     expect([projectileElement('Flame Bolt'), projectileElement('Frost Bolt'), projectileElement('Whirling Blade'), projectileElement('Drudge Dagger')]).toEqual(['fire', 'cold', 'slashing', null]);
+  });
+});
+
+describe('@getproperty answers', () => {
+  it('reads a set value, an unset one whose line ends at the =, and no answer', () => {
+    const line = (v: string): string => `(system) +Realmadmin (50000001): PropertyBool.Invincible =${v}`;
+    expect(propertyValue([line(' True')], 0x50000001, 'PropertyBool.Invincible')).toBe('True');
+    expect(propertyValue([line('')], 0x50000001, 'PropertyBool.Invincible')).toBe('');
+    expect(propertyValue([line(' True')], 0x50000002, 'PropertyBool.Invincible')).toBeNull();
+    expect(propertyValue(['You have no mule summoned.'], 0x50000001, 'PropertyBool.Invincible')).toBeNull();
   });
 });

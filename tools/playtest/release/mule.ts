@@ -174,6 +174,14 @@ export function projectileElement(name: string): string | null {
   return of.find(([re]) => re.test(name))?.[1] ?? null;
 }
 
+/** The value in the `@getproperty` answer about this object: '' when the property is not set (the line then ends at the "="),
+ * null when no line answers. */
+export function propertyValue(lines: readonly string[], guid: number, name: string): string | null {
+  const re = new RegExp(`\\(${(guid >>> 0).toString(16)}\\): ${name.replace('.', '\\.')} =(.*)$`, 'i');
+  const found = lines.map((l) => re.exec(l)?.[1]).find((v) => v !== undefined);
+  return found === undefined ? null : found.trim();
+}
+
 // ---- live --------------------------------------------------------------------------------------------------------------------------
 
 export interface WorldThing extends Place { guid: number; name: string; wcid: number; wielder: number; petOwner: number; itemType: number }
@@ -278,11 +286,10 @@ export async function property(c: ReleaseClient, guid: number, name: string): Pr
   await aim(c, guid);
   const mark = await c.mark();
   await c.send(`@getproperty ${name}`, { timeoutMs: 1, quietMs: 1 });
-  const re = new RegExp(`\\(${(guid >>> 0).toString(16)}\\): ${name.replace('.', '\\.')} = (.*)$`, 'i');
   let value: string | null = null;
-  await c.waitFor(async () => { value = (await c.linesSince(mark)).map((l) => re.exec(l)?.[1]).find((v) => v !== undefined) ?? null; return value !== null; }, 5000);
+  await c.waitFor(async () => (value = propertyValue(await c.linesSince(mark), guid, name)) !== null, 5000);
   if (value === null) throw new Error(`no answer to @getproperty ${name}`);
-  return String(value).trim();
+  return value;
 }
 
 /** Delete a pack item (an effigy: using it does not consume it). True when it is gone. */
