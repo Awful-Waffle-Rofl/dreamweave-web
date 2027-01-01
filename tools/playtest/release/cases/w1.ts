@@ -1,5 +1,6 @@
 /** W-1: Champion Rush from start to finish (ACE #2937). A new plain character fights with a staff-made weapon. Private server only. */
-import { arm, claimCache, claimText, findChampion, gather, healthFromAppraisal, appraiseText, killChampion, Listener, nearby, sameChampion, startEvent, waitState } from '../event.ts';
+import { readFileSync } from 'node:fs';
+import { arm, claimCache, claimText, findChampion, gather, healthFromAppraisal, appraiseText, championHealthFromLog, killChampion, Listener, nearby, sameChampion, startEvent, waitState } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 
 const COUNT = 6;
@@ -52,14 +53,21 @@ export const w1: ReleaseCase = {
       const hp = healthFromAppraisal(look);
       health.push(hp?.max ?? null);
       ctx.log(`champion ${k}: ${name}, health ${hp ? hp.max : `not read (${look.replace(/\s+/g, ' ').slice(0, 120)})`}`);
-      if ((await killChampion(ctx, listener, plain, champion!)) === 'smite') smitten++;
+      // A long fight by hand first: @smite is the last resort, so that a champion's death is the game's own.
+      const by = await killChampion(ctx, listener, plain, champion!, 75_000);
+      if (by === 'smite') smitten++;
       diedAt = Date.now();
+      let seenLast: string[] = [];
       const corpse = await plain.waitFor(async () => {
-        const seen = (await nearby(plain, 150)).find((s) => s.name.startsWith('Corpse of') && sameChampion(s.name.replace(/^Corpse of /, ''), name));
+        // The next champion's line is timed when it is read, so keep reading while the corpse is waited for.
+        await listener.poll();
+        const all = (await nearby(plain, 150)).filter((s) => s.name.startsWith('Corpse of'));
+        seenLast = all.map((s) => s.name);
+        const seen = all.find((s) => sameChampion(s.name.replace(/^Corpse of /, ''), name));
         if (!seen) await ctx.sleep(500);
         return seen ?? null;
-      }, 10_000);
-      if (corpse) corpses++; else ctx.log(`no corpse seen for ${name}`);
+      }, 30_000);
+      if (corpse) corpses++; else ctx.log(`no corpse of ${name} in 30 s (finished by ${by}); corpses in sight: ${seenLast.join(', ') || 'none'}`);
     }
 
     ctx.check('six champions announced in turn, the next as soon as one dies', gaps.every((g) => g <= 10),
@@ -69,9 +77,17 @@ export const w1: ReleaseCase = {
     if (last && health.every((h) => h !== null)) {
       const ratios = health.slice(0, -1).map((h) => h! / last);
       ctx.check('the first five have about a third of the final one\'s health', ratios.every((r) => r >= 0.25 && r <= 0.42), `max health ${health.join(', ')}`);
-    } else ctx.skip('the first five have about a third of the final one\'s health', `the staff appraisal gave no health for every champion (${health.join(', ')}): read it in game`);
+    } else {
+      // A level 400 champion can refuse the appraisal; the private server's own log states each champion's health.
+      const file = process.env.AC_REALM_LOG;
+      const logged = file ? championHealthFromLog(readFileSync(file, 'utf8'), COUNT, 'vhaleth') : null;
+      if (logged) {
+        const ratios = logged.slice(0, -1).map((h) => h / logged[COUNT - 1]!);
+        ctx.check('the first five have about a third of the final one\'s health', ratios.every((r) => r >= 0.25 && r <= 0.42), `max health in the server log: ${logged.join(', ')}`);
+      } else ctx.skip('the first five have about a third of the final one\'s health', `neither the staff appraisal (${health.join(', ')}) nor the server log gave every champion's health: read it in game`);
+    }
     ctx.check('a corpse from each', corpses === COUNT, `${corpses} of ${COUNT} champion corpses seen`);
-    if (smitten > 0) ctx.log(`${smitten} champion(s) were finished by @smite after 40 s of attacks`);
+    if (smitten > 0) ctx.log(`${smitten} champion(s) were finished by @smite after 75 s of attacks`);
 
     ctx.require(await waitState(ctx, 'Rewarding', 60_000), `no reward stage after the final champion: ${listener.tail()}`);
     const claim = await claimCache(ctx, listener, plain);

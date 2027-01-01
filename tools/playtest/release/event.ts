@@ -61,6 +61,17 @@ export function healthFromAppraisal(text: string): { cur: number; max: number } 
   return m ? { cur: Number(m[1]!.replace(/,/g, '')), max: Number(m[2]!.replace(/,/g, '')) } : null;
 }
 
+/**
+ * Max health of champions 1..count of the last champion rush in a server log: the first count-1 from their "champion fallen"
+ * lines, the final one from its "base health rebased" line. null when the log does not hold all of them.
+ */
+export function championHealthFromLog(log: string, count: number, finalBoss: string): number[] | null {
+  const early: number[] = [];
+  for (const m of log.matchAll(/champion fallen boss=\S+ index=(\d+)\/(\d+) .*?maxHealth=(\d+)/g)) if (Number(m[2]) === count && Number(m[1]) < count) early[Number(m[1]) - 1] = Number(m[3]);
+  const last = [...log.matchAll(new RegExp(`boss '${finalBoss}' base health rebased to (\\d+)`, 'g'))].pop();
+  return last && early.filter((h) => h > 0).length === count - 1 ? [...early, Number(last[1])] : null;
+}
+
 /** "Attuned to X. 1 of 50 slain." on a Beast Effigy. */
 export function effigyCount(text: string): { have: number; of: number } | null {
   const m = /(\d+) of (\d+) slain/.exec(text);

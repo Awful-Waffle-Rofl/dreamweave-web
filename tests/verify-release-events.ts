@@ -4,9 +4,19 @@ import { clockIn } from '../tools/playtest/release/avatar.ts';
 import { spotAt } from '../tools/playtest/release/cases/w9.ts';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import {
-  effigyCount, healthFromAppraisal, Listener, long, parseEventLine, parseFetched, sameChampion, setSettings, startCommand,
+  championHealthFromLog, effigyCount, healthFromAppraisal, Listener, long, parseEventLine, parseFetched, sameChampion, setSettings, startCommand,
 } from '../tools/playtest/release/event.ts';
 import type { CaseClients, CaseContext, ReleaseClient } from '../tools/playtest/release/lib.ts';
+
+describe('championHealthFromLog', () => {
+  const fallen = (k: number): string => `[WORLDEVENT] run=2 champion fallen boss=b${k} index=${k}/3 spawnedAt=1s killedAt=2s maxHealth=247500 sizedPower=0.00`;
+  it('reads the early champions from their fall and the final one from its health line', () => {
+    const log = [fallen(1), fallen(2), "[WORLDEVENT] run=2 boss 'vhaleth' base health rebased to 750000 (max=750000)"].join('\n');
+    expect(championHealthFromLog(log, 3, 'vhaleth')).toEqual([247500, 247500, 750000]);
+    expect(championHealthFromLog(log.replace(fallen(2), ''), 3, 'vhaleth')).toBeNull();
+    expect(championHealthFromLog(fallen(1), 3, 'vhaleth')).toBeNull();
+  });
+});
 
 describe('parseEventLine', () => {
   it('reads the champion sequence, with the chat kind in front', () => {
