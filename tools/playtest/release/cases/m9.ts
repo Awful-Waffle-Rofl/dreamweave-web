@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 import * as M from '../mule.ts';
 
-const LOOKS = [{ wcid: 2491, name: 'tumerok-overlord', pieces: 2 }, { wcid: 46508, name: 'spectral-blade-master', pieces: 2 }];
+// ItemType: 0x1 melee weapon, 0x2 armor (a shield).
+const LOOKS = [{ wcid: 2491, name: 'tumerok-overlord', want: 'a weapon and a shield', blades: 1, shields: 1 }, { wcid: 46508, name: 'spectral-blade-master', want: 'two blades', blades: 2, shields: 0 }];
 export const PICTURE_DIR = 'verification/release-check/pictures';
 
 export const m9: ReleaseCase = {
@@ -20,8 +21,10 @@ export const m9: ReleaseCase = {
       await M.takeLook(ctx, c, look.wcid);
       const mule = await M.summon(ctx, c);
       await c.sleep(4000);
-      const held = (await M.things(c)).filter((t) => t.wielder === mule.guid).map((t) => t.name);
-      ctx.check(`${look.name}: two hand pieces`, held.length >= look.pieces, `wielded by the mule: ${held.join(', ') || 'nothing'}`);
+      const held = (await M.things(c)).filter((t) => t.wielder === mule.guid);
+      const blades = held.filter((t) => (t.itemType & 0x1) !== 0).length;
+      const shields = held.filter((t) => (t.itemType & 0x2) !== 0).length;
+      ctx.check(`${look.name}: holds ${look.want}`, blades === look.blades && shields >= look.shields, `wielded by the mule: ${held.map((t) => `${t.name} (type 0x${t.itemType.toString(16)})`).join(', ') || 'nothing'}`);
       // The mule stands on you, facing as you face: step ahead of it and look back (front), then to its side.
       const at = await M.me(c);
       for (const [view, dx, dy] of [['front', 0, 3], ['side', 3, 0]] as const) {
@@ -33,6 +36,6 @@ export const m9: ReleaseCase = {
       ctx.log(`${look.name}: pictures taken from ${at.x.toFixed(1)}, ${at.y.toFixed(1)}`);
       await M.sweep(c);
     }
-    ctx.skip('shield on the arm, a blade in each hand', `for a person: look at ${PICTURE_DIR}/m9-*.png`);
+    ctx.person(`shield on the arm, a blade in each hand: look at the m9-*.png pictures`);
   },
 };

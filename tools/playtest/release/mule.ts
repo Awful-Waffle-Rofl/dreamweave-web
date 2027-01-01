@@ -129,17 +129,34 @@ export async function useItem(c: ReleaseClient, guid: number): Promise<string> {
   return c.evaluate<string>(`(async () => (await window.__acAgent.use(${guid >>> 0})).message)()`);
 }
 
-/** `@create`: the new objects of that weenie (the server places them in front of you). */
+/** `has created <name> (0x...)`: the ids `owner` made, from the Audit channel echo. */
+export function createdLines(lines: readonly string[], owner: string): Array<{ name: string; guid: number }> {
+  const out: Array<{ name: string; guid: number }> = [];
+  for (const l of lines) {
+    const m = /"(.+?) has created (.+?) \(0x([0-9A-Fa-f]{8})\)/.exec(l);
+    if (m && m[1] === owner) out.push({ name: m[2]!, guid: parseInt(m[3]!, 16) >>> 0 });
+  }
+  return out;
+}
+
+/** `@create`: the new objects of that weenie (the server places them in front of you). A mule that is out may kill one at once, so what
+ * was seen once stays counted, and the Audit echo counts too; a dead one comes back with its id and name only. */
 export async function create(ctx: CaseContext, c: ReleaseClient, wcid: number, n = 1): Promise<WorldThing[]> {
   const before = new Set((await things(c)).map((t) => t.guid));
-  let fresh: WorldThing[] = [];
+  const owner = (await c.self()).name;
+  const got = new Map<number, WorldThing>();
   const mark = await c.mark();
   for (let i = 0; i < n; i++) {
-    await c.send(`@create ${wcid}`, { timeoutMs: 2500, quietMs: 300 });
-    await c.waitFor(async () => { fresh = (await things(c)).filter((t) => t.wcid === wcid && !before.has(t.guid) && t.cell !== 0); return fresh.length > i; }, 6000);
+    await c.send(`@create ${wcid}`, { timeoutMs: 1, quietMs: 1 });
+    await c.waitFor(async () => {
+      for (const t of await things(c)) if (t.wcid === wcid && !before.has(t.guid) && t.cell !== 0) got.set(t.guid, t);
+      for (const m of createdLines(await c.linesSince(mark), owner)) if (!got.has(m.guid)) got.set(m.guid, { guid: m.guid, name: m.name, wcid, wielder: 0, petOwner: 0, itemType: 0, cell: 0, x: 0, y: 0, z: 0 });
+      return got.size > i;
+    }, 6000);
+    await c.sleep(300);
   }
-  ctx.require(fresh.length >= n, `@create ${wcid} gave ${fresh.length} of ${n}: ${(await c.linesSince(mark)).slice(-4).join(' | ')}`);
-  return fresh;
+  ctx.require(got.size >= n, `@create ${wcid} gave ${got.size} of ${n}: ${(await c.linesSince(mark)).slice(-4).join(' | ')}`);
+  return [...got.values()];
 }
 
 /** `/mule` commands share a short server cooldown ("too recently"): send again after it. */
@@ -153,12 +170,18 @@ export async function command(c: ReleaseClient, text: string, quietMs = 800): Pr
   return lines;
 }
 
-/** `@delete` takes the selected object before the appraised one (AdminCommands.HandleDeleteSelected), so select it first. */
+/** `@delete` takes the selected object before the appraised one (AdminCommands.HandleDeleteSelected): send it only once the select
+ * worked, and check the thing is gone. */
 export async function remove(c: ReleaseClient, guid: number): Promise<void> {
-  await c.evaluate(`Promise.resolve(window.__acAgent.select(${guid >>> 0})).then(() => 1)`);
-  await appraise(c, guid);
-  await c.send('@delete', { timeoutMs: 2000, quietMs: 300 });
-  await c.waitFor(async () => !(await things(c)).some((t) => t.guid === guid), 5000);
+  const here = async (): Promise<boolean> => (await things(c)).some((t) => t.guid === guid);
+  for (let tries = 0; tries < 2 && await here(); tries++) {
+    const selected = await c.evaluate<boolean>(`Promise.resolve(window.__acAgent.select(${guid >>> 0})).then((r) => !!(r && r.ok))`);
+    if (!selected) break;
+    await appraise(c, guid);
+    await c.send('@delete', { timeoutMs: 2000, quietMs: 300 });
+    await c.waitFor(async () => !(await here()), 5000);
+  }
+  if (await here()) throw new Error(`could not delete #${(guid >>> 0).toString(16)}`);
 }
 
 /** A pack item of `wcid`, made with `@ci` when none is held (`fresh`: always a new one). */
@@ -174,6 +197,7 @@ export async function ci(ctx: CaseContext, c: ReleaseClient, wcid: number, fresh
 
 /** Setup 2: give the account's mule the look of creature `wcid` with a Beast Effigy. Gives the creature's name and the chat of the last use. */
 export async function setLook(ctx: CaseContext, c: ReleaseClient, wcid: number): Promise<{ donor: string; said: string[] }> {
+  await dismiss(c); // a mule that is out would kill the creature before the effigy reaches it
   const effigy = await ci(ctx, c, EFFIGY_WCID, true);
   const [donor] = await create(ctx, c, wcid);
   let mark = await c.mark();
@@ -327,6 +351,16 @@ export async function ensureCaster(ctx: CaseContext): Promise<void> {
   ctx.restore('@ungod', (r) => say(r.staff, '@ungod', 2000));
   ctx.require(await ctx.staff.waitFor(async () => (await me(ctx.staff)).health.max >= 50_000, 8000), '@god did not take');
   await ctx.staff.sleep(2000);
+}
+
+/** Casting asks for spell components, which a test character does not carry: off for the case, on again afterwards. */
+export async function noComponents(ctx: CaseContext): Promise<void> {
+  const set = async (c: ReleaseClient, value: boolean): Promise<void> => {
+    await appraise(c, (await me(c)).guid);
+    await say(c, `@setproperty PropertyBool.SpellComponentsRequired ${value}`, 600);
+  };
+  ctx.restore('spell components required again', (r) => set(r.staff, true));
+  await set(ctx.staff, false);
 }
 
 /** Change the look and end with no mule out, at the mule level asked for (put back afterwards). */

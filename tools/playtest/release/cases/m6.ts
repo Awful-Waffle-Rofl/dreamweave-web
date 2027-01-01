@@ -36,7 +36,8 @@ export const m6: ReleaseCase = {
     await M.startSampler(c, mule.guid);
     await c.sleep(35_000);
     const single = casts((await M.readSampler(c)).seen);
-    ctx.check('one target: bolts only', single.length >= 5 && single.every((b) => b.count < RING), tallyNames(single));
+    ctx.require(single.length >= 5, `only ${single.length} cast(s) seen in 35 s at one target`);
+    ctx.check('one target: bolts only', single.every((b) => b.count < RING), tallyNames(single));
     await M.sweep(c);
     await c.sleep(10_000);
 
@@ -58,6 +59,8 @@ export const m6: ReleaseCase = {
     // The window closes at the next cast, so a following bolt's hit is not counted to the ring.
     const until = (t: number): number => Math.min(t + 1500, ...group.filter((b) => b.t > t).map((b) => b.t));
     const perRing = rings.map((r) => hits.filter((h) => h.t >= r.t && h.t < until(r.t)).map((h) => h.target));
+    ctx.require(group.length >= 5, `only ${group.length} cast(s) seen in 60 s at the group`);
+    ctx.person('you do not block the ring');
     ctx.check('a group: rings now and then, bolts still', rings.length >= 1 && group.length > rings.length, tallyNames(group));
     ctx.check('a ring hits at most four monsters, once each', rings.length >= 1 && perRing.every((t) => t.length <= 4 && new Set(t).size === t.length) && perRing.some((t) => t.length >= 2), `hits after each of ${rings.length} ring(s): ${JSON.stringify(perRing).slice(0, 400)}`);
     const npcAfter = await M.health(c, npc!.guid);
@@ -77,6 +80,7 @@ export const m6: ReleaseCase = {
     await c.sleep(30_000);
     const fighter = casts((await M.readSampler(c)).seen);
     const swung = M.muleHits(await c.linesSince(before), owner);
-    ctx.check('a fighter never casts a ring', swung.length >= 3 && fighter.every((b) => b.count < RING), `${M.hitText(swung)}; casts: ${tallyNames(fighter)}`);
+    ctx.require(swung.length >= 3, `the fighter wrote ${swung.length} hit line(s) in 30 s`);
+    ctx.check('a fighter never casts a ring', fighter.every((b) => b.count < RING), `${M.hitText(swung)}; casts: ${tallyNames(fighter)}`);
   },
 };

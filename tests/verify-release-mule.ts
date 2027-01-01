@@ -1,6 +1,6 @@
 /** Release check: the pure part of the Fighting Mule helper (tools/playtest/release/mule.ts). No browser, no server. */
 import { describe, expect, it } from 'vitest';
-import { bursts, coordsOf, globalPlace, groundDistance, healthValue, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
+import { bursts, coordsOf, createdLines, globalPlace, groundDistance, healthValue, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
 
 describe('summon damage lines (ACE Pet.FormatDamageMessage)', () => {
   it('reads a typed, a critical, an untyped and a health line', () => {
@@ -65,5 +65,16 @@ describe('places and bursts', () => {
       { t: 4000, guid: 21, name: 'Flame Bolt', wcid: 2 },
     ];
     expect(bursts(seen)).toEqual([{ t: 1000, name: 'Ring of Fire', count: 8 }, { t: 1100, name: 'Flame Bolt', count: 1 }, { t: 4000, name: 'Flame Bolt', count: 1 }]);
+  });
+});
+
+describe('the Audit channel echo of @create', () => {
+  it('gives the ids this character made, and nobody else\'s', () => {
+    const lines = [
+      'You say on the Audit channel, "+Realmadmin Two has created Drudge Prowler (0x800003E9) at 0x1048001D [85.2 116.4 6.2] -0.000000 0.000000 0.000000 1.000000."',
+      '+Simb Two says on the Audit channel, "+Simb Two has created Drudge Prowler (0x800003EA) at 0x1048001D [1 2 3] 0 0 0 1."',
+      "+Realmadmin Two's Mule hits Drudge Prowler for 36 fire damage!",
+    ];
+    expect(createdLines(lines, '+Realmadmin Two')).toEqual([{ name: 'Drudge Prowler', guid: 0x800003e9 }]);
   });
 });

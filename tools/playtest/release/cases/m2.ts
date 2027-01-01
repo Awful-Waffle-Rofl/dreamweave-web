@@ -36,6 +36,7 @@ export const m2: ReleaseCase = {
   async run(ctx: CaseContext) {
     const c = ctx.staff;
     await M.ensureCaster(ctx);
+    await M.noComponents(ctx);
     await M.prepare(ctx, { changesLook: true });
     ctx.restore('role auto', (r) => M.say(r.staff, '/mule role auto'));
     await M.takeLook(ctx, c, TUMEROK);

@@ -6,12 +6,22 @@ import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import * as M from '../mule.ts';
 import { summon as bring } from './common.ts';
 
-const RARES = [30181, 43473, 43474, 52023, 52025];
+/** Four rares buff the character; the Bane lands on what he wears (a line per piece), so it is read off a piece's appraisal. */
+const RARES: Array<{ wcid: number; buff?: string }> = [
+  { wcid: 30181 }, // Pearl of Acid Baning: Prodigal Acid Bane
+  { wcid: 43473, buff: 'Surging Strength' }, { wcid: 43474, buff: 'Towering Defense' },
+  { wcid: 52023, buff: 'Rare Armor Damage Boost V' }, { wcid: 52025, buff: 'Rare Damage Reduction V' },
+];
+const ACID_BANE = 3679; // Prodigal Acid Bane
 const BAELZHARON = 8503;
 const STRENGTH = 1337; // Strength Other VI: the ordinary buff
 const NULLIFY = 1877; // Nullify All Magic Other
 
 const buffs = (c: ReleaseClient): Promise<string[]> => c.evaluate<string[]>("(window.__acAgent.observe({ radius: 1, max: 1 }).buffs || []).map((b) => b.name || String(b.spellId))");
+const hasBane = async (c: ReleaseClient, piece: number): Promise<boolean> => {
+  const a = await M.appraise(c, piece);
+  return a.activeSpellIds.some((s) => (s & 0x7fffffff) === ACID_BANE) || /Prodigal Acid Bane/.test(a.text);
+};
 const isStrength = (n: string): boolean => /^Strength (Other )?VI$/.test(n);
 
 export const i5: ReleaseCase = {
@@ -24,18 +34,29 @@ export const i5: ReleaseCase = {
     await M.goToArena(ctx, staff);
     ctx.restore('clear the arena', (r) => M.say(r.staff, '@smite all', 600));
     await M.say(staff, '@smite all', 600);
+    // A private server's staff has about 30 health and stands beside the boss. The plain character must stay mortal: an immortal resists.
+    ctx.restore('staff mortal again', (r) => M.say(r.staff, '@neversaydie off', 600));
+    await M.say(staff, '@neversaydie on', 600);
     await bring(ctx, staff, plain);
     const target = await M.me(plain);
 
-    for (const wcid of RARES) {
+    let piece = 0;
+    for (const { wcid, buff } of RARES) {
       const item = await M.ci(ctx, staff, wcid, true);
       const gave = await staff.evaluate<string>(`window.__acAgent.give(${item}, ${target.guid}, 1).then((r) => r.message)`);
       const got = await plain.waitFor(async () => (await plain.inventory()).find((i) => i.wcid === wcid)?.guid, 6000);
       ctx.require(got, `the staff could not hand item ${wcid} over: ${gave}`);
-      const had = (await buffs(plain)).length;
+      const mark = await plain.mark();
       const used = await M.useItem(plain, got!);
-      if ((await plain.waitFor(async () => (await plain.dialogs()).length > 0, 1500)) !== null) await plain.answerDialog('Yes');
-      ctx.require(await plain.waitFor(async () => (await buffs(plain)).length > had, 12_000), `item ${wcid} put no buff on: ${used}`);
+      if ((await plain.waitFor(async () => (await plain.dialogs()).length > 0, 3000)) !== null) await plain.answerDialog('Yes');
+      if (buff) ctx.require(await plain.waitFor(async () => (await buffs(plain)).includes(buff), 12_000), `item ${wcid} did not put ${buff} on: ${used}; buffs ${(await buffs(plain)).join(', ')}`);
+      else {
+        const { line, lines } = await plain.waitLine(/You cast Prodigal Acid Bane on /, mark, 12_000);
+        ctx.require(line, `item ${wcid} cast no Bane: ${used}; ${lines.slice(-3).join(' | ')}`);
+        const name = /You cast Prodigal Acid Bane on (.+)$/.exec(line!)![1]!.trim();
+        piece = (await plain.inventory()).find((i) => i.name === name)?.guid ?? 0;
+        ctx.require(piece && await hasBane(plain, piece), `the Bane cannot be read on ${name}`);
+      }
       await plain.sleep(1500);
     }
     const rare = await buffs(plain);
@@ -47,20 +68,28 @@ export const i5: ReleaseCase = {
     // The caster stands far from the plain character, so only the dispel reaches it.
     const here = await M.me(staff);
     await M.runTo(staff, here.x, here.y + 55);
-    const [boss] = await M.create(ctx, staff, BAELZHARON);
-    ctx.restore("delete Bael'Zharon", (r) => M.remove(r.staff, boss!.guid));
+    let boss = 0;
+    ctx.restore("delete Bael'Zharon", async (r) => { if (boss) await M.remove(r.staff, boss); });
+    boss = (await M.create(ctx, staff, BAELZHARON))[0]!.guid;
+    // Tolerance NoAttack: only the cast asked for below reaches the plain character.
+    await M.appraise(staff, boss);
+    await M.say(staff, '@setproperty PropertyInt.Tolerance 1', 600);
     let gone = false;
     const mark = await plain.mark();
     for (let i = 0; i < 6 && !gone; i++) {
-      await M.appraise(staff, boss!.guid);
+      await M.appraise(staff, boss);
       await M.say(staff, `@monsterspell ${NULLIFY} ${target.guid.toString(16)}`, 500);
       gone = (await plain.waitFor(async () => !(await buffs(plain)).some(isStrength), 5000)) !== null;
     }
-    await M.remove(staff, boss!.guid);
+    await M.remove(staff, boss);
     const left = await buffs(plain);
     const dispel = (await plain.linesSince(mark)).filter((l) => /dispel|casts|resist/i.test(l)).slice(-3).join(' | ');
     ctx.require(gone, `the ordinary buff never went: ${dispel || 'no line'}; buffs ${left.join(', ')}`);
+    ctx.require((await plain.self()).dead === false && !(await plain.linesSince(mark)).some((l) => /You died|Vitae/.test(l)), 'the plain character died, so the buffs that went say nothing about the dispel');
     ctx.check('the ordinary buff is gone', !left.some(isStrength), `before: ${all.join(', ')}; ${dispel}`);
-    ctx.check('the five rare buffs are still there', rare.length >= RARES.length && rare.every((b) => left.includes(b)), `rare: ${rare.join(', ')}; after the dispel: ${left.join(', ')}`);
+    const named = RARES.flatMap((r) => r.buff ? [r.buff] : []);
+    const lost = named.filter((n) => !left.includes(n));
+    const bane = await hasBane(plain, piece);
+    ctx.check('the five rare buffs are still there', lost.length === 0 && bane, `after the dispel: ${left.join(', ')}; Prodigal Acid Bane on the worn piece: ${bane ? 'yes' : 'no'}; lost: ${lost.join(', ') || 'none'}`);
   },
 };

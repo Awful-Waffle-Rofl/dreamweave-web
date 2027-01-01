@@ -13,8 +13,11 @@ export const m7: ReleaseCase = {
   async run(ctx: CaseContext) {
     const c = ctx.staff;
     await M.ensureCaster(ctx);
+    await M.noComponents(ctx);
     await M.prepare(ctx);
     const owner = (await c.self()).name;
+    ctx.person('a mule that drops its target does not stand frozen in a cast pose');
+    ctx.person('walking away from a mule during a mule duel');
 
     let mule = await M.summon(ctx, c);
     const [far] = await M.create(ctx, c, PROWLER);

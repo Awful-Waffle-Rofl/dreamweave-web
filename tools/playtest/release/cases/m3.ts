@@ -6,7 +6,15 @@ import { summon as bring } from './common.ts';
 const PROWLER = 192;
 const AWARD = 1000;
 
-const bankedLuminance = async (c: ReleaseClient): Promise<number> => Number(/\[BANK\] Luminance: ([\d,]+)/.exec(await M.say(c, '/bank', 1500))?.[1]?.replace(/,/g, '') ?? NaN);
+/** `/bank b` lists the balances (`/bank` alone is the help text); a second bank command too soon is refused. */
+const bankedLuminance = async (c: ReleaseClient): Promise<number> => {
+  for (let tries = 0; tries < 4; tries++) {
+    const found = /\[BANK\] Luminance: ([\d,]+)/.exec(await M.say(c, '/bank b', 1500));
+    if (found) return Number(found[1]!.replace(/,/g, ''));
+    await c.sleep(4000);
+  }
+  return NaN;
+};
 const status = async (c: ReleaseClient): Promise<{ text: string; level: number; toNext: number | null }> => {
   const text = await M.say(c, '/mule status', 1500);
   const s = M.parseStatus(text.split(/(?=Your )/));
@@ -23,6 +31,8 @@ export const m3: ReleaseCase = {
     await M.goToArena(ctx, staff);
     ctx.restore('clear the arena', async (r) => { await M.dismiss(r.plain); await M.say(r.staff, '@smite all', 600); });
     await M.say(staff, '@smite all', 600);
+    ctx.restore('staff mortal again', (r) => M.say(r.staff, '@neversaydie off', 600));
+    await M.say(staff, '@neversaydie on', 600);
     await bring(ctx, staff, plain);
     // A level 1 character would die beside a Drudge Prowler; immortality changes nothing about what it earns.
     const owner = await M.me(plain);

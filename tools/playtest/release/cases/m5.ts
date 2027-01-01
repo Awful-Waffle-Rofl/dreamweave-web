@@ -47,6 +47,8 @@ export const m5: ReleaseCase = {
     const gaps = hitAt.slice(1).map((t, i) => t - hitAt[i]!);
     const longest = gaps.length > 0 ? Math.max(...gaps) : NaN;
     const summary = M.bursts(seen).slice(0, 12).map((b) => `${b.name} x${b.count}`).join(', ');
+    ctx.require(lines.length > 0, 'the mule wrote no hit line in 30 s');
+    ctx.person('after the Vulnerability, its strongest damage spell, then swings and spells mixed');
     if (seenDebuffs === null) ctx.skip('first a Vulnerability', 'no debuff was read on the target (@getenchantments needs Admin; the client debuff feed showed none)');
     else ctx.check('a Vulnerability lands before the first damage', firstDebuff === 0, `debuffs on the target ${JSON.stringify(seenDebuffs)}; hit lines already there when first seen: ${firstDebuff}`);
     ctx.check('it keeps fighting without standing still', lines.length >= 8 && longest <= 6000, `${lines.length} mule hits in 30 s, longest gap ${longest} ms; projectiles: ${summary || 'none'}`);
