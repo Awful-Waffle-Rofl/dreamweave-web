@@ -21,7 +21,7 @@ const SELF = join(REPO, 'tools', 'playtest', 'realm', 'realm.ts');
 const tsx = (args: string[]): string[] => ['node_modules/.bin/tsx', ...args];
 
 type Charset = 'all' | 'min' | 'none';
-const specsFor = (set: Charset): CharacterSpec[] => set === 'none' ? [] : set === 'min' ? CHARACTERS.filter((c) => c.key === 'admin1' || c.key === 'plain275') : [...CHARACTERS];
+const specsFor = (set: Charset): CharacterSpec[] => set === 'none' ? [] : set === 'min' ? CHARACTERS.filter((c) => c.key === 'admin1' || c.key === 'plain275') : CHARACTERS.filter((c) => !c.mule); // mule left out until makeMule (chars.ts:97) works
 const charsDir = (set: Charset): string => join(readyDir(), 'chars', createHash('sha256').update(JSON.stringify(specsFor(set))).digest('hex').slice(0, 16));
 
 const newRunDir = (): string => {
