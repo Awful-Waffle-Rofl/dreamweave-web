@@ -1,5 +1,5 @@
 /**
- * W-3: The Awful Waffle (ACE #2908): what a script can see of it, and pictures. Its looks and its spells are for a person.
+ * W-3: The Awful Waffle (ACE #2908): what a script can see of it, and pictures. Its looks are for a person.
  * Shortened: `--min-duration 110` brings the Waffle after 110 s in place of 300 s. Waves come every 40 s and every third one holds
  * the elite (Giant Pancake Golem), so the third wave, at 80 s, still comes before the Waffle and its thinner waves.
  */
@@ -13,6 +13,35 @@ import { spotAt } from './w9.ts';
 const ELITE = 1009368; // Giant Pancake Golem
 
 const BOSS_RE = /Awful Waffle/i;
+/** The damage line of one of its two fire war spells (spells 2128 and 2127 of weenie 1009365). */
+const FIRE_HIT = /The Awful Waffle \w+ you for [\d,]+ points? with (Ilservian's Flame|Silencia's Scorn)/;
+const SPELL_MS = 90_000;
+/** Smite every golem `c` sees, so that only the Waffle is left to look at or to be hit by. */
+async function clearGolems(c: ReleaseClient): Promise<void> {
+  for (const g of (await nearby(c, 60)).filter((s) => s.kind === 'monster' && !s.dying && !BOSS_RE.test(s.name))) {
+    if (await c.evaluate<boolean>(`window.__acAgent.select(${g.guid}).ok`)) await c.send('@smite', { timeoutMs: 600, quietMs: 200 });
+  }
+}
+
+/**
+ * Waits for a fire war spell to hit `target`. The server sends no damage line to a character that cannot be hurt, so `target` is
+ * made hurtable for this (on a private server its death costs nothing); the line is sent with the hit, a killing one too.
+ */
+async function fireHit(ctx: CaseContext, listener: Listener, target: ReleaseClient): Promise<{ hit: string | null; other: string[] }> {
+  const { staff } = ctx;
+  // Golems first: they must not kill it before the Waffle casts.
+  await clearGolems(staff);
+  const guid = (await target.self()).guid;
+  await staff.evaluate(`(async () => { await window.__acAgent.appraise(${guid}); return true; })()`);
+  await listener.poll();
+  const from = listener.lines.length;
+  await staff.send('@setproperty PropertyBool.Invincible false', { timeoutMs: 3000, quietMs: 600 });
+  const hit = await listener.until(ctx, () => listener.find(FIRE_HIT, from, target.name) ?? null, SPELL_MS, async () => { await clearGolems(staff); await ctx.sleep(1500); });
+  const other = listener.lines.slice(from).filter((l) => l.who === target.name && BOSS_RE.test(l.text) && !/has arrived/.test(l.text)).map((l) => l.text);
+  if (!hit && (await target.self()).dead) ctx.log(`  ${target.name} died before a fire spell hit it`);
+  return { hit: hit?.text ?? null, other: [...new Set(other)].slice(0, 6) };
+}
+
 /** Far enough that the whole figure fits with sky above it. */
 const CAMERA_M = 26;
 
@@ -24,20 +53,15 @@ const CAMERA_M = 26;
 async function portrait(ctx: CaseContext, c: ReleaseClient, dir: string): Promise<string[]> {
   const shots: string[] = [];
   const boss = async () => (await nearby(c, 150)).find((s) => s.kind === 'monster' && BOSS_RE.test(s.name));
-  const clear = async (): Promise<void> => {
-    for (const g of (await nearby(c, 60)).filter((s) => s.kind === 'monster' && !s.dying && !BOSS_RE.test(s.name))) {
-      if (await c.evaluate<boolean>(`window.__acAgent.select(${g.guid}).ok`)) await c.send('@smite', { timeoutMs: 600, quietMs: 200 });
-    }
-  };
   const draw = (): Promise<boolean> => c.evaluate<boolean>('(async () => !!(await window.__acAgent.screenshot()))()').catch(() => false);
   for (let round = 1; round <= 3; round++) {
-    await clear();
+    await clearGolems(c);
     const seen = await boss();
     if (!seen) break;
     const me = await c.evaluate<{ x: number; y: number; z: number }>('window.__acAgent.self().pos');
     const at = { x: me.x + seen.dist * Math.sin((seen.bearing * Math.PI) / 180), y: me.y + seen.dist * Math.cos((seen.bearing * Math.PI) / 180), z: me.z };
     await teleloc(ctx, c, spotAt(at, CAMERA_M, 180, 0.1));
-    await clear();
+    await clearGolems(c);
     const now = await boss();
     if (!now) break;
     await c.evaluate(`(async () => { window.__acAgent.close('all'); window.__acAgent.turn(${now.bearing}); return true; })()`);
@@ -90,6 +114,9 @@ export const w3: ReleaseCase = {
     else ctx.skip('three kinds of pancake golem', `${seen}; no wave that holds the elite had spawned`);
     ctx.check('pictures taken', shots.length > 0, `${shots.length} files under ${dir}`);
     ctx.skip('a very large blue waffle (about 9.5 m) in a war mask', 'for a person: look at the pictures');
-    ctx.skip('it casts fire war spells', 'for a person: watch it in game');
+    const spell = await fireHit(ctx, listener, plain);
+    const said = `other lines naming it: ${spell.other.join(' | ') || 'none'}`;
+    if (spell.hit) ctx.check('it casts fire war spells', true, `"${spell.hit}"`);
+    else ctx.skip('it casts fire war spells', `no damage line from a fire spell in ${SPELL_MS / 1000} s; ${said}`);
   },
 };
