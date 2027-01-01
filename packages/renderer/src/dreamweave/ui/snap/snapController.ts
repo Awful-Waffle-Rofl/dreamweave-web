@@ -53,6 +53,8 @@ export interface SnapControllerDeps {
   adoptRadarDefaultSize?(): void;
   /** The window layout reset: forget these windows' stored sizes and give the shown ones their default size. */
   resetSizes?(ids: readonly number[]): void;
+  /** Redraws the sizes that depend on the screen or on a docked edge (the docks have just been placed). */
+  refit?(): void;
 }
 
 export class SnapController implements WindowSnapHooks {
@@ -181,7 +183,7 @@ export class SnapController implements WindowSnapHooks {
     this.droppedBeforeLoad = false;
     this.memRev = DOCKS_REV; // in memory too: a host whose storage throws still migrates once per session
     this.deps.markDocksRev?.(DOCKS_REV);
-    this.deps.applyPositions(this.visibleOnly(this.resolve()));
+    this.placeDocks();
     if (mustSave) this.save();
   }
 
@@ -279,7 +281,16 @@ export class SnapController implements WindowSnapHooks {
   }
 
   screenResized(): void {
-    this.deps.applyPositions(this.visibleOnly(this.resolve(), (id) => this.dragging.has(id)));
+    this.placeDocks();
+  }
+
+  /** Places every dock; then sizes follow the room at each docked edge, and the docks are placed at those sizes. */
+  private placeDocks(): void {
+    const place = (): void => this.deps.applyPositions(this.visibleOnly(this.resolve(), (id) => this.dragging.has(id)));
+    place();
+    if (!this.deps.refit) return;
+    this.deps.refit();
+    place();
   }
 
   resetLayout(): void {

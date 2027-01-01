@@ -10378,11 +10378,11 @@ async function main() {
   // The UI Options checkboxes; a slider move repaints the quest windows' and the Pins window's backgrounds.
   questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, randomOffer);
   // The standalone panels take part in window snapping (GameUI only knows the windows it is told about).
-  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID), { placed: () => questsPinsPanel.markPlaced(), resetSize: () => questsPinsPanel.resetSize() });
+  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID), { placed: () => questsPinsPanel.markPlaced(), resetSize: () => questsPinsPanel.resetSize(), reload: () => questsPinsPanel.reloadGeometry() });
   gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID), {
-    forgotten: () => questLogPanel.forgetPosition(), resetSize: () => questLogPanel.resetSize(),
+    forgotten: () => questLogPanel.forgetPosition(), resetSize: () => questLogPanel.resetSize(), reload: () => questLogPanel.reloadGeometry(),
   });
-  gameUI.registerSnapPagePanel(PINS_WINDOW_ID, () => document.getElementById(PINS_WINDOW_ROOT_ID), { placed: () => pinsWindow.markPlaced() });
+  gameUI.registerSnapPagePanel(PINS_WINDOW_ID, () => document.getElementById(PINS_WINDOW_ROOT_ID), { placed: () => pinsWindow.markPlaced(), reload: () => pinsWindow.reloadGeometry() });
   // The radar's pin button, beside the dungeon 3D button, on each rebuilt radar.
   if (isDreamWeave()) {
     hookRadarPinsButton(gameUI, radarPinsButton, gameUI.squareRadarViewRadius() !== null ? gameUI['radarContainer'] : null);

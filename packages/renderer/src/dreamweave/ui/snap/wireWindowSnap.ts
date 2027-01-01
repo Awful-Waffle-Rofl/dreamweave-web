@@ -15,6 +15,7 @@ import { wireUiLayout, type UiLayoutSession } from './uiLayoutSession.ts';
 
 export interface WireWindowSnapDeps {
   gameUI: Pick<GameUI, 'snapWindowRects' | 'applySnapPositions' | 'resetSnapWindowGeometry' | 'resetSnapWindowSizes' | 'hudScreen' | 'storedWindowPosition' | 'adoptRadarDefaultSize'>
+    & Partial<Pick<GameUI, 'fitWebLayout'>>
     & { windowSnap: WindowSnapHooks | null };
   /** The HUD layer the guide bars are drawn in (GameUI keeps it private; main.ts passes `gameUI['hudContainer']`). */
   hudContainer: HTMLElement;
@@ -73,6 +74,7 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
     applyPositions: (p) => gameUI.applySnapPositions(p),
     clearGeometry: (ids) => gameUI.resetSnapWindowGeometry(ids),
     resetSizes: (ids) => gameUI.resetSnapWindowSizes(ids),
+    refit: () => gameUI.fitWebLayout?.(),
     showGuides: (g) => guides.show(g),
     save: (json) => session.save(json),
     docksRev: deps.docksRev,

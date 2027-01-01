@@ -313,9 +313,9 @@ describe('saved choices, size and opacity', () => {
     expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' });
     expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0, tab: 'quest' });
   });
-  it('size: width 290..460 (default 340), height from 140, never past the screen', () => {
+  it('size: width 290..460 (default 340), height from 140, never past the screen, height at most 95% of it', () => {
     expect(clampQpSize(100, 50, 1920, 1080)).toEqual({ w: 290, h: 140 });
-    expect(clampQpSize(900, 5000, 1920, 1080)).toEqual({ w: 460, h: 1080 });
+    expect(clampQpSize(900, 5000, 1920, 1080)).toEqual({ w: 460, h: 1026 });
     expect(clampQpSize(340, 300, 1920, 1080)).toEqual({ w: 340, h: 300 });
     expect(clampQpSize(Number.NaN, Number.NaN, 1920, 1080)).toEqual({ w: 340, h: 140 });
     expect(clampQpSize(450, 200, 400, 600).w).toBe(400);

@@ -7,6 +7,7 @@
 import { QUEST_PIN_COLOR } from './questPin.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { windowBackgroundAlpha } from '../ui/windowOpacity.js';
+import { maxWindowHeight } from '../ui/snap/fitWindow.js';
 import type { QuestKind, QuestReward, QuestStarted } from './questTracker.js';
 import { isSkippedGuided } from './questTrackerPanelModel.js';
 import type { TrackerRowView, TrackerView } from './questTrackerPanelModel.js';
@@ -59,7 +60,7 @@ export function questsPinsBackgroundAlpha(opts: ChatOpacityOptions, engaged: boo
 /** The width and height the window may take: width 290..460 (and on screen), height from 140 up to what fits above the bottom edge. */
 export function clampQpSize(w: number, h: number, viewportW: number, viewportH: number): { w: number; h: number } {
   const maxW = Math.max(QP_WIDTH_MIN, Math.min(QP_WIDTH_MAX, viewportW));
-  const maxH = Math.max(QP_HEIGHT_MIN, viewportH);
+  const maxH = Math.max(QP_HEIGHT_MIN, maxWindowHeight(viewportH));
   return {
     w: Math.round(Math.min(Math.max(QP_WIDTH_MIN, Number.isFinite(w) ? w : QP_WIDTH_DEFAULT), maxW)),
     h: Math.round(Math.min(Math.max(QP_HEIGHT_MIN, Number.isFinite(h) ? h : QP_HEIGHT_MIN), maxH)),
