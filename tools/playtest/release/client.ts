@@ -103,6 +103,8 @@ export class LiveProvider implements ClientProvider {
   /** The login of a staff client: a ready-made one, else the queue's first (AC_ACCOUNT) or, for a second staff, AC_ACCOUNT_2. */
   private staffLogin(ready: ReadyCharacter | null): { account: string; password: string } | undefined {
     if (ready) return { account: ready.account, password: ready.password };
+    // Latent: `done` takes a logged-out client out of `staff`, so with three staff roles, closing the second would give the next one
+    // an account number still in use. No case asks for a third today; one that does needs the number remembered per `as`.
     const n = this.staff.size + 1;
     if (n === 1) return undefined;
     const account = process.env[`AC_ACCOUNT_${n}`];
@@ -186,7 +188,9 @@ export class LiveProvider implements ClientProvider {
   }
 
   async done(port: ClientPort): Promise<void> {
-    if (port.role === 'staff') return;
+    // A staff tab serves the next case too, unless its character was logged out.
+    if (port.role === 'staff' && !port.gone) return;
+    for (const [as, l] of this.staff) if (l.port === port) this.staff.delete(as);
     for (const l of this.open_) {
       if (l.port !== port) continue;
       // Log out before the tab goes, so the character is not left in the world.

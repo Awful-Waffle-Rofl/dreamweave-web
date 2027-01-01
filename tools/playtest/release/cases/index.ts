@@ -3,28 +3,70 @@
  * sorted by case id so that branches adding cases at once merge cleanly.
  */
 import type { ReleaseCase } from '../lib.ts';
+import { b1 } from './b1.ts';
+import { b2 } from './b2.ts';
+import { b3 } from './b3.ts';
+import { b4 } from './b4.ts';
+import { b5 } from './b5.ts';
+import { b6 } from './b6.ts';
+import { b7 } from './b7.ts';
+import { b11 } from './b11.ts';
+import { b12 } from './b12.ts';
+import { b14 } from './b14.ts';
 import { b15 } from './b15.ts';
+import { c1 } from './c1.ts';
 import { c2 } from './c2.ts';
+import { c3 } from './c3.ts';
 import { i1 } from './i1.ts';
 import { i2 } from './i2.ts';
+import { i6 } from './i6.ts';
 import { k1 } from './k1.ts';
 import { k2 } from './k2.ts';
 import { k3 } from './k3.ts';
 import { k4 } from './k4.ts';
 import { k5 } from './k5.ts';
+import { m11 } from './m11.ts';
+import { q1 } from './q1.ts';
+import { q2 } from './q2.ts';
+import { q3 } from './q3.ts';
+import { q4 } from './q4.ts';
+import { q5 } from './q5.ts';
 import { q6 } from './q6.ts';
 import { q7 } from './q7.ts';
+import { q8 } from './q8.ts';
+import { q9 } from './q9.ts';
 
 export const CASES: readonly ReleaseCase[] = [
+  b1,
+  b2,
+  b3,
+  b4,
+  b5,
+  b6,
+  b7,
+  b11,
+  b12,
+  b14,
   b15,
+  c1,
   c2,
+  c3,
   i1,
   i2,
+  i6,
   k1,
   k2,
   k3,
   k4,
   k5,
+  m11,
+  q1,
+  q2,
+  q3,
+  q4,
+  q5,
   q6,
   q7,
+  q8,
+  q9,
 ];

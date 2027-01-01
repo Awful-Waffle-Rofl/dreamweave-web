@@ -25,6 +25,7 @@ import {
   MELEE_ENGAGE_M, MISSILE_DEFAULT_RANGE_M, RANGED_ENGAGE_FRACTION, agentRangeInput, attackSpellRangeM, createEngageFilter, currentEngageRangeM, engageRange, loadoutEngageMaxM,
 } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { AUTO_PROFILE_NAME, buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
+import { ALLEGIANCE_AVATAR_FIGHTER_WCID, isAutomationTarget } from '../packages/renderer/src/dreamweave/combat/friendlyFighter.ts';
 import { isPlayerTakeover } from '../packages/renderer/src/dreamweave/autoplay/takeover.ts';
 import { AUTO_COPY, AUTO_STATUS, engineReportCopy } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import { AutoPlayController, PORTAL_LINE_WAIT_MS, type AutoPlayAssist, type AutoPlayDeps, type PatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
@@ -287,6 +288,31 @@ describe('Auto Fight on the real engine', () => {
     await c.setFight(true);
     await step(3000);
     expect(attacked(0x80001002)).toBe(false);
+  });
+
+  it('the Allegiance Avatar fighting beside the player is never attacked, and the monster behind it is', async () => {
+    // As main.ts wires the real host: the server sends the Avatar with the Attackable flag and no pet owner (so it can be healed).
+    host.isAttackable = (g) => { const o = host.objs.get(g); return !!o && isAutomationTarget({ ...o, weenieClassId: o.wcid ?? 0 }); };
+    melee();
+    const AVATAR = 0x80001010, FOE = 0x80001011;
+    monster(AVATAR, 23, { name: 'Allegiance Avatar', wcid: ALLEGIANCE_AVATAR_FIGHTER_WCID });
+    await controller().setFight(true);
+    await step(3000);
+    expect(attacked(AVATAR), api.routine.history().join('\n')).toBe(false);
+    monster(FOE, 27, { wcid: 7 });
+    await step(3000);
+    expect(attacked(FOE), api.routine.history().join('\n')).toBe(true);
+    expect(attacked(AVATAR), api.routine.history().join('\n')).toBe(false);
+  });
+
+  it('isAutomationTarget: isObjectAttackable, minus the fighting Avatar, even for a free-PK player', () => {
+    const o = { itemType: 0x10, objectDescFlags: 0x10 };
+    expect(ALLEGIANCE_AVATAR_FIGHTER_WCID).toBe(1008504);
+    expect(isAutomationTarget({ ...o, weenieClassId: 7 })).toBe(true);
+    expect(isAutomationTarget({ ...o, weenieClassId: 0 })).toBe(true);
+    expect(isAutomationTarget({ ...o, weenieClassId: 7, petOwner: 0x50000001 })).toBe(false);
+    expect(isAutomationTarget({ ...o, weenieClassId: 1008504 })).toBe(false);
+    expect(isAutomationTarget({ ...o, weenieClassId: 1008504 }, 0x200000)).toBe(false);
   });
 
   it('bow (max range 60): a monster at 50 m with an open line is attacked', async () => {
