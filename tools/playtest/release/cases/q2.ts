@@ -11,9 +11,10 @@ const HUNTS = [
   { label: 'Plateau', hunter: 'Hea Kurelan the Carenzi Hunter', at: { cell: 0x21b70027, x: 112, y: 160.2, z: 92, realm: 1 }, keys: 2 },
 ];
 
-/** The hunt's kill-count row in a `@qst list HuntCount*` answer: not the Task or Wait row. */
-export function huntRow(lines: readonly string[]): string | null {
-  for (const l of lines) for (const m of l.matchAll(/Quest Name: (HuntCount_\w+)/g)) if (!/(Task|Wait)$/.test(m[1]!)) return m[1]!;
+/** The kill-count row of the monster the hunter named ("Drumtaken Rabid Carenzi") in a `@qst list HuntCount*` answer. */
+export function huntRow(lines: readonly string[], monster: string): string | null {
+  const tailName = monster.replace(/^Drumtaken\s+/i, '').replace(/\s+/g, '').toLowerCase();
+  for (const l of lines) for (const m of l.matchAll(/Quest Name: (HuntCount_\w+)/g)) if (m[1]!.toLowerCase().endsWith(tailName)) return m[1]!;
   return null;
 }
 
@@ -24,11 +25,15 @@ async function hunt(ctx: CaseContext, staff: ReleaseClient, c: ReleaseClient, h:
   ctx.require(await seen(c, h.hunter), `${h.hunter} is not in view`);
   const taken = await useThing(ctx, c, h.hunter, /Slay 50|hunt for today/i);
   ctx.require(found(taken.lines, /Slay 50/i), `${h.hunter} gave no hunt: ${tail(taken.lines)}`);
+  const monster = /Slay 50 ([A-Za-z' -]+?)\./i.exec(found(taken.lines, /Slay 50/i)!)?.[1];
+  ctx.require(monster, `the monster of the hunt could not be read: ${found(taken.lines, /Slay 50/i)}`);
   await c.sleep(2000);
   await selectClient(ctx, staff, c);
-  const listed = await staff.send('@qst list HuntCount*', { timeoutMs: 5000, quietMs: 900 });
-  const row = huntRow(listed.join('\n').split('\n').filter((l) => !/_\w*(Task|Wait)\b/.test(l)));
-  ctx.require(row, `no hunt row in the quest list: ${tail(listed)}`);
+  const listed = await staff.send('@qst list HuntCount*', { timeoutMs: 6000, quietMs: 1200 });
+  // @qst answers for whatever the server has as the target: prove it is this character before stamping.
+  ctx.require(listed.join('\n').includes(`Quest Registry for ${c.name}`), `@qst did not target ${c.name}: ${listed.slice(0, 2).join(' | ')}`);
+  const row = huntRow(listed, monster);
+  ctx.require(row, `no kill-count row for ${monster} in the quest list: ${tail(listed)}`);
   const stamped = await staff.send(`@qst stamp ${row} 50`, { until: /stamped|Couldn't/i, timeoutMs: 5000 });
   ctx.require(found(stamped, /stamped with 50/i), `@qst stamp ${row} 50 did not take: ${tail(stamped)}`);
   const before = await held(c, KEY);

@@ -58,13 +58,16 @@ export type Place = Spot & { realm?: number };
 
 /**
  * Staff goes to the spot in its realm and brings every other client of the case that is listed. `@teleloc` stays in the realm the
- * character is in (after `/mp` that is realm 1, where the base world's spawns are absent), so `@telerealm` follows every move.
+ * character is in (after `/mp` that is realm 1, where the base world's spawns are absent), so `@telerealm` sets it. It goes FIRST: a
+ * realm change inside one landblock leaves the client's view of it stale (it then cannot see or select the character brought there),
+ * and the `@teleloc` that follows loads the target landblock afresh.
  */
 export async function goTo(ctx: CaseContext, staff: ReleaseClient, place: Place, ...others: ReleaseClient[]): Promise<void> {
-  await teleloc(ctx, staff, place);
   const lines = await staff.send(`@telerealm ${place.realm ?? 0}`, { until: /Teleporting|Unknown realm/i, timeoutMs: 5000 });
   ctx.require(firstMatch(lines, /Teleporting to realm/i), `@telerealm ${place.realm ?? 0} did not take: ${tail(lines)}`);
-  await staff.sleep(4000);
+  await staff.sleep(3000);
+  await teleloc(ctx, staff, place);
+  await staff.sleep(1500);
   for (const c of others) await summon(ctx, staff, c);
 }
 
