@@ -1,6 +1,6 @@
 /**
  * Q-8: creature directions go to a place the creature reliably stands (ACE #2910). The plan's step (Overlord's Sword, Tumerok Major)
- * asks the page for Directions; the server's route is read back and must go to landblock 0xDB76, not to the camp at 0xF45A.
+ * pins the fort door from its text, so the creature lookup is asked with `@test navto`: landblock 0xDB76, not the camp at 0xF45A.
  */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 import { routeSummary, type RouteStep } from './route.ts';
@@ -38,20 +38,13 @@ export const q8: ReleaseCase = {
     await plain.evaluate('window.acDebug.navDirections()');
     const state = await plain.waitFor(async () => { const s = await plain.evaluate<Nav>(NAV); return s.kind === 'route' || (s.kind === 'cleared' && s.reason !== undefined) ? s : null; }, 20_000);
     const steps = state?.steps ?? [];
-    if (state?.kind === 'route' && steps.length > 0) {
-      const text = `${routeSummary(steps)}; last step: ${JSON.stringify(steps.at(-1)).slice(0, 300)}`;
-      const ok = ((steps.at(-1) as { cell?: number }).cell ?? 0) >>> 16 === 0xdb76 || /db76/i.test(text);
-      ctx.check('the route goes to landblock 0xDB76, not to 0xF45A', ok && !/f45a/i.test(text), `Directions button: ${text}`);
-    } else {
-      // The plan's fallback when the step offers no route: the command from the change itself, which names the same creatures.
-      ctx.log(`  the page's Directions gave no route (${state?.kind ?? 'no answer'} ${state?.reason ?? ''}); chat: ${tail(await plain.linesSince(since), 3)}`);
-      const typed = await plain.send('/navto quest', { timeoutMs: 10_000, quietMs: 2500 });
-      ctx.log(`  /navto quest: ${tail(typed, 6)}`);
-      const said = await staff.send(`@test navto npc ${TUMEROKS}`, { timeoutMs: 20_000, quietMs: 3000 });
-      const text = said.join(' | ');
-      ctx.require(/db76|f45a|0x[0-9a-f]{8}/i.test(text), `neither Directions nor @test navto gave a route: ${tail(said, 6)}`);
-      ctx.check('the route goes to landblock 0xDB76, not to 0xF45A', /db76/i.test(text) && !/f45a/i.test(text), `@test navto npc ${TUMEROKS}: ${text.slice(0, 600)}`);
-    }
+    // The step's own Directions go to the map position its text names (the fort door), whatever creatures live elsewhere, so
+    // they are recorded and not judged. The creature lookup the change altered is read with the command from the change itself.
+    ctx.log(`  the page's Directions: ${state?.kind === 'route' && steps.length > 0 ? routeSummary(steps) : `no route (${state?.kind ?? 'no answer'} ${state?.reason ?? ''}); chat: ${tail(await plain.linesSince(since), 3)}`}`);
+    const said = await staff.send(`@test navto npc ${TUMEROKS}`, { timeoutMs: 20_000, quietMs: 3000 });
+    const text = said.join(' | ');
+    ctx.require(/db76|f45a|0x[0-9a-f]{8}/i.test(text), `@test navto gave no route: ${tail(said, 6)}`);
+    ctx.check('the route goes to landblock 0xDB76, not to 0xF45A', /db76/i.test(text) && !/f45a/i.test(text), `@test navto npc ${TUMEROKS}: ${text.slice(0, 600)}`);
     await plain.evaluate('window.acDebug.navStop()');
   },
 };

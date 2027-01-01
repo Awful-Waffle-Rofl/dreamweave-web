@@ -54,7 +54,6 @@ async function cast(c: ReleaseClient, target: string, waitMs = 6000): Promise<st
   return [...(await c.linesSince(since)), `cast: ${r.message}`];
 }
 
-const mana = (c: ReleaseClient): Promise<number> => c.evaluate<number>('window.__acAgent.self().mana.current');
 const count = async (c: ReleaseClient, name: string): Promise<number> => (await c.inventory()).filter((i) => i.name === name).length;
 
 export const i6: ReleaseCase = {
@@ -106,11 +105,15 @@ export const i6: ReleaseCase = {
     await mage.sleep(1000);
     await api(mage, `combatMode('magic')`);
     await mage.sleep(3000);
-    const before = await mana(mage);
-    const third = await cast(mage, 'Drudge Skulker', 8000);
-    const spent = before - (await mana(mage));
-    const fizzle = found(third, /fizzle|don't have all the components|missing/i);
-    ctx.check('with the Foci the spell goes off', spent > 0 && !fizzle && (await popups(mage)).length === 0, `mana ${before} -> ${before - spent}; chat: ${tail(third)}`);
+    // A fizzle is a cast the components let through that lost its skill roll, so cast again until one does not fizzle.
+    let third: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      third = await cast(mage, 'Drudge Skulker', 8000);
+      if (!found(third, /fizzle/i)) break;
+    }
+    const bad = found(third, /fizzle|don't have all the components|missing/i);
+    const words = found(third, /You say, "/);
+    ctx.check('with the Foci the spell goes off', words !== null && !bad && (await popups(mage)).length === 0, `${words ?? 'no spell words'}; chat: ${tail(third)}`);
     await api(mage, `combatMode('peace')`);
   },
 };
