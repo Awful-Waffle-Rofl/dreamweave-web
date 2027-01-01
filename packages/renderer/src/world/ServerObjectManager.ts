@@ -83,7 +83,7 @@ import { MotionCommand, MotionStance, motionCommandFromWireIndex, isSubstateComm
 const MOTION_DEAD_WIRE_INDEX = MotionCommand.Dead & 0xFFFF;
 
 /**
- * A monster: its death is final (the corpse is a new object), so a movement after its Dead is a leftover and does not stand it up. ACE sends
+ * A monster: its death is final (the corpse is a new object), so a movement after its Dead is a leftover and is dropped. ACE sends
  * them: an archer killed while it aims still gets the Reload and Ready its shot had queued (Monster_Missile.cs LaunchMissile). Retail does
  * stand it up; we do not. A player, and an NPC that only plays dead (not attackable), do get up.
  */
@@ -3105,7 +3105,8 @@ export class ServerObjectManager {
         mover.physics?.sticky.unStick();
       }
       // BUG.remote-stays-dead-after-respawn - a respawned player in view keeps their object, so this movement ends the death.
-      if (animated.motionManager?.isDead && !diesForGood(mover) && (isServerMove || (parsed.movementType === 0 && forwardCmd !== MOTION_DEAD_WIRE_INDEX))) {
+      if (animated.motionManager?.isDead && (isServerMove || (parsed.movementType === 0 && forwardCmd !== MOTION_DEAD_WIRE_INDEX))) {
+        if (diesForGood(mover)) return;
         this.leaveDead(guid, animated.motionManager);
       }
       if (isServerMove) {

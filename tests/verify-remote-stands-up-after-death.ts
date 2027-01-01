@@ -25,7 +25,7 @@ import { MotionCommand, MotionStance } from '../packages/renderer/src/animation/
 
 const NC = MotionStance.NonCombat;
 const MAGIC = MotionStance.Magic;
-const { Ready: READY, RunForward: RUN, Dead: DEAD, Wave: WAVE, TurnRight: TURN } = MotionCommand;
+const { Ready: READY, RunForward: RUN, Dead: DEAD, Wave: WAVE, TurnRight: TURN, Reload: RELOAD } = MotionCommand;
 const key = MotionManager.compositeKey;
 const wire = (m: number): number => m & 0xffff;
 const GUID = 0x50000099;
@@ -34,7 +34,7 @@ const LB = 0xA9B40017;
 /** One synthetic animation per node, told apart by id. */
 const A = {
   READY: 0x03001001, RUN: 0x03001002, FALL: 0x03001003, DEAD: 0x03001004, WAVE: 0x03001005,
-  DRAW: 0x03001006, MAGIC_READY: 0x03001007, MAGIC_WAVE: 0x03001008, READY_TO_RUN: 0x03001009, TURN: 0x0300100a,
+  DRAW: 0x03001006, MAGIC_READY: 0x03001007, MAGIC_WAVE: 0x03001008, READY_TO_RUN: 0x03001009, TURN: 0x0300100a, RELOAD: 0x0300100b,
 };
 const anim = (id: number, frames = 10): Animation => ({
   id, flags: 0, numParts: 1, numFrames: frames, posFrames: [],
@@ -49,6 +49,7 @@ const table = (): MotionTable => ({
   styleDefaults: new Map<number, number>([[NC, READY], [MAGIC, READY]]),
   cycles: new Map<number, MotionData>([
     [key(NC, READY), md(A.READY)], [key(NC, RUN), md(A.RUN)], [key(NC, DEAD), md(A.DEAD, 0, 9)], [key(MAGIC, READY), md(A.MAGIC_READY)],
+    [key(NC, RELOAD), md(A.RELOAD)],
     // Flag 0x2, as in the human table: a turn is a cycle of its own only from the style's default substate.
     [key(NC, TURN), { ...md(A.TURN), bitfield: 2, omega: { x: 0, y: 0, z: -1.5 } } as MotionData],
   ]),
@@ -234,11 +235,13 @@ describe('BUG.remote-stays-dead-after-respawn: another object leaves Dead on its
   it('a killed monster stays down: an archer shot while aiming still gets its queued Reload and Ready', () => {
     const { som, mm, send, play, die } = rig(ObjectDescriptionFlag.Attackable);
     die();
+    send(motion({ fwd: RELOAD }));
+    expect(play(0.5)).toEqual([A.DEAD]);
     send(motion({ fwd: READY }));
-    expect(play(1)).not.toContain(A.READY_TO_RUN);
+    expect(play(2)).toEqual([A.DEAD]);
     send(motion({ action: WAVE }));
-    send(motion({ fwd: READY }));
-    expect(play(2).at(-1)).toBe(A.DEAD);
+    send(turnToHeading(90, 0x1ee0f));
+    expect(play(2)).toEqual([A.DEAD]);
     expect(mm.isDead).toBe(true);
     expect(som.isDying(GUID)).toBe(true);
   });
