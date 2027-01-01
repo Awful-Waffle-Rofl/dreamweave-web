@@ -1,0 +1,336 @@
+/**
+ * The release realm: a private, throwaway MySQL + ACE server + bridge inside one job on a spare PC, for release tests.
+ *
+ *   npx tsx tools/playtest/realm/realm.ts run [--realms N] [--characters all|min|none] -- <command...>
+ *   npx tsx tools/playtest/realm/realm.ts smoke [--realms N] [--characters all|min]
+ *   npx tsx tools/playtest/realm/realm.ts restart [server]      (from inside the command)
+ *
+ * Run it through the queue (docs/agent-play.md, "The release realm"). The command gets AC_BRIDGE, AC_BASE, AC_ACCOUNT /
+ * AC_PASSWORD / AC_CHARACTER (and _2.._4) and the AC_REALM_* paths; everything is torn down when it ends.
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { join } from 'node:path';
+import { login, levelXp, makeAccount, makeMule, moveOut, raiseAndSummon, type Player } from './chars.ts';
+import { accountEnv, CHARACTERS, runAccountName, type CharacterSpec, type ReadyCharacter } from './lib.ts';
+import { Ace, assertPack, buildReady, CACHE, datDir, freePort, killAllNow, MySql, PACK, packDir, pruneCache, readyDir, REPO, secret, sleep, start, startBridge, startPage, stop, stopAll, tail, Timings, touch } from './stack.ts';
+
+const SELF = join(REPO, 'tools', 'playtest', 'realm', 'realm.ts');
+const tsx = (args: string[]): string[] => ['node_modules/.bin/tsx', ...args];
+
+type Charset = 'all' | 'min' | 'none';
+const specsFor = (set: Charset): CharacterSpec[] => set === 'none' ? [] : set === 'min' ? CHARACTERS.filter((c) => c.key === 'admin1' || c.key === 'plain275') : [...CHARACTERS];
+const charsDir = (set: Charset): string => join(readyDir(), 'chars', createHash('sha256').update(JSON.stringify(specsFor(set))).digest('hex').slice(0, 16));
+
+const newRunDir = (): string => {
+  const dir = join(CACHE, 'run', `${process.pid}-${randomBytes(3).toString('hex')}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+
+/** A MySQL on a copy of `from`'s database. */
+async function mysqlCopy(from: string, runDir: string): Promise<MySql> {
+  const datadir = join(runDir, 'datadir');
+  const child = start('cp', ['-a', '--reflink=auto', from, datadir], { log: join(runDir, 'copy.log') });
+  await new Promise<void>((resolve, reject) => child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(`copy of ${from} failed: ${tail(join(runDir, 'copy.log'))}`))));
+  const mysql = new MySql(datadir, runDir);
+  await mysql.start();
+  return mysql;
+}
+
+async function newServer(mysql: MySql, runDir: string, n: number, dbPassword: string): Promise<Ace> {
+  const suffix = n > 1 ? `_${n}` : '';
+  const ace = new Ace({ n, dir: join(runDir, `server${n}`), datDir: datDir(), applyDatabase: false,
+    db: { port: mysql.port, user: 'ace', password: dbPassword, authDb: `ace_auth${suffix}`, shardDb: `ace_shard${suffix}`, worldDb: 'ace_world' } });
+  await ace.prepare(join(readyDir(), 'ledger'));
+  return ace;
+}
+
+// ---- building the ready-made characters ----
+
+async function buildChars(set: Charset): Promise<void> {
+  const final = charsDir(set);
+  if (existsSync(join(final, 'ok'))) return;
+  const base = process.env.DW_REALM_PAGE;
+  if (!base) throw new Error('build-chars needs DW_REALM_PAGE');
+  const t = new Timings();
+  const runDir = newRunDir();
+  let mysql: MySql | null = null;
+  let ace: Ace | null = null;
+  const open: Player[] = [];
+  try {
+    mysql = await mysqlCopy(join(readyDir(), 'datadir'), runDir);
+    const db = secret();
+    mysql.grant('ace', db);
+    ace = await newServer(mysql, runDir, 1, db);
+    await t.run('chars: server boot', () => ace!.start());
+    const bridge = await startBridge(ace.udpPort, join(runDir, 'bridge.log'));
+    const xp = levelXp(datDir());
+    const made: ReadyCharacter[] = [];
+    let helper: Player | null = null;
+    for (const spec of specsFor(set)) {
+      await t.run(`chars: ${spec.key}`, async () => {
+        const password = secret();
+        await makeAccount(ace!, spec.account, password, spec.access);
+        const p = await login({ base, bridge, account: spec.account, password }, spec.name);
+        open.push(p);
+        if (!helper) {
+          if (spec.access !== 5) throw new Error('the first character must be an Admin');
+          helper = p;
+          await moveOut(p);
+          await raiseAndSummon(p, p, spec, xp).catch((e) => { throw new Error(`helper: ${(e as Error).message}`); });
+        } else {
+          await raiseAndSummon(helper, p, spec, xp);
+          if (spec.mule) await makeMule(helper, p, spec);
+          await sleep(2000);
+          await p.close();
+          open.splice(open.indexOf(p), 1);
+          ace!.send(`boot account ${spec.account}`);
+        }
+        made.push({ key: spec.key, account: spec.account, password, name: spec.name, access: spec.access, level: spec.level, mule: !!spec.mule });
+      });
+    }
+    for (const p of open.splice(0)) await p.close();
+    await t.run('chars: save and shut down', () => ace!.shutdown());
+    // What is in the database, not what the page said.
+    const rows = mysql.exec(`SELECT c.name, COALESCE(i.value, 0), COALESCE(b.value, 0), HEX(COALESCE(p.obj_Cell_Id, 0))
+      FROM ace_shard.\`character\` c
+      LEFT JOIN ace_shard.biota_properties_int i ON i.object_Id = c.id AND i.type = 25
+      LEFT JOIN ace_shard.biota_properties_bool b ON b.object_Id = c.id AND b.type = 9023
+      LEFT JOIN ace_shard.biota_properties_position p ON p.object_Id = c.id AND p.position_Type = 1;`).trim().split('\n').map((l) => l.split('\t'));
+    console.log(`[realm] characters in the shard (name, level, mule, cell): ${rows.map((r) => r.join(' ')).join('; ')}`);
+    for (const c of made) {
+      const row = rows.find((r) => r[0].replace(/^\+/, '') === c.name);
+      if (!row) throw new Error(`${c.name} was not saved`);
+      if (Number(row[1]) < c.level) throw new Error(`${c.name} is level ${row[1]}, wanted ${c.level}`);
+      if (c.mule && row[2] !== '1') throw new Error(`${c.name} is not a mule`);
+    }
+    // A character that left the Training Academy by command keeps its recall block until this is gone.
+    mysql.exec('DELETE b FROM biota_properties_bool b JOIN `character` c ON c.id = b.object_Id WHERE b.type = 107;', ['ace_shard']);
+    await mysql.stop();
+    const part = `${final}.part`;
+    rmSync(part, { recursive: true, force: true });
+    mkdirSync(part, { recursive: true });
+    renameSync(join(runDir, 'datadir'), join(part, 'datadir'));
+    writeFileSync(join(part, 'characters.json'), JSON.stringify({ characters: made }, null, 1), { mode: 0o600 });
+    writeFileSync(join(part, 'ok'), new Date().toISOString());
+    rmSync(final, { recursive: true, force: true });
+    renameSync(part, final);
+  } catch (e) {
+    if (ace && existsSync(ace.log)) console.error(`[realm] server log tail:\n${tail(ace.log, 40)}`);
+    throw e;
+  } finally {
+    for (const p of open) await p.close();
+    if (ace) { await ace.kill(); ace.close(); }
+    await mysql?.stop();
+    await stopAll();
+    rmSync(runDir, { recursive: true, force: true });
+  }
+}
+
+/** Run a build step of this file under the PC's cache lock, so two jobs never build the same cache at once. */
+async function locked(args: string[], env: NodeJS.ProcessEnv): Promise<void> {
+  mkdirSync(CACHE, { recursive: true });
+  const code = await new Promise<number>((resolve) => {
+    const c = spawn('flock', [join(CACHE, 'build.lock'), 'node', ...tsx([SELF, ...args])], { cwd: REPO, env, stdio: 'inherit', detached: true });
+    commandChild = c;
+    c.once('exit', (x, sig) => resolve(x ?? (sig ? 1 : 0)));
+  });
+  commandChild = null;
+  if (code !== 0) throw new Error(`${args[0]} failed (exit ${code})`);
+}
+
+// ---- the run ----
+
+export interface RealmInfo {
+  aceCommit: string;
+  page: string;
+  characters: string;
+  timings: Array<[string, number]>;
+  memoryLog: string;
+  servers: Array<{ n: number; bridge: string; console: string; log: string; marketUrl: string; marketKeyFile: string; characters: string; mysqlShell: string; shardSchema: string; authSchema: string }>;
+}
+
+let commandChild: ChildProcess | null = null;
+
+const rssKb = (pid: number | undefined): number => {
+  if (!pid) return 0;
+  try { return Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? 0); } catch { return 0; }
+};
+
+async function run(realms: number, set: Charset, command: string[]): Promise<number> {
+  const t = new Timings();
+  const t0 = Date.now();
+  assertPack();
+  pruneCache();
+  const runDir = newRunDir();
+  let mysql: MySql | null = null;
+  const servers: Ace[] = [];
+  let control: Server | null = null;
+  let sampler: ReturnType<typeof setInterval> | null = null;
+  const out = join(REPO, 'out', 'realm');
+  let torndown: Promise<void> | null = null;
+  const teardown = (): Promise<void> => torndown ??= (async () => {
+    if (sampler) clearInterval(sampler);
+    control?.close();
+    if (commandChild?.pid && commandChild.exitCode === null) {
+      try { process.kill(-commandChild.pid, 'SIGTERM'); } catch { /* gone */ }
+      await sleep(3000);
+      try { process.kill(-commandChild.pid, 'SIGKILL'); } catch { /* gone */ }
+    }
+    mkdirSync(out, { recursive: true });
+    for (const a of servers) {
+      await a.kill();
+      a.close();
+      if (existsSync(a.log)) copyFileSync(a.log, join(out, `ace${a.o.n}.log`));
+    }
+    await mysql?.stop();
+    await stopAll();
+    rmSync(runDir, { recursive: true, force: true });
+    console.log('[realm] torn down');
+  })();
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    process.on(sig, () => { console.error(`[realm] ${sig}: tearing down`); void teardown().finally(() => process.exit(sig === 'SIGINT' ? 130 : 143)); });
+  }
+  process.on('exit', killAllNow);
+
+  try {
+    if (!existsSync(join(readyDir(), 'ready.ok'))) await t.run('build the ready database (once per PC)', () => locked(['build-ready'], process.env));
+    touch(readyDir());
+    const page = await t.run('page', () => startPage(join(runDir, 'vite.log')));
+    if (set !== 'none' && !existsSync(join(charsDir(set), 'ok'))) {
+      await t.run('build the characters (once per PC)', () => locked(['build-chars', set], { ...process.env, DW_REALM_PAGE: page }));
+    }
+    const source = set === 'none' ? join(readyDir(), 'datadir') : join(charsDir(set), 'datadir');
+    mysql = await t.run('database copy', () => mysqlCopy(source, runDir));
+    const db = secret();
+    mysql.grant('ace', db);
+    for (let n = 2; n <= realms; n++) {
+      mysql.clone('ace_auth', `ace_auth_${n}`);
+      mysql.clone('ace_shard', `ace_shard_${n}`);
+    }
+    const stored: ReadyCharacter[] = set === 'none' ? [] : (JSON.parse(readFileSync(join(charsDir(set), 'characters.json'), 'utf8')) as { characters: ReadyCharacter[] }).characters;
+    const characterFiles: string[] = [];
+    const characters: ReadyCharacter[][] = [];
+    for (let n = 1; n <= realms; n++) {
+      // Account names of this run only: two jobs on one PC share the tools' account lock directory.
+      const tag = randomBytes(2).toString('hex');
+      const mine = stored.map((c) => ({ ...c, account: runAccountName(c.account, tag) }));
+      for (let i = 0; i < stored.length; i++) mysql.exec(`UPDATE \`ace_auth${n > 1 ? `_${n}` : ''}\`.account SET accountName = '${mine[i].account}' WHERE accountName = '${stored[i].account}';`);
+      const file = join(runDir, `characters${n}.json`);
+      writeFileSync(file, JSON.stringify({ characters: mine }, null, 1), { mode: 0o600 });
+      characterFiles.push(file);
+      characters.push(mine);
+      servers.push(await newServer(mysql, runDir, n, db));
+    }
+    await t.run(`${realms} server boot`, () => Promise.all(servers.map((a) => a.start())));
+    const bridges: string[] = [];
+    for (const a of servers) bridges.push(await startBridge(a.udpPort, join(runDir, `bridge${a.o.n}.log`)));
+
+    const shell = join(runDir, 'mysql.sh');
+    writeFileSync(shell, `#!/bin/sh\nexec env LD_LIBRARY_PATH='${mysql.env.LD_LIBRARY_PATH}' '${join(packDir(), 'mysql', 'bin', 'mysql')}' --no-defaults --protocol=SOCKET --socket='${mysql.socket}' -u root "$@"\n`);
+    chmodSync(shell, 0o700);
+    const memoryLog = join(runDir, 'memory.json');
+    const info: RealmInfo = {
+      aceCommit: PACK.aceCommit, page, characters: characterFiles[0], timings: t.entries, memoryLog,
+      servers: servers.map((a, i) => {
+        const keyFile = join(runDir, `market${a.o.n}.key`);
+        writeFileSync(keyFile, a.marketKey, { mode: 0o600 });
+        return { n: a.o.n, bridge: bridges[i], console: a.fifo, log: a.log, marketUrl: a.marketUrl, marketKeyFile: keyFile, characters: characterFiles[i], mysqlShell: shell, shardSchema: a.o.db.shardDb, authSchema: a.o.db.authDb };
+      }),
+    };
+    const infoFile = join(runDir, 'realm.json');
+    writeFileSync(infoFile, JSON.stringify(info, null, 1), { mode: 0o600 });
+
+    const peak = { mysqlMb: 0, aceMb: servers.map(() => 0) };
+    sampler = setInterval(() => {
+      peak.mysqlMb = Math.max(peak.mysqlMb, Math.round(rssKb(mysql?.pid) / 1024));
+      servers.forEach((a, i) => { peak.aceMb[i] = Math.max(peak.aceMb[i], Math.round(rssKb(a.pid) / 1024)); });
+      try { writeFileSync(memoryLog, JSON.stringify(peak)); } catch { /* torn down */ }
+    }, 2000);
+
+    // Restart on request: the command's own process cannot own the server.
+    const controlPort = await freePort();
+    control = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://realm');
+      const server = servers.find((a) => a.o.n === Number(url.searchParams.get('server') ?? 1));
+      if (req.method !== 'POST' || url.pathname !== '/restart' || !server) { res.statusCode = 404; res.end('no\n'); return; }
+      void (async () => {
+        try {
+          await server.shutdown();
+          await server.start();
+          res.end('restarted\n');
+        } catch (e) { res.statusCode = 500; res.end(`${(e as Error).message}\n`); }
+      })();
+    });
+    await new Promise<void>((resolve) => control!.listen(controlPort, '127.0.0.1', resolve));
+
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const k of Object.keys(env)) if (/^AC_(URL|ACCOUNT|PASSWORD|CHARACTER)(_\d)?$/.test(k)) delete env[k];
+    Object.assign(env, accountEnv(characters[0] ?? []), {
+      AC_BASE: page,
+      AC_BRIDGE: info.servers[0].bridge,
+      AC_REALM: '1',
+      AC_REALM_INFO: infoFile,
+      AC_REALM_CONSOLE: info.servers[0].console,
+      AC_REALM_LOG: info.servers[0].log,
+      AC_REALM_MARKET_URL: info.servers[0].marketUrl,
+      AC_REALM_MARKET_KEY_FILE: info.servers[0].marketKeyFile,
+      AC_REALM_CHARACTERS: info.characters,
+      AC_REALM_CONTROL: `http://127.0.0.1:${controlPort}`,
+      AC_REALM_MYSQL: shell,
+    });
+    console.log(`[realm] up in ${Math.round((Date.now() - t0) / 1000)} s: ${realms} server(s), characters ${set}; running: ${command.join(' ')}`);
+    return await new Promise<number>((resolve) => {
+      const c = spawn(command[0], command.slice(1), { env, stdio: 'inherit', detached: true });
+      commandChild = c;
+      c.once('error', (e) => { console.error(`[realm] ${command[0]}: ${e.message}`); resolve(127); });
+      c.once('exit', (code, sig) => resolve(code ?? (sig ? 1 : 0)));
+    });
+  } catch (e) {
+    console.error(`[realm] ${(e as Error).stack ?? e}`);
+    for (const a of servers) if (existsSync(a.log)) console.error(`[realm] server ${a.o.n} log tail:\n${tail(a.log, 40)}`);
+    return 2;
+  } finally {
+    await teardown();
+  }
+}
+
+async function main(argv: string[]): Promise<number> {
+  const [verb, ...rest] = argv;
+  const dash = rest.indexOf('--');
+  const flags = dash < 0 ? rest : rest.slice(0, dash);
+  const command = dash < 0 ? [] : rest.slice(dash + 1);
+  const flag = (name: string, fallback: string): string => { const i = flags.indexOf(`--${name}`); return i >= 0 ? flags[i + 1] : fallback; };
+  const realms = Number(flag('realms', '1'));
+  const set = flag('characters', 'all') as Charset;
+  if (!['all', 'min', 'none'].includes(set) || !Number.isInteger(realms) || realms < 1 || realms > 8) throw new Error('bad --characters or --realms');
+  if (verb === 'build-ready') {
+    const runDir = newRunDir();
+    process.on('exit', killAllNow);
+    for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => process.exit(143));
+    try { await buildReady(runDir, new Timings()); } finally { await stopAll(); rmSync(runDir, { recursive: true, force: true }); }
+    return 0;
+  }
+  if (verb === 'build-chars') {
+    process.on('exit', killAllNow);
+    for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => process.exit(143));
+    await buildChars(flags[0] as Charset);
+    return 0;
+  }
+  if (verb === 'restart') {
+    const url = process.env.AC_REALM_CONTROL;
+    if (!url) throw new Error('restart runs inside `realm.ts run` (AC_REALM_CONTROL)');
+    const r = await fetch(`${url}/restart?server=${flags[0] ?? 1}`, { method: 'POST' });
+    console.log((await r.text()).trim());
+    return r.ok ? 0 : 1;
+  }
+  if (verb === 'smoke') return run(realms, set, ['node', ...tsx([join(REPO, 'tools', 'playtest', 'realm', 'smoke.ts')])]);
+  if (verb === 'run' && command.length) return run(realms, set, command);
+  console.error('usage: realm.ts run [--realms N] [--characters all|min|none] -- <command...> | smoke | restart [server]');
+  return 64;
+}
+
+main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.error(e); killAllNow(); process.exit(2); });

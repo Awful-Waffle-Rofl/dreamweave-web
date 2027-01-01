@@ -73,3 +73,6 @@ verification/geo-replay/
 
 # tools/rynthlink-live.ts output (report.json, screenshots)
 verification/rynthlink/
+
+# The release realm (tools/playtest/realm): server logs a run leaves behind
+out/realm/
