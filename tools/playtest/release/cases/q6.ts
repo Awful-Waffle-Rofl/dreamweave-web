@@ -1,10 +1,10 @@
 /**
  * Q-6: the step pins lead to the right place (ACE #2956). For each quest the staff character is put on the step by stamping the quest
  * tracker's own rows (`@qst stamp`), the quest is tracked, and the web client's Directions request is read back from the page.
- * Expected places are cases.json's. The step texts and row names are from Content/quest-guides at ACE aa9d936ae.
+ * The character on the quest is a level 200 plain one; the staff stamps it. Expected places are cases.json's. The step texts and row names are from Content/quest-guides at ACE aa9d936ae.
  */
-import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { recall } from './common.ts';
+import { firstMatch, type CaseContext, type ReleaseCase, type ReleaseClient } from '../lib.ts';
+import { recall, summon, teleloc } from './common.ts';
 import { checkRoute, routeSummary, type Expected, type RouteStep } from './route.ts';
 
 export interface Quest {
@@ -38,9 +38,26 @@ export const QUESTS: readonly Quest[] = [
 ];
 
 const NAV = '(() => { const d = window.acDebug; return d && d.navState ? d.navState() : "missing"; })()';
+const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-async function qst(c: ReleaseClient, verb: 'stamp' | 'erase', name: string): Promise<void> {
-  await c.send(`@qst ${verb} ${name}`, { until: /stamped|erased|not found|Couldn't/i, timeoutMs: 4000 });
+/**
+ * `@qst` on the selected character (AdminCommands.cs Handleqst: it never falls back to the caller and changes nothing without a target). The
+ * server's own answer is required: null when it took, else what it said.
+ */
+export async function qst(staff: ReleaseClient, verb: 'stamp' | 'erase', name: string): Promise<string | null> {
+  const took = verb === 'stamp' ? new RegExp(`${literal(name)} stamped with \\d+ completions`) : new RegExp(`${literal(name)} (erased|not found)\\.`);
+  const lines = await staff.send(`@qst ${verb} ${name}`, { until: new RegExp(`${took.source}|Selected object|Couldn't stamp|not a valid`), timeoutMs: 6000 });
+  return firstMatch(lines, took) !== undefined ? null : `@qst ${verb} ${name}: ${lines.slice(-2).join(' | ') || 'no answer'}`;
+}
+
+/** Brings the quest character to the staff, selects it on the staff page and proves `@qst` acts on it. */
+async function target(ctx: CaseContext): Promise<void> {
+  const { staff, plain } = ctx;
+  await summon(ctx, staff, plain);
+  await staff.evaluate(`window.__acAgent.select(${(await plain.self()).guid})`);
+  await staff.sleep(1000);
+  const lines = await staff.send('@qst list zz', { until: /Quest Registry for|Selected object/, timeoutMs: 6000 });
+  ctx.require(firstMatch(lines, new RegExp(`Quest Registry for ${literal(plain.name)}`)) !== undefined, `@qst does not act on ${plain.name}: ${lines.slice(-3).join(' | ') || 'no answer'}`);
 }
 
 async function directions(ctx: CaseContext, c: ReleaseClient): Promise<{ steps: RouteStep[] | null; why: string }> {
@@ -55,52 +72,70 @@ async function directions(ctx: CaseContext, c: ReleaseClient): Promise<{ steps: 
   return { steps: null, why: `no route (${state ? `cleared, reason ${state.reason}` : 'no answer in 20 s'})${chat ? `; chat: ${chat}` : ''}` };
 }
 
-async function one(ctx: CaseContext, c: ReleaseClient, q: Quest): Promise<void> {
+/** Puts the character on the quest's step and asks for Directions. Null with a reason when the step was not reached. */
+async function ask(ctx: CaseContext, q: Quest): Promise<{ steps: RouteStep[] | null; why: string } | { unreached: string }> {
+  const { staff, plain: c } = ctx;
   await c.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 });
-  // @qst acts on the selected creature: select ourselves.
-  await c.evaluate(`window.__acAgent.select(${(await c.self()).guid})`);
-  await c.sleep(500);
   const rows = [...q.steps.flatMap((s) => [row(q.guide, s), `${row(q.guide, s)}:mark`]), ...(q.erase ?? [])];
-  for (const r of rows) await qst(c, 'erase', r);
-  for (const s of q.stamp) await qst(c, 'stamp', s);
-  ctx.restore(`erase the ${q.guide} rows`, async (raw) => {
-    await raw.staff.evaluate(`window.__acAgent.select(${(await raw.staff.self()).guid})`);
-    // Every stamp this case set, the quest's own included: the pool character keeps them otherwise.
-    for (const s of q.stamp) await qst(raw.staff, 'erase', s);
-  });
-  const tracked = await c.send(`/quest track ${q.guide}`, { until: /Tracking:|No quest|locked|can only|requires|not /i, timeoutMs: 6000 });
-  if (!tracked.some((l) => l.includes('Tracking:'))) return ctx.skip(q.label, `could not track ${q.guide}: ${tracked.slice(-3).join(' | ') || 'no answer'}`);
+  for (const r of rows) { const bad = await qst(staff, 'erase', r); if (bad) return { unreached: bad }; }
+  for (const s of q.stamp) { const bad = await qst(staff, 'stamp', s); if (bad) return { unreached: bad }; }
+  const tracked = await c.send(`/quest track ${q.guide}`, { until: /Tracking:|No quest|locked|can only|requires|needs|not /i, timeoutMs: 6000 });
+  const said = tracked.find((l) => l.includes('Tracking:'));
+  if (said === undefined) return { unreached: `could not track ${q.guide}: ${tracked.slice(-3).join(' | ') || 'no answer'}` };
   // Chat lines carry their channel ("(system) [>] ..."), and other players' lines can arrive in between: wait for the step itself.
   const since = await c.mark();
   await c.send('/quest next', { until: /\[>\]|not tracking/i, timeoutMs: 8000 });
   await c.sleep(1000);
   const steps = (await c.linesSince(since)).map((l) => l.replace(/^\([a-z]+\)\s*/i, ''));
   const current = steps.filter((l) => l.trimStart().startsWith('[>]'));
-  if (!current.some((l) => l.includes(q.current))) return ctx.skip(q.label, `not on the step: current is ${current.join(' | ') || steps.slice(-4).join(' | ') || 'nothing'} (track said: ${tracked.find((l) => l.includes('Tracking:'))})`);
+  if (!current.some((l) => l.includes(q.current))) return { unreached: `not on the step: current is ${current.join(' | ') || steps.slice(-4).join(' | ') || 'nothing'} (track said: ${said})` };
   await c.sleep(1200); // the quest pin follows the tracker
-  const route = await directions(ctx, c);
-  if (!route.steps) {
-    // What the server itself says about the same request, and which pins it holds: tells a missing pin from a missing route.
-    const pins = await c.send('/pin list', { timeoutMs: 4000, quietMs: 900 });
-    const said = await c.send('/navto quest', { until: /Type \/navto again|route|pin|cannot|planner/i, timeoutMs: 20_000 });
-    return ctx.check(q.label, false, `${route.why}; level ${(await c.self()).level}; /navto quest: ${said.slice(-3).join(' | ') || 'no answer'}; /pin list: ${pins.slice(-4).join(' | ') || 'no answer'}`);
-  }
-  const result = checkRoute(route.steps, q.expect);
-  ctx.check(q.label, result.ok, `${result.evidence}; route: ${routeSummary(route.steps)}`);
+  return directions(ctx, c);
+}
+
+/** What the server itself says about the same request, and which pins it holds: tells a missing pin from a missing route. */
+async function serverSays(c: ReleaseClient): Promise<string> {
+  const pins = await c.send('/pin list', { timeoutMs: 4000, quietMs: 900 });
+  const said = await c.send('/navto quest', { until: /Type \/navto again|route|pin|cannot|planner/i, timeoutMs: 20_000 });
+  return `level ${(await c.self()).level}; /navto quest: ${said.slice(-3).join(' | ') || 'no answer'}; /pin list: ${pins.slice(-4).join(' | ') || 'no answer'}`;
+}
+
+/** Alfrin's has no level limit on its way, so no route there is compared with its `hideout` step and with a walk from beside portal 2068. */
+async function compareAlfrin(ctx: CaseContext, q: Quest): Promise<string> {
+  const neighbour = await ask(ctx, { ...q, stamp: [], current: 'Drudge Hideout', erase: q.erase });
+  const hideout = 'unreached' in neighbour ? neighbour.unreached : neighbour.steps ? routeSummary(neighbour.steps) : neighbour.why;
+  // Portal 2068 stands at 0xA9B3 (5.4, 29.5) in both world databases.
+  await teleloc(ctx, ctx.staff, { cell: 0xa9b30002, x: 8, y: 26, z: 94.1 });
+  await summon(ctx, ctx.staff, ctx.plain);
+  const beside = await ask(ctx, q);
+  const near = 'unreached' in beside ? beside.unreached : beside.steps ? routeSummary(beside.steps) : beside.why;
+  await recall(ctx, ctx.staff, '/mp', 0x01f5);
+  await target(ctx);
+  return `hideout step (same guide): ${hideout}; gather step asked from beside portal 2068: ${near}`;
 }
 
 export const q6: ReleaseCase = {
   id: 'Q-6',
   title: 'New pins lead to the right place',
-  needs: { clients: ['staff'] },
-  timeLimitS: 420,
+  // Level 200: two of the dungeon portals need 40 (NavPlanner.EdgeOk), and the Adept Test and Statue guides need 180 and 200.
+  needs: { clients: ['staff', { role: 'plain', level: 200 }] },
+  timeLimitS: 600,
   async run(ctx: CaseContext) {
-    const c = ctx.staff;
-    ctx.restore('untrack', (raw) => raw.staff.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
+    ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
     // Every route starts from the Marketplace.
-    await recall(ctx, c, '/mp', 0x01f5);
+    await recall(ctx, ctx.staff, '/mp', 0x01f5);
+    await target(ctx);
     for (const q of QUESTS) {
-      await one(ctx, c, q);
+      const got = await ask(ctx, q);
+      if ('unreached' in got) { ctx.skip(q.label, got.unreached); continue; }
+      if (got.steps) {
+        const result = checkRoute(got.steps, q.expect);
+        ctx.check(q.label, result.ok, `${result.evidence}; route: ${routeSummary(got.steps)}`);
+        continue;
+      }
+      let why = `${got.why}; ${await serverSays(ctx.plain)}`;
+      if (q.guide === 'AlfrinsStolenSupplies') why += `; ${await compareAlfrin(ctx, q)}`;
+      ctx.check(q.label, false, why);
     }
   },
 };
