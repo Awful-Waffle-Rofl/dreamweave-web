@@ -33,8 +33,13 @@ export const k4: ReleaseCase = {
     const mine0 = await held(ctx, plain, NAME); // also loads the buyer's vault, so that a purchase can deliver into it
     const theirs0 = await held(ctx, staff, NAME);
 
+    // The search must be able to find a taper listing, or finding none after the restart would prove nothing.
+    const first = await list(ctx, staff, NAME, 1, 2);
+    const seen = splitLines(await market(staff, `/market search ${NAME}`, /\[MARKET\]/)).join(' | ');
+    ctx.require(new RegExp(`#${first}\\b`).test(seen), `/market search ${NAME} does not find a listing that is up: ${seen}`);
+
     for (let i = 0; i < TRIES; i++) {
-      const id = await list(ctx, staff, NAME, 1, 2);
+      const id = i === 0 ? first : await list(ctx, staff, NAME, 1, 2);
       ids.push(id);
       const press = await buyer.armBuy(id, 1);
       await staff.sleep(1100); // the market command cooldown

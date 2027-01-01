@@ -1,6 +1,6 @@
 /** K-2: add more units to an open Wanted order (ACE #2951, market #203). Private server only; drives the market pages. */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { MMD } from '../market.ts';
+import { MMD, sameMaterial } from '../market.ts';
 import { BAG_NAME, bank, deposit, create, fund, held, mmd, needRealm, openSite, settled, sitePlayer, toMarketplace } from '../market-steps.ts';
 
 const MATERIAL = 'Green Garnet';
@@ -24,7 +24,7 @@ export const k2: ReleaseCase = {
     const site = await openSite(ctx, realm);
     const buyer = await sitePlayer(site, plain);
     const seller = await sitePlayer(site, staff);
-    const order = async () => (await buyer.orders()).find((o) => o.material === MATERIAL);
+    const order = async () => (await buyer.orders()).find((o) => sameMaterial(o.material, MATERIAL));
     const expiresAt = (): string => realm.sql("SELECT expires_At FROM market_buy_order WHERE status = 1 ORDER BY id DESC LIMIT 1")[0]?.[0] ?? '';
 
     const b0 = await bank(ctx, plain);

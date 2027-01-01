@@ -28,6 +28,9 @@ const freePort = (): Promise<number> => new Promise((ok, no) => {
   s.listen(0, '127.0.0.1', () => { const port = (s.address() as { port: number }).port; s.close(() => ok(port)); });
 });
 
+/** The site may write a material with or without the space. */
+const materialRe = (material: string): RegExp => new RegExp(`\\b${material.split(' ').join('\\s*')}\\b`, 'i');
+
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export class MarketSite {
@@ -150,7 +153,7 @@ export class SitePlayer {
 
   async postOrder(material: string, count: number, price: number): Promise<Flash & { asked: string | null }> {
     await this.open('/MyListings');
-    await this.page.selectOption('#order-material', { label: material });
+    await this.chooseMaterial(material);
     await this.page.fill('#order-count', String(count));
     await this.page.fill('#order-price', String(price));
     await this.submit('form.place-order-form button[type=submit]');
@@ -158,7 +161,14 @@ export class SitePlayer {
     return { asked, ...(await this.flash()) };
   }
 
-  private orderRow(material: string) { return this.page.locator('table.my-orders tbody tr', { hasText: material }).first(); }
+  private orderRow(material: string) { return this.page.locator('table.my-orders tbody tr', { hasText: materialRe(material) }).first(); }
+
+  private async chooseMaterial(material: string): Promise<void> {
+    const options = await this.page.$$eval('#order-material option', (els) => els.map((e) => [e.getAttribute('value') ?? '', (e.textContent ?? '').trim()]));
+    const hit = options.find((o) => materialRe(material).test(o[1]!));
+    if (!hit) throw new Blocked(`the order form offers no ${material}: ${options.length} options (${options.slice(0, 8).map((o) => o[1]).join(', ')}); page: ${(await this.flash()).error ?? 'no error line'}`);
+    await this.page.selectOption('#order-material', hit[0]!);
+  }
 
   async addToOrder(material: string, count: number): Promise<Flash & { asked: string | null }> {
     await this.open('/MyListings');
@@ -183,7 +193,7 @@ export class SitePlayer {
     let seen = '';
     for (let i = 0; i < 12; i++) {
       await this.open('/Wanted');
-      const row = this.page.locator('table.wanted tbody tr', { hasText: buyer }).filter({ hasText: material }).first();
+      const row = this.page.locator('table.wanted tbody tr', { hasText: buyer }).filter({ hasText: materialRe(material) }).first();
       if ((await row.count()) > 0) {
         seen = (await row.innerText()).replace(/\s+/g, ' ');
         if ((await row.locator('input[name=Count]').count()) > 0 && Number(await row.locator('input[name=Count]').getAttribute('max')) >= count) {

@@ -1,6 +1,6 @@
 /** K-3: the bank of both sides is right after an order fill, a cancel and a listing sale (ACE #2959). Private server only. */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { lossLines, MMD } from '../market.ts';
+import { lossLines, MMD, sameMaterial } from '../market.ts';
 import { bank, create, deposit, fund, held, list, market, mmd, needRealm, openSite, settled, sitePlayer, toMarketplace } from '../market-steps.ts';
 
 const MATERIAL = 'Green Garnet';
@@ -35,7 +35,7 @@ export const k3: ReleaseCase = {
     ctx.require(sold.success, `the seller could not fill 1: ${sold.error}`);
     const s1 = await bank(ctx, staff);
     ctx.check('filling 1 gives the seller 3', s1 - s0 === 3 * MMD, `"${sold.success}"; seller ${mmd(s0)} -> ${mmd(s1)}`);
-    const row = await settled(plain, async () => (await buyer.orders()).find((o) => o.material === MATERIAL), (o) => o?.remaining === '1 of 2');
+    const row = await settled(plain, async () => (await buyer.orders()).find((o) => sameMaterial(o.material, MATERIAL)), (o) => o?.remaining === '1 of 2');
     ctx.require(row?.remaining === '1 of 2', `the order row does not show the fill: ${row?.remaining ?? 'no row'}`);
     const cancelled = await buyer.cancelOrder(MATERIAL);
     await ctx.sleep(1500);

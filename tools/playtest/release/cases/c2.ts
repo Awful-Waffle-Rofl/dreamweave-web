@@ -11,20 +11,30 @@ const VENDOR_WCID = 34442;
 const NEARBY = '(window.__acAgent.observe({ radius: 30, max: 40 }).nearby || []).map((o) => ({ guid: o.guid, name: o.name }))';
 const seen = (c: ReleaseClient): Promise<Array<{ guid: number; name: string }>> => c.evaluate<Array<{ guid: number; name: string }>>(NEARBY);
 
-/** The plan's vendor stands at 0x00AF0139 50 -13. A server whose world lacks it gets one made by staff (same weenie), removed afterwards. */
+/**
+ * The plan's vendor stands at 0x00AF0139 50 -13. Where the runner arrives without it, staff makes one (same weenie) and removes it afterwards.
+ * Review note 17 (left): a missing placed vendor ends as a part for a person, not as blocked.
+ */
 async function spawnVendorIfMissing(ctx: CaseContext, staff: ReleaseClient, plain: ReleaseClient): Promise<void> {
-  const find = async (c: ReleaseClient): Promise<number | null> => (await seen(c)).find((o) => o.name === VENDOR)?.guid ?? null;
-  if ((await plain.waitFor(() => find(plain), 12_000)) !== null) return;
+  const vendors = async (c: ReleaseClient): Promise<number[]> => (await seen(c)).filter((o) => o.name === VENDOR).map((o) => o.guid);
+  if ((await plain.waitFor(async () => (await vendors(plain)).length > 0, 12_000)) !== null) return;
   const names = (await seen(plain)).map((o) => o.name).join(', ') || 'nothing';
-  await staff.send(`@create ${VENDOR_WCID}`, { timeoutMs: 4000, quietMs: 800 });
-  const guid = await plain.waitFor(() => find(plain), 10_000);
-  ctx.require(guid !== null, `no ${VENDOR} at the plan's spot and @create ${VENDOR_WCID} made none; nearby: ${names}`);
+  const before = await vendors(staff);
+  // Registered before the create, so a time-out in between still removes it. Only vendors that were not there before are deleted.
   ctx.restore('delete the created vendor', async (raw) => {
-    await raw.staff.evaluate(`window.__acAgent.select(${guid})`);
-    await raw.staff.sleep(500);
-    await raw.staff.send('@delete', { timeoutMs: 3000, quietMs: 600 });
+    const made = async (): Promise<number[]> => (await vendors(raw.staff)).filter((g) => !before.includes(g));
+    for (const guid of await made()) {
+      const picked = await raw.staff.evaluate<unknown>(`window.__acAgent.select(${guid})`);
+      // `@delete` acts on the selection: without this one it would delete whatever was selected before.
+      if (picked === false || (picked as { ok?: boolean } | null)?.ok === false) throw new Error(`could not select the created vendor ${guid}; it is still there`);
+      await raw.staff.sleep(700);
+      await raw.staff.send('@delete', { timeoutMs: 3000, quietMs: 600 });
+    }
+    if ((await raw.staff.waitFor(async () => (await made()).length === 0, 8000)) === null) throw new Error('the created vendor is still there');
   });
-  ctx.person(`The placed ${VENDOR} was not at 0x00AF0139 50 -13 on this server (nearby: ${names}); the check ran against one made with @create ${VENDOR_WCID}. Look for the placed one.`);
+  await staff.send(`@create ${VENDOR_WCID}`, { timeoutMs: 4000, quietMs: 800 });
+  ctx.require((await plain.waitFor(async () => (await vendors(plain)).length > 0, 10_000)) !== null, `no ${VENDOR} at the plan's spot and @create ${VENDOR_WCID} made none; nearby: ${names}`);
+  ctx.person(`The placed ${VENDOR} was not at 0x00AF0139 50 -13 where the runner arrived (from the Marketplace, so in realm 1's copy) (nearby: ${names}); the check ran against one made with @create ${VENDOR_WCID}. Look for the placed one.`);
 }
 
 export const c2: ReleaseCase = {

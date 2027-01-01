@@ -26,12 +26,26 @@ export function parseBank(lines: readonly string[]): number | null {
 
 export interface VaultEntry { entry: number; count: number; name: string; listing: number | null }
 
+/**
+ * `/market vault` prints "Item <wcid>" for an entry the vault holds as a count rather than as an object (ACE MarketManager.TryGetVaultEntries:
+ * no object and no name of its own). The wcids the cases put in, by the names they are asked for.
+ */
+export const TEST_ITEMS: Readonly<Record<number, string>> = {
+  44: 'Buckler', 45: 'Leather Cap', 93: 'Round Shield', 118: 'Cap', 296: 'Crown', 303: 'Hand Axe', 314: 'Dagger', 350: 'Broad Sword',
+  1549: 'Scroll of Armor Other', 20631: 'Prismatic Taper',
+};
+
+const itemName = (shown: string): string => TEST_ITEMS[Number(/^Item (\d+)$/.exec(shown)?.[1] ?? NaN)] ?? shown;
+
+/** "Green Garnet" and "GreenGarnet" (the enum name the server sends) are the same material. */
+export const sameMaterial = (a: string, b: string): boolean => a.replace(/\s/g, '').toLowerCase() === b.replace(/\s/g, '').toLowerCase();
+
 /** The numbered lines of `/market vault`. */
 export function parseVault(lines: readonly string[]): VaultEntry[] {
   const out: VaultEntry[] = [];
   for (const l of splitLines(lines)) {
     const m = /^(?:\[MARKET\] )?(\d+)\. (\d+) x (.+?)(?:\s+\[listed #(\d+), .*\])?$/.exec(l);
-    if (m) out.push({ entry: Number(m[1]), count: Number(m[2]), name: m[3]!, listing: m[4] === undefined ? null : Number(m[4]) });
+    if (m) out.push({ entry: Number(m[1]), count: Number(m[2]), name: itemName(m[3]!), listing: m[4] === undefined ? null : Number(m[4]) });
   }
   return out;
 }
