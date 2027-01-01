@@ -140,11 +140,14 @@ describe('ported NavProgressTests', () => {
 
     const home = held(jumpRoute());
     teleport(home, landing);
-    home.landing(target);
+    // Differs from the server on purpose: the client does not know in which realm it was put down, so it asks once.
+    teleport(home, target);
+    expect([asked(home), home.last.reason]).toEqual([1, 'wrong-realm']);
+    home.snapshot([walk(target)]);
     home.position(target);
     expect(home.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
     home.pass(5000);
-    expect(asked(home)).toBe(0);
+    expect(asked(home)).toBe(1);
   });
 
   it('Arrived_while_still_on_a_jump_step (5 m on the client, 10 m on the server)', () => {
@@ -390,9 +393,38 @@ describe('a place that exists in two realms at the same cell and point', () => {
     s.snapshot(outAndBack());
     s.pass(3000);
     s.position(nearSpot);
+    expect([s.route.kind, asked(s), s.last.reason]).toEqual(['pending', 1, 'wrong-realm']);
     s.snapshot([inRealm(walk(spot), 1)]);
     s.position(spot);
     expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('the answer to an ask from the spot counts for the spot, though the player has walked out of reach of it by then', () => {
+    const s = new Sim();
+    s.position(hall);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot(outAndBack());
+    s.pass(3000);
+    for (let i = 0; i < 8; i++) {
+      s.position(nearSpot);
+      s.pass(2000);
+      s.position(hall);
+      if (s.route.kind === 'pending') s.snapshot(outAndBack());
+    }
+    expect([s.route.kind, asked(s), s.notes]).toEqual(['route', 1, []]);
+  });
+
+  it('a portal off a route that never left the realm onto the spot asks too: it may have crossed over', () => {
+    const s = new Sim();
+    s.position(hall);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot([inRealm(walk(spot), 0)]);
+    teleport(s, spot);
+    expect([s.route.kind, asked(s), s.last.reason]).toEqual(['pending', 1, 'wrong-realm']);
+    s.snapshot(outAndBack());
+    s.position(spot);
+    s.pass(60_000);
+    expect([s.route.kind, asked(s)]).toEqual(['route', 1]);
   });
 
   it('a portal off the route onto the spot asks which copy it is, also when the route was planned at the spot', () => {
@@ -414,6 +446,15 @@ describe('a place that exists in two realms at the same cell and point', () => {
     s.snapshot(outAndBack());
     s.pin(null);
     expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.TargetGone });
+
+    // While the server is being asked about the spot, it is not known to be the target.
+    const asking = new Sim();
+    asking.position(hall);
+    asking.start({ pin: pinAt(spot) });
+    asking.snapshot(outAndBack());
+    asking.position(nearSpot);
+    asking.pin(null);
+    expect(asking.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.TargetGone });
 
     // No route held yet: the pin's own flag says it is in another realm.
     const waiting = new Sim();
