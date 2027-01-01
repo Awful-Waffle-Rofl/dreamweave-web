@@ -14,6 +14,7 @@ import { b11 } from './b11.ts';
 import { b12 } from './b12.ts';
 import { b14 } from './b14.ts';
 import { b15 } from './b15.ts';
+import { b16 } from './b16.ts';
 import { c1 } from './c1.ts';
 import { c2 } from './c2.ts';
 import { c3 } from './c3.ts';
@@ -48,6 +49,7 @@ export const CASES: readonly ReleaseCase[] = [
   b12,
   b14,
   b15,
+  b16,
   c1,
   c2,
   c3,
