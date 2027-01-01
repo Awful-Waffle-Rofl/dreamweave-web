@@ -10,8 +10,7 @@
  *     room is only looked up again from inside a building footprint, so it never came back: the client drew the open
  *     sea from 48 m under it (@loc 0x200E0015 [52.76 113.12 -47.6], which is the mine's hub room 0x200F09EF).
  *  2. The object ring followed the block under the body's world position. Past y -240 that hid 0x200F's rooms and
- *     past y -576 it unloaded them, collision included. Retail's ring follows the position's cell id, whose block
- *     stays 0x200F for the whole mine.
+ *     past y -576 it unloaded them, collision included. In a sealed room it now stays on the block that owns the room.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
@@ -29,17 +28,21 @@ const OX = 0x20 * 192, OY = 0x0f * 192;
 const MINE_HUB = 0x200f09ef;
 const point = (): RingPoint => ({ x: 0, z: 0, blockX: 0, blockY: 0 });
 
-describe('objectRingPoint - the object ring follows the block of the body\'s cell', () => {
+const sealed = (): boolean => false;
+describe('objectRingPoint - in a sealed room the object ring stays on the block that owns the room', () => {
   it('outdoors: the body itself', () => {
-    expect(objectRingPoint(0, OX + 50, OY - 700, point())).toEqual({ x: OX + 50, z: OY - 700, blockX: 0x20, blockY: 0x0b });
-    expect(objectRingPoint(0x200f0015, OX + 50, OY - 1, point())).toMatchObject({ blockX: 0x20, blockY: 0x0e }); // a land cell id is not a room
+    expect(objectRingPoint(0, sealed, OX + 50, OY - 700, point())).toEqual({ x: OX + 50, z: OY - 700, blockX: 0x20, blockY: 0x0b });
+    expect(objectRingPoint(0x200f0015, sealed, OX + 50, OY - 1, point())).toMatchObject({ blockX: 0x20, blockY: 0x0e }); // a land cell id is not a room
   });
   it('in a room inside its own block: the body itself', () => {
-    expect(objectRingPoint(0x200f0100, OX + 50, OY + 60, point())).toEqual({ x: OX + 50, z: OY + 60, blockX: 0x20, blockY: 0x0f });
+    expect(objectRingPoint(0x200f0100, sealed, OX + 50, OY + 60, point())).toEqual({ x: OX + 50, z: OY + 60, blockX: 0x20, blockY: 0x0f });
+  });
+  it('in a room that sees outside, past its block: the body itself, as before', () => {
+    expect(objectRingPoint(0x200f0101, (id) => id === 0x200f0101, OX + 50, OY - 28, point())).toEqual({ x: OX + 50, z: OY - 28, blockX: 0x20, blockY: 0x0e });
   });
   it('in a room past any edge of its block: held inside that block', () => {
     for (const [dx, dz] of [[50, -927], [-180, -500], [540, 60], [50, 400], [192, 192]]) {
-      const p = objectRingPoint(MINE_HUB, OX + dx, OY + dz, point());
+      const p = objectRingPoint(MINE_HUB, sealed, OX + dx, OY + dz, point());
       expect([p.blockX, p.blockY], `${dx},${dz}`).toEqual([0x20, 0x0f]);
       expect(p.x >= OX && p.x < OX + 192 && p.z >= OY && p.z < OY + 192, `${dx},${dz}`).toBe(true);
     }

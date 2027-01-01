@@ -217,7 +217,7 @@ describe('LandblockObjectStreamer — load registers, unload retires', () => {
       h.streamer.loadNow(0x20, 0x0f);
       const at: Array<[number, boolean, boolean]> = []; // blocks south, shown, collision kept
       for (let dz = 60; dz >= -900; dz -= 20) {
-        const p = objectRingPoint(cell, 0x20 * 192 + 50, 0x0f * 192 + dz, { x: 0, z: 0, blockX: 0, blockY: 0 });
+        const p = objectRingPoint(cell, () => false, 0x20 * 192 + 50, 0x0f * 192 + dz, { x: 0, z: 0, blockX: 0, blockY: 0 });
         h.streamer.pump(p.blockX, p.blockY, { x: p.x, z: p.z, dirX: 0, dirZ: -1 });
         at.push([dz, h.streamer.surfaceCellRecord.blocks.has(KEY) && h.shown.has(KEY), h.cellKeys.has(ROOM)]);
       }

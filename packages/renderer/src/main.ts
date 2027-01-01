@@ -3157,7 +3157,7 @@ async function main() {
   let currentSurfaceCellId = 0;           // full 32-bit cell id; 0 = outdoors
   const ringPoint: RingPoint = { x: 0, z: 0, blockX: 0, blockY: 0 }; // playerRingPoint's scratch
   /** Where the object ring is centred for the player now (world/objectRingPoint.ts). */
-  const playerRingPoint = (): RingPoint => objectRingPoint(playerInDungeon ? 0 : currentSurfaceCellId, playerWorldX, playerWorldZ, ringPoint);
+  const playerRingPoint = (): RingPoint => objectRingPoint(playerInDungeon ? 0 : currentSurfaceCellId, isCellSeenOutside, playerWorldX, playerWorldZ, ringPoint);
   let surfaceCellZeroFrames = 0;          // debounce for transient containment misses
   // CORE.14.b.1 — reused per-frame view state for portal gating (alloc-free)
   let surfacePortalGatingEnabled = true; // acDebug A/B toggle for verification
@@ -23859,7 +23859,7 @@ async function main() {
         // The object ring stays on the CHARACTER's block (retail LScape::update_loadpoint), so objects load no later
         // than before and the sync ring is the character's block +/-1; only HIDING a block has hysteresis (the streamer's
         // `viewer`-keyed band: hidden once the character is 48 m past the ring's edge).
-        // In a walk-in interior it is the cell's own block, as in retail (objectRingPoint.ts).
+        // In a sealed room of a walk-in interior it is the block that owns the room (objectRingPoint.ts).
         const { blockX: pbx, blockY: pby, x: ringX, z: ringZ } = playerRingPoint();
         // BUG.scenery-pop-in-order — the load order leans toward where the
         // character faces (OutdoorMovement's forward: −sin yaw, −cos yaw).

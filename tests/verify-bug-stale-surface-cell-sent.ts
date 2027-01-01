@@ -118,6 +118,17 @@ describe('MovementSync — an outgoing position never names a surface room the b
     expect(corrected).toEqual([[0xa9b40162, f.cellId >>> 0]]);
   });
 
+  it.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('the same with the room registered, as main.ts wires it: measured from the real room', async () => {
+    const { buildLandblockWorld } = await import('./_harness/a9b4-world.js');
+    const dc = (await buildLandblockWorld(0xa9, 0xb4, { interiors: true }))({ slidingNormal: null }).outdoorCollision as DungeonCollision;
+    expect(dc.hasCell(0xa9b40162)).toBe(true);
+    const { ms, corrected } = sync();
+    ms.surfaceCellNear = (cell, x, z, reach) => dc.bodyNearCell(cell, x, z, reach);
+    ms.update(IDLE, at(A9B3.x, A9B3.y, { surfaceCell: 0xa9b40162 }), 1000);
+    expect(ms.lastSentFrame!.cellId >>> 16).toBe(0xa9b3);
+    expect(corrected.length).toBe(1);
+  }, 120_000);
+
   it('counted once while the same stale room keeps coming (a frame builds its position twice)', () => {
     const { ms, corrected } = sync();
     ms.update(IDLE, at(A9B3.x, A9B3.y, { surfaceCell: 0xa9b40162 }), 1000);
