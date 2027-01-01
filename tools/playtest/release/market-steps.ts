@@ -71,7 +71,7 @@ export async function market(c: ReleaseClient, command: string, until: RegExp): 
 }
 
 export async function vault(c: ReleaseClient): Promise<VaultEntry[]> {
-  return parseVault(await market(c, '/market vault', /vault|\[MARKET\]/i));
+  return parseVault(await market(c, '/market vault', /\[MARKET\]/));
 }
 
 /** In the Marketplace, `/mule`, then sell the pack items `guids` to the vendor that appears: that is a deposit. */
@@ -112,7 +112,10 @@ export async function rejoin(ctx: CaseContext, c: ReleaseClient): Promise<void> 
 }
 
 /** Go to the Marketplace (the vault vendor is only there). */
-export const toMarketplace = (ctx: CaseContext, c: ReleaseClient): Promise<void> => recall(ctx, c, '/mp', MARKETPLACE);
+export async function toMarketplace(ctx: CaseContext, c: ReleaseClient): Promise<void> {
+  // A recall from inside the Marketplace would still be running when the case goes on, and would move the character away from the vendor.
+  if ((await c.self()).cell >>> 16 !== MARKETPLACE) await recall(ctx, c, '/mp', MARKETPLACE);
+}
 
 /** Make each item and put it in the staff's vault. */
 export async function stock(ctx: CaseContext, staff: ReleaseClient, commands: readonly string[]): Promise<void> {

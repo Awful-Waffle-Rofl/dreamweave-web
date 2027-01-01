@@ -16,7 +16,7 @@ describe('release market: chat lines', () => {
   });
 
   it('reads the vault list, one chat message with many lines', () => {
-    const text = '[MARKET] Your vault:\n1. 1 x Salvage (100)\n2. 98 x Prismatic Taper  [listed #7, 2 at 1,000 MMD]\nUse /market list <entry#> <price> [count] to sell one.';
+    const text = '(system) [MARKET] Your vault:\n1. 1 x Salvage (100)\n2. 98 x Prismatic Taper  [listed #7, 2 at 1,000 MMD]\nUse /market list <entry#> <price> [count] to sell one.';
     expect(parseVault([text])).toEqual([
       { entry: 1, count: 1, name: 'Salvage (100)', listing: null },
       { entry: 2, count: 98, name: 'Prismatic Taper', listing: 7 },
