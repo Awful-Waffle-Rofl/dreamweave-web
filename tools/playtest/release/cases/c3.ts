@@ -13,7 +13,9 @@ const SLOT_LINE = /You gain an extra pack slot\. If you do not see it, log out a
 async function property(ctx: CaseContext, staff: ReleaseClient, of: ReleaseClient, name: string): Promise<string> {
   await appraiseClient(ctx, staff, of);
   const lines = await staff.send(`@getproperty PropertyInt.${name}`, { timeoutMs: 4000, quietMs: 700 });
-  return lines.find((l) => l.includes(`${name} =`)) ?? lines.at(-1) ?? 'no answer';
+  const line = lines.find((l) => l.includes(`${name} =`));
+  ctx.require(line, `@getproperty ${name} was not answered: ${tail(lines)}`);
+  return line!;
 }
 const value = (line: string): number => Number(/(-?\d+)\s*$/.exec(line)?.[1] ?? NaN);
 
@@ -28,7 +30,10 @@ async function talk(ctx: CaseContext, c: ReleaseClient): Promise<string[]> {
     last = await c.answerDialog('Yes', { timeoutMs: 3000, after: last });
   }
   await c.sleep(3000);
-  return c.linesSince(since);
+  const lines = await c.linesSince(since);
+  // A missing slot line only means something once Ozawa Nen has answered this talk.
+  ctx.require(found(lines, /Ozawa Nen tells you/), `Ozawa Nen did not answer: ${tail(lines)}`);
+  return lines;
 }
 
 const screen = (c: ReleaseClient): Promise<string> => c.evaluate<string>('String(window.__ac?.gameUI?.uiManager?.currentScreen)');
@@ -61,6 +66,8 @@ export const c3: ReleaseCase = {
     await appraiseClient(ctx, staff, mule);
     await staff.send('@setproperty PropertyInt.AugmentationExtraPackSlot 0', { timeoutMs: 4000, quietMs: 700 });
     await staff.send('@setproperty PropertyInt.ContainersCapacity 7', { timeoutMs: 4000, quietMs: 700 });
+    const aug = await property(ctx, staff, mule, 'AugmentationExtraPackSlot');
+    ctx.require(value(aug) === 0, `the augmentation could not be set back: ${aug}`);
     const old = await property(ctx, staff, mule, 'ContainersCapacity');
     ctx.require(value(old) === 7, `the capacity could not be set back to 7: ${old}`);
     await relog(ctx, mule);

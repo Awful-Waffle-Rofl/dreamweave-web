@@ -8,6 +8,9 @@ import { landblockOf, summon, teleloc, walkTo, type Spot } from './cases/common.
 
 export const MULE_LINE = /A mule cannot make quest progress\./;
 
+/** Only `realm.ts` sets this, for a server that lives as long as the job: server-wide changes and leftovers are harmless there. */
+export const isPrivateServer = (env: Record<string, string | undefined> = process.env): boolean => !!env.AC_REALM_CONTROL;
+
 export const q = (s: string): string => JSON.stringify(s);
 /** The page API takes a guid as a number; a "#hex" string is matched as a name. */
 export const guidArg = (guid: number): string => String(guid >>> 0);

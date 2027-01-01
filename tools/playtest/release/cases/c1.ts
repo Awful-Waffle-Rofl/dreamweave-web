@@ -92,10 +92,12 @@ async function trade(ctx: CaseContext, staff: ReleaseClient, mule: ReleaseClient
   const lines = await mule.linesSince(since);
   ctx.check('an ordinary trade-in works', got && (await held(mule, MUDDY)) === 0 && !found(lines, MULE_LINE), `Muddy Towel ${await held(mule, MUDDY)}, Clean, Dry Towel ${await held(mule, CLEAN)}; chat: ${tail(lines)} (give: ${given.text})`);
 
+  ctx.require(got, 'there is no Clean, Dry Towel to sell');
   await goTo(ctx, staff, RENALD, mule);
   ctx.require(await seen(mule, 'Shopkeeper Renald the Elder'), 'Shopkeeper Renald is not in view');
   const before = await mule.mark();
   const sold = await api(mule, `sell(${q('Clean, Dry Towel')}, null, ${q('Shopkeeper Renald the Elder')})`);
+  ctx.require(sold.ok, `the sale was not sent: ${sold.message}`);
   const gone = (await mule.waitFor(async () => (await held(mule, CLEAN)) === 0, 10_000)) !== null;
   const said = await mule.linesSince(before);
   ctx.check('selling to a vendor works', gone && !found(said, MULE_LINE), `Clean, Dry Towel ${await held(mule, CLEAN)} after the sale; ${sold.message}`);

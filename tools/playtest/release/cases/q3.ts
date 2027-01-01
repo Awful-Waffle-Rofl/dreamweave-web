@@ -11,6 +11,8 @@ const LIFE_NAME = 'Stamped Lifestone Gem';
 const MANSION_NAME = 'Stamped Allegiance Mansion Gem';
 const WATARI = 'Deed-Counter Watari Jun';
 const AT_WATARI = { cell: 0x01f50218, x: 43.9, y: -113.5, z: 0.005, realm: 1 }; // landblock_instance_realm, realm 1
+/** The server's own refusal. The gem's name has "Allegiance" in it, so the client's "Using the ..." line must not count. */
+export const MANSION_REFUSAL = /not in an allegiance/i;
 const AT_STONE = { cell: outdoorCell(0xa9b4, 82.8, 11.8), x: 82.8, y: 11.8, z: 94.01 }; // Holtburg's Life Stone at 81.3, 11.8
 
 async function useGem(c: ReleaseClient, name: string): Promise<string[]> {
@@ -35,9 +37,13 @@ export const q3: ReleaseCase = {
       await staff.send(`@setproperty PropertyInt64.AccountQuestStampCount ${count}`, { timeoutMs: 4000, quietMs: 700 });
       const read = await staff.send('@getproperty PropertyInt64.AccountQuestStampCount', { until: /AccountQuestStampCount =/i, timeoutMs: 6000 });
       ctx.require(found(read, new RegExp(`AccountQuestStampCount = ${count}\\b`)), `the account stamp count was not set to ${count}: ${tail(read)}`);
-      const said = await useThing(ctx, plain, WATARI);
+      const since = await plain.mark();
+      await useThing(ctx, plain, WATARI);
       await plain.sleep(6000);
-      return { life: await held(plain, LIFE_GEM), mansion: await held(plain, MANSION_GEM), lines: said.lines };
+      const lines = await plain.linesSince(since);
+      // "No new gem" only means something once Watari has answered this talk.
+      ctx.require(found(lines, /Watari Jun tells you/), `Watari Jun did not answer at ${count} stamps: ${tail(lines)}`);
+      return { life: await held(plain, LIFE_GEM), mansion: await held(plain, MANSION_GEM), lines };
     };
 
     const under = await talk(1249);
@@ -67,9 +73,9 @@ export const q3: ReleaseCase = {
     const before = (await plain.self()).cell;
     const refused = await useGem(plain, MANSION_NAME);
     const after = (await plain.self()).cell;
-    const why = found(refused, /allegiance/i);
+    const why = found(refused, MANSION_REFUSAL);
     const left = await held(plain, MANSION_GEM);
-    ctx.check('without an allegiance the Mansion gem refuses and says why', why !== null && after >>> 16 === before >>> 16 && left === 1, `${why ?? `no line about allegiance; got: ${tail(refused)}`}; landblock ${hex4(before >>> 16)} -> ${hex4(after >>> 16)}; ${left} gem(s) left`);
+    ctx.check('without an allegiance the Mansion gem refuses and says why', why !== null && after >>> 16 === before >>> 16 && left === 1, `${why ?? 'no refusal from the server'}; all lines: ${tail(refused, 8)}; landblock ${hex4(before >>> 16)} -> ${hex4(after >>> 16)}; ${left} gem(s) left`);
     ctx.person('Mansion gem with an allegiance that owns an open mansion: you land there (needs a monarch with a mansion opened to the allegiance)');
   },
 };

@@ -3,8 +3,8 @@
  * the next solve time back; the row is the character's own and is erased after.
  */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { summon } from './common.ts';
-import { found, selectClient, tail } from '../quest-kit.ts';
+import { tail } from '../quest-kit.ts';
+import { qst, target } from '../quests.ts';
 
 const ROW = 'ViridianPortal2RewardWait';
 
@@ -20,12 +20,14 @@ export const q9: ReleaseCase = {
   needs: { clients: ['staff', 'plain'] },
   timeLimitS: 180,
   async run(ctx: CaseContext) {
-    const { staff, plain } = ctx;
-    await summon(ctx, staff, plain);
-    ctx.restore(`erase ${ROW}`, (raw) => raw.staff.send(`@qst erase ${ROW}`, { timeoutMs: 3000, quietMs: 500 }));
-    await selectClient(ctx, staff, plain);
-    const stamped = await staff.send(`@qst stamp ${ROW} 1`, { until: /stamped|Couldn't/i, timeoutMs: 5000 });
-    ctx.require(found(stamped, /stamped/i), `@qst stamp did not take: ${tail(stamped)}`);
+    const { staff } = ctx;
+    await target(ctx);
+    ctx.restore(`erase ${ROW}`, async (raw) => {
+      const bad = await qst(raw.staff, 'erase', ROW);
+      if (bad) throw new Error(bad);
+    });
+    const bad = await qst(staff, 'stamp', ROW);
+    ctx.require(bad === null, bad ?? '');
     const listed = await staff.send('@qst list ViridianPortal2*', { timeoutMs: 6000, quietMs: 900 });
     const line = listed.join('\n').split('\n').find((l) => l.includes('Can Solve'));
     const secs = line ? solveSeconds(line) : null;

@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import type { Page } from 'playwright';
 import { createCharacterIfNeeded } from '../../../lib/game-session.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { api, clearMonsters, found, goTo, q, tail } from '../quest-kit.ts';
+import { api, clearMonsters, found, goTo, isPrivateServer, q, tail } from '../quest-kit.ts';
 import { ensureHeld } from './common.ts';
 
 const FOCI = 'Foci of Strife';
@@ -65,6 +65,8 @@ export const i6: ReleaseCase = {
   timeLimitS: 360,
   async run(ctx: CaseContext) {
     const { staff } = ctx;
+    // The War Magic character stays on its account and would be that account's next login.
+    ctx.require(isPrivateServer(), 'this case leaves a new level 1 War Magic character on a staff account: it needs a private server');
     const account = ctx.client('mage');
     const name = await warMage(ctx, account);
     const mage = Object.create(account, { name: { get: () => name } }) as ReleaseClient;
@@ -81,9 +83,9 @@ export const i6: ReleaseCase = {
     ctx.require(await mage.waitFor(async () => (await count(mage, FOCI)) === 0, 6000), `the starter Foci was not removed: ${tail(gone)}`);
     await api(mage, `equip(${q('Training Wand')})`);
     await mage.sleep(2000);
+    ctx.restore('smite the drudge', (raw) => clearMonsters(ctx, raw.staff, [mage]));
     await staff.send(`@create ${DRUDGE}`, { timeoutMs: 3000, quietMs: 300 });
     ctx.require(await mage.waitFor(async () => mage.evaluate<boolean>(`window.__acAgent.observe({ radius: 30, max: 60, full: true }).nearby.some((o) => o.name === 'Drudge Skulker')`), 8000), 'the created Drudge Skulker is not in view');
-    ctx.restore('smite the drudge', (raw) => raw.staff.send('@smite all', { timeoutMs: 2000, quietMs: 300 }));
 
     await api(mage, `combatMode('magic')`);
     await mage.sleep(3000);
@@ -95,6 +97,8 @@ export const i6: ReleaseCase = {
     while ((await popups(mage)).length > 0) { if (!(await mage.raw.press('OK'))) break; await mage.sleep(500); }
 
     const repeat = await cast(mage, 'Drudge Skulker');
+    // "No popup" only means something once the server has refused this second cast too.
+    ctx.require(found(repeat, /don't have all the components/i), `the second cast did not reach the server: ${tail(repeat)}`);
     const again = await popups(mage);
     ctx.check('no second popup within a minute', text !== '' && again.length === 0, `${again.length} popup(s) after a second cast; chat: ${tail(repeat)}`);
 
@@ -109,11 +113,16 @@ export const i6: ReleaseCase = {
     let third: string[] = [];
     for (let i = 0; i < 6; i++) {
       third = await cast(mage, 'Drudge Skulker', 8000);
+      ctx.require(found(third, /Casting Flame Bolt I/), `the cast with the Foci was not sent: ${tail(third)}`);
       if (!found(third, /fizzle/i)) break;
     }
-    const bad = found(third, /fizzle|don't have all the components|missing/i);
+    ctx.require(!found(third, /fizzle/i), `six casts in a row fizzled: ${tail(third)}`);
+    const bad = found(third, /don't have all the components|missing/i);
     const words = found(third, /You say, "/);
-    ctx.check('with the Foci the spell goes off', words !== null && !bad && (await popups(mage)).length === 0, `${words ?? 'no spell words'}; chat: ${tail(third)}`);
+    // Words are said before the cast resolves, so the bolt must also have done something.
+    const dead = !(await mage.evaluate<boolean>(`window.__acAgent.observe({ radius: 30, max: 60, full: true }).nearby.some((o) => o.name === 'Drudge Skulker')`));
+    const effect = found(third, /points with Flame Bolt I\b|Drudge Skulker resists your spell/i) ?? (dead ? 'the Drudge Skulker is dead' : null);
+    ctx.check('with the Foci the spell goes off', words !== null && effect !== null && !bad && (await popups(mage)).length === 0, `${words ?? 'no spell words'}; ${effect ?? 'no hit or resist'}; chat: ${tail(third, 6)}`);
     await api(mage, `combatMode('peace')`);
   },
 };

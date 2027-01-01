@@ -4,7 +4,8 @@
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { handOver } from './common.ts';
-import { found, goTo, held, questSteps, seen, selectClient, tail } from '../quest-kit.ts';
+import { found, goTo, held, questSteps, seen, tail } from '../quest-kit.ts';
+import { qst, row, target } from '../quests.ts';
 
 const GUIDE = 'TheWritingsOfJhongMi';
 const WRITINGS = [5060, 5061];
@@ -26,10 +27,10 @@ export const q5: ReleaseCase = {
     const { staff, plain } = ctx;
     await goTo(ctx, staff, AT, plain);
     ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
-    await selectClient(ctx, staff, plain);
+    await target(ctx);
     for (const step of ['key', 'ruin', 'first', 'dai', 'others']) {
-      const said = await staff.send(`@qst stamp QuestTracker:${GUIDE}:${step}`, { until: /stamped|Couldn't|not found/i, timeoutMs: 5000 });
-      ctx.require(found(said, /stamped/i), `@qst stamp of step ${step} did not take: ${tail(said)}`);
+      const bad = await qst(staff, 'stamp', row(GUIDE, step));
+      ctx.require(bad === null, bad ?? '');
     }
     const tracked = await plain.send(`/quest track ${GUIDE}`, { until: /Tracking:|No quest|locked|requires|not /i, timeoutMs: 6000 });
     ctx.require(found(tracked, /Tracking:/), `could not track: ${tail(tracked)}`);
@@ -51,6 +52,8 @@ export const q5: ReleaseCase = {
     ctx.check('1 of 2 after the first, and the step stays open', count !== undefined && half.current.includes('two writings'), `count line: ${count ?? 'none'}; current: ${half.current || 'none'}; log: ${tail(half.lines, 6)}`);
     await give(WRITINGS[1]!);
     const end = await log(plain);
-    ctx.check('the step is finished after the second', !end.current.includes('two writings'), `current: ${end.current || 'none'}; log: ${tail(end.lines, 6)}`);
+    // An empty or refused answer has no current step either, so the finished state must be named.
+    const finished = end.lines.some((l) => /\(complete\)/.test(l) || (/^\s*(\([a-z]+\)\s*)?\[x\]/i.test(l) && l.includes('two writings')));
+    ctx.check('the step is finished after the second', finished && !end.current.includes('two writings'), `current: ${end.current || 'none'}; log: ${tail(end.lines, 6)}`);
   },
 };

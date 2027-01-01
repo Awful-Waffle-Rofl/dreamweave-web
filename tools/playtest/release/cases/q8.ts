@@ -1,50 +1,78 @@
 /**
  * Q-8: creature directions go to a place the creature reliably stands (ACE #2910). The plan's step (Overlord's Sword, Tumerok Major)
- * pins the fort door from its text, so the creature lookup is asked with `@test navto`: landblock 0xDB76, not the camp at 0xF45A.
+ * pins the fort door from its text, so the creature lookup itself is asked: `@test navto npc` with the creature list of the change.
+ * The reply names the winning cell. It is asked several times from each place, so a random pick would show: from beside the
+ * standing Tumerok Major (landblock 0xDB76) and from beside the 1 percent High Tumerok camp (landblock 0xF45A).
  */
-import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { routeSummary, type RouteStep } from './route.ts';
-import { found, goTo, outdoorCell, questSteps, selectClient, tail } from '../quest-kit.ts';
+import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
+import { found, goTo, outdoorCell, tail, type Place } from '../quest-kit.ts';
+import { landblockOf } from './common.ts';
 
-const GUIDE = 'OverlordsSword';
-const HOLTBURG = { cell: outdoorCell(0xa9b4, 82.8, 11.8), x: 82.8, y: 11.8, z: 94.01, realm: 0 };
 // The creature list of ACE #2910's own check.
 const TUMEROKS = '23565,226,2482,4104,229,4103,6014,228';
-const NAV = '(() => { const d = window.acDebug; return d && d.navState ? d.navState() : "missing"; })()';
-type Nav = { kind: string; reason?: number; steps?: RouteStep[] };
+const ASKS = 5;
+const BY_MAJOR: Place = { cell: outdoorCell(0xdb76, 150, 80), x: 150, y: 80, z: 17, realm: 0 };
+const BY_CAMP: Place = { cell: 0xf45a0032, x: 151.1, y: 30, z: 90, realm: 0 };
+
+const ANSWER = /\bnavto (OK|ERR|PEND)\b/;
+
+export interface NavtoReply { status: 'OK' | 'ERR' | 'PEND'; cell: string | null; line: string }
+
+/**
+ * The `@@T1 ... navto` answer among chat lines, or null. Only OK is a route: an ERR (no route) carries the destination cell too, and
+ * PEND means the server is still loading and expects the same request again.
+ */
+export function navtoReply(lines: readonly string[]): NavtoReply | null {
+  for (const l of lines) {
+    const status = ANSWER.exec(l)?.[1] as NavtoReply['status'] | undefined;
+    if (status) return { status, cell: /\bcell=([0-9A-F]{8})\b/.exec(l)?.[1] ?? null, line: l.slice(Math.max(0, l.indexOf('@@T1'))) };
+  }
+  return null;
+}
+
+interface Pick { cell: string; line: string }
+
+/** Ask `ASKS` times; a PEND answer is asked again. */
+async function ask(ctx: CaseContext, staff: ReleaseClient, from: string, at: Place): Promise<Pick[]> {
+  const picks: Pick[] = [];
+  for (let tries = 0; picks.length < ASKS && tries < ASKS + 8; tries++) {
+    // The route starts where the asker stands, so each ask proves it is still there and alive.
+    const me = await staff.self();
+    ctx.require(!me.dead && landblockOf(me.cell) === landblockOf(at.cell), `${staff.name} is not at ${from} when asking: cell 0x${(me.cell >>> 0).toString(16)}${me.dead ? ', dead' : ''}`);
+    const seq = `q8${from}${tries}`;
+    const lines = await staff.send(`@test #${seq} navto npc ${TUMEROKS}`, { until: new RegExp(`@@T1 ${seq} ${ANSWER.source}`), timeoutMs: 30_000 });
+    const reply = navtoReply(lines.filter((l) => l.includes(`@@T1 ${seq} `)));
+    if (reply?.status === 'PEND') { await staff.sleep(4000); continue; }
+    ctx.require(reply?.status === 'OK' && reply.cell, `@test navto gave no route from ${from}: ${reply?.line ?? (lines.slice(-4).join(' | ') || 'no answer')}`);
+    ctx.log(`  from ${from} (standing in 0x${(me.cell >>> 0).toString(16)}), ask ${picks.length + 1}: ${reply!.line}`);
+    picks.push({ cell: reply!.cell!, line: reply!.line });
+    await staff.sleep(1500);
+  }
+  ctx.require(picks.length === ASKS, `only ${picks.length} of ${ASKS} asks from ${from} were answered`);
+  return picks;
+}
+
+const lb = (cell: string): string => cell.slice(0, 4);
+const list = (picks: Pick[]): string => picks.map((p) => p.cell).join(', ');
 
 export const q8: ReleaseCase = {
   id: 'Q-8',
   title: 'Creature directions pick a steady spot',
-  needs: { clients: ['staff', { role: 'plain', level: 80 }] },
+  needs: { clients: ['staff'] },
   timeLimitS: 240,
   async run(ctx: CaseContext) {
-    const { staff, plain } = ctx;
-    // From the open world by Holtburg: the Marketplace is its own realm.
-    await goTo(ctx, staff, HOLTBURG, plain);
-    ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
-    await selectClient(ctx, staff, plain);
-    for (const step of ['priest', 'gladiator']) {
-      const said = await staff.send(`@qst stamp QuestTracker:${GUIDE}:${step}`, { until: /stamped|Couldn't|not found/i, timeoutMs: 5000 });
-      ctx.require(found(said, /stamped/i), `@qst stamp of step ${step} did not take: ${tail(said)}`);
-    }
-    const tracked = await plain.send(`/quest track ${GUIDE}`, { until: /Tracking:|No quest|locked|requires|not /i, timeoutMs: 6000 });
-    ctx.require(found(tracked, /Tracking:/), `could not track: ${tail(tracked)}`);
-    const next = await plain.send('/quest next', { timeoutMs: 6000, quietMs: 900 });
-    ctx.require(questSteps(next).current.some((l) => l.includes('Tumerok Major')), `not on the Tumerok Major step: ${tail(next)}`);
-    await plain.sleep(1500);
-    const since = await plain.mark();
-    await plain.evaluate('window.acDebug.navStop()');
-    await plain.evaluate('window.acDebug.navDirections()');
-    const state = await plain.waitFor(async () => { const s = await plain.evaluate<Nav>(NAV); return s.kind === 'route' || (s.kind === 'cleared' && s.reason !== undefined) ? s : null; }, 20_000);
-    const steps = state?.steps ?? [];
-    // The step's own Directions go to the map position its text names (the fort door), whatever creatures live elsewhere, so
-    // they are recorded and not judged. The creature lookup the change altered is read with the command from the change itself.
-    ctx.log(`  the page's Directions: ${state?.kind === 'route' && steps.length > 0 ? routeSummary(steps) : `no route (${state?.kind ?? 'no answer'} ${state?.reason ?? ''}); chat: ${tail(await plain.linesSince(since), 3)}`}`);
-    const said = await staff.send(`@test navto npc ${TUMEROKS}`, { timeoutMs: 20_000, quietMs: 3000 });
-    const text = said.join(' | ');
-    ctx.require(/db76|f45a|0x[0-9a-f]{8}/i.test(text), `@test navto gave no route: ${tail(said, 6)}`);
-    ctx.check('the route goes to landblock 0xDB76, not to 0xF45A', /db76/i.test(text) && !/f45a/i.test(text), `@test navto npc ${TUMEROKS}: ${text.slice(0, 600)}`);
-    await plain.evaluate('window.acDebug.navStop()');
+    const { staff } = ctx;
+    // The Tumeroks at both places are strong enough to kill the asker.
+    ctx.restore('attackable again', (raw) => raw.staff.send('@attackable on', { timeoutMs: 3000, quietMs: 500 }));
+    const calm = await staff.send('@attackable off', { until: /Monsters will only attack you if provoked/i, timeoutMs: 5000 });
+    ctx.require(found(calm, /only attack you if provoked/i), `@attackable off did not take: ${tail(calm)}`);
+    await goTo(ctx, staff, BY_MAJOR);
+    const near = await ask(ctx, staff, 'db76', BY_MAJOR);
+    ctx.check('the route goes to landblock 0xDB76', near.every((p) => lb(p.cell) === 'DB76'), `${ASKS} asks from beside the Tumerok Major: ${list(near)}; first reply: ${near[0]!.line}`);
+    await goTo(ctx, staff, BY_CAMP);
+    const camp = await ask(ctx, staff, 'f45a', BY_CAMP);
+    ctx.check('from beside the random camp the route still does not go to 0xF45A', camp.every((p) => lb(p.cell) !== 'F45A'), `${ASKS} asks from 0xF45A: ${list(camp)}; first reply: ${camp[0]!.line}`);
+    ctx.check('the same spot every time', new Set(near.map((p) => p.cell)).size === 1 && new Set(camp.map((p) => p.cell)).size === 1, `from 0xDB76: ${list(near)}; from 0xF45A: ${list(camp)}`);
+    ctx.person("on the Tumerok Major step of Overlord's Sword, ask for Directions and see where they lead: the script judges the creature lookup, not the step's own pin");
   },
 };

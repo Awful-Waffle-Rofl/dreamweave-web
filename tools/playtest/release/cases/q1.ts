@@ -3,7 +3,7 @@
  * (ACE #2931). The character is a new one raised to the quest's level by staff. Control: the gateway is inert before the quest.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { clearMonsters, found, goTo, held, hex4, landblock, movedTo, questSteps, seen, selectClient, tail, useThing } from '../quest-kit.ts';
+import { clearMonsters, found, goTo, held, hex4, isPrivateServer, landblock, movedTo, questSteps, seen, selectClient, tail, useThing } from '../quest-kit.ts';
 
 const RESONATOR = 40808;
 const NED = 'Ned the Clever';
@@ -13,9 +13,16 @@ const AT_GATE = { cell: 0x0110028a, x: 40, y: -137.5, z: 12.06 };
 const AT_NED = { cell: 0x80900163, x: 107.1, y: 35.6, z: 123.71 };
 const AT_DEPOSIT = { cell: 0x7f020107, x: 40, y: -18, z: 0.1 };
 
-async function steps(c: ReleaseClient): Promise<{ current: string[]; done: string[]; lines: string[] }> {
+async function steps(ctx: CaseContext, c: ReleaseClient): Promise<{ current: string[]; done: string[]; lines: string[] }> {
   const lines = await c.send('/quest next', { timeoutMs: 6000, quietMs: 900 });
+  ctx.require(lines.length > 0, '/quest next was not answered');
   return { ...questSteps(lines), lines };
+}
+
+async function rate(c: ReleaseClient): Promise<number | null> {
+  const lines = await c.send('@fetchdouble quest_mindelta_rate', { until: /quest_mindelta_rate - /i, timeoutMs: 5000 });
+  const value = /quest_mindelta_rate - .*: (\S+)\s*$/i.exec(found(lines, /quest_mindelta_rate - /i) ?? '')?.[1];
+  return value === undefined ? null : Number(value);
 }
 
 export const q1: ReleaseCase = {
@@ -69,19 +76,25 @@ export const q1: ReleaseCase = {
 
     // Second run. The 20 hour timer must run out with its stamp still there: the tracker measures the new run from that
     // stamp, so erasing it makes the old run's steps count again. Only a private server may change the server-wide rate.
-    ctx.require(process.env.AC_REALM_CHARACTERS, 'running out the 20 hour timer needs a private server (@modifydouble quest_mindelta_rate)');
-    ctx.restore('quest rate back to 1', (raw) => raw.staff.send('@modifydouble quest_mindelta_rate 1', { timeoutMs: 3000, quietMs: 500 }));
+    ctx.require(isPrivateServer(), 'running out the 20 hour timer needs a private server (@modifydouble quest_mindelta_rate)');
+    const old = await rate(staff);
+    ctx.require(old !== null, 'the quest timer rate could not be read');
+    ctx.restore(`quest rate back to ${old}`, async (raw) => {
+      await raw.staff.send(`@modifydouble quest_mindelta_rate ${old}`, { timeoutMs: 3000, quietMs: 500 });
+      const now = await rate(raw.staff);
+      if (now !== old) throw new Error(`quest_mindelta_rate is ${now}, not ${old}`);
+    });
     await staff.send('@modifydouble quest_mindelta_rate 0.00001', { timeoutMs: 4000, quietMs: 700 });
-    const rate = await staff.send('@fetchdouble quest_mindelta_rate', { until: /quest_mindelta_rate -/i, timeoutMs: 5000 });
-    ctx.require(found(rate, /(1E-05|0\.00001)\s*$/i), `the quest timer rate did not change: ${tail(rate)}`);
+    const short = await rate(staff);
+    ctx.require(short === 0.00001, `the quest timer rate did not change: ${short}`);
     await plain.sleep(3000);
     await goTo(ctx, staff, AT_NED, plain);
-    const ready = await steps(plain);
+    const ready = await steps(ctx, plain);
     ctx.log(`  timer over, before talking to Ned: current ${ready.current.join(' | ') || 'none'}; ${ready.done.length} done step(s)`);
     ctx.require(await seen(plain, NED), 'Ned the Clever is not in view');
     await resonator();
     await plain.sleep(2000);
-    const second = await steps(plain);
+    const second = await steps(ctx, plain);
     const dirty = second.done.filter((l) => !l.includes('Speak with Ned'));
     ctx.check('the second run starts at the first step, with no step carried over', second.current.some((l) => l.includes('Nexus Portal')) && dirty.length === 0, `current: ${second.current.join(' | ') || 'none'}; done: ${second.done.join(' | ') || 'none'}; answer: ${tail(second.lines, 3)}`);
     await plain.send(`/quest untrack`, { timeoutMs: 3000, quietMs: 500 });
