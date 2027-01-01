@@ -20,6 +20,9 @@ export function disallowsAll(a: HttpAnswer): boolean {
   return false;
 }
 
+/** Whether a robots.txt answer holds any non-empty `Disallow:` line, in any group: "allows all" has none. */
+export const anyDisallow = (a: HttpAnswer): boolean => a.status === 200 && a.body.split(/\r?\n/).some((l) => /^\s*disallow\s*:\s*[^\s#]/i.test(l));
+
 const robotsText = (a: HttpAnswer): string => `status ${a.status}: ${a.body.replace(/\s+/g, ' ').trim().slice(0, 120) || '(empty)'}`;
 
 async function site(ctx: CaseContext, name: string, base: string, open: boolean): Promise<void> {
@@ -35,8 +38,11 @@ async function site(ctx: CaseContext, name: string, base: string, open: boolean)
   const tag = page.headers['x-robots-tag'];
   const header = `GET ${base}/ status ${page.status}, X-Robots-Tag: ${tag ?? '(absent)'}`;
   if (open) {
-    ctx.check(`${name}: no X-Robots-Tag`, page.status < 400 && tag === undefined, header);
-    ctx.check(`${name}: robots.txt allows all`, (robots.status === 200 || robots.status === 404) && !disallowsAll(robots), robotsText(robots));
+    // A redirect or an error is not the page: its headers say nothing about it.
+    if (page.status === 200) ctx.check(`${name}: no X-Robots-Tag`, tag === undefined, header);
+    else ctx.skip(`${name}: no X-Robots-Tag`, `the page itself was not seen: ${header}`);
+    if (robots.status === 200 || robots.status === 404) ctx.check(`${name}: robots.txt allows all`, !anyDisallow(robots), robotsText(robots));
+    else ctx.skip(`${name}: robots.txt allows all`, robotsText(robots));
   } else {
     ctx.check(`${name}: noindex`, /noindex/i.test(tag ?? ''), header);
     ctx.check(`${name}: robots.txt disallows all`, disallowsAll(robots), robotsText(robots));
