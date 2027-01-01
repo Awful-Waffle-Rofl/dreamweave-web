@@ -334,6 +334,7 @@ function arrived(s: WatchState): void {
 function askAgain(s: WatchState, reason: AskReason, drop: boolean): void {
   const t = s.trip!;
   t.queued = reason;
+  t.askedAtTarget = false; // arriveOnFoot sets it for its own ask
   t.retry = null;
   t.lastJumpAt = null;
   if (drop) {
@@ -519,8 +520,10 @@ function pinGone(s: WatchState, out: Out, last: WatchPin, movedOn: boolean): voi
   const step = route.kind === 'route' ? route.steps[route.steps.length - 1]! : null;
   const target: WatchPos = step ? startOf(step) : last;
   const dungeon = step ? (step.flags & NavStepFlag.Indoor) !== 0 : false;
-  // Near the spot in another realm is not near the target. (An agent's walk ends its trip itself, as below.)
-  const otherCopy = !t.autoPlay && (last.otherRealm || t.askedAtTarget || (route.kind === 'route' && !inRightCopy(t, route)));
+  // Near the spot in another realm is not near the target. (An agent's walk ends its trip itself, as below.) A player pin is flagged there,
+  // and the server clears a reached one only in its own realm; the quest pin (indicator 0) carries no flag when it names no realm.
+  const questElsewhere = t.indicator === 0 && (t.askedAtTarget || (route.kind === 'route' && !inRightCopy(t, route)));
+  const otherCopy = !t.autoPlay && (last.otherRealm || questElsewhere);
   if (!otherCopy && s.me && flatDistance(s.me, target) <= PIN_GONE_NEAR_M) {
     // On the floor below or above: the held route still knows where the target is. An agent's walk ends the trip itself.
     if (!atPlace(s.me, target, dungeon, PIN_GONE_NEAR_M) || t.autoPlay) return;

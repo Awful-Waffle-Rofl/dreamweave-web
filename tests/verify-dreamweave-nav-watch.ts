@@ -439,29 +439,63 @@ describe('a place that exists in two realms at the same cell and point', () => {
     expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
   });
 
-  it('a pin taken away beside the spot in the other copy is not arrival', () => {
-    const s = new Sim();
-    s.position(spot);
-    s.start({ pin: pinAt(spot) });
-    s.snapshot(outAndBack());
-    s.pin(null);
-    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.TargetGone });
+  it('a quest pin that goes away beside the spot in the other copy is not arrival', () => {
+    const gone = { kind: 'cleared', indicator: 0, reason: NavClearReason.TargetGone };
+    const quest = (from: WatchPos): Sim => {
+      const s = new Sim();
+      s.position(from);
+      s.start({ pin: pinAt(spot), indicator: 0 });
+      s.answer({ steps: outAndBack(), indicator: 0 });
+      return s;
+    };
+    const standing = quest(spot);
+    standing.pin(null, 0);
+    expect(standing.route).toEqual(gone);
 
     // While the server is being asked about the spot, it is not known to be the target.
-    const asking = new Sim();
-    asking.position(hall);
-    asking.start({ pin: pinAt(spot) });
-    asking.snapshot(outAndBack());
+    const asking = quest(hall);
     asking.position(nearSpot);
-    asking.pin(null);
-    expect(asking.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.TargetGone });
+    expect(asking.route.kind).toBe('pending');
+    asking.pin(null, 0);
+    expect(asking.route).toEqual(gone);
 
     // No route held yet: the pin's own flag says it is in another realm.
     const waiting = new Sim();
     waiting.position(spot);
-    waiting.start({ pin: pinAt(spot, true) });
-    waiting.pin(null);
-    expect(waiting.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.TargetGone });
+    waiting.start({ pin: pinAt(spot, true), indicator: 0 });
+    waiting.pin(null, 0);
+    expect(waiting.route).toEqual(gone);
+  });
+
+  it('a player pin that the server clears on reaching it is arrival, also while the spot is being asked about', () => {
+    const s = new Sim();
+    s.position(hall);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot([inRealm(walk(spot), 0)]);
+    s.pass(3000);
+    s.landing(spot);
+    s.position(spot);
+    expect(s.route.kind).toBe('pending');
+    s.pin(null);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('a pin moved while the spot is asked about: the answer for its new place is not an answer about that place', () => {
+    const newSpot = indoor(0x0007, 90, -40);
+    const s = new Sim();
+    s.position(hall);
+    s.start({ pin: pinAt(spot) });
+    s.snapshot(outAndBack());
+    s.pass(3000);
+    s.position(nearSpot);
+    s.cleared(NavClearReason.NotReady);
+    s.pin(pinAt(newSpot));
+    s.pass(2500);
+    expect([asked(s), s.last.reason]).toEqual([2, 'pin-moved']);
+    s.snapshot([inRealm(jump(spot, market, NavStepKind.Recall), 1), inRealm(walk(newSpot), 0)]);
+    s.pass(3000);
+    s.position(newSpot);
+    expect([s.route.kind, asked(s), s.last.reason]).toEqual(['pending', 3, 'wrong-realm']);
   });
 });
 
