@@ -73,7 +73,10 @@ export const m7: ReleaseCase = M.watched({
     await M.dress(c, near!.guid, { name: 'Closeby', harmless: true });
     await named(near!.guid, 'Closeby');
     await M.say(c, `@addspell ${ARC}`);
-    await M.runTo(c, start.x, start.y + 55); // still well past the leash, inside an arc's reach
+    await M.runTo(c, start.x, start.y + 62, 30_000, 1); // the plan's 60 m, inside an arc's reach
+    const stood = (await M.things(c)).find((t) => t.guid === far!.guid);
+    const range = stood ? M.groundDistance(stood, await M.me(c)) : NaN;
+    ctx.require(range >= 58 && range <= 62, `the far monster is ${range.toFixed(1)} m from you, not the plan's 60`);
     const wand = await M.ci(ctx, c, 2472);
     await c.evaluate(`window.__acAgent.equip(${wand}).then((r) => r.message)`);
     await c.sleep(2000);
