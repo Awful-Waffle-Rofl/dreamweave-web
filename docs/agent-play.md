@@ -423,8 +423,9 @@ plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit co
 | 3 | 2 of 3 | 11 s | 69 / 95 % |
 | 4 | 1 of 4 | 16 s | 66 / 86 % |
 
-Declare `--mem 6` for 2 groups and give `--group-timeout` room (15 min or more; one case can take 5). Measured on the Linux side:
-MySQL 0.5 GB, each server 0.8 to 1.1 GB, each runner 0.4 to 0.5 GB. The browser (on the Windows side) was not measured.
+Declare `--mem 7` for 2 groups and give `--group-timeout` room (15 min or more; one case can take 5). Measured on the Linux side:
+MySQL 0.5 GB, each server 0.8 to 1.1 GB, each runner 0.4 to 0.5 GB. A later 2-group run on `midrange1` peaked at 7.3 GB for the
+browser (on the Windows side) alone and left 2.1 GB free on the Linux side, hence 7.
 
 **Ready-made characters** (all stand in the open world at Holtburg; each in realm 0; a mule conversion that fails twice leaves `mule` false for that job and the next one builds again):
 
@@ -451,9 +452,25 @@ them, then `market_enabled`, `market_buy_orders_enabled`, `autotest_commands_ena
 
 **Cache.** Each PC keeps `~/.cache/dw-release-realm/`: the pack (by content hash, at most two), the loaded database and the
 characters. The first job on a PC builds the database (about 2.5 minutes) and the characters (about 5 minutes); later jobs copy it.
+Measured for the first job on a new pack (`midrange1`, database 7 minutes, characters 8): about 15 minutes longer, so add that to
+`--budget`.
+
+**Market cases (K-1 to K-5)** also need the market web site, which is not part of this repo. Publish it from `dreamweave-market` at the
+commit the release runs (2026-12-31 release: `9ab927198003a08627c9f4d0ceb0d25aa0b621a0`), stamped with that commit; a site with no stamp
+leaves the cases blocked, and each case logs the stamp:
+
+```
+dotnet publish Source/ACE.Market -c Release -o <dir> -p:SourceRevisionId=$(git rev-parse HEAD)
+```
+
+The cases look in `MARKET_SITE_DIR`, else `<repo>/.market-site` (ignored by git). `sim` sends only files git does not ignore, so for a queue
+job publish into `market-site-publish/` inside the worktree, add `--env MARKET_SITE_DIR=market-site-publish` to `sim submit`, and never
+commit that folder.
 
 **A new release** (new server commit or world backup): build ACE with `dotnet publish Source/ACE.Server -c Release -p:Platform=x64`
-in a sim job, with `Database/` and `Content/` beside the DLL in a folder `ace-server/`, packed as `ace-server-<sha>.tar.xz`; put it
+in a sim job submitted with `--source commit:<sha>` (the realm reads the commit from the build path inside `ACE.Server.dll`, and
+refuses a server built from a worktree), with `Database/` and `Content/` beside the DLL in a folder `ace-server/`, packed as
+`ace-server-<sha>.tar.xz`; put it
 in a folder with the MySQL tarball (`mysql-8.0.x-linux-glibc2.17-x86_64-minimal.tar.xz`, cdn.mysql.com) and the world dump
 (`*ace_world*.sql.gz`, no USE or CREATE DATABASE), refresh `settings.json`, then from the main PC:
 

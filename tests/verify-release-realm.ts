@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { checkFanCommand, groupCommand, mergeReports, parsePlan, worstExit } from '../tools/playtest/realm/fan-lib.ts';
-import { accountEnv, buildCommit, buildMismatch, childEnv, choosePorts, lastRealmId, mergeSettings, mysqlNetworkArgs, realmOfInstance, viteReady, packHash, parseJsonWithComments, readyKey, renderConfig, RESERVED_PORTS, settingsSql, staleEntries, type ReadyCharacter } from '../tools/playtest/realm/lib.ts';
+import { accountEnv, buildCommit, buildMismatch, childEnv, choosePorts, lastRealmId, mergeSettings, mysqlNetworkArgs, realmOfInstance, viteReady, packHash, parseJsonWithComments, readyKey, renderConfig, RESERVED_PORTS, RUN_LINE, staleRunFolder, settingsSql, staleEntries, type ReadyCharacter } from '../tools/playtest/realm/lib.ts';
 
 /** Stands in for a password: this repository is public, so no literal sits beside the field name. */
 const FAKE = 'x';
@@ -188,5 +188,30 @@ describe('the build, the page and the realm', () => {
     expect(realmOfInstance(0)).toBe(0);
     expect(realmOfInstance(0x00010000)).toBe(1);
     expect(realmOfInstance(0x80020007)).toBe(2);
+  });
+});
+
+describe('run folders', () => {
+  it('lets the watchdog act on whole run folder lines only', () => {
+    const line = new RegExp(RUN_LINE);
+    expect(line.test('/home/u/.cache/dw-release-realm/run/123-0a1b2c')).toBe(true);
+    for (const cut of ['/home/u/.cache/dw-release-realm/run/123-0a1b', '/home/u/.cache/dw-release-realm/run/', '/home/u']) expect(line.test(cut)).toBe(false);
+  });
+  it('leaves a fresh watch folder to its watchdog', () => {
+    expect(staleRunFolder('12-watch-ab', false, 5_000)).toBe(false);
+    expect(staleRunFolder('12-watch-ab', false, 90_000)).toBe(true);
+    expect(staleRunFolder('12-0a1b2c', false, 0)).toBe(true);
+    expect(staleRunFolder('12-0a1b2c', true, 90_000)).toBe(false);
+  });
+});
+
+describe('the processes stack.ts starts', () => {
+  // The rules above are functions; this fails when stack.ts stops calling them.
+  const stack = readFileSync(new URL('../tools/playtest/realm/stack.ts', import.meta.url), 'utf8').replace(/^\s*\/\/.*$|\/\*[\s\S]*?\*\//gm, '');
+  it('gets the MySQL network arguments and the scrubbed environments from lib.ts', () => {
+    expect(stack).toMatch(/\.\.\.mysqlNetworkArgs\(\),/);
+    expect(stack).toMatch(/\.\.\.childEnv\(process\.env, 'ACE_'\)/);
+    expect(stack).toMatch(/const env = childEnv\(process\.env, 'BRIDGE_'\);/);
+    expect(stack).not.toMatch(/--bind-address/);
   });
 });

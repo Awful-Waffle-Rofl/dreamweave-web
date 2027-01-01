@@ -95,6 +95,17 @@ export function lastRealmId(chat: readonly string[]): number | null {
   return null;
 }
 
+// ---- run folders ----
+
+/** A line of the watchdog's list is a run folder only when it ends like this: a half-written one would match more. */
+export const RUN_LINE = '/run/[0-9]+-[0-9a-f]{6}$';
+
+/**
+ * Whether a folder under run/ may be removed: its job is gone. A watch folder must also be a minute stale, because its
+ * watchdog reads it just after the job dies (and touches it every 2 s until then).
+ */
+export const staleRunFolder = (name: string, alive: boolean, ageMs: number): boolean => !alive && (!name.includes('-watch-') || ageMs > 60_000);
+
 // ---- what children get ----
 
 /** The environment without the variables that would reconfigure a child (ACE reads ACE_*, the bridge BRIDGE_*). */

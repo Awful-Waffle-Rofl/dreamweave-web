@@ -10,7 +10,7 @@ import { connect, createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { choosePorts, childEnv, mergeSettings, mysqlNetworkArgs, packHash, readyKey, renderConfig, settingsSql, staleEntries, viteReady, type Pack, type Settings } from './lib.ts';
+import { choosePorts, childEnv, mergeSettings, mysqlNetworkArgs, packHash, readyKey, renderConfig, RUN_LINE, settingsSql, staleEntries, staleRunFolder, viteReady, type Pack, type Settings } from './lib.ts';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(HERE, '..', '..', '..');
@@ -86,11 +86,12 @@ const children = new Set<ChildProcess>();
 // A job killed outright (SIGKILL) runs no teardown, and children in their own groups outlive it: a small shell
 // watches this process, then kills every group it was told of and every process that names a run folder in its
 // environment (the daemons that left their group), and removes those folders.
-const WATCHDOG = 'while kill -0 "$1" 2>/dev/null; do sleep 2; done\n'
+const WATCHDOG = 'while kill -0 "$1" 2>/dev/null; do touch "$2"; sleep 2; done\n'
   + 'while read -r g; do kill -KILL -- "-$g" 2>/dev/null; done < "$2/groups"\n'
-  + 'if [ -s "$2/runs" ]; then\n'
-  + '  grep -lF -f "$2/runs" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | while read -r p; do kill -KILL "$p" 2>/dev/null; done\n'
-  + '  while read -r d; do rm -rf "$d"; done < "$2/runs"\n'
+  + `grep -E '${RUN_LINE}' "$2/runs" > "$2/whole"\n`
+  + 'if [ -s "$2/whole" ]; then\n'
+  + '  grep -lF -f "$2/whole" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3 | while read -r p; do kill -KILL "$p" 2>/dev/null; done\n'
+  + '  while read -r d; do rm -rf "$d"; done < "$2/whole"\n'
   + 'fi\n'
   + 'rm -rf "$2"';
 let watchDir: string | null = null;
@@ -408,7 +409,9 @@ export function pruneCache(): void {
   if (!existsSync(runs)) return;
   for (const name of readdirSync(runs)) {
     const pid = Number(name.split('-')[0]);
-    try { process.kill(pid, 0); } catch { rmSync(join(runs, name), { recursive: true, force: true }); }
+    let alive = true;
+    try { process.kill(pid, 0); } catch { alive = false; }
+    try { if (staleRunFolder(name, alive, Date.now() - statSync(join(runs, name)).mtimeMs)) rmSync(join(runs, name), { recursive: true, force: true }); } catch { /* another job removed it */ }
   }
 }
 
