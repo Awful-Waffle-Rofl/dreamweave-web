@@ -72,20 +72,28 @@ async function directions(ctx: CaseContext, c: ReleaseClient): Promise<{ steps: 
   return { steps: null, why: `no route (${state ? `cleared, reason ${state.reason}` : 'no answer in 20 s'})${chat ? `; chat: ${chat}` : ''}` };
 }
 
-/** Puts the character on the quest's step and asks for Directions. Null with a reason when the step was not reached. */
-async function ask(ctx: CaseContext, q: Quest): Promise<{ steps: RouteStep[] | null; why: string } | { unreached: string }> {
+/** The last `[REALM]` line the character was sent (RealmLine.cs): where it asks from. */
+async function realmOf(c: ReleaseClient): Promise<string> {
+  return (await c.linesSince(0)).filter((l) => l.includes('[REALM]')).at(-1)?.replace(/^.*\[REALM\]/, '[REALM]') ?? 'no [REALM] line seen';
+}
+
+/** Puts the character on the quest's step (`stamp`: false when its rows are already there) and asks for Directions. */
+async function ask(ctx: CaseContext, q: Quest, stamp: boolean): Promise<{ steps: RouteStep[] | null; why: string } | { unreached: string }> {
   const { staff, plain: c } = ctx;
   await c.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 });
-  const rows = [...q.steps.flatMap((s) => [row(q.guide, s), `${row(q.guide, s)}:mark`]), ...(q.erase ?? [])];
-  for (const r of rows) { const bad = await qst(staff, 'erase', r); if (bad) return { unreached: bad }; }
-  for (const s of q.stamp) { const bad = await qst(staff, 'stamp', s); if (bad) return { unreached: bad }; }
+  if (stamp) {
+    await target(ctx); // the staff's selection does not last: take it again before every quest
+    const rows = [...q.steps.flatMap((s) => [row(q.guide, s), `${row(q.guide, s)}:mark`]), ...(q.erase ?? [])];
+    for (const r of rows) { const bad = await qst(staff, 'erase', r); if (bad) return { unreached: bad }; }
+    for (const s of q.stamp) { const bad = await qst(staff, 'stamp', s); if (bad) return { unreached: bad }; }
+  }
   const tracked = await c.send(`/quest track ${q.guide}`, { until: /Tracking:|No quest|locked|can only|requires|needs|not /i, timeoutMs: 6000 });
   const said = tracked.find((l) => l.includes('Tracking:'));
   if (said === undefined) return { unreached: `could not track ${q.guide}: ${tracked.slice(-3).join(' | ') || 'no answer'}` };
   // Chat lines carry their channel ("(system) [>] ..."), and other players' lines can arrive in between: wait for the step itself.
   const since = await c.mark();
   await c.send('/quest next', { until: /\[>\]|not tracking/i, timeoutMs: 8000 });
-  await c.sleep(1000);
+  await c.sleep(800);
   const steps = (await c.linesSince(since)).map((l) => l.replace(/^\([a-z]+\)\s*/i, ''));
   const current = steps.filter((l) => l.trimStart().startsWith('[>]'));
   if (!current.some((l) => l.includes(q.current))) return { unreached: `not on the step: current is ${current.join(' | ') || steps.slice(-4).join(' | ') || 'nothing'} (track said: ${said})` };
@@ -100,49 +108,49 @@ async function serverSays(c: ReleaseClient): Promise<string> {
   return `level ${(await c.self()).level}; /navto quest: ${said.slice(-3).join(' | ') || 'no answer'}; /pin list: ${pins.slice(-4).join(' | ') || 'no answer'}`;
 }
 
-/** Alfrin's has no level limit on its way, so no route there is compared with its `hideout` step and with a walk from beside portal 2068. */
-async function compareAlfrin(ctx: CaseContext, q: Quest): Promise<string> {
-  const neighbour = await ask(ctx, { ...q, stamp: [], current: 'Drudge Hideout', erase: q.erase });
-  const hideout = 'unreached' in neighbour ? neighbour.unreached : neighbour.steps ? routeSummary(neighbour.steps) : neighbour.why;
-  // Portal 2068 stands at 0xA9B3 (5.4, 29.5) in both world databases.
-  await teleloc(ctx, ctx.staff, { cell: 0xa9b30002, x: 8, y: 26, z: 94.1 });
-  await summon(ctx, ctx.staff, ctx.plain);
-  const beside = await ask(ctx, q);
-  const near = 'unreached' in beside ? beside.unreached : beside.steps ? routeSummary(beside.steps) : beside.why;
-  await recall(ctx, ctx.staff, '/mp', 0x01f5);
-  await target(ctx);
-  // A pin cannot be set in the dungeon, so `/test navto` (ACE AutoTestArgs.cs) asks for the portal's arrival cell and for the item itself.
-  const tested: string[] = [];
-  for (const what of ['loc 0x019E0114 10 -40 0.005', 'item 30487']) {
-    const lines = await ctx.staff.send(`@test navto ${what}`, { until: /@@T1 \S+ \S+ (OK|ERR|PASS|FAIL)/, timeoutMs: 25_000 });
-    tested.push(`navto ${what}: ${lines.filter((l) => l.includes('@@T1')).at(-1) ?? lines.slice(-2).join(' | ') ?? 'no answer'}`);
-    await ctx.staff.sleep(2000);
-  }
-  return `from the staff character (level ${(await ctx.staff.self()).level}): ${tested.join('; ')}; hideout step (same guide): ${hideout}; gather step asked from beside portal 2068: ${near}`;
-}
+interface Place { label: string; realm: number; go: (ctx: CaseContext) => Promise<void> }
+
+const PLACES: readonly Place[] = [
+  { label: 'asked in the Marketplace, realm 1', realm: 1, go: (ctx) => recall(ctx, ctx.staff, '/mp', 0x01f5) },
+  {
+    label: 'asked in Holtburg, realm 0', realm: 0,
+    go: async (ctx) => {
+      await ctx.staff.send('@telerealm 0', { timeoutMs: 6000, quietMs: 1500 });
+      await ctx.staff.sleep(4000);
+      await teleloc(ctx, ctx.staff, { cell: 0xa9b40019, x: 84, y: 7.1, z: 94.005 });
+    },
+  },
+];
 
 export const q6: ReleaseCase = {
   id: 'Q-6',
   title: 'New pins lead to the right place',
   // Level 200: two of the dungeon portals need 40 (NavPlanner.EdgeOk), and the Adept Test and Statue guides need 180 and 200.
   needs: { clients: ['staff', { role: 'plain', level: 200 }] },
-  timeLimitS: 600,
+  timeLimitS: 900,
   async run(ctx: CaseContext) {
     ctx.restore('untrack', (raw) => raw.plain.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 }));
-    // Every route starts from the Marketplace.
-    await recall(ctx, ctx.staff, '/mp', 0x01f5);
-    await target(ctx);
-    for (const q of QUESTS) {
-      const got = await ask(ctx, q);
-      if ('unreached' in got) { ctx.skip(q.label, got.unreached); continue; }
-      if (got.steps) {
-        const result = checkRoute(got.steps, q.expect);
-        ctx.check(q.label, result.ok, `${result.evidence}; route: ${routeSummary(got.steps)}`);
-        continue;
+    const unreached = new Map<string, string>();
+    for (const [i, place] of PLACES.entries()) {
+      await place.go(ctx);
+      await summon(ctx, ctx.staff, ctx.plain);
+      await ctx.plain.sleep(1500);
+      const realm = await realmOf(ctx.plain);
+      ctx.log(`  ${place.label}: ${realm}`);
+      // Marketplace first, so a character that never left realm 1 cannot pass for one that did.
+      const there = realm.includes(`id=${place.realm} `);
+      for (const q of QUESTS) {
+        const label = `${q.label} (${place.label})`;
+        if (!there) { ctx.skip(label, `not in realm ${place.realm}: ${realm}`); continue; }
+        const before = unreached.get(q.guide);
+        if (before !== undefined) { ctx.skip(label, before); continue; }
+        const got = await ask(ctx, q, i === 0);
+        if ('unreached' in got) { unreached.set(q.guide, got.unreached); ctx.skip(label, got.unreached); continue; }
+        if (got.steps) {
+          const result = checkRoute(got.steps, q.expect);
+          ctx.check(label, result.ok, `${realm}; ${result.evidence}; route: ${routeSummary(got.steps)}`);
+        } else ctx.check(label, false, `${realm}; ${got.why}; ${await serverSays(ctx.plain)}`);
       }
-      let why = `${got.why}; ${await serverSays(ctx.plain)}`;
-      if (q.guide === 'AlfrinsStolenSupplies') why += `; ${await compareAlfrin(ctx, q)}`;
-      ctx.check(q.label, false, why);
     }
   },
 };
