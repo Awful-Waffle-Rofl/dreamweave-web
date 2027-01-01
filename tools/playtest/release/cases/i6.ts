@@ -57,6 +57,9 @@ export function boltEffect(hit: string | null, drudgeInView: boolean, me: { dead
   return !drudgeInView && !me.dead && landblockOf(me.cell) === landblockOf(spot) ? 'the Drudge Skulker is dead' : null;
 }
 
+/** The client's own refusal: it sent nothing, unlike "not cast at <target>", which follows a refusal by the server. */
+export const CLIENT_REFUSED = /not cast: no line of fire/i;
+
 async function cast(c: ReleaseClient, target: string, waitMs = 6000): Promise<string[]> {
   const since = await c.mark();
   const r = await api(c, `cast(${SPELL}, ${q(target)})`);
@@ -102,8 +105,8 @@ export const i6: ReleaseCase = {
     await api(mage, `combatMode('magic')`);
     await mage.sleep(3000);
     const first = await cast(mage, 'Drudge Skulker');
-    // The client may refuse to send a cast (no line of fire): then nothing here was tested.
-    ctx.require(found(first, /don't have all the components/i), `the first cast did not reach the server: ${tail(first)}`);
+    // Only the client's refusal blocks: a server that let the bolt fly without the Foci must fail the checks below.
+    ctx.require(!found(first, CLIENT_REFUSED), `the first cast did not reach the server: ${tail(first)}`);
     const shown = await popups(mage);
     const text = shown[0]?.text ?? '';
     ctx.check('the popup says what is missing', WANT.test(text), text || `no popup; chat: ${tail(first)}`);

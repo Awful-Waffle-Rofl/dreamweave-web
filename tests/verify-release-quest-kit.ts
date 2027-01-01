@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import { huntRow } from '../tools/playtest/release/cases/q2.ts';
 import { MANSION_REFUSAL } from '../tools/playtest/release/cases/q3.ts';
-import { boltEffect } from '../tools/playtest/release/cases/i6.ts';
+import { boltEffect, CLIENT_REFUSED } from '../tools/playtest/release/cases/i6.ts';
 import { navtoReply } from '../tools/playtest/release/cases/q8.ts';
 import type { CaseContext, CaseClients, ReleaseClient } from '../tools/playtest/release/lib.ts';
 import { solveSeconds } from '../tools/playtest/release/cases/q9.ts';
@@ -97,6 +97,13 @@ describe("I-6's bolt", () => {
     expect(boltEffect(null, false, { dead: true, cell: SPOT }, SPOT)).toBeNull();
     expect(boltEffect(null, false, { dead: false, cell: 0x01f50257 }, SPOT)).toBeNull();
     expect(boltEffect(null, true, { dead: false, cell: SPOT }, SPOT)).toBeNull();
+  });
+});
+
+describe("I-6's blocked rule", () => {
+  it("matches the client's own refusal, and not the line that follows a server refusal", () => {
+    expect(CLIENT_REFUSED.test('cast: Flame Bolt I not cast: no line of fire to Drudge Skulker (4.9 m away): Life Stone 0.9 m from you')).toBe(true);
+    expect(CLIENT_REFUSED.test('cast: Flame Bolt I not cast at Drudge Skulker')).toBe(false);
   });
 });
 
