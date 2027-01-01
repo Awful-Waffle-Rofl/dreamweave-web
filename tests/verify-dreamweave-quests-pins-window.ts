@@ -916,8 +916,8 @@ describe('the Quests HUD icon', () => {
     const win = await loadDomWindow();
     const doc: Document = win.document;
     const opened: string[] = [];
-    const icons = buildHudIcons(doc, { marketOrigin: 'https://m.example', openMarketPage: () => {}, openReport: () => {}, openQuests: () => opened.push('quests') });
-    expect(icons.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['abilities', 'market', 'report', 'quests']);
+    const icons = buildHudIcons(doc, { marketOrigin: 'https://m.example', openMarketPage: () => {}, openHelp: () => {}, openQuests: () => opened.push('quests') });
+    expect(icons.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['abilities', 'market', 'help', 'quests']);
     const q = icons.at(-1)!;
     expect(q.hidden).toBe(true);
     expect(q.getAttribute('aria-label')).toBe('Quests');
@@ -927,10 +927,10 @@ describe('the Quests HUD icon', () => {
     expect(opened).toEqual(['quests']);
     setWindowIconVisible(q, false);
     expect(q.hidden).toBe(true);
-    const both = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openReport: () => {}, openQuests: () => {} });
-    expect(both.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['report', 'quests']);
-    const noQuests = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openReport: () => {} });
-    expect(noQuests.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['report']);
+    const both = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openHelp: () => {}, openQuests: () => {} });
+    expect(both.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['help', 'quests']);
+    const noQuests = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openHelp: () => {} });
+    expect(noQuests.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['help']);
   });
 
   describe('stamp count pill', () => {

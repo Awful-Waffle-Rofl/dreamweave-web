@@ -40,6 +40,60 @@ ${R}[data-fit="fit"] .dwfd-main{flex:1 1 0;min-height:0;width:100%;box-sizing:bo
 .dwfs-create:hover:not(:disabled){border-color:var(--dw-gold);color:var(--dw-gold-pale)}
 .dwfs-create:disabled{opacity:.5;cursor:default}
 .dwfs-create svg{stroke:currentColor}
+.dwfs-guides{display:flex;flex-direction:column}
+.dwfs-guides:empty{display:none}
+.dwfs-next{margin-top:14px;border-radius:12px;border:1px solid var(--dw-border-strong);background:var(--dw-surface-2);padding:14px}
+.dwfs-next-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-8px -8px 2px 0}
+.dwfs-next-title{font-size:14px;font-weight:600;color:var(--dw-text)}
+${R} .dwfs-guides-x{flex:none;width:44px;height:44px;padding:0;border:0;border-radius:10px;background:transparent;color:var(--dw-text-4);display:flex;align-items:center;justify-content:center}
+${R} .dwfs-next-link{display:flex;gap:14px;align-items:center}
+${R} .dwfs-next-link:hover,${R} .dwfs-next-link:focus-visible{text-decoration:none}
+.dwfs-next-shot{position:relative;flex:none;width:148px;max-width:42%;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:var(--dw-field)}
+.dwfs-next-shot img{display:block;width:100%;height:100%;object-fit:cover}
+.dwfs-next-shot img:not([src]){visibility:hidden}
+.dwfs-next-len{position:absolute;right:6px;bottom:6px;padding:2px 6px;border-radius:5px;background:rgba(10,17,31,.88);font-size:12px;font-weight:600;color:var(--dw-text)}
+.dwfs-next-words{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dwfs-next-name{font-size:16px;font-weight:600;color:var(--dw-text)}
+.dwfs-next-sub{font-size:14px;line-height:1.45;color:var(--dw-text-2);overflow-wrap:anywhere}
+.dwfs-next-watch{display:inline-flex;align-items:center;gap:4px;font-size:14px;font-weight:600}
+.dwfs-patch{margin-top:14px;display:flex;align-items:center;gap:10px;padding-left:16px;border-radius:12px;border:1px solid var(--dw-border);font-size:14px}
+.dwfs-patch-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dw-gold)}
+${R} .dwfs-patch-open{flex:1;min-width:0;padding:12px 0;border:0;background:transparent;font:inherit;text-align:left;line-height:1.45;color:var(--dw-gold-light)}
+${R} .dwfs-patch-open:hover{color:var(--dw-gold-pale);text-decoration:underline;text-underline-offset:4px}
+.dwfs-guides .dwfd-guide-compact{margin-top:14px;gap:6px;padding:10px 12px 12px;border:1px solid var(--dw-border-strong);border-radius:12px;background:var(--dw-surface-2)}
+.dwfd-guide-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-6px -8px 0 0}
+.dwfd-guide-compact .dwfd-guide-h{font-size:14px;line-height:1.35}
+.dwfd-guide-row{display:flex;gap:14px;align-items:center}
+.dwfd-guide-compact .dwfd-guide-frame{flex:none;width:128px;max-width:42%;border-radius:8px}
+.dwfd-guide-compact .dwfd-guide-len{right:6px;bottom:6px;padding:2px 6px;font-size:12px}
+${R} .dwfd-guide-compact .dwfd-guide-play{width:38px;height:38px}
+.dwfd-guide-compact .dwfd-guide-play svg{width:20px;height:20px}
+.dwfd-guide-compact .dwfd-guide-foot{flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
+/* Started: larger. Stacked layouts give it the column; the fitted one puts it over the stage, so the list keeps its room. */
+.dwfd-guide-compact[data-started] .dwfd-guide-row{flex-direction:column;align-items:stretch}
+.dwfd-guide-compact[data-started] .dwfd-guide-frame{width:100%;max-width:none}
+.dwfd-guide-compact[data-started] .dwfd-guide-foot{flex-direction:row;justify-content:space-between}
+${R}[data-fit="fit"] .dwfd-guide-compact[data-started] .dwfd-guide-row{flex-direction:row;align-items:center}
+${R}[data-fit="fit"] .dwfd-guide-compact[data-started] .dwfd-guide-foot{flex-direction:column;justify-content:flex-start}
+${R}[data-fit="fit"] .dwfd-guide-compact[data-started] .dwfd-guide-frame{position:fixed;z-index:6;right:calc(max(0px,(100vw - 1360px)/2) + clamp(16px,3vw,40px));top:50%;transform:translateY(-50%);width:min(640px,52vw);box-shadow:0 24px 64px rgba(0,0,0,.6)}
+/* A short fitted window: with the video's block under it the list takes less room a row, so three characters still show. */
+@media (max-height:760px){
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact){gap:6px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfs-cards{gap:6px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfs-card{padding:6px 14px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfs-card-detail{margin-top:1px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfs-card-meta{display:none}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfs-create{min-height:36px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfs-play{height:44px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfd-guide-compact{margin-top:2px;padding:8px 10px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfd-guide-compact .dwfd-guide-frame{width:92px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfd-guide-compact .dwfd-guide-play{width:28px;height:28px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfd-guide-compact .dwfd-guide-play svg{width:16px;height:16px}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfd-guide-compact .dwfd-guide-len{display:none}
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfd-guide-compact .dwfd-guide-foot{gap:2px}
+/* The started video's frame is over the stage, at its own size. */
+${R}[data-fit="fit"] .dwfs-list:has(.dwfd-guide-compact) .dwfd-guide-compact[data-started] .dwfd-guide-frame{width:min(640px,52vw)}
+}
 .dwfs-doll{position:relative;min-height:520px;flex:1;border-radius:16px;border:1px solid var(--dw-border);background:radial-gradient(460px 360px at 50% 40%,#1d3157 0%,#0c1526 75%);overflow:hidden}
 .dwfs-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 .dwfs-title{position:absolute;top:20px;left:24px;right:280px;pointer-events:none}

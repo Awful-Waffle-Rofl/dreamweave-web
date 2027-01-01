@@ -62,7 +62,7 @@ function rig(ui: Partial<QpUiState> = { closed: true }) {
     login(): void { feed.subscribeOnce(); frame(); },
     /** The HUD builds the icon row. */
     hud(): void {
-      icon = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openReport: () => {}, openQuests: () => panel.reopen() }).at(-1)!;
+      icon = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openHelp: () => {}, openQuests: () => panel.reopen() }).at(-1)!;
       stamps.badge();
     },
     send(total: number, o: Parameters<typeof ladderState>[1] = {}): void { receive(encodeStamps(ladderState(total, o))); frame(); },

@@ -1,4 +1,4 @@
-/** DreamWeave Report Issue: the @reportissue wire text, the [ISSUE] reply handling, diagnostics, the form and the HUD icon row (happy-dom). */
+/** DreamWeave Report Issue: the @reportissue wire text, the [ISSUE] reply handling, diagnostics, the form and the HUD icon row the Help menu replaced its icon in (happy-dom). */
 import { describe, expect, it, vi } from 'vitest';
 import { ChatMessageType } from '@ac/shared';
 import { loadDomWindow } from './_harness/dom.js';
@@ -194,25 +194,25 @@ const q = <T extends Element>(doc: Document, sel: string): T => doc.querySelecto
 function fillText(win: { Event: typeof Event }, el: HTMLTextAreaElement, v: string): void { el.value = v; el.dispatchEvent(new win.Event('input', { bubbles: true })); }
 
 describe('the HUD icon row', () => {
-  it('orders Abilities, Market, Report; Report is present and alone when there is no market origin', async () => {
+  it('orders Abilities, Market, Help; Help is present and alone when there is no market origin', async () => {
     const { doc } = await dom();
     const opened: string[] = [];
-    const full = buildHudIcons(doc, { marketOrigin: 'https://m.example', openMarketPage: (p) => opened.push(p), openReport: () => opened.push('report') });
-    expect(full.map((e) => e.className)).toEqual(['dwap-icon dwap-abilities', 'dwap-icon dwap-market', 'dwap-icon dwap-report']);
-    const none = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openReport: () => opened.push('report') });
-    expect(none.map((e) => e.className)).toEqual(['dwap-icon dwap-report']);
+    const full = buildHudIcons(doc, { marketOrigin: 'https://m.example', openMarketPage: (p) => opened.push(p), openHelp: () => opened.push('help') });
+    expect(full.map((e) => e.className)).toEqual(['dwap-icon dwap-abilities', 'dwap-icon dwap-market', 'dwap-icon dwap-help']);
+    const none = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openHelp: (button) => opened.push(button.getAttribute('aria-label') ?? '') });
+    expect(none.map((e) => e.className)).toEqual(['dwap-icon dwap-help']);
     const b = none[0] as HTMLButtonElement;
-    expect(b.getAttribute('aria-label')).toBe('Report Issue');
-    expect(b.title).toBe('Report Issue');
+    expect(b.getAttribute('aria-label')).toBe('Help');
+    expect(b.title).toBe('Help');
     expect(b.querySelector('svg circle')).not.toBeNull();
     b.click();
-    expect(opened).toEqual(['report']);
+    expect(opened).toEqual(['Help']);
   });
-  it('puts the icons in the HUD after the Automations icon, Report last', async () => {
+  it('puts the icons in the HUD after the Automations icon, Help last', async () => {
     const { doc } = await dom();
-    createAutoPlayHud(doc, doc.body, { setRun: () => {}, extraIcons: buildHudIcons(doc, { marketOrigin: 'https://m.example', openMarketPage: () => {}, openReport: () => {} }) });
+    createAutoPlayHud(doc, doc.body, { setRun: () => {}, extraIcons: buildHudIcons(doc, { marketOrigin: 'https://m.example', openMarketPage: () => {}, openHelp: () => {} }) });
     const icons = [...doc.querySelectorAll(`#${AUTO_HUD_ROOT_ID} .dwap-icon`)].map((e) => e.className.replace('dwap-icon ', ''));
-    expect(icons).toEqual(['dwap-auto', 'dwap-abilities', 'dwap-market', 'dwap-report']);
+    expect(icons).toEqual(['dwap-auto', 'dwap-abilities', 'dwap-market', 'dwap-help']);
   });
 });
 

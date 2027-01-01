@@ -20,6 +20,8 @@ import { buildCards, pickSelection, slotsFull, type CardVm } from './model.js';
 import { installSelectStyle } from './css.js';
 import type { SelectionMemory } from './remember.js';
 import { createZoomWarning, type ZoomWarning } from '../zoomCheck.js';
+import { bestLevel, characterLevel } from '../../guides/accountLevel.js';
+import { createSelectGuides, type SelectGuides, type SelectGuidesDeps } from '../../guides/selectGuides.js';
 
 /** The slice of the preview kit's LookPreview the view drives (a test passes a fake). */
 export interface LookPreviewLike {
@@ -42,6 +44,10 @@ export interface SelectViewDeps {
   cancelPlay(): void;
   /** Open the Game files screen (the waiting line's link). Absent = no link. */
   openFiles?: () => void;
+  /** Guides & news under the list (the next guide, or the new patch notes). Absent = neither. */
+  guides?: Omit<SelectGuidesDeps, 'doc' | 'now' | 'focusList'>;
+  /** The selected character's level (null: none selected, or not known), on every render. */
+  onSelectedLevel?: (level: number | null) => void;
   memory: SelectionMemory;
   now?: () => Date;
   /** The window whose size drives the fit rule (default: the document's). */
@@ -101,6 +107,7 @@ class SelectView {
   private lastEl!: HTMLElement; private playBtn!: HTMLButtonElement;
   private filesLink!: HTMLButtonElement; private waitBox!: HTMLElement; private liveEl!: HTMLElement; private cancelBtn!: HTMLButtonElement;
   private cardEls = new Map<number, HTMLButtonElement>();
+  private guides: SelectGuides | null = null;
 
   constructor(private readonly deps: SelectViewDeps, n: number) {
     const d = deps.doc;
@@ -129,6 +136,13 @@ class SelectView {
       b.addEventListener('click', () => { if (!b.disabled) deps.onCreate!(); });
       this.createBtn = b;
       list.append(b, this.createNote);
+    }
+    if (deps.guides) {
+      this.guides = createSelectGuides({
+        ...deps.guides, doc: d, now: deps.now,
+        focusList: () => { try { if (this.selected !== null) this.cardEls.get(this.selected)?.focus(); } catch { /* detached */ } },
+      });
+      list.append(this.guides.el);
     }
 
     // right: the stage
@@ -203,6 +217,7 @@ class SelectView {
 
   dispose(): void {
     this.disposed = true;
+    this.guides?.dispose();
     this.winCleanup?.();
     this.winCleanup = null;
     this.zoom.dispose();
@@ -251,6 +266,7 @@ class SelectView {
     this.renderCreate();
     this.renderStage();
     this.renderPlay();
+    this.renderGuides();
     this.focusFirst();
   }
 
@@ -347,6 +363,22 @@ class SelectView {
     this.syncPressed();
     this.renderStage();
     this.renderPlay();
+    this.renderGuides();
+  }
+
+  private renderGuides(): void {
+    const session = this.state?.session;
+    const levelOf = (c: CardVm): number | null => characterLevel(c.guid, session?.summaries);
+    const current = this.current();
+    const level = current ? levelOf(current) : null;
+    this.deps.onSelectedLevel?.(level);
+    const files = this.state?.files;
+    this.guides?.update({
+      level,
+      best: session ? bestLevel(session.characters, session.summaries) : null,
+      downloading: files?.kind === 'downloading' && files.source === 'mega',
+      allKnown: this.cards.every((c) => c.deleted || levelOf(c) !== null),
+    });
   }
 
   private renderCreate(): void {

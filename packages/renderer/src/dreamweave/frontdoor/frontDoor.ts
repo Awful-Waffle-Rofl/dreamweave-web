@@ -26,6 +26,10 @@ import { ACE_RELEASE_MS, type NoticeCause } from './handoff.js';
 import type { DoorSessionPort } from './doorSession.js';
 import type { DoorConnection } from './doorConnection.js';
 import { CREATOR_COPY } from '../onboarding/copy.js';
+import { bestLevel, characterCreated, clearAccountLevel, setAccountBestLevel } from '../guides/accountLevel.js';
+import { closeGuidesPanel, openGuidesPanel } from '../guides/panel.js';
+import type { GuideSource } from '../guides/guideList.js';
+import type { ClipSet, SeriesId } from '../guides/contract.js';
 import { notify as notifyTips } from '../tips/index.js';
 import { browserPollerDeps, createServerStatusPoller, type PollerDeps, type ServerStatus, type ServerStatusPoller } from './serverStatus.js';
 
@@ -139,6 +143,11 @@ export interface FrontDoorDeps {
    * adopt. Absent = one throwaway headless session per operation (the onboarding wrappers), every one gated.
    */
   doorSession?: DoorSessionPort;
+  /**
+   * Guides & news (guides/): the header link and its panel, the video beside a download, and the card or line on the
+   * select screen. Absent = none of them.
+   */
+  guides?: { source: GuideSource; clips(): Promise<ClipSet | null> };
 }
 
 /**
@@ -244,6 +253,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   /** Sign out: queued sessions of the account that leaves are dropped (the epoch moves on), and the door's session ends. */
   const signOut = (): void => {
     epoch++; pendingRefresh = null;
+    closeGuidesPanel();
     if (doorSession?.signOut()) lastSessionEndedAt = clock.now();
     account.signOut();
     store.update((s) => (s.filesPanel ? { ...s, filesPanel: false } : s));
@@ -347,7 +357,31 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   };
   let lastView: ViewId = store.get().view;
   let wasSignedIn = !!store.get().session;
+  // -- Guides & news ----------------------------------------------------------------------------------------------
+  /** The select screen's selected character's level, for the panel's "For your level" row. */
+  let selectedLevel: number | null = null;
+  const openGuides = (opener: HTMLElement | null, tab?: SeriesId, closed?: () => void): void => {
+    if (!deps.guides) return;
+    openGuidesPanel(doc, doc.body, {
+      level: store.get().view === 'character' ? selectedLevel : null,
+      tab, source: deps.guides.source, zIndex: zLayer(FRONT_DOOR_Z), returnFocus: opener,
+      // The header may have been rebuilt meanwhile (the files chip): its new link takes the focus.
+      onClosed: () => {
+        if (opener && !opener.isConnected) root.querySelector<HTMLElement>('[data-role="guides-link"]')?.focus();
+        closed?.();
+      },
+    });
+  };
+  const guideHeader = deps.guides ? (b: HTMLElement): void => openGuides(b) : undefined;
+  const selectGuides = deps.guides ? {
+    source: deps.guides.source, clips: deps.guides.clips, openAll: (b: HTMLElement) => openGuides(b),
+    openPatches: (b: HTMLElement, closed: () => void) => openGuides(b, 'patches', closed),
+  } : undefined;
+  const startGuides = deps.guides ? { source: deps.guides.source, clips: deps.guides.clips, openAll: (b: HTMLElement) => openGuides(b) } : undefined;
   const unsubPlay = store.subscribe((s) => {
+    // The account's best level, for the game (guides/accountLevel.ts).
+    if (!s.session) clearAccountLevel();
+    else setAccountBestLevel(bestLevel(s.session.characters, s.session.summaries));
     // The first sign-in of the page may start the game-files download by itself (FilesFlow.signedIn).
     const signedIn = !!s.session;
     if (signedIn && !wasSignedIn) files.signedIn();
@@ -363,8 +397,8 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   });
 
   const factories: Record<ViewId, ViewFactory> = {
-    start: () => createStartView({ doc, account, files }),
-    character: () => createSelectView({ doc, createPreview: deps.selectPreview, onCreate: deps.creator ? () => show('creator') : undefined, play, cancelPlay, openFiles, memory }),
+    start: () => createStartView({ doc, account, files, guides: startGuides }),
+    character: () => createSelectView({ doc, createPreview: deps.selectPreview, onCreate: deps.creator ? () => show('creator') : undefined, play, cancelPlay, openFiles, memory, guides: selectGuides, onSelectedLevel: (n) => { selectedLevel = n; } }),
     creator: () => deps.creator
       ? createCreatorView({
         ...deps.creator,
@@ -374,6 +408,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
         // The character exists on the server: ALWAYS list it (even when the player left the screen mid-create) ...
         // Only for the account that made it: a different sign-in since must not receive the character.
         record: ({ name, guid, username }) => {
+          characterCreated(guid);
           store.update((s) => (s.session && s.session.username === username && !s.session.characters.some((c) => c.name.toLowerCase() === name.toLowerCase())
             ? { ...s, session: { ...s.session, characters: [...s.session.characters, { guid, name, deleted: false }] } } : s));
         },
@@ -426,11 +461,12 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   };
 
   const headerModel = (s: Readonly<FrontDoorState>): HeaderModel => {
-    if (s.view === 'start') return { variant: 'start', status: s.server };
+    if (s.view === 'start') return { variant: 'start', status: s.server, onGuides: guideHeader };
     const f = s.files;
     const signedIn = s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: signOut } : null;
     return {
       variant: 'app',
+      onGuides: guideHeader,
       filesEntry: signedIn ? { open: !!s.filesPanel, onToggle: toggleFiles } : null,
       files: f.kind === 'downloading' ? { kind: 'downloading', pct: f.pct, etaText: f.etaSeconds === null ? null : fmtEta(f.etaSeconds) } : f.kind === 'ready' ? { kind: 'ready' } : { kind: 'idle' },
       // Not while the game is taking over (a sign-in from here would open a second session beside the engine's).
@@ -477,6 +513,8 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     const showScreen = !!s.filesPanel && s.view !== 'start' && !!s.session && s.play?.phase !== 'handed';
     const opened = showScreen && !screen;
     if (showScreen && !screen) { opener = openerHint ?? (doc.activeElement && doc.activeElement !== doc.body ? (doc.activeElement as HTMLElement) : null); openerHint = null; screen = createFilesScreen(doc, files, () => closeFiles(true)); setDocKeys(true); }
+    // A guide video under the dialog cannot be reached: it pauses.
+    if (opened) for (const v of handle!.el.querySelectorAll('video')) v.pause();
     const closed = !showScreen && !!screen;
     if (closed) { screen!.el.remove(); screen = null; setDocKeys(false); }
     // A modal: the page behind it (header and view) stays visible under the dim but is inert (no focus, no clicks).
@@ -532,6 +570,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       if (suspended) return;
       suspended = true;
       lossBanner = null;
+      closeGuidesPanel();
       poller?.stop();
       try { handle?.dispose?.(); } catch (e) { console.error('[DreamWeave] a front door view failed to dispose', e); }
       handle = null;
@@ -570,7 +609,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     },
     refresh,
     idle,
-    dispose() { poller?.stop(); epoch++; pendingRefresh = null; unsubEnd?.(); unsubRelist?.(); doorSession?.signOut(); setDocKeys(false); unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
+    dispose() { closeGuidesPanel(); poller?.stop(); epoch++; pendingRefresh = null; unsubEnd?.(); unsubRelist?.(); doorSession?.signOut(); setDocKeys(false); unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
   };
 }
 

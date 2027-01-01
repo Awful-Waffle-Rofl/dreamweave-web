@@ -105,6 +105,7 @@ import { openMapPopover, openMapPopoverAtCoords } from '../dreamweave/pins/pinMa
 import { enhancedMapRecentlyFailed, mountEnhancedMapPanel, type EnhancedMapPanel, type EnhancedMapHost } from '../dreamweave/map/EnhancedMapPanel.js';
 import { worldMapImage } from '../dreamweave/map/worldMapImage.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
+import { CLIPS_OPTION_KEY, CLIPS_OPTION_LABEL, patchClipsEnabled, setPatchClipsEnabled } from '../dreamweave/guides/inGame.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
 import { UB_ICON_PNG } from './automation/ubIcon.js';
@@ -33246,6 +33247,8 @@ export class GameUI {
       if (isDreamWeave()) {
         this.optionsSettings[TIPS_OPTION_KEY] = tipsEnabled();
         this.addToggleRow(content, TIPS_OPTION_LABEL, TIPS_OPTION_KEY, (on) => setTipsEnabled(on));
+        this.optionsSettings[CLIPS_OPTION_KEY] = patchClipsEnabled();
+        this.addToggleRow(content, CLIPS_OPTION_LABEL, CLIPS_OPTION_KEY, (on) => setPatchClipsEnabled(on));
         this.addActionRow(content, TIPS_RESET_LABEL, () => resetTips());
         // Window snapping: back to the default layout (the server-side record follows through the snap controller).
         this.addActionRow(content, UI_LAYOUT_RESET_LABEL, () => this.windowSnap?.resetLayout());
