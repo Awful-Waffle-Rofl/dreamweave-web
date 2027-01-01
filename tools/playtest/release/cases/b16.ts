@@ -202,10 +202,11 @@ async function resizeThroughKey(ctx: CaseContext, page: Page, label: string, id:
   return held;
 }
 
-/** A real click in the middle of the first shown match. */
+/** A real click in the middle of the first shown match. Something else on top of that point blocks the case. */
 async function clickOn(ctx: CaseContext, page: Page, selector: string, button: 'left' | 'right' = 'left'): Promise<void> {
-  const at = await js<{ x: number; y: number } | null>(page, `(() => { for (const e of document.querySelectorAll(${q(selector)})) { const b = e.getBoundingClientRect(); if (b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== 'hidden') return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; } return null; })()`);
+  const at = await js<{ x: number; y: number; covered: string | null } | null>(page, `(() => { for (const e of document.querySelectorAll(${q(selector)})) { const b = e.getBoundingClientRect(); if (b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== 'hidden') { const x = b.x + b.width / 2, y = b.y + b.height / 2, t = document.elementFromPoint(x, y); return { x, y, covered: t && e.contains(t) ? null : t ? t.tagName + ' ' + JSON.stringify(t.dataset) + ' in #' + (t.closest('[id]')?.id ?? '') : 'nothing' }; } } return null; })()`);
   ctx.require(at, `nothing shown to click for ${selector}`);
+  ctx.require(at.covered === null, `the button ${selector} at ${Math.round(at.x)},${Math.round(at.y)} is covered by ${at.covered}`);
   await page.mouse.click(at.x, at.y, { button });
   await rest(page);
 }
@@ -223,8 +224,6 @@ async function popOut(ctx: CaseContext, page: Page, tab: number, windowId: numbe
 /** Rename a chat the player's way: right click its tab, type the name in its settings, Enter. */
 async function renameTab(ctx: CaseContext, page: Page, tab: number, name: string): Promise<void> {
   const selector = `[data-chat-tab="${tab}"]`;
-  const onTop = await js<boolean>(page, `(() => { const e = document.querySelector(${q(selector)}); if (!e) return false; const b = e.getBoundingClientRect(); const t = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2); return !!t && e.contains(t); })()`);
-  ctx.require(onTop, `the chat tab ${tab} is covered or not there`);
   await clickOn(ctx, page, selector, 'right');
   must(ctx, await until(page, "!!document.querySelector('[data-chat-popup-name]')", 5000), `a right click on chat tab ${tab} opens its settings`, 'no name field 5 s after the click');
   await page.fill('[data-chat-popup-name]', name, { timeout: 10_000 });
@@ -341,9 +340,12 @@ export const b16: ReleaseCase = {
       if (web !== null) realm.sql(`INSERT INTO biota_properties_string (object_Id, type, value) VALUES (${who}, ${LAYOUT_PROPERTY}, ${lit(web)})`);
     };
     ctx.restore('both characters as they were', async () => {
-      await realm.restart();
+      // A server that does not come back holds nothing, so the writes go ahead; its failure is reported after them.
+      let failed: unknown;
+      const restart = (): Promise<void> => realm.restart().catch((e: unknown) => { failed ??= e; });
+      await restart();
       for (const o of original) write(o.who, o.blob, o.web);
-      await realm.restart();
+      await restart();
       const wrong = original.flatMap((o) => {
         const blob = blobHex(o.who), web = record(o.who);
         return [
@@ -352,6 +354,7 @@ export const b16: ReleaseCase = {
         ];
       });
       if (wrong.length > 0) throw new Error(`not as they were: ${wrong.join('; ')}`);
+      if (failed) throw failed;
       ctx.log(`  both characters are as they were before the case: columns and property ${LAYOUT_PROPERTY} equal`);
     }, 360_000);
     for (const who of [id, second]) write(who, toHex(desktopBlob()), null);
@@ -676,13 +679,19 @@ export const b16: ReleaseCase = {
     await assess(ctx, page);
     m = await measure(page);
     checkBox(ctx, 'step 7: the assess window is back at 310x400', m.win[7], { w: 310, h: 400 });
+    // The options are sent only when a shared setting changes, so whatever the logins, resizes and the reset since step 4 might
+    // have put into the live copy shows only after another save.
+    const again = `${RENAMED} 2`;
+    await renameTab(ctx, page, 4, again);
     await logOut(ctx, page);
+    const renamed = desktopTitle(fromHex(blobHex(id)), 5);
+    ctx.check('step 7: a rename after the reset saved the options', renamed === again, `window 5 is named ${q(renamed ?? null)}`);
     const after = record(id);
     const reset = parseRecord(after);
     const kept = Object.entries(reset?.rects ?? {}).filter(([, v]) => v.x !== undefined || v.y !== undefined || v.w !== undefined || v.h !== undefined);
     const wantDocks = (JSON.parse(serializeUiLayout(defaultLayout())) as WebRecord).windows;
     ctx.check('step 7: the stored record is the reset one: default docks, no places or sizes', reset !== null && kept.length === 0 && q(reset.windows) === q(wantDocks), after ?? 'nothing stored');
-    checkDesktop(ctx, db, 'step 7', id);
+    checkDesktop(ctx, db, 'step 7, after the second options save', id);
 
     // Step 10: after a reset one drag gives the panels window a stored place and no size; it still opens on its dock.
     await logIn(ctx, page, url, name, SIZES.first);
