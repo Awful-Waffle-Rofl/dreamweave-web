@@ -30,13 +30,14 @@ throwaway code.
 
 **Which rule wins at a point.** Today's read of the ground gives a grass density and a grass share but no terrain type, so planting needs a second read that names the type (`drawnGround` in the test code). In order:
 
-1. Snow or ice under the point: nothing, road or not.
-2. Drawn road: gravel or a stone. Within a road's soft edge on green, up to half the tufts become gravel, as in the approved still.
-3. Grass would grow here today: it still does, in the same place. On green ground it may be swapped for another green plant.
-4. The point's type is bare rock or sand: the new look for that ground.
-5. Otherwise nothing.
+1. Within a road's soft edge on green ground, up to half the points carry gravel or a stone, as in the approved still.
+2. Grass would grow here today: it still does, in the same place. On green ground it may be swapped for another green plant. (Today's grass never stands on the drawn road itself.)
+3. Snow or ice under the point: nothing, road or not.
+4. Drawn road: gravel or a stone.
+5. The point's type is bare rock or sand: the new look for that ground.
+6. Otherwise nothing.
 
-So no tuft is lost on a blend between green and rock, and marsh, patchy dirt and mossy rock keep what they have. The test look drew lots between grounds on a blend instead, so edges will differ slightly from
+So no tuft is lost on a blend between green and rock, sand or snow, and marsh, patchy dirt and mossy rock keep what they have. The test look drew lots between grounds on a blend instead, so edges will differ slightly from
 the stills. (My call.)
 
 Today's grass also stays out of a strip of about 9.6 m each side of a road line (`GRASS_ROAD_CUTOFF`, in the vertex and the fragment stage). That gate stays for green plants and must not apply to gravel and stones.
@@ -175,7 +176,7 @@ Estimates are agent time. An implement item in this repo has a median of 42 minu
 
 ## Tests
 
-- Planting rules run in the existing shader test harness (`tests/_harness/glslEval.ts`): each ground grows only its kinds, snow and ice grow nothing even under a road, every point that grows grass today still grows a green plant outside a road's edge, unseen ground matches
+- Planting rules run in the existing shader test harness (`tests/_harness/glslEval.ts`): each ground grows only its kinds, snow and ice gain nothing new even under a road, every point that grows grass today still grows a green plant outside a road's edge, unseen ground matches
   today's plants, no plant is taller than 0.8 m.
 - Total plants per square metre on green within a few percent of style 8.
 - The list: an empty tile takes no space, a tile is planted again when its block changes, a tile leaving the window frees its part, a result arriving after its tile has left is thrown away.
