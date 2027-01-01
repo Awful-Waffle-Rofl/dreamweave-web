@@ -81,13 +81,12 @@ export async function deposit(ctx: CaseContext, c: ReleaseClient, guids: readonl
   const vendorName = `${c.name.replace(/^\+/, '')}'s Vault`;
   await c.sleep(2000);
   const lines = await c.send('/mule', { timeoutMs: 5000, quietMs: 1500 });
-  const ids = guids.map((g) => `#${g.toString(16)}`);
   let last = lines.join(' | ');
   const sold = await c.waitFor(async () => {
-    const left = (await c.inventory()).filter((i) => guids.includes(i.guid));
+    // Only what is still carried: one item's answer must not stop the others, and a sold item cannot be named again.
+    const left = (await c.inventory()).filter((i) => guids.includes(i.guid)).map((i) => `#${i.guid.toString(16)}`);
     if (left.length === 0) return true;
-    const r = await c.evaluate<{ ok: boolean; message: string }>(`(async () => { const a = window.__acAgent; const names = [${JSON.stringify(`+${vendorName}`)}, ${JSON.stringify(vendorName)}]; let last = { ok: false, message: 'no vault vendor' }; for (const n of names) { last = await a.sell(${JSON.stringify(ids[0])}, null, n); if (last.ok) break; } for (const id of ${JSON.stringify(ids.slice(1))}) { if (!last.ok) break; last = await a.sell(id, null, null); } return { ok: last.ok, message: last.message }; })()`);
-    last = r.message;
+    last = await c.evaluate<string>(`(async () => { const a = window.__acAgent; const said = []; for (const id of ${JSON.stringify(left)}) { let r = await a.sell(id, null, ${JSON.stringify(`+${vendorName}`)}); if (!r.ok) r = await a.sell(id, null, ${JSON.stringify(vendorName)}); said.push(r.message); } return said.join(' / '); })()`);
     await c.sleep(1500);
     return (await c.inventory()).every((i) => !guids.includes(i.guid));
   }, 40_000);
