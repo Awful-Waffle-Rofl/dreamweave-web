@@ -6,7 +6,7 @@
  * The asker's realm is the server's own `[REALM]` line: the route starts from the realm copy the asker is in.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { found, goTo, outdoorCell, requireRealm, tail, type Place } from '../quest-kit.ts';
+import { goTo, outdoorCell, requireRealm, type Place } from '../quest-kit.ts';
 import { routeSummary, type RouteStep } from './route.ts';
 import { landblockOf } from './common.ts';
 
@@ -78,10 +78,6 @@ export const q8: ReleaseCase = {
   timeLimitS: 360,
   async run(ctx: CaseContext) {
     const { staff } = ctx;
-    // The Tumeroks at both places are strong enough to kill the asker.
-    ctx.restore('attackable again', (raw) => raw.staff.send('@attackable on', { timeoutMs: 3000, quietMs: 500 }));
-    const calm = await staff.send('@attackable off', { until: /Monsters will only attack you if provoked/i, timeoutMs: 5000 });
-    ctx.require(found(calm, /only attack you if provoked/i), `@attackable off did not take: ${tail(calm)}`);
     const near = await ask(ctx, staff, 'beside', BY_MAJOR);
     ctx.check('beside the Tumerok Major the route goes to landblock 0xDB76', near.every((p) => lb(p.cell) === 'DB76'), `${ASKS} asks: ${list(near)}; first reply: ${near[0]!.line}`);
     const far = await ask(ctx, staff, 'far', FAR);

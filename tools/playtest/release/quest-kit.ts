@@ -72,6 +72,20 @@ export async function requireRealm(ctx: CaseContext, c: ReleaseClient, realm: nu
 /** A place and the realm its content is in: 0 the base world, 1 the realm of the Marketplace, the Drift and Marae Lassel. */
 export type Place = Spot & { realm?: number };
 
+const calmed = new WeakSet<CaseContext>();
+
+/**
+ * Monsters leave the staff character alone for the rest of the case. A ready-made staff character has a new character's health, what
+ * stands at these places kills it, and a dead one answers from its lifestone, not from where the case put it.
+ */
+export async function calm(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
+  if (calmed.has(ctx)) return;
+  ctx.restore('staff attackable again', (raw) => raw.staff.send('@attackable on', { timeoutMs: 3000, quietMs: 500 }));
+  const said = await staff.send('@attackable off', { until: /only attack you if provoked/i, timeoutMs: 5000 });
+  ctx.require(found(said, /only attack you if provoked/i), `@attackable off did not take: ${tail(said)}`);
+  calmed.add(ctx);
+}
+
 /**
  * Staff goes to the spot in its realm and brings every other client of the case that is listed. `@teleloc` stays in the realm the
  * character is in (after `/mp` that is realm 1, where the base world's spawns are absent), so `@telerealm` sets it. It goes FIRST: a
@@ -79,6 +93,7 @@ export type Place = Spot & { realm?: number };
  * and the `@teleloc` that follows loads the target landblock afresh. Each character's realm is then asked of the server.
  */
 export async function goTo(ctx: CaseContext, staff: ReleaseClient, place: Place, ...others: ReleaseClient[]): Promise<void> {
+  await calm(ctx, staff);
   const lines = await staff.send(`@telerealm ${place.realm ?? 0}`, { until: /Teleporting|Unknown realm/i, timeoutMs: 5000 });
   ctx.require(firstMatch(lines, /Teleporting to realm/i), `@telerealm ${place.realm ?? 0} did not take: ${tail(lines)}`);
   await staff.sleep(3000);
