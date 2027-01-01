@@ -18,7 +18,7 @@ import { login, levelXp, makeAccount, makeMule, moveOut, raiseAndSummon, type Pl
 import { fan } from './fan.ts';
 import { NAME_SUFFIX, parsePlan } from './fan-lib.ts';
 import { accountEnv, CHARACTERS, runAccountName, type CharacterSpec, type ReadyCharacter } from './lib.ts';
-import { Ace, assertPack, buildReady, CACHE, datDir, freePort, killAllNow, MySql, PACK, packDir, pruneCache, readyDir, REPO, secret, sleep, start, startBridge, startPage, stop, stopAll, tail, Timings, touch } from './stack.ts';
+import { Ace, assertPack, buildReady, CACHE, datDir, freePort, killAllNow, killByEnv, MySql, PACK, packDir, pruneCache, readyDir, REPO, secret, sleep, start, startBridge, startPage, stop, stopAll, tail, Timings, touch } from './stack.ts';
 
 const SELF = join(REPO, 'tools', 'playtest', 'realm', 'realm.ts');
 const tsx = (args: string[]): string[] => ['node_modules/.bin/tsx', ...args];
@@ -211,6 +211,7 @@ async function run(realms: number, set: Charset, command: string[], plan: Fan | 
       await sleep(3000);
       try { process.kill(-commandChild.pid, 'SIGKILL'); } catch { /* gone */ }
     }
+    killByEnv(runDir);
     mkdirSync(out, { recursive: true });
     for (const a of servers) {
       await a.kill();

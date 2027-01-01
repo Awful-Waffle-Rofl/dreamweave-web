@@ -122,6 +122,17 @@ export async function stop(c: ChildProcess, ms = 15_000, sig: NodeJS.Signals = '
   signalGroup(c, 'SIGKILL');
 }
 
+/**
+ * Kill whatever still carries `marker` (the run folder) in its environment: the command's helpers that made process
+ * groups of their own, such as the ac-agent daemons of a runner that was ended.
+ */
+export function killByEnv(marker: string): void {
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
+    try { if (readFileSync(`/proc/${name}/environ`, 'utf8').includes(marker)) process.kill(Number(name), 'SIGKILL'); } catch { /* gone, or not ours */ }
+  }
+}
+
 export async function stopAll(): Promise<void> { await Promise.all([...children].map((c) => stop(c, 10_000))); }
 export function killAllNow(): void { for (const c of children) signalGroup(c, 'SIGKILL'); }
 
