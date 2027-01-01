@@ -25,12 +25,25 @@ export const m9: ReleaseCase = M.watched({
       const blades = held.filter((t) => (t.itemType & 0x1) !== 0).length;
       const shields = held.filter((t) => (t.itemType & 0x2) !== 0).length;
       ctx.check(`${look.name}: holds ${look.want}`, blades === look.blades && shields >= look.shields, `wielded by the mule: ${held.map((t) => `${t.name} (type 0x${t.itemType.toString(16)})`).join(', ') || 'nothing'}`);
-      // The mule stands on you, facing as you face: step ahead of it and look back (front), then to its side.
+      // The summoned mule stands on you: walk ahead so it follows and faces you, then aim the camera a little to one side of it.
+      const start = await M.me(c);
+      await M.runTo(c, start.x, start.y + 7, 8000);
+      await c.sleep(4000);
       const at = await M.me(c);
-      for (const [view, dx, dy] of [['front', 0, 3], ['side', 3, 0]] as const) {
-        await M.runTo(c, mule.x + dx, mule.y + dy, 8000);
-        await c.evaluate(`Promise.resolve(window.__acAgent.turn(${mule.guid >>> 0})).then(() => 1)`);
+      for (const view of ['front', 'side'] as const) {
+        if (view === 'side') {
+          const beside = await M.findMule(c);
+          ctx.require(beside, 'the mule is gone');
+          await M.runTo(c, beside!.x + 2.5, beside!.y, 8000);
+          await c.sleep(1500);
+        }
+        const seen = await M.findMule(c);
+        ctx.require(seen, 'the mule is gone');
+        const here = await M.me(c);
+        const bearing = (Math.atan2(seen!.x - here.x, seen!.y - here.y) * 180) / Math.PI;
+        await c.evaluate(`Promise.resolve(window.__acAgent.turn(${((bearing + 382) % 360).toFixed(1)})).then(() => 1)`);
         await c.sleep(2500);
+        ctx.log(`${look.name} ${view}: the mule is ${M.groundDistance(seen!, here).toFixed(1)} m from you`);
         await c.raw.screenshot(join(PICTURE_DIR, `m9-${look.name}-${view}.png`));
       }
       ctx.log(`${look.name}: pictures taken from ${at.x.toFixed(1)}, ${at.y.toFixed(1)}`);
