@@ -88,7 +88,8 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
 - Vitals: the engine's recharge step (heal, stamina, mana by spell, kit or food) stays on with its
   defaults (heal 75%, stamina 50%, mana 50%).
 - Targets: monsters only (`classify`, `agent/AgentApi.ts:837-845`). Another player's pet is excluded
-  explicitly.
+  explicitly. So is the Allegiance Avatar that fights beside its members: the server sends it as attackable so it
+  can be healed (`isAutomationTarget`, `dreamweave/combat/friendlyFighter.ts`).
 - **Engage rule (owner rulings 2026-12-01, range by weapon 2026-12-07): range by fight style, with line of sight.** Range is 8 m
   when fighting melee (was 10 m), otherwise 90% of the max range of the weapon in use (for a caster, the range of
   the war/void spell it can cast; for a launcher not appraised yet, the range of the server's default velocity until it is). It is read from what is wielded at every
