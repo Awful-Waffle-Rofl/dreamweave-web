@@ -2,12 +2,14 @@
 // Fakes only: the clock advances itself, so nothing waits.
 import { describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
+import { record } from '../tools/playtest/release/cases/q6.ts';
+import { judgeLevelLimit } from '../tools/playtest/release/cases/q7.ts';
 import { checkRoute, type RouteStep } from '../tools/playtest/release/cases/route.ts';
 import {
   Blocked, caseStatus, exitCode, firstMatch, ReleaseClient, runCase, selectCases,
-  resolveSpecs, type CaseContext, type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase, type ResolvedSpec,
+  resolveSpecs, summaryMarkdown, buildReport, withNotRun, type CaseContext, type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase, type ResolvedSpec,
 } from '../tools/playtest/release/lib.ts';
-import { slotVitePort } from '../tools/playtest/release/port.ts';
+import { refuseBusyPort, slotVitePort } from '../tools/playtest/release/port.ts';
 import { prepareClients } from '../tools/playtest/release/prepare.ts';
 import { pickReady, readReady, type ReadyCharacter } from '../tools/playtest/release/ready.ts';
 
@@ -21,7 +23,8 @@ function fakePort(role: 'staff' | 'plain', state: { dialogs: Dialog[]; lines: st
     role, name: role,
     agent: { peace: async () => ({ ok: true, text: '' }) } as unknown as ClientPort['agent'],
     mark: async () => state.lines.length,
-    linesSince: async (mark) => state.lines.slice(mark),
+    // As the page gives them: each line behind its channel.
+    linesSince: async (mark) => state.lines.slice(mark).map((l) => `(system) ${l}`),
     sendRaw: async (text) => { state.lines.push(`echo ${text}`); },
     self: async () => ({ guid: 1, name: role, level: 1, cell: 0, dead: false, combatMode: 'peace' }),
     inventory: async () => [],
@@ -115,6 +118,9 @@ describe('release check waiting', () => {
   });
 });
 
+/** Landblock 0x0159 is the test's dungeon; everything else is on the map. */
+const dungeons = (lb: number): boolean => lb === 0x0159;
+
 describe('release check cases', () => {
   it('has unique ids, sorted, and every plain case names staff first', () => {
     const ids = CASES.map((c) => c.id);
@@ -135,17 +141,24 @@ describe('release check cases', () => {
     const lbx = Math.floor(gx / 192);
     const lby = Math.floor(gy / 192);
     const cell = ((lbx << 24) | (lby << 16) | 1) >>> 0;
-    const portal: RouteStep = { cell, x: gx - lbx * 192, y: gy - lby * 192, z: 0, toCell: 0x01590100, toX: 0, toY: 0, toZ: 0, label: 'Take Shops' };
-    expect(checkRoute([portal], { at: '32.4S, 12.7E' }).ok).toBe(true);
-    expect(checkRoute([portal], { at: '32.4S, 13.7E' }).ok).toBe(false);
-    expect(checkRoute([portal], { endsIn: 0x0159 }).ok).toBe(true);
-    expect(checkRoute([], { endsIn: 0x0159 }).ok).toBe(false);
-    // A walk that starts 30 km from the place ends at the right spot and is still no route to it.
-    const far: RouteStep = { ...portal, cell: 0x00070100, toCell: ((((lbx - 100) << 24) | (lby << 16) | 1) >>> 0), toX: portal.x, toY: portal.y };
-    const walk: RouteStep = { ...portal, toCell: 0, label: 'Walk to it' };
-    expect(checkRoute([far, walk], { at: '32.4S, 12.7E' }).ok).toBe(false);
-    expect(checkRoute([far, walk], { at: '32.4S, 12.7E' }).evidence).toContain('final walk 19.20 km');
-    expect(checkRoute([{ ...far, toCell: cell }, walk], { at: '32.4S, 12.7E' }).ok).toBe(true);
+    const portal: RouteStep = { cell, x: gx - lbx * 192, y: gy - lby * 192, z: 0, toCell: 0x01590100, toX: 0, toY: 0, toZ: 0, label: 'Take Shops', distance: 0 };
+    expect(checkRoute([portal], { at: '32.4S, 12.7E' }, dungeons).ok).toBe(true);
+    expect(checkRoute([portal], { at: '32.4S, 13.7E' }, dungeons).ok).toBe(false);
+    expect(checkRoute([portal], { endsIn: 0x0159 }, dungeons).ok).toBe(true);
+    expect(checkRoute([], { endsIn: 0x0159 }, dungeons).ok).toBe(false);
+    // A portal inside a building (an indoor cell at a real map position) is the place; a dungeon cell far off the map is not.
+    const town: RouteStep = { ...portal, x: portal.x + 500, toCell: 0, label: 'Take Portal' };
+    const inBuilding: RouteStep = { ...portal, cell: (cell & 0xffff0000 | 0x0102) >>> 0, label: 'Take Shops' };
+    const inDungeon: RouteStep = { ...portal, cell: 0x01590100, x: 10, y: -20, toCell: 0, label: 'Find it' };
+    expect(checkRoute([town, inBuilding, inDungeon], { at: '32.4S, 12.7E' }, dungeons).ok).toBe(true);
+    // The server's own lengths decide the walks: a lone walk of 26 km ends at the right spot and is still no route to it.
+    const walk: RouteStep = { ...portal, toCell: 0, label: 'Walk to it', distance: 26_000 };
+    const at = { at: '32.4S, 12.7E' };
+    expect(checkRoute([walk], at, dungeons).ok).toBe(false);
+    expect(checkRoute([walk], at, dungeons).evidence).toContain('final walk 26.00 km');
+    expect(checkRoute([{ ...walk, distance: 2000 }], at, dungeons).ok).toBe(true);
+    expect(checkRoute([{ ...walk, distance: undefined }], at, dungeons).ok).toBe(false);
+    expect(checkRoute([{ ...portal, distance: 26_000 }, { ...walk, distance: 100 }], at, dungeons).ok).toBe(false);
   });
 });
 
@@ -221,5 +234,120 @@ describe('release check client options', () => {
     expect(result.status).toBe('blocked');
     expect(result.reason).toContain('not sworn');
     expect(result.checks).toEqual([]);
+  });
+});
+
+describe('release check never says pass wrongly', () => {
+  it('gives a case the chat line without its channel', async () => {
+    const state = { dialogs: [], lines: ['1/3 Take Trap Door'], pressed: [] };
+    const c = new ReleaseClient(fakePort('plain', state), fakeClock());
+    expect(await c.linesSince(0)).toEqual(['1/3 Take Trap Door']);
+    expect((await c.waitLine(/^1\/3 /, 0, 500)).line).toBe('1/3 Take Trap Door');
+    expect(await c.send('x', { until: /^echo x/ })).toEqual(['echo x']);
+  });
+
+  it('reports every selected case, the unrun ones as blocked', () => {
+    const two = [kase(async () => {}), { ...kase(async () => {}), id: 'T-9' }];
+    const first = { id: 'T-1', title: 't', status: 'pass', reason: null, checks: [], restoreErrors: [], forPerson: [], artifacts: [], durationMs: 1 } as CaseResult;
+    expect(withNotRun(two, []).map((r) => [r.id, r.status, r.reason])).toEqual([['T-1', 'blocked', 'not run'], ['T-9', 'blocked', 'not run']]);
+    expect(exitCode(withNotRun(two, []))).toBe(3);
+    expect(exitCode(withNotRun(two, [first]))).toBe(3);
+  });
+
+  it('does not pass a run whose restore failed, and marks the row', async () => {
+    const result = await runCase(kase(async (ctx) => {
+      ctx.check('ok', true, 'x');
+      ctx.person('look at it');
+      ctx.restore('vendor', async () => { throw new Error('still there'); });
+    }), { provider, deadline: at, clock: fakeClock() });
+    expect(result.status).toBe('pass');
+    expect(exitCode([result])).toBe(3);
+    const table = summaryMarkdown(buildReport({ startedAt: 's', clientCommit: 'c', serverBuild: 'b' }, [result]));
+    expect(table).toContain('| T-1 | PASS + RESTORE PROBLEM + FOR A PERSON |');
+  });
+
+  it('takes no check from a case whose time is up', async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    let work: Promise<unknown> = Promise.resolve();
+    let first = true;
+    const late: Deadline = async (_ms, fn, onDeadline) => {
+      if (!first) return fn();
+      first = false;
+      work = fn();
+      return onDeadline();
+    };
+    const result = await runCase(kase(async (ctx) => { await gate; ctx.check('too late', true, 'x'); ctx.skip('too late', 'y'); }), { provider, deadline: late, clock: fakeClock() });
+    release();
+    await work;
+    expect(result.checks).toEqual([]);
+    expect(result.status).toBe('blocked');
+  });
+
+  it('refuses a port something else already serves', async () => {
+    // Only 3300 is busy: a helper that moved on to the next port would pass this one silently.
+    await expect(refuseBusyPort(3300, async (p) => p !== 3300)).rejects.toThrow('3300');
+    await expect(refuseBusyPort(3300, async () => true)).resolves.toBeUndefined();
+  });
+});
+
+describe('release check known faults', () => {
+  it('a known fault is listed and marked but does not decide the status', async () => {
+    const result = await runCase(kase(async (ctx) => { ctx.check('town', true, 'x'); ctx.known('marketplace: no route'); }), { provider, deadline: at, clock: fakeClock() });
+    expect(result.status).toBe('pass');
+    const text = summaryMarkdown(buildReport({ startedAt: 's', clientCommit: 'c', serverBuild: 'b' }, [result]));
+    expect(text).toContain('| T-1 | PASS + KNOWN FAULT |');
+    expect(text).toContain('- KNOWN FAULT: marketplace: no route');
+  });
+});
+
+describe('release check Q-7 level control', () => {
+  const xp = async (level: number): Promise<bigint> => BigInt(level);
+  const control = async (levelAfter: number): Promise<CaseResult> => {
+    const leveled = {
+      ...provider,
+      open: async (spec: ResolvedSpec) => ({ ...fakePort(spec.role), self: async () => ({ guid: 1, name: spec.role, level: levelAfter, cell: 0, dead: false, combatMode: 'peace' }) }),
+    };
+    return runCase({ ...kase((ctx) => judgeLevelLimit(ctx, 'limit', 50, ['No route found.'], async () => ['1/2 Take Portal'], xp)), needs: { clients: ['staff', 'plain'] } }, { provider: leveled, deadline: at, clock: fakeClock() });
+  };
+
+  it('judges nothing when the level stays 50', async () => {
+    const result = await control(50);
+    expect(result.status).toBe('blocked');
+    expect(result.checks.map((c) => c.state)).toEqual(['blocked']);
+    expect(result.checks[0]!.evidence).toContain('it is level 50');
+  });
+
+  it('passes with a control that reached the level, and names that level', async () => {
+    const result = await control(160);
+    expect(result.status).toBe('pass');
+    expect(result.checks[0]!.evidence).toContain('control at level 160');
+  });
+});
+
+describe('release check Q-6 known fault', () => {
+  const cell = 0x01590100;
+  const step = (distance: number): RouteStep => ({ cell: 0xa9b40019, x: 84, y: 7.1, z: 94, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Walk', distance });
+  const recorded = async (decides: boolean, got: { steps: RouteStep[] | null; why: string; refused: boolean }): Promise<string[]> => {
+    const seen: string[] = [];
+    await record({
+      check: (_l, ok) => { seen.push(ok ? 'pass' : 'fail'); },
+      known: () => { seen.push('known'); },
+      skip: () => { seen.push('skip'); },
+      person: () => { seen.push('person'); },
+    }, 'q', decides, got, { endsIn: cell >>> 16 }, dungeons, 'realm', async () => '');
+    return seen;
+  };
+
+  it('puts only a refusal or a far last walk down to the fault in the half that does not decide', async () => {
+    const refused = { steps: null, why: 'no route', refused: true };
+    const silent = { steps: null, why: 'no answer', refused: false };
+    expect(await recorded(false, refused)).toEqual(['known']);
+    expect(await recorded(false, { steps: [step(26_000)], why: '', refused: false })).toEqual(['known']);
+    expect(await recorded(false, { steps: [step(20)], why: '', refused: false })).toEqual(['fail']);
+    expect(await recorded(false, silent)).toEqual(['person']);
+    expect(await recorded(true, refused)).toEqual(['fail']);
+    expect(await recorded(true, silent)).toEqual(['skip']);
+    expect(await recorded(true, { steps: [step(26_000)], why: '', refused: false })).toEqual(['fail']);
   });
 });

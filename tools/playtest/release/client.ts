@@ -15,7 +15,7 @@ import { createCharacterIfNeeded, gameUrl, importDreamWeaveFilesIfRequested, IN_
 import { bootPage, shardTargetProblem, waitForHttp } from '../phase0-gate-lib.ts';
 import { openBrowserHost, openPlaytestSession, playtestUrlParams, SessionResources, type BrowserHost } from '../session.ts';
 import { ReleaseClient, type ClientPort, type ClientProvider, type Dialog, type Item, type ResolvedSpec, type Role, type Self } from './lib.ts';
-import { LOCAL_PORT, slotVitePort } from './port.ts';
+import { LOCAL_PORT, refuseBusyPort, slotVitePort } from './port.ts';
 import { pickReady, readReady, READY_ENV, type ReadyCharacter } from './ready.ts';
 
 const secrets: string[] = [];
@@ -66,6 +66,7 @@ export class LiveProvider implements ClientProvider {
   private async serve(): Promise<void> {
     if (process.env.AC_BASE) return;
     const port = slotVitePort(process.env.AC_ATTACH);
+    await refuseBusyPort(port);
     const vite = spawn('node', ['node_modules/.bin/vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
       cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'],
       env: { ...process.env, ACJS_VITE_NO_RELOAD: '1', ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', NODE_OPTIONS: '--max-old-space-size=2048' },
