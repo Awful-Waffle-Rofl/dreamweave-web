@@ -1,7 +1,7 @@
 /** W-7: leaving a Thread on the World Event's teaser line costs no entry (ACE #2906). The control: the same walk out without an event does cost one. */
 import { FIELD, Listener, protect, stopAfter, stopEvent } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { endAfter, enter, ensureThreads, entries, giveGem, leave, REENTER_LINE, runOf, SHELTER_RETURN_LINE } from '../thread.ts';
+import { allowRecalls, endAfter, enter, ensureThreads, entries, giveGem, leave, REENTER_LINE, runOf, SHELTER_RETURN_LINE } from '../thread.ts';
 import { summon, teleloc } from './common.ts';
 
 const SAFE = /\[World Event\] A World Event is starting( at .+?)?\. Your Thread is safe: go and join in\./;
@@ -17,6 +17,7 @@ export const w7: ReleaseCase = {
     await teleloc(ctx, staff, FIELD);
     await summon(ctx, staff, plain);
     await protect(ctx, plain);
+    await allowRecalls(ctx, plain);
     endAfter(ctx, [plain]);
 
     const gem = await giveGem(ctx, plain, { level: 185, tier: 1, mods: 0 });

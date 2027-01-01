@@ -6,7 +6,7 @@
 import { openShop, prepare, swear, waitForAvatar } from '../avatar.ts';
 import { FIELD, Listener, long, protect, stopAfter } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { endAfter, enter, ensureThreads, entries, giveGem, leave, runOf, runs } from '../thread.ts';
+import { allowRecalls, endAfter, enter, ensureThreads, entries, giveGem, leave, runOf, runs } from '../thread.ts';
 import { summon } from './common.ts';
 
 const ANNOUNCED_EVENT = 'Private World Event (announced)';
@@ -28,6 +28,7 @@ export const w6: ReleaseCase = {
     const a = await prepare(ctx);
     endAfter(ctx, [monarch, outsider]);
 
+    await allowRecalls(ctx, monarch);
     // Control: the monarch's Thread, left empty with no event running.
     const control = await giveGem(ctx, monarch, { level: 185, tier: 1, mods: 0 });
     await enter(ctx, monarch, control);
@@ -48,6 +49,7 @@ export const w6: ReleaseCase = {
 
     await summon(ctx, staff, outsider);
     await protect(ctx, outsider);
+    await allowRecalls(ctx, outsider);
     const gem = await giveGem(ctx, outsider, { level: 185, tier: 1, mods: 0 });
     await enter(ctx, outsider, gem);
     const instance = (await runOf(staff, outsider.name))?.instance;

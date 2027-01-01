@@ -178,6 +178,15 @@ export async function enter(ctx: CaseContext, c: ReleaseClient, gem: number): Pr
   return { line: got.line!.replace(/^\(\w+\) /, ''), lines: got.lines };
 }
 
+/**
+ * A character made for a run has not left the Training Academy, so the server refuses its recalls (Player_Location.cs RecallsDisabled).
+ * The staff switches that off; call it while the character stands beside the staff.
+ */
+export async function allowRecalls(ctx: CaseContext, c: ReleaseClient): Promise<void> {
+  ctx.require((await appraiseText(ctx.staff, c.name)) !== '', `the staff could not appraise ${c.name}`);
+  await ctx.staff.send('@setproperty PropertyBool.RecallsDisabled false', { timeoutMs: 3000, quietMs: 500 });
+}
+
 /** Walk out the way a player does: `/mp` (a willing exit), answering "Leave anyway?" when the Thread asks. */
 export async function leave(ctx: CaseContext, c: ReleaseClient): Promise<void> {
   const since = await c.mark();
