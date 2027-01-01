@@ -25,7 +25,8 @@ async function clearGolems(c: ReleaseClient): Promise<void> {
 
 /**
  * Waits for a fire war spell to hit `target`. The server sends no damage line to a character that cannot be hurt, so `target` is
- * made hurtable for this (on a private server its death costs nothing); the line is sent with the hit, a killing one too.
+ * made hurtable for this, with a damage resist rating so high that a blow takes about 1 health: it lives through the Waffle's
+ * melee (which kills a new character at once) until the Waffle casts.
  */
 async function fireHit(ctx: CaseContext, listener: Listener, target: ReleaseClient): Promise<{ hit: string | null; other: string[] }> {
   const { staff } = ctx;
@@ -35,6 +36,11 @@ async function fireHit(ctx: CaseContext, listener: Listener, target: ReleaseClie
   await staff.evaluate(`(async () => { await window.__acAgent.appraise(${guid}); return true; })()`);
   await listener.poll();
   const from = listener.lines.length;
+  ctx.restore('the damage resist rating taken off', async (c) => {
+    await c.staff.evaluate(`(async () => { await window.__acAgent.appraise(${guid}); return true; })()`);
+    await c.staff.send('@setproperty PropertyInt.DamageResistRating 0', { timeoutMs: 3000, quietMs: 600 });
+  });
+  await staff.send('@setproperty PropertyInt.DamageResistRating 100000', { timeoutMs: 3000, quietMs: 600 });
   await staff.send('@setproperty PropertyBool.Invincible false', { timeoutMs: 3000, quietMs: 600 });
   const hit = await listener.until(ctx, () => listener.find(FIRE_HIT, from, target.name) ?? null, SPELL_MS, async () => { await clearGolems(staff); await ctx.sleep(1500); });
   const other = listener.lines.slice(from).filter((l) => l.who === target.name && BOSS_RE.test(l.text) && !/has arrived/.test(l.text)).map((l) => l.text);
