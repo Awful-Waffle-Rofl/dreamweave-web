@@ -11,7 +11,7 @@ import { DatDatabase } from '../../../packages/dat-parser/src/DatDatabase.ts';
 import { DatReader } from '../../../packages/dat-parser/src/DatReader.ts';
 import { FileDatBytes } from '../../../packages/dat-parser/src/node/FileDatBytes.ts';
 import { XpTable } from '../../../packages/dat-parser/src/file-types/XpTable.ts';
-import { adminCommand, enterWorld, gameUrl, sessionArgs } from '../../lib/game-session.ts';
+import { adminCommand, chatLine, enterWorld, gameUrl, sessionArgs } from '../../lib/game-session.ts';
 import { type CharacterSpec } from './lib.ts';
 import { sleep, waitUntil, type Ace } from './stack.ts';
 
@@ -85,27 +85,36 @@ export async function raiseAndSummon(helper: Player, target: Player, spec: Chara
 
 /** Setup 4: a level 50 or lower character takes the strap from the porter. Two Yes/No windows; there is no way back. */
 export async function makeMule(helper: Player, target: Player, spec: CharacterSpec): Promise<void> {
+  // The Marketplace recall first: a later @teleloc stays in the realm the recall arrived in, where the porter stands.
+  // A recall needs a helper whose academy recall block is already gone (the build's second pass).
+  await chatLine(helper.page, '/mp');
+  await waitSelf(helper, 'the Marketplace recall', (s) => block(s.cell) === '0X01F5', 45_000);
+  await sleep(2500);
   await adminCommand(helper.page, `@teleloc ${PORTER.loc}`);
+  await sleep(2500);
   const at = await waitSelf(helper, 'teleloc to the porter', (s) => block(s.cell) === '0X01F5');
   await adminCommand(helper.page, `@teletome ${spec.name}`);
   await waitSelf(target, `${spec.name} in the Marketplace`, (s) => block(s.cell) === block(at.cell));
   await sleep(3000);
   let answered = 0;
   let used = 0;
-  await waitUntil(`${spec.name} becomes a mule`, 180_000, async () => {
-    if (target.chat.some((l) => /caravan|bearer can never|You are now a mule/i.test(l)) && answered >= 2) return true;
-    const dialog = await target.page.evaluate("(window.__acAgent.dialogs() || []).map((d) => d.text).join(' ')") as string;
+  const seen = new Set<string>();
+  await waitUntil(`${spec.name} becomes a mule`, 120_000, async () => {
+    const dialog = await target.page.evaluate('window.__acAgent.observe().dialogs[0] || null') as { text: string; buttons: string[] } | null;
     if (dialog) {
-      if (await target.page.evaluate("window.__acAgent.answerDialog('Yes')")) answered++;
+      // The porter's two questions are Yes; any other window in the way is closed by its OK or No.
+      const theirs = /bearer|undone/i.test(dialog.text) && dialog.buttons.includes('Yes');
+      const button = theirs ? 'Yes' : (dialog.buttons.find((b) => b === 'OK' || b === 'No') ?? dialog.buttons[0]);
+      if (!seen.has(dialog.text)) { seen.add(dialog.text); console.log(`[realm] popup [${dialog.buttons.join('/')}] -> ${button}: ${dialog.text.slice(0, 160)}`); }
+      if (await target.page.evaluate(`window.__acAgent.dialog(${JSON.stringify(button)}).ok`) && theirs) answered++;
       await sleep(2000);
-      return answered >= 2;
-    }
-    if (Date.now() - used > 20_000) {
+    } else if (Date.now() - used > 30_000) {
       used = Date.now();
-      await target.page.evaluate(`(() => { const o = window.__acAgent.observe(); const n = o.nearby.find((x) => x.name === ${JSON.stringify(PORTER.name)}); if (n) window.__acAgent.use(n.guid); return !!n; })()`);
+      // `use` walks up to the porter first; it is not awaited, so a walk that never ends cannot hang the wait.
+      await target.page.evaluate(`void window.__acAgent.use(${JSON.stringify(PORTER.name)}).then((r) => console.log('[AC:Chat] [realm] porter: ' + r.message))`);
     }
-    return false;
-  });
+    return answered >= 2;
+  }).catch((e) => { throw new Error(`${(e as Error).message}; chat: ${target.chat.slice(-8).join(' | ')}`); });
   await sleep(5000);
   await adminCommand(helper.page, `@telepoi ${HOLTBURG}`);
 }
