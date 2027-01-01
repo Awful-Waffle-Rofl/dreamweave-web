@@ -78,3 +78,5 @@ out/realm/
 
 # Release check output: screenshots and chat of a shared server (tools/playtest/release-check.ts)
 verification/release-check/
+# A published copy of the market site (repo dreamweave-market), for the release check's market cases
+.market-site/
