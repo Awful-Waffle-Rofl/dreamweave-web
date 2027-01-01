@@ -3,7 +3,7 @@
  * `@worldevent stop fail`, which pays the consolation cache through the same claim path and counts as a reward. Private server only.
  */
 import { buy, found, openShop, prepare, QUIET_EVENT, said } from '../avatar.ts';
-import { claimCache, claimText, Listener, long, startEvent, stopEvent, waitState } from '../event.ts';
+import { bool, claimCache, claimText, Listener, long, startEvent, stopEvent, waitState } from '../event.ts';
 import { Blocked, type CaseContext, type ReleaseCase, type ReleaseClient } from '../lib.ts';
 
 const COUNT = 'Allegiance event rewards today: 1 of 1.';
@@ -27,7 +27,9 @@ export const w5: ReleaseCase = {
   needs: { clients: ['staff', 'plain', 'plain'] },
   timeLimitS: 1200,
   async run(ctx: CaseContext) {
-    const a = await prepare(ctx, [long('world_events_allegiance_reward_daily_limit', 1), long('allegiance_avatar_event_daily_limit', 0)]);
+    const a = await prepare(ctx, [long('world_events_allegiance_reward_daily_limit', 1), long('allegiance_avatar_event_daily_limit', 0),
+      // Otherwise a contest follows every event that had qualifiers, and the Avatar cannot call the next event while it runs.
+      bool('test_your_might_enabled', false)]);
     await found(ctx, a);
     const { monarch } = a;
     const listener = await Listener.start([ctx.staff, monarch]);
@@ -36,7 +38,7 @@ export const w5: ReleaseCase = {
     const buyPrivate = async (n: number): Promise<void> => {
       await openShop(ctx, monarch);
       const lines = await buy(ctx, listener, monarch, QUIET_EVENT);
-      if (!lines.some((l) => /private World Event is (being arranged|called)/.test(l.text))) throw new Blocked(`private event ${n} was not called: ${said(lines)}`);
+      if (!lines.some((l) => /private World Event is (being arranged|called)/.test(l.text)) || lines.some((l) => /could not be started/.test(l.text))) throw new Blocked(`private event ${n} was not called: ${said(lines)}`);
     };
 
     await buyPrivate(1);

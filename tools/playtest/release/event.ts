@@ -293,6 +293,8 @@ export function stopAfter(ctx: CaseContext): void {
 }
 
 export async function startEvent(ctx: CaseContext, axes: EventAxes | 'random'): Promise<string> {
+  // A contest follows an event that had qualifiers; an earlier case's must not be running into this one.
+  await ctx.staff.send('@testyourmight stop', { timeoutMs: 4000, quietMs: 800 });
   const status = await ctx.staff.send('@worldevent status', { until: /World Events/, timeoutMs: 8000 });
   ctx.require(status.some((l) => /World Events: idle/.test(l)), `an event is already running, or the staff account is not Admin: ${status.slice(-2).join(' | ') || 'no answer'}`);
   stopAfter(ctx);
