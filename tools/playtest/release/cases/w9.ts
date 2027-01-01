@@ -70,8 +70,9 @@ export const w9: ReleaseCase = {
       if (!next || !next.text.includes(`Jump round ${round + 1}: climb`)) break;
       reached = round + 1;
     }
-    ctx.check('the Jump reaches round 2 and later with a crowd on the spot', reached >= 3,
-      `rounds announced up to ${reached}: ${listener.lines.filter((l) => /Jump round \d|You reached the top/.test(l.text)).slice(-8).map((l) => `${l.who}: ${l.text}`).join(' | ')}`);
+    const rounds = `rounds announced up to ${reached}: ${listener.lines.filter((l) => /Jump round \d|You reached the top/.test(l.text)).slice(-8).map((l) => `${l.who}: ${l.text}`).join(' | ')}`;
+    ctx.check('the Jump reaches round 2 with a crowd standing where its platforms form', reached >= 2, rounds);
+    ctx.check('and the round after that forms too', reached >= 3, rounds);
     ctx.check('the Jump never says "could not be set up"', !listener.find(/could not be set up/), listener.find(/could not be set up/)?.text ?? `${listener.lines.length} lines read from ${plains.length + 1} characters, none says it`);
 
     await staff.send('@testyourmight stop', { timeoutMs: 6000, quietMs: 1500 });

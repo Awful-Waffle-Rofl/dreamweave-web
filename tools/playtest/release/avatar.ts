@@ -91,12 +91,15 @@ export async function openShop(ctx: CaseContext, monarch: ReleaseClient): Promis
   return view.message;
 }
 
-/** Buy one row of the open shop and give the lines that answer it. */
+/**
+ * Buy one row of the open shop and give the lines that answer it. An event purchase adds nothing to the pack, so the page's buy
+ * says "has not answered ... yet" (ok false) although the row was pressed: the server's own lines decide.
+ */
 export async function buy(ctx: CaseContext, listener: Listener, monarch: ReleaseClient, row: string, answer: RegExp = PURCHASE_ANSWER): Promise<Line[]> {
   await listener.poll();
   const from = listener.lines.length;
   const pressed = await monarch.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.buy(${JSON.stringify(row)})`);
-  if (!pressed.ok) throw new Blocked(`could not buy "${row}": ${pressed.message}`);
+  if (!pressed.ok && !/has not answered about/.test(pressed.message)) throw new Blocked(`could not buy "${row}": ${pressed.message}`);
   await listener.until(ctx, () => listener.find(answer, from, monarch.name), 20_000);
   await ctx.sleep(2000);
   await listener.poll();

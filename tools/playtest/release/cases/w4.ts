@@ -21,7 +21,7 @@ export const w4: ReleaseCase = {
     await arm(ctx, b, 60);
     await arm(ctx, a, 60);
     const listener = await Listener.start([staff, a, b]);
-    ctx.log(await startEvent(ctx, { source: 'sky_rift', family: 'drudge', goal: 'kill_boss', boss: 'vhaleth' }));
+    ctx.log(await startEvent(ctx, { source: 'sky_rift', family: 'drudge', goal: 'kill_boss', boss: 'vhaleth', minDuration: 30 }));
     ctx.require(await waitState(ctx, 'Active', 180_000), 'the event never went Active');
     ctx.require(await listener.until(ctx, () => listener.event('arrived') ?? null, 200_000), `the champion was never announced: ${listener.tail()}`);
 

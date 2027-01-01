@@ -54,6 +54,7 @@ describe('small readers', () => {
   });
   it('writes the start command, the clock in a zone and a summit position', () => {
     expect(startCommand({ source: 'sky_rift', family: 'drudge', goal: 'kill_boss', boss: 'vhaleth' })).toBe('@worldevent start --source sky_rift --family drudge --goal kill_boss --boss vhaleth --here');
+    expect(startCommand({ source: 's', family: 'f', goal: 'kill_boss', minDuration: 30 })).toBe('@worldevent start --source s --family f --goal kill_boss --min-duration 30 --here');
     expect(startCommand('random')).toBe('@worldevent start random --here');
     expect(clockIn('America/Los_Angeles', Date.UTC(2026, 11, 31, 1, 5))).toBe('17:05');
     // 10 m due east of global (192 + 100, 2 * 192 + 30): landblock 0x0102, outdoor cell 4 * 8 + 1 + 1.

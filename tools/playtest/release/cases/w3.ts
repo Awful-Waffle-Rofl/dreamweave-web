@@ -16,7 +16,7 @@ export const w3: ReleaseCase = {
     mkdirSync(dir, { recursive: true });
     await gather(ctx, [plain]);
     const listener = await Listener.start([staff, plain]);
-    ctx.log(await startEvent(ctx, { source: 'sky_rift', family: 'pancake_golem', goal: 'kill_boss', boss: 'awful_waffle' }));
+    ctx.log(await startEvent(ctx, { source: 'sky_rift', family: 'pancake_golem', goal: 'kill_boss', boss: 'awful_waffle', minDuration: 30 }));
     ctx.require(await waitState(ctx, 'Active', 180_000), 'the event never went Active');
     const arrival = await listener.until(ctx, () => listener.event('arrived') ?? null, 200_000);
     ctx.require(arrival, `the Awful Waffle was never announced: ${listener.tail()}`);

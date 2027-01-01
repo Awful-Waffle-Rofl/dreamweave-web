@@ -269,11 +269,12 @@ export async function wield(c: ReleaseClient, guid: number): Promise<void> {
 
 // ---- the event ------------------------------------------------------------------------------------------------------------------
 
-export interface EventAxes { source: string; family: string; goal: string; boss?: string; element?: string }
+/** `minDuration` is `--min-duration`: a Slay the Champion boss comes this long after Active (300 s when not given). */
+export interface EventAxes { source: string; family: string; goal: string; boss?: string; element?: string; minDuration?: number }
 
 export const startCommand = (axes: EventAxes | 'random'): string => axes === 'random'
   ? '@worldevent start random --here'
-  : `@worldevent start --source ${axes.source} --family ${axes.family} --goal ${axes.goal}${axes.boss ? ` --boss ${axes.boss}` : ''}${axes.element ? ` --element ${axes.element}` : ''} --here`;
+  : `@worldevent start --source ${axes.source} --family ${axes.family} --goal ${axes.goal}${axes.boss ? ` --boss ${axes.boss}` : ''}${axes.element ? ` --element ${axes.element}` : ''}${axes.minDuration ? ` --min-duration ${axes.minDuration}` : ''} --here`;
 
 /** Register the stop before the start, so an event never outlives its case. */
 export function stopAfter(ctx: CaseContext): void {
