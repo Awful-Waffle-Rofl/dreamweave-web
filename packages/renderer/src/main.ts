@@ -315,6 +315,7 @@ import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
+import { isAutomationTarget } from './dreamweave/combat/friendlyFighter.js';
 import { healthFeedCovers } from './dreamweave/combat/healthBars.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
 import { applyMatrix4Point, worldToNdcInto, worldToViewInto, type CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
@@ -19743,7 +19744,7 @@ async function main() {
         },
         isAttackable: (guid) => {
           const o = serverObjectManager?.getObject(guid);
-          return !!o && guid !== myPlayerGuid && isObjectAttackable(o, serverObjectManager?.playerDescFlags ?? 0);
+          return !!o && guid !== myPlayerGuid && isAutomationTarget(o, serverObjectManager?.playerDescFlags ?? 0);
         },
         isDying: (guid) => !!serverObjectManager?.isDying(guid),
         targetGuid: () => selectedObjectId() ?? null,
