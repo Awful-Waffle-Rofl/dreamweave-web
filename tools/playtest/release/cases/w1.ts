@@ -1,0 +1,80 @@
+/** W-1: Champion Rush from start to finish (ACE #2937). A new plain character fights with a staff-made weapon. Private server only. */
+import { arm, claimCache, claimText, findChampion, gather, healthFromAppraisal, appraiseText, killChampion, Listener, nearby, sameChampion, startEvent, waitState } from '../event.ts';
+import type { CaseContext, ReleaseCase } from '../lib.ts';
+
+const COUNT = 6;
+
+export const w1: ReleaseCase = {
+  id: 'W-1',
+  title: 'Champion Rush, start to finish',
+  needs: { clients: ['staff', 'plain'] },
+  timeLimitS: 900,
+  async run(ctx: CaseContext) {
+    const { staff, plain } = ctx;
+    await gather(ctx, [plain]);
+    await arm(ctx, plain, 1_000_000);
+    const listener = await Listener.start([staff, plain]);
+    const t0 = Date.now();
+    ctx.log(await startEvent(ctx, { source: 'sky_rift', family: 'drudge', goal: 'champion_rush', boss: 'vhaleth' }));
+    ctx.require(await waitState(ctx, 'Active', 180_000), 'the event never went Active');
+    const activeAt = Date.now();
+
+    const ordinary = new Set<number>();
+    const first = await listener.until(ctx, () => listener.event('champion') ?? null, 240_000, async () => {
+      for (const s of await nearby(plain, 120)) if (s.kind === 'monster' && !s.dying) ordinary.add(s.guid);
+    });
+    ctx.require(first, `no first champion in 240 s: ${listener.tail()}`);
+    const opening = Math.round((first!.line.at - activeAt) / 1000);
+    ctx.check('about two minutes of ordinary monsters first', opening >= 100 && opening <= 150 && ordinary.size > 0,
+      `${ordinary.size} ordinary monsters seen; champion 1 came ${opening} s after the run was seen Active: "${first!.line.text}"`);
+
+    const names: string[] = [];
+    const lines: string[] = [];
+    const health: Array<number | null> = [];
+    const gaps: number[] = [];
+    let corpses = 0;
+    let smitten = 0;
+    let diedAt = 0;
+    const numbered = (k: number) => {
+      const i = listener.lines.findIndex((l) => l.text.includes(`Champion ${k} of ${COUNT}:`));
+      return i < 0 ? null : listener.event('champion', i) ?? null;
+    };
+    for (let k = 1; k <= COUNT; k++) {
+      const arrival = await listener.until(ctx, () => (k < COUNT ? numbered(k) : listener.event('final') ?? null), 45_000);
+      ctx.require(arrival, `champion ${k} of ${COUNT} was never announced: ${listener.tail()}`);
+      const name = arrival!.name;
+      names.push(name);
+      lines.push(listener.say(arrival!.line, t0));
+      if (diedAt > 0) gaps.push(Math.max(0, Math.round((arrival!.line.at - diedAt) / 1000)));
+      const champion = await findChampion(ctx, plain, name);
+      ctx.require(champion, `${name} was announced but ${plain.name} does not see it`);
+      const look = await appraiseText(staff, champion!.guid);
+      const hp = healthFromAppraisal(look);
+      health.push(hp?.max ?? null);
+      ctx.log(`champion ${k}: ${name}, health ${hp ? hp.max : `not read (${look.replace(/\s+/g, ' ').slice(0, 120)})`}`);
+      if ((await killChampion(ctx, listener, plain, champion!)) === 'smite') smitten++;
+      diedAt = Date.now();
+      const corpse = await plain.waitFor(async () => {
+        const seen = (await nearby(plain, 150)).find((s) => s.name.startsWith('Corpse of') && sameChampion(s.name.replace(/^Corpse of /, ''), name));
+        if (!seen) await ctx.sleep(500);
+        return seen ?? null;
+      }, 10_000);
+      if (corpse) corpses++; else ctx.log(`no corpse seen for ${name}`);
+    }
+
+    ctx.check('six champions announced in turn, the next as soon as one dies', gaps.every((g) => g <= 10),
+      `${lines.join(' || ')}; seconds from a death seen to the next announcement: ${gaps.join(', ')}`);
+    ctx.check('six different champions', new Set(names).size === COUNT, names.join(', '));
+    const last = health[COUNT - 1];
+    if (last && health.every((h) => h !== null)) {
+      const ratios = health.slice(0, -1).map((h) => h! / last);
+      ctx.check('the first five have about a third of the final one\'s health', ratios.every((r) => r >= 0.25 && r <= 0.42), `max health ${health.join(', ')}`);
+    } else ctx.skip('the first five have about a third of the final one\'s health', `the staff appraisal gave no health for every champion (${health.join(', ')}): read it in game`);
+    ctx.check('a corpse from each', corpses === COUNT, `${corpses} of ${COUNT} champion corpses seen`);
+    if (smitten > 0) ctx.log(`${smitten} champion(s) were finished by @smite after 40 s of attacks`);
+
+    ctx.require(await waitState(ctx, 'Rewarding', 60_000), `no reward stage after the final champion: ${listener.tail()}`);
+    const claim = await claimCache(ctx, listener, plain);
+    ctx.check('one Weave Cache at the end, and it pays', claim.caches === 1 && claim.gained.length > 0, claimText(claim));
+  },
+};
