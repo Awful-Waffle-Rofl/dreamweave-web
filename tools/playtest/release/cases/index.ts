@@ -9,6 +9,11 @@ import { i1 } from './i1.ts';
 import { i2 } from './i2.ts';
 import { i5 } from './i5.ts';
 import { i8 } from './i8.ts';
+import { k1 } from './k1.ts';
+import { k2 } from './k2.ts';
+import { k3 } from './k3.ts';
+import { k4 } from './k4.ts';
+import { k5 } from './k5.ts';
 import { m1 } from './m1.ts';
 import { m2 } from './m2.ts';
 import { m3 } from './m3.ts';
@@ -29,6 +34,11 @@ export const CASES: readonly ReleaseCase[] = [
   i2,
   i5,
   i8,
+  k1,
+  k2,
+  k3,
+  k4,
+  k5,
   m1,
   m2,
   m3,
