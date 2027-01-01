@@ -23,6 +23,9 @@ guides/v1/<sha256>.jpg     immutable
 
 Upload the `.mp4` and `.jpg` files first and `clips.json` last. A changed clip gets a new file name and keeps its `id`.
 
+The client drops a clip that does not validate (file names must be `<64 hex>.mp4` and `<64 hex>.jpg`) and keeps the
+rest; of two clips with one id the first stays.
+
 The cache headers are in `deploy/web/Caddyfile`. The security policy needs no change: `'self'` covers the path in
 `media-src`, `img-src` and `connect-src`.
 

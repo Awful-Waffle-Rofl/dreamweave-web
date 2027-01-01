@@ -48,8 +48,10 @@ in a playlist is the only step. What is shown is read from what is already writt
 | features | `Asheron's Call: DreamWeave - The Drift Network` | The Drift Network |
 | patches | `DreamWeave 12/27/26 Patch Notes - Web Client, Fellows, Seasonal Events` | Dec 27 / Web Client, Fellows, Seasonal Events |
 
-A title that does not match is shown whole, never dropped. The patch page is the `wiki.acdreamweave.com/index.php/Patch_`
-link in the description. Order: levels ascending, features in playlist order, patches newest first.
+A title that does not match is shown whole, never dropped. A patch's `read` link is the
+`wiki.acdreamweave.com/index.php/Patch_` link in the video's description, else the dated page
+`https://wiki.acdreamweave.com/index.php/Patch_<yyyy-mm-dd>` from the date in the title. Order: levels ascending,
+features in playlist order, patches newest first.
 
 Thumbnails are served by the website too, so a player's browser talks to YouTube only after clicking through to it.
 The client reads thumbnails with `fetch` and shows them from blob URLs: the page's `img-src` allows nothing else, and the
@@ -63,6 +65,11 @@ Types: `packages/renderer/src/dreamweave/guides/contract.ts` (`GuideList`).
 world map set and kept out of git. Cut by a tool in the video project from the finished exports, at the chapter times in
 the descriptions. 1280x720 H.264 with AAC, `faststart`. With no set mounted, nothing in the game is offered, and the Start
 block opens the video on YouTube.
+
+A clip that does not validate (a wrong type, a `when` this client does not know, a file name that is not
+`<64 hex>.mp4` or `<64 hex>.jpg`) is dropped and the rest stay, so a newer set with a new kind of moment still works in
+an older client. Of two clips with one id the first stays. Only an unreadable file or a wrong `v` gives no set. The set
+is fetched once per page, by the door or the game, whichever asks first.
 
 ### Moments
 

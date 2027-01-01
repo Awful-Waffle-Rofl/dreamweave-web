@@ -356,7 +356,8 @@ describe('the clip set', () => {
     expect(await loadClipSet(answering(good, false))).toBeNull();
     expect(await loadClipSet(async () => { throw new Error('offline'); })).toBeNull();
     expect(await loadClipSet(async () => ({ ok: true, json: async () => JSON.parse('<!doctype html>') }))).toBeNull();
-    for (const body of [null, [], { v: 2, clips: [] }, { v: 1 }, { v: 1, clips: [null] }]) expect(await loadClipSet(answering(body))).toBeNull();
+    for (const body of [null, [], { v: 2, clips: [] }, { v: 1 }]) expect(await loadClipSet(answering(body))).toBeNull();
+    expect(await loadClipSet(answering({ v: 1, clips: [null, KT] }))).toEqual(set(KT));
   });
 
   const breakages: [string, Record<string, unknown>][] = [
@@ -377,11 +378,11 @@ describe('the clip set', () => {
     ['a maxLevel in words', { maxLevel: 'twenty' }],
     ['a patch that is not a day', { patch: 'Dec 27' }],
   ];
-  it.each(breakages)('one clip with %s rejects the whole set', async (_name, broken) => {
-    expect(await loadClipSet(answering({ v: 1, clips: [KT, { ...TOWN, ...broken }] }))).toBeNull();
+  it.each(breakages)('a clip with %s is dropped and the rest stay', async (_name, broken) => {
+    expect(await loadClipSet(answering({ v: 1, clips: [{ ...TOWN, ...broken }, KT] }))).toEqual(set(KT));
   });
 
-  it('a repeated id rejects the set', async () => {
-    expect(await loadClipSet(answering({ v: 1, clips: [TOWN, TOWN] }))).toBeNull();
+  it('of a repeated id the first stays', async () => {
+    expect(await loadClipSet(answering({ v: 1, clips: [TOWN, { ...TOWN, lead: 'second' }] }))).toEqual(set(TOWN));
   });
 });

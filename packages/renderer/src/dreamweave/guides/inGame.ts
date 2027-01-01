@@ -19,7 +19,7 @@ import {
 } from '../tips/index.js';
 import { accountBestLevel } from './accountLevel.js';
 import { ClipEngine, type ClipEligibility, type Moment } from './clipEngine.js';
-import { loadClipSet, type ClipFetch } from './clipSet.js';
+import { loadClipSet, pageClipSet, type ClipFetch } from './clipSet.js';
 import { loadClipsState, saveClipsState } from './clipStore.js';
 import { clipLength, type Clip, type ClipWindow, type GuideList } from './contract.js';
 import { GUIDES_COPY } from './copy.js';
@@ -81,6 +81,8 @@ export interface GuideHostDeps {
   now: () => number;
   timers: { setInterval(cb: () => void, ms: number): number; clearInterval(handle: number): void };
   fetchLike: ClipFetch;
+  /** How the clip set is got; default: a load of its own through `fetchLike`. The game shares the page's one. */
+  loadClips?(): ReturnType<typeof loadClipSet>;
   openUrl(url: string): void;
 }
 
@@ -151,7 +153,7 @@ export class GuideHost {
   private loadSet(): void {
     if (this.loadStarted) return;
     this.loadStarted = true;
-    void loadClipSet(this.deps.fetchLike).then((set) => { this.engine.setClips(set); this.pump(); });
+    void (this.deps.loadClips?.() ?? loadClipSet(this.deps.fetchLike)).then((set) => { this.engine.setClips(set); this.pump(); });
   }
 
   // -- the tick --------------------------------------------------------------------------------------------
@@ -342,6 +344,7 @@ export function wireGuides(game: GuideGame): void {
     now: () => performance.now(),
     timers: { setInterval: (cb, ms) => window.setInterval(cb, ms), clearInterval: (h) => window.clearInterval(h) },
     fetchLike: (url) => window.fetch(url),
+    loadClips: () => pageClipSet((url) => window.fetch(url)),
     openUrl: (url) => { window.open(url, '_blank', 'noopener,noreferrer'); },
   });
 }

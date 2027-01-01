@@ -3,8 +3,7 @@
  * public surface. bootEntry.ts mounts it in the DreamWeave edition in place of the first-run screen.
  */
 import { sharedGuideSource } from '../guides/guideList.js';
-import { loadClipSet } from '../guides/clipSet.js';
-import type { ClipSet } from '../guides/contract.js';
+import { pageClipSet } from '../guides/clipSet.js';
 import { edition } from '../edition.js';
 import { GameFilesClient, pickGameFiles } from '../files/GameFilesClient.js';
 import { forgetSignedInAccount, getAccount, saveSignedInAccount } from '../onboarding/accountStore.js';
@@ -103,11 +102,11 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
   // Sign-in, create and re-list share ONE session (and so one connection object, built on the first sign-in); the engine
   // adopts it on Play. Built here, so only a mounted door ever has one.
   const doorSession = o.overrides?.doorSession ?? new DoorSession();
-  // Guides & news: the list from the website (the catalog's host), the clip set from this origin, each asked once a page.
-  let clipSet: Promise<ClipSet | null> | null = null;
+  // Guides & news: the list from the website (the catalog's host), the clip set from this origin, each asked once a page
+  // and shared with the game.
   const guides = o.overrides && 'guides' in o.overrides ? o.overrides.guides : {
     source: sharedGuideSource(o.catalogUrl ?? null),
-    clips: () => (clipSet ??= loadClipSet((url) => fetch(url))),
+    clips: () => pageClipSet((url) => fetch(url)),
   };
   const door = createFrontDoor({
     doc: o.doc,

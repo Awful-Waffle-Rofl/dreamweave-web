@@ -16,7 +16,14 @@ export interface StartGuideDeps {
   /** "All guides": the panel; `returnFocus` is the link. */
   openAll(returnFocus: HTMLElement): void;
 }
-export interface StartGuide { el: HTMLElement; dispose(): void }
+export interface StartGuide {
+  el: HTMLElement;
+  /** The player started the video and it has not ended. */
+  holding(): boolean;
+  /** Called when a started video ends. */
+  onEnded?: () => void;
+  dispose(): void;
+}
 
 function levelZero(list: GuideList | null): GuideVideo | null {
   return list?.series.find((s) => s.id === 'levels')?.videos.find((v) => v.levelMin === 0 && v.levelMax === 0) ?? null;
@@ -62,6 +69,7 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
         v.poster = `${CLIP_BASE}${clip.poster}`;
         v.src = `${CLIP_BASE}${clip.file}`;
         v.volume = VOLUME;
+        v.addEventListener('ended', () => guide.onEnded?.());
         video = v;
         frame.replaceChildren(v);
         v.focus();
@@ -98,8 +106,9 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
     if (!gone) show(null, full);
   });
 
-  return {
+  const guide: StartGuide = {
     el,
+    holding: () => video !== null && !video.ended,
     dispose() {
       gone = true;
       thumbs.dispose();
@@ -112,4 +121,5 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
       }
     },
   };
+  return guide;
 }

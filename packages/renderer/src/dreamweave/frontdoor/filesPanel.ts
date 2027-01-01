@@ -21,6 +21,15 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
   let patchFiles: (f: FilesState) => void = () => undefined;
   let guide: StartGuide | null = null;
   const dropGuide = (): void => { guide?.dispose(); guide?.el.remove(); guide = null; };
+  /** Put a state's DOM up. A started video that is being kept stays exactly where it is (moving it would stop it): what
+   *  is around it goes, and the new state follows it. */
+  const mount = (wrap: HTMLElement): void => {
+    const old = filesHost.firstElementChild as HTMLElement | null;
+    if (!guide || !old?.contains(guide.el)) { filesHost.replaceChildren(wrap); return; }
+    for (const child of [...old.childNodes]) if (child !== guide.el) child.remove();
+    old.append(...wrap.childNodes);
+    old.style.gap = wrap.style.gap;
+  };
 
   function buildChoose(): (f: FilesState) => void {
     const wrap = h(doc, 'div', 'dwfd-stack');
@@ -76,7 +85,7 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
     const problem = h(doc, 'div', 'dwfd-folder-problem');
     own.append(h(doc, 'h3', '', C.ownHeading), h(doc, 'p', '', canRememberFolder(doc.defaultView ?? globalThis) ? C.ownText : C.ownTextNoMemory), input, folderInput, ownActions, scanning);
     wrap.append(reconnect, problem, dl, own, err);
-    filesHost.replaceChildren(wrap);
+    mount(wrap);
     return (f) => {
       if (f.kind !== 'choose') return;
       if (consent.input.checked !== f.consent) consent.input.checked = f.consent;
@@ -111,7 +120,7 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
     const switchBtn = button(doc, C.switchToArchive, { kind: 'ghost', onClick: () => { void files.switchMirror(); } });
     const actions = h(doc, 'div', 'dwfd-own-actions', restart, switchBtn, cancel);
     wrap.append(h(doc, 'div', 'dwfd-progress-top', pct, detail), bar, sourceLine, list, fellNote, keepGoing, stalledNote, actions);
-    filesHost.replaceChildren(wrap);
+    mount(wrap);
     return (f) => {
       if (f.kind !== 'downloading') return;
       pct.textContent = `${f.pct}%`;
@@ -125,7 +134,12 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
       // Only a download has mirrors; a copy of the player's own files shows neither the line nor the button.
       const fromMega = f.source === 'mega';
       // A download only, whatever the mirror: never a copy or a move of the player's own files.
-      if (fromMega && startGuide && !guide) { guide = startGuide(); wrap.insertBefore(guide.el, actions); }
+      if (fromMega && startGuide && !guide) {
+        guide = startGuide();
+        // A video that ends after the download has: the block goes then.
+        guide.onEnded = () => { if (filesKind === 'ready') dropGuide(); };
+        wrap.insertBefore(guide.el, sourceLine);
+      }
       else if (!fromMega) dropGuide();
       const onArchive = f.mirror === 'archive';
       sourceLine.hidden = !fromMega;
@@ -168,7 +182,7 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
     wrap.append(
       h(doc, 'div', 'dwfd-ready', ICONS.check(doc, 28), h(doc, 'div', '', h(doc, 'div', 'dwfd-ready-title', C.filesReadyTitle), h(doc, 'div', 'dwfd-ready-body', C.filesReadyBody))),
       warn, move, reset);
-    filesHost.replaceChildren(wrap);
+    mount(wrap);
     return (f) => {
       if (f.kind !== 'ready') return;
       warn.replaceChildren(...(f.persistWarning ? [message(doc, 'info', TODO_COPY.persistRefused)] : []));
@@ -193,8 +207,10 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
     el: filesHost,
     update(f) {
       if (f.kind !== filesKind) {
+        // A video the player started outlives the download; anything else of the block goes with the state.
+        if (f.kind === 'ready' && filesKind === 'downloading' && guide?.holding()) guide.el.dataset.afterReady = '1';
+        else dropGuide();
         filesKind = f.kind;
-        dropGuide();
         patchFiles = f.kind === 'choose' ? buildChoose() : f.kind === 'downloading' ? buildDownloading() : buildReady();
       }
       patchFiles(f);

@@ -1,7 +1,8 @@
 /**
- * Guides & news: loading `/guides/v1/clips.json` (contract.ts `ClipSet`). The set is all or nothing: a missing file, a
- * wrong shape or one bad clip gives null, and then nothing is offered. File names must be content hashes, so a set can
- * never point the client anywhere but into its own folder.
+ * Guides & news: loading `/guides/v1/clips.json` (contract.ts `ClipSet`). A clip that does not validate (a wrong type, a
+ * moment this client does not know, a file name that is not a content hash) is dropped and the rest stay, so a newer set
+ * still works in an older client; of two clips with one id the first stays. Only a missing or unreadable file, or another
+ * `v`, gives null. The hash names mean a set can never point the client anywhere but into its own folder.
  */
 import { CLIP_BASE, type Clip, type ClipMoment, type ClipSet, type ClipWindow } from './contract.js';
 
@@ -47,7 +48,7 @@ function readClip(v: unknown): Clip | null {
   };
 }
 
-/** The set in this parsed JSON, or null when any part of it is wrong. */
+/** The set in this parsed JSON with the bad clips left out, or null when it is not a version 1 set. */
 export function parseClipSet(v: unknown): ClipSet | null {
   if (typeof v !== 'object' || v === null) return null;
   const o = v as { v?: unknown; clips?: unknown };
@@ -56,14 +57,14 @@ export function parseClipSet(v: unknown): ClipSet | null {
   const ids = new Set<string>();
   for (const raw of o.clips) {
     const clip = readClip(raw);
-    if (!clip || ids.has(clip.id)) return null;
+    if (!clip || ids.has(clip.id)) continue;
     ids.add(clip.id);
     clips.push(clip);
   }
   return { v: 1, clips };
 }
 
-/** The deployed set, or null: absent, unreadable and invalid all read the same. Never throws. */
+/** The deployed set, or null: absent, unreadable and of another version all read the same. Never throws. */
 export async function loadClipSet(fetchLike: ClipFetch): Promise<ClipSet | null> {
   try {
     const res = await fetchLike(CLIP_SET_URL);
@@ -73,3 +74,14 @@ export async function loadClipSet(fetchLike: ClipFetch): Promise<ClipSet | null>
     return null;
   }
 }
+
+let page: Promise<ClipSet | null> | null = null;
+
+/** The one load of this page, shared by the front door and the game: the first caller asks, the rest get its answer. */
+export function pageClipSet(fetchLike: ClipFetch): Promise<ClipSet | null> {
+  page ??= loadClipSet(fetchLike);
+  return page;
+}
+
+/** Tests only. */
+export function resetPageClipSet(): void { page = null; }

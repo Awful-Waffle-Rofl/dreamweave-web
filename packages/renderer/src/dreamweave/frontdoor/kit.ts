@@ -67,6 +67,7 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 #${FRONT_DOOR_ROOT_ID} .dwfd-guides-link:hover,#${FRONT_DOOR_ROOT_ID} .dwfd-guides-link:focus-visible{text-decoration:underline;text-underline-offset:4px}
 .dwfd-guide{display:flex;flex-direction:column;gap:12px;margin-top:6px;padding-top:20px;border-top:1px solid var(--dw-border)}
 .dwfd-guide[hidden]{display:none}
+.dwfd-guide[data-after-ready]{margin-top:0;padding-top:0;border-top:0}
 .dwfd-guide-h{margin:0;font-size:16px;font-weight:600}
 .dwfd-guide-frame{position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--dw-border-strong);aspect-ratio:16/9;background:var(--dw-field)}
 .dwfd-guide-poster,.dwfd-guide-video{display:block;width:100%;height:100%;object-fit:cover}

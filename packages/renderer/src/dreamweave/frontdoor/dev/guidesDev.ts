@@ -36,7 +36,7 @@ const list: GuideList = {
 
 const clips: ClipSet = {
   v: 1,
-  clips: [{ id: 'getting-started', lead: 'New to DreamWeave', text: 'Getting started', file: 'start.mp4', poster: 'start.jpg', seconds: 247, video: 'olNp8lPEo_w', at: 0, when: { on: 'none' } }],
+  clips: [{ id: 'getting-started', lead: 'New to DreamWeave', text: 'Getting started', file: `${'a'.repeat(64)}.mp4`, poster: `${'a'.repeat(64)}.jpg`, seconds: 247, video: 'olNp8lPEo_w', at: 0, when: { on: 'none' } }],
 };
 
 export const devGuides: { source: GuideSource; clips(): Promise<ClipSet> } = {

@@ -11,6 +11,9 @@ import { createStartView } from '../packages/renderer/src/dreamweave/frontdoor/s
 import { createFilesPanel } from '../packages/renderer/src/dreamweave/frontdoor/filesPanel.js';
 import { initialState, type FilesState, type FrontDoorState } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
+import { pageClipSet, resetPageClipSet } from '../packages/renderer/src/dreamweave/guides/clipSet.js';
+import { resetGuidesHost, wireGuides, type GuideGame } from '../packages/renderer/src/dreamweave/guides/inGame.js';
+import { notify } from '../packages/renderer/src/dreamweave/tips/index.js';
 import { accountBestLevel } from '../packages/renderer/src/dreamweave/guides/accountLevel.js';
 import { createStartGuide } from '../packages/renderer/src/dreamweave/guides/startGuide.js';
 import { GUIDES_PANEL_ID, closeGuidesPanel, openGuidesPanel } from '../packages/renderer/src/dreamweave/guides/panel.js';
@@ -137,7 +140,8 @@ describe('character select: who sees what', () => {
   });
 });
 
-const CLIPS: ClipSet = { v: 1, clips: [{ id: 'getting-started', lead: 'New', text: 'Start', file: 'aa.mp4', poster: 'aa.jpg', seconds: 247, video: 'l0', at: 0, when: { on: 'none' } }] };
+const HASH = 'a'.repeat(64);
+const CLIPS: ClipSet = { v: 1, clips: [{ id: 'getting-started', lead: 'New', text: 'Start', file: `${HASH}.mp4`, poster: `${HASH}.jpg`, seconds: 247, video: 'l0', at: 0, when: { on: 'none' } }] };
 const downloading = (over: Partial<Extract<FilesState, { kind: 'downloading' }>> = {}): FilesState => (
   { kind: 'downloading', source: 'mega', pct: 10, bytesDone: 1, bytesTotal: 10, etaSeconds: 60, rows: [], ...over });
 const filesFlow = () => ({ savesToFolder: () => false }) as never;
@@ -167,7 +171,8 @@ describe('the video beside a download', () => {
     }
   });
 
-  it('keeps one video element over progress ticks and a mirror change, and stops it when the download screen goes', async () => {
+  /** A download with its video started. */
+  async function started() {
     const s = await panel();
     await s.update(downloading());
     expect(s.block()!.querySelector('video')).toBeNull(); // nothing plays by itself
@@ -175,17 +180,65 @@ describe('the video beside a download', () => {
     expect(play.getAttribute('aria-label')).toBe('Play Getting started, 4 minutes');
     play.click();
     const video = s.block()!.querySelector('video')!;
-    expect(video.getAttribute('src')).toBe('/guides/v1/aa.mp4');
-    expect(video.getAttribute('preload')).toBe('none');
-    expect(video.volume).toBeCloseTo(0.6);
     const pause = vi.spyOn(video, 'pause');
+    const load = vi.spyOn(video, 'load');
+    return { ...s, video, pause, load };
+  }
+
+  it('sits between the progress bar and the mirror line', async () => {
+    const s = await panel();
+    await s.update(downloading());
+    const parts = [...s.block()!.parentElement!.children].map((e) => e.className);
+    const at = parts.indexOf('dwfd-guide');
+    expect(parts[at - 1]).toBe('dwfd-bar');
+    expect(parts[at + 1]).toBe('dwfd-source-line');
+  });
+
+  it('keeps one video element over progress ticks and a mirror change', async () => {
+    const s = await started();
+    expect(s.video.getAttribute('src')).toBe(`/guides/v1/${HASH}.mp4`);
+    expect(s.video.getAttribute('preload')).toBe('none');
+    expect(s.video.volume).toBeCloseTo(0.6);
     for (const pct of [20, 30, 40]) await s.update(downloading({ pct, mirror: pct === 40 ? 'archive' : undefined }));
-    expect(s.block()!.querySelector('video')).toBe(video);
-    expect(pause).not.toHaveBeenCalled();
+    expect(s.block()!.querySelector('video')).toBe(s.video);
+    expect(s.pause).not.toHaveBeenCalled();
+  });
+
+  it('keeps a started video, untouched, above the ready message until it ends', async () => {
+    const s = await started();
+    const box = s.video.parentElement!;
+    const holder = s.block()!.parentElement!;
     await s.update({ kind: 'ready', persistWarning: false });
+    await s.update({ kind: 'ready', persistWarning: true });
+    expect(s.block()!.querySelector('video')).toBe(s.video);
+    expect(s.video.parentElement).toBe(box);
+    expect(s.block()!.parentElement).toBe(holder); // never moved
+    expect(s.video.getAttribute('src')).toBe(`/guides/v1/${HASH}.mp4`);
+    expect(s.pause).not.toHaveBeenCalled();
+    expect(s.load).not.toHaveBeenCalled();
+    expect(holder.firstElementChild).toBe(s.block());
+    expect(holder.querySelector('.dwfd-ready')).not.toBeNull();
+    expect(holder.querySelector('.dwfd-bar')).toBeNull();
+    s.video.dispatchEvent(new s.win.Event('ended'));
     expect(s.block()).toBeNull();
-    expect(pause).toHaveBeenCalled();
-    expect(video.getAttribute('src')).toBeNull();
+    expect(s.video.getAttribute('src')).toBeNull();
+    expect(holder.querySelector('.dwfd-ready')).not.toBeNull();
+  });
+
+  it('drops a video that was not started, one that had ended, and any video on an error', async () => {
+    const fresh = await panel();
+    await fresh.update(downloading());
+    await fresh.update({ kind: 'ready', persistWarning: false });
+    expect(fresh.block()).toBeNull();
+    const over = await started();
+    Object.defineProperty(over.video, 'ended', { value: true });
+    await over.update({ kind: 'ready', persistWarning: false });
+    expect(over.block()).toBeNull();
+    const failed = await started();
+    await failed.update({ kind: 'choose', consent: true, error: 'x' });
+    expect(failed.block()).toBeNull();
+    expect(failed.pause).toHaveBeenCalled();
+    expect(failed.video.getAttribute('src')).toBeNull();
   });
 
   it('opens the Level 0 video in a new tab with no clip set, and is absent with neither', async () => {
@@ -272,5 +325,22 @@ describe('the front door', () => {
     expect(accountBestLevel()).toBeNull();
     expect(s.doc.getElementById(GUIDES_PANEL_ID)).toBeNull();
     s.d.dispose();
+  });
+});
+
+describe('the two halves', () => {
+  afterEach(() => { resetGuidesHost(); resetPageClipSet(); });
+
+  it('fetch the clip set once per page', async () => {
+    const { win } = await dom();
+    const fetch = vi.fn(async () => ({ ok: true, json: async () => CLIPS }));
+    win.fetch = fetch;
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('document', win.document);
+    await pageClipSet((url) => win.fetch(url)); // the front door's video
+    wireGuides({ combatStance: () => false, characterLevel: () => 5, landblock: () => null, openReport: () => {}, openGuides: () => ({ close: () => {} }) } satisfies GuideGame);
+    notify({ type: 'worldEntered' });
+    await ticks();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

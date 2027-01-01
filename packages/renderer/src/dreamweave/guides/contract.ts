@@ -25,7 +25,10 @@ export interface GuideVideo {
   /** Relative to the website's origin. */
   thumb: string;
   url: string;
-  /** The patch notes page, when the video's description names one. */
+  /**
+   * The patch notes page: the link in the video's description, else the dated page
+   * `https://wiki.acdreamweave.com/index.php/Patch_<yyyy-mm-dd>` from the date in the title. Null with neither.
+   */
   read: string | null;
 }
 
@@ -75,6 +78,7 @@ export interface Clip {
   patch?: string;
 }
 
+/** A clip that does not validate is dropped and the rest stay; of two with one id the first stays (clipSet.ts). */
 export interface ClipSet { v: 1; clips: Clip[] }
 
 export const CLIP_BASE = '/guides/v1/';

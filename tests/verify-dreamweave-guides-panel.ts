@@ -77,10 +77,10 @@ describe('the guide list', () => {
 describe('the clip set', () => {
   const clip = { id: 'getting-started', lead: 'a', text: 'b', file: `${'c'.repeat(64)}.mp4`, poster: `${'c'.repeat(64)}.jpg`, seconds: 23, video: 'x', at: 0, when: { on: 'none' } };
   const load = (body: unknown, ok = true) => loadClipSet(async () => ({ ok, json: async () => body }));
-  it('takes the set whole or not at all, and is null with no set', async () => {
+  it('drops a bad clip and keeps the rest, and is null with no set', async () => {
     expect((await load({ v: 1, clips: [clip] }))!.clips).toEqual([clip]);
     for (const bad of [{ file: '../up.mp4' }, { file: 'abc.mp4' }, { poster: 'https://elsewhere.test/p.jpg' }, { when: { on: 'window', window: 'nope' } }]) {
-      expect(await load({ v: 1, clips: [clip, { ...clip, id: 'x', ...bad }] })).toBeNull();
+      expect((await load({ v: 1, clips: [{ ...clip, id: 'x', ...bad }, clip] }))!.clips).toEqual([clip]);
     }
     expect(await load({ v: 1, clips: [] }, false)).toBeNull();
     expect(await loadClipSet(async () => { throw new Error('down'); })).toBeNull();

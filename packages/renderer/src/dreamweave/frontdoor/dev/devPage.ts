@@ -42,6 +42,8 @@ const door = createFrontDoor({
   files: { client: () => client as unknown as FilesClientLike, pick: async () => [], pickFolder: params.get('folder') === 'missing' ? async () => ({ kind: 'missing' as const, missing: ['client_cell_1.dat'] }) : undefined },
 });
 
+(window as unknown as { __dwDoor: unknown }).__dwDoor = door; // door.markFilesReady() ends a download
+
 const click = (sel: string): void => (document.querySelector(sel) as HTMLElement | null)?.click();
 const f = params.get('files');
 if (f === 'ready') door.markFilesReady();
