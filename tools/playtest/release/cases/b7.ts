@@ -1,6 +1,6 @@
 /**
  * B-7: a pin on someone indoors (web #1004, ACE #2902). The staff character stands by Shopkeeper Renald the Elder in his shop in Holtburg,
- * pins him from the Pins window, turns Directions on and then stands about 30 m away outside. The distance is read from the window and the
+ * pins him from the Pins window, then stands about 30 m away outside and turns Directions on. The distance is read from the window and the
  * radar dot from the radar's own dot list; the beam is drawn by the graphics card, so it is left to a person with a picture.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
