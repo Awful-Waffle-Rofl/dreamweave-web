@@ -76,7 +76,7 @@ export type AskReason =
   /** The quest tracker changed while a remaining step is quest-gated. */
   | 'quest-gate'
   | 'portal-refused'
-  /** The target is still in another realm after the last jump. */
+  /** The target is still in another realm after the last jump, or the player is at its spot and only the server can say in which realm. */
   | 'wrong-realm'
   /** The server said "not ready" or "too soon". */
   | 'retry'
@@ -97,8 +97,8 @@ export type WatchInput =
   | { type: 'stop'; now: number }
   /** The session ended. */
   | { type: 'reset'; now: number }
-  /** A NavRoute message; `requestId` is its header's echo, 0 from an old server. */
-  | { type: 'answer'; msg: NavRouteMsg; requestId: number; now: number }
+  /** A NavRoute message; `requestId` is its header's echo, 0 from an old server. `me`: where the player stands now, as for `pin`. */
+  | { type: 'answer'; msg: NavRouteMsg; requestId: number; me?: WatchPos | null; now: number }
   | { type: 'landing'; at: WatchPos; from?: WatchPos | null; now: number }
   | { type: 'position'; at: WatchPos; now: number }
   /** `me`: where the player stands now, when the host knows better than the last `position` fed (a vanished pin is judged by it). */
@@ -146,6 +146,12 @@ interface Trip {
   gateAskedAt: number | null;
   /** The portal step already asked about after a refusal. */
   refused: string;
+  /** The awaited request was sent because the player stood at the target's spot. */
+  askedAtTarget: boolean;
+  /** The held route was planned from the target's spot: whether it leads to another realm is the server's word on which copy this is. */
+  plannedAtTarget: boolean;
+  /** A teleport off the route put the player on the target's spot: the route's current step no longer says which realm that is in. */
+  realmUnsure: boolean;
 }
 
 export interface WatchState {
@@ -177,6 +183,7 @@ export function initialWatchState(): WatchState {
 }
 
 interface Out { send: WatchRequest | null; note: string | null; stepFailed: boolean }
+type HeldRoute = Extract<NavState, { kind: 'route' }>;
 
 const landblock = (cell: number): number => (cell >>> 16) & 0xffff;
 const globalX = (p: WatchPos): number => ((p.cell >>> 24) & 0xff) * LANDBLOCK_M + p.x;
@@ -212,6 +219,12 @@ const copyPos = (p: WatchPos): WatchPos => ({ cell: p.cell, x: p.x, y: p.y, z: p
 const copyPin = (p: WatchPin): WatchPin => ({ cell: p.cell, x: p.x, y: p.y, z: p.z, otherRealm: p.otherRealm });
 /** On the final walk the Indoor flag means the target is in a dungeon. */
 const reachesTarget = (me: WatchPos, target: NavStep): boolean => atPlace(me, target, (target.flags & NavStepFlag.Indoor) !== 0, HAND_ARRIVE_M);
+/**
+ * Whether the player is in the realm the route ends in, as far as the route knows (each step names the realm it is taken in). Some
+ * places exist in two realms at the same cell and point, so the position alone cannot tell the target from its copy.
+ */
+const inTargetRealm = (route: HeldRoute): boolean => route.steps[route.current]!.realm === route.steps[route.steps.length - 1]!.realm;
+const inRightCopy = (t: Trip, route: HeldRoute): boolean => inTargetRealm(route) && !t.realmUnsure;
 /** The pin is no longer where the last request was planned to: the held route leads to the old place. */
 const pinMoved = (t: Trip): boolean => !!t.pin && !!t.askedPin && !samePlace(t.pin, t.askedPin);
 /** The held route leads to where the pin was: from the move until a new route arrives, reaching its end is not arrival. */
@@ -229,7 +242,7 @@ export function positionMatters(state: WatchState, me: WatchPos): boolean {
   const t = state.trip;
   const route = state.route;
   if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || routeIsOld(t)) return false;
-  return reachesTarget(me, route.steps[route.steps.length - 1]!);
+  return reachesTarget(me, route.steps[route.steps.length - 1]!) && (inRightCopy(t, route) || !t.plannedAtTarget);
 }
 
 /** When the next `tick` has something to do (same clock as `now`), or null. Allocates nothing. */
@@ -279,7 +292,10 @@ function apply(s: WatchState, out: Out, input: WatchInput): void {
     // With no trip there is nothing to stop, and "Nav is turned off" stays standing.
     case 'stop': if (t) end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.Stopped }); return;
     case 'reset': end(s, { kind: 'none' }); s.inPortal = false; s.me = null; s.autoAsks = []; s.lastSentAt = null; return;
-    case 'answer': answer(s, out, input.msg, input.requestId, input.now); return;
+    case 'answer':
+      if (input.me) s.me = copyPos(input.me);
+      answer(s, out, input.msg, input.requestId, input.now);
+      return;
     case 'landing': landing(s, copyPos(input.at), input.from ? copyPos(input.from) : s.me, input.now); return;
     case 'position':
       s.me = copyPos(input.at);
@@ -318,6 +334,7 @@ function arrived(s: WatchState): void {
 function askAgain(s: WatchState, reason: AskReason, drop: boolean): void {
   const t = s.trip!;
   t.queued = reason;
+  t.askedAtTarget = false; // arriveOnFoot sets it for its own ask
   t.retry = null;
   t.lastJumpAt = null;
   if (drop) {
@@ -342,6 +359,7 @@ function start(s: WatchState, out: Out, input: Extract<WatchInput, { type: 'star
     indicator: input.indicator, guideId: input.guideId, autoPlay: input.autoPlay, testTarget, waiting: null, queued: null, retry: null,
     pin: pin && copyPin(pin), askedPin: pin && copyPin(pin), pinSettleAt: null, pinAt: input.now, landedAt: null,
     lastJumpAt: null, refresh: null, gatePending: false, gateAskedAt: null, refused: '',
+    askedAtTarget: false, plannedAtTarget: false, realmUnsure: false,
   };
   // A person asking again starts the automatic count over.
   s.autoAsks = [];
@@ -393,6 +411,9 @@ function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, no
     t.lastJumpAt = null;
     if (msg.steps.length === 0) { end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.NoRoute }); return; }
     s.route = { kind: 'route', indicator: t.indicator, current: 0, steps: msg.steps.slice() };
+    // Asked from the spot, it is the answer about the spot wherever the player has walked since.
+    t.plannedAtTarget = t.askedAtTarget || (s.me !== null && reachesTarget(s.me, msg.steps[msg.steps.length - 1]!));
+    t.askedAtTarget = t.realmUnsure = false;
     return;
   }
 
@@ -428,6 +449,8 @@ function landing(s: WatchState, at: WatchPos, from: WatchPos | null, now: number
   const t = s.trip;
   if (!t) return;
   t.landedAt = now;
+  // A teleport can change the realm: what the server said about this spot no longer holds.
+  t.askedAtTarget = t.plannedAtTarget = t.realmUnsure = false;
   // The answer on its way was planned from the old place.
   if (t.waiting) {
     t.waiting = null;
@@ -448,23 +471,27 @@ function landing(s: WatchState, at: WatchPos, from: WatchPos | null, now: number
     if (next === route.steps.length - 1) t.lastJumpAt = now;
     return;
   }
-  // Put down on the target: the first position on screen says so, with a pin flag that is up to date by then.
-  if (!t.autoPlay && reachesTarget(at, route.steps[route.steps.length - 1]!)) { t.lastJumpAt = now; return; }
+  // Put down on the target's spot: the first position on screen asks in which realm, unless the pin's flag, up to date by then, says another.
+  if (!t.autoPlay && reachesTarget(at, route.steps[route.steps.length - 1]!)) { t.lastJumpAt = now; t.realmUnsure = true; return; }
   // A walker hops about a dungeon on any walk, and the final walk is still there to do wherever in the dungeon it starts; a player
   // on foot moved further than a walk between two steps is somewhere the route does not lead from.
   if (stayedInStepDungeon(step, at) && (t.autoPlay || step.kind === NavStepKind.Walk || from === null || flatDistance(from, at) <= DUNGEON_TELEPORT_M)) return;
   askAgain(s, 'teleport', true);
 }
 
-/** The arrival rule for a player walking by hand, on any step. Returns whether the trip ended here. */
-function arriveOnFoot(s: WatchState, me: WatchPos): boolean {
+/**
+ * The arrival rule for a player walking by hand, on any step. At the target's spot while the route still leads to another realm (or
+ * after a teleport off it), only the server knows whether this copy counts: it is asked once, and a route planned from the spot is its answer.
+ */
+function arriveOnFoot(s: WatchState, me: WatchPos): void {
   const t = s.trip;
   const route = s.route;
-  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || routeIsOld(t)) return false;
-  const target = route.steps[route.steps.length - 1]!;
-  if (!reachesTarget(me, target)) return false;
-  arrived(s);
-  return true;
+  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || routeIsOld(t)) return;
+  if (!reachesTarget(me, route.steps[route.steps.length - 1]!)) return;
+  if (inRightCopy(t, route)) { arrived(s); return; }
+  if (t.plannedAtTarget) return;
+  askAgain(s, 'wrong-realm', true);
+  t.askedAtTarget = true;
 }
 
 function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, movedOn: boolean, now: number): void {
@@ -493,7 +520,11 @@ function pinGone(s: WatchState, out: Out, last: WatchPin, movedOn: boolean): voi
   const step = route.kind === 'route' ? route.steps[route.steps.length - 1]! : null;
   const target: WatchPos = step ? startOf(step) : last;
   const dungeon = step ? (step.flags & NavStepFlag.Indoor) !== 0 : false;
-  if (s.me && flatDistance(s.me, target) <= PIN_GONE_NEAR_M) {
+  // Near the spot in another realm is not near the target. (An agent's walk ends its trip itself, as below.) A player pin is flagged there,
+  // and the server clears a reached one only in its own realm; the quest pin (indicator 0) carries no flag when it names no realm.
+  const questElsewhere = t.indicator === 0 && (t.askedAtTarget || (route.kind === 'route' && !inRightCopy(t, route)));
+  const otherCopy = !t.autoPlay && (last.otherRealm || questElsewhere);
+  if (!otherCopy && s.me && flatDistance(s.me, target) <= PIN_GONE_NEAR_M) {
     // On the floor below or above: the held route still knows where the target is. An agent's walk ends the trip itself.
     if (!atPlace(s.me, target, dungeon, PIN_GONE_NEAR_M) || t.autoPlay) return;
     arrived(s);

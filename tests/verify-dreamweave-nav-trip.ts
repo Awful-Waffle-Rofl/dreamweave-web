@@ -96,12 +96,14 @@ function rig() {
   };
   const route = (payload: Uint8Array) => session.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: NAV_ROUTE, payload } });
   /** The golden message as a server would send it: for `indicator`, at `current`, echoing `id` (0: today's server). */
-  const say = (name: string, over: { indicator?: number; current?: number; id?: number; reason?: number } = {}): void => {
+  const say = (name: string, over: { indicator?: number; current?: number; id?: number; reason?: number; firstRealm?: number } = {}): void => {
     const b = Uint8Array.from(goldenLine(name));
     const req = sent[sent.length - 1]!;
     b[5] = over.indicator ?? req[9]!;
     b[12] = over.current ?? 0;
     if (over.reason !== undefined) b[13] = over.reason;
+    // The first entry begins after the 16-byte header and its own 2-byte length; the realm is 18 bytes in.
+    if (over.firstRealm !== undefined) { b[36] = over.firstRealm & 255; b[37] = over.firstRealm >> 8; }
     const id = over.id ?? (req[10]! | (req[11]! << 8));
     b[14] = id & 255; b[15] = id >> 8;
     route(b);
@@ -155,6 +157,44 @@ describe('nav trip: a server that answers once', () => {
     r.pass(60_000);
     expect([r.session.store.version, r.sent.length]).toEqual([version, 2]);
     expect(r.state).toBe(state);
+  });
+});
+
+describe('nav trip: the target\'s spot in the other copy of a place', () => {
+  // The first step is taken in realm 7, the walk to the target in the golden route's own realm.
+  const crossing = { firstRealm: 7 };
+
+  it('pressing Directions on the spot shows the way out, asks nothing more and never says "arrived"', () => {
+    const r = rig();
+    r.setPins(pinEntry(target));
+    r.go(target);
+    r.session.feed.startNav(2);
+    r.say('snapshot', crossing);
+    expect(r.state).toMatchObject({ kind: 'route', current: 0 });
+    const { version } = r.session.store;
+    r.pass(60_000);
+    expect([r.state.kind, r.starts(), r.session.store.version, r.said]).toEqual(['route', 1, version, []]);
+  });
+
+  it('a second trip to a spot the player has since left is judged from where they stand, not from the last arrival', () => {
+    const r = rig();
+    r.setPins(pinEntry(target));
+    r.session.feed.startNav(2);
+    r.say('snapshot');
+    r.go(target);
+    r.pass(250);
+    expect(r.state).toMatchObject({ kind: 'cleared', reason: NavClearReason.Arrived });
+    r.go(somewhere);
+    r.pass(5000);
+    r.session.feed.startNav(2);
+    r.say('snapshot', crossing);
+    r.pass(3000);
+    r.go(target);
+    r.pass(250);
+    expect([r.state.kind, r.starts()]).toEqual(['pending', 3]);
+    r.say('snapshot'); // the server: this copy counts too
+    r.pass(250);
+    expect(r.state).toMatchObject({ kind: 'cleared', reason: NavClearReason.Arrived });
   });
 });
 
