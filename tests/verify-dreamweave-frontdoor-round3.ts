@@ -243,6 +243,18 @@ describe('Game files after sign-in', () => {
     expect(r.door.state().view).toBe('character');
   });
 
+  it('a video playing in the view under it pauses', async () => {
+    const r = await rig();
+    await r.signIn();
+    const video = r.doc.createElement('video');
+    const pause = vi.fn();
+    video.pause = pause;
+    r.q('.dwfs').append(video);
+    filesEntry(r).click();
+    expect(r.q('.dwfd-files-screen')).not.toBeNull();
+    expect(pause).toHaveBeenCalledTimes(1);
+  });
+
   it('the header entry toggles; the same screen shows Use different files when ready, and sign out closes it', async () => {
     const r = await rig();
     await r.signIn();

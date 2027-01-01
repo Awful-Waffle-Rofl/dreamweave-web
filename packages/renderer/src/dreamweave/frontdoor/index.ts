@@ -2,6 +2,8 @@
  * DreamWeave front door: the real wiring (GameFilesClient, the headless list session, the stored account) and the
  * public surface. bootEntry.ts mounts it in the DreamWeave edition in place of the first-run screen.
  */
+import { sharedGuideSource } from '../guides/guideList.js';
+import { pageClipSet } from '../guides/clipSet.js';
 import { edition } from '../edition.js';
 import { GameFilesClient, pickGameFiles } from '../files/GameFilesClient.js';
 import { forgetSignedInAccount, getAccount, saveSignedInAccount } from '../onboarding/accountStore.js';
@@ -43,7 +45,7 @@ export interface MountOptions {
    */
   onPlay?: FrontDoorDeps['onPlay'];
   /** Test seams; the defaults are the real ones. */
-  overrides?: Partial<Pick<FrontDoorDeps, 'files' | 'prefill' | 'creator' | 'selectPreview' | 'selection' | 'serverStatus' | 'clock'>> & {
+  overrides?: Partial<Pick<FrontDoorDeps, 'files' | 'prefill' | 'creator' | 'selectPreview' | 'selection' | 'serverStatus' | 'clock' | 'guides'>> & {
     /** Any of the account flow's services; one left out is the real one (a `list` given here replaces the door session's sign-in, and its re-list with it). */
     account?: Partial<FrontDoorDeps['account']>;
     /** The door's one ACE session. Default: a new DoorSession, which builds its connection lazily, on the first sign-in. */
@@ -100,8 +102,15 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
   // Sign-in, create and re-list share ONE session (and so one connection object, built on the first sign-in); the engine
   // adopts it on Play. Built here, so only a mounted door ever has one.
   const doorSession = o.overrides?.doorSession ?? new DoorSession();
+  // Guides & news: the list from the website (the catalog's host), the clip set from this origin, each asked once a page
+  // and shared with the game.
+  const guides = o.overrides && 'guides' in o.overrides ? o.overrides.guides : {
+    source: sharedGuideSource(o.catalogUrl ?? null),
+    clips: () => pageClipSet((url, init) => fetch(url, init)),
+  };
   const door = createFrontDoor({
     doc: o.doc,
+    guides,
     account: { server, bridgeUrl: o.bridgeUrl, list: (opts) => doorSession.signIn(opts), refresh: o.overrides?.account?.list && !o.overrides.account.refresh ? undefined : (opts) => doorSession.refresh(opts), save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount, offerCredential: (u, p) => offerBrowserCredential(win(), u, p), noteSignedIn, noteSignedOut, ...o.overrides?.account },
     files: { client, pick: () => pickGameFiles(), ...o.overrides?.files },
     creator: o.overrides?.creator ?? (o.catalogUrl ? {

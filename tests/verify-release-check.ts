@@ -1,6 +1,7 @@
 // The release check's pure logic (tools/playtest/release/lib.ts, cases/route.ts): status rules, restores, dialog pick, line matching.
 // Fakes only: the clock advances itself, so nothing waits.
 import { describe, expect, it } from 'vitest';
+import { recall } from '../tools/playtest/release/cases/common.ts';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import { hasRealmFix, places, record, runQ6, serverCommit, type Q6Game } from '../tools/playtest/release/cases/q6.ts';
 import { judgeLevelLimit } from '../tools/playtest/release/cases/q7.ts';
@@ -163,6 +164,45 @@ describe('release check cases', () => {
   });
 });
 
+describe('a recall', () => {
+  const ctx = { require: (ok: unknown, why: string) => { if (!ok) throw new Blocked(why); } } as unknown as CaseContext;
+  const PORTAL = 'In Portal Space - Please Wait...';
+  /** A client at `cell`. Each `/mp` takes the next answer; `lands` says after which send a recall lands, as the wait for it begins. */
+  const client = (cell: number, answers: string[][], lands: { during?: number; after?: boolean } = { after: true }) => {
+    const log: string[] = [];
+    const sent: string[] = [];
+    const land = (): void => { log.push(PORTAL); cell = 0x01f50224; };
+    const c = {
+      self: async () => ({ cell }), mark: async () => log.length, sleep: async () => undefined,
+      send: async (command: string) => { sent.push(command); const a = answers.shift() ?? []; log.push(...a); if (lands.during === sent.length) land(); return a; },
+      waitLine: async (re: RegExp, since: number) => { if (lands.after) land(); const lines = log.slice(since); return { line: lines.find((l) => re.test(l)) ?? null, lines }; },
+      waitFor: async (probe: () => Promise<unknown>) => { if (lands.after) land(); return (await probe()) || null; },
+    } as unknown as ReleaseClient;
+    return { c, sent };
+  };
+  const BUSY = ["You're too busy!"];
+
+  it('is asked again while the character is too busy', async () => {
+    const { c, sent } = client(0xa9b40019, [BUSY, BUSY, []]);
+    await expect(recall(ctx, c, '/mp', 0x01f5)).resolves.toBeUndefined();
+    expect(sent).toHaveLength(3);
+  });
+  it('from inside the same landblock waits for the portal space, not for the landblock it is already in', async () => {
+    await expect(recall(ctx, client(0x01f5015d, [[]]).c, '/mp', 0x01f5)).resolves.toBeUndefined();
+    await expect(recall(ctx, client(0x01f5015d, [[]], {}).c, '/mp', 0x01f5)).rejects.toThrow('did not happen');
+  });
+  it('goes to the Marketplace first when /dn is asked from inside its own landblock, where the server refuses it', async () => {
+    const { c, sent } = client(0x00070134, [[], []]);
+    await recall(ctx, c, '/dn', 0x0007).catch(() => undefined); // the fake only ever lands in the Marketplace
+    expect(sent.slice(0, 2)).toEqual(['/mp', '/dn']);
+  });
+  it('does not take the landing of an earlier recall for its own', async () => {
+    // Outside and too busy: the earlier recall lands during the first send, the second send starts a new one that has not landed yet.
+    await expect(recall(ctx, client(0xa9b40019, [BUSY, []], { during: 1 }).c, '/mp', 0x01f5)).rejects.toThrow('did not happen');
+    await expect(recall(ctx, client(0x01f5015d, [[]], { during: 1 }).c, '/mp', 0x01f5)).rejects.toThrow('did not happen');
+  });
+});
+
 describe('release check client options', () => {
   const ready = (key: string, access: number, level: number, mule = false): ReadyCharacter => ({ key, account: key, password: key, name: key, access, level, mule });
 
@@ -172,6 +212,7 @@ describe('release check client options', () => {
     expect(() => resolveSpecs([{ role: 'plain', level: 50 }])).toThrow('staff client');
     expect(() => resolveSpecs(['staff', { role: 'plain', mule: true, level: 80 }])).toThrow('50 or below');
     expect(() => resolveSpecs(['staff', { role: 'plain', allegianceWith: 'boss' }])).toThrow('boss');
+    expect(() => resolveSpecs(['staff', { role: 'plain', level: 80, maxLevel: 50 }])).toThrow('maxLevel 50');
   });
 
   it('hands out a ready character: mule only when asked, the lowest level that is high enough, staff by access', () => {
@@ -181,6 +222,8 @@ describe('release check client options', () => {
     expect(pickReady(pool, { role: 'plain', as: 'plain', level: 50 })?.key).toBe('p80');
     expect(pickReady(pool, { role: 'plain', as: 'plain', mule: true })?.key).toBe('mule');
     expect(pickReady(pool, { role: 'plain', as: 'plain', level: 200 })).toBeNull();
+    expect(pickReady(pool, { role: 'plain', as: 'plain', maxLevel: 50 })?.key).toBe('p10');
+    expect(pickReady(pool.filter((c) => c.key !== 'p10'), { role: 'plain', as: 'plain', maxLevel: 50 })).toBeNull(); // p80 cannot become a mule
     expect(readReady(undefined, () => { throw new Error('not read'); })).toEqual([]);
     expect(readReady('f', () => JSON.stringify({ characters: [ready('a', 0, 1), { key: 'broken' }] })).map((c) => c.key)).toEqual(['a']);
     expect(() => readReady('f', () => '{}')).toThrow('characters');
@@ -198,12 +241,16 @@ describe('release check client options', () => {
     const sent: string[] = [];
     const state = { level: 1, dialogs: [] as Dialog[], sworn: '' };
     const open = async (spec: ResolvedSpec): Promise<ClientPort> => {
-      const port = fakePort(spec.role);
+      const seen = { dialogs: [] as Dialog[], lines: [] as string[], pressed: [] as string[] };
+      const port = fakePort(spec.role, seen);
       const name = spec.as;
+      let recalling = false;
       return {
         ...port, name,
         self: async () => ({ guid: 1, name, level: spec.role === 'plain' ? state.level : 275, cell: 0x01f50100, dead: false, combatMode: 'peace' }),
-        sendRaw: async (text) => { sent.push(text); if (text.startsWith('@grantxp')) state.level = 50; },
+        sendRaw: async (text) => { sent.push(text); if (text.startsWith('@grantxp')) state.level = 50; if (text === '/mp') recalling = true; },
+        // The recall lands only after the command's own answer, as in the game.
+        mark: async () => { const at = seen.lines.length; if (recalling) { recalling = false; seen.lines.push('In Portal Space - Please Wait...'); } return at; },
         dialogs: async () => (spec.as === 'plain' ? [...state.dialogs] : []),
         press: async () => { state.dialogs.pop(); if (accepts) state.sworn = 'plain'; return true; },
         evaluate: async <T,>(js: string) => {

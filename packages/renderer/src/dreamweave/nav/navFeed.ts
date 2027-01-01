@@ -182,7 +182,9 @@ export class NavFeed {
       return true;
     }
     if (r.msg.requestId !== 0) this.echoesIds = true;
-    this.dispatch({ type: 'answer', msg: r.msg, requestId: r.msg.requestId, now: this.now() });
+    // Positions are fed only when they matter, so the watch may hold an old one: a route is judged from where the player is now.
+    this.look();
+    this.dispatch({ type: 'answer', msg: r.msg, requestId: r.msg.requestId, ...(this.meKnown ? { me: { ...this.me } } : {}), now: this.now() });
     return true;
   }
 

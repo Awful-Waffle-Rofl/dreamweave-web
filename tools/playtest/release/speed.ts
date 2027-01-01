@@ -39,7 +39,15 @@ const talk = async (ctx: CaseContext, plain: ReleaseClient): Promise<string[]> =
   const since = await plain.mark();
   await walkTo(ctx, plain, ODDA);
   await plain.agent.use(ODDA);
-  await ctx.sleep(6000);
+  // He speaks and pays in steps, slower on a busy PC: read until he has answered and nothing new has come for 6 s.
+  await plain.waitLine(/Odda Cray tells you/, since, 30_000);
+  let heard = -1;
+  for (let tries = 0; tries < 10; tries++) {
+    const count = (await plain.linesSince(since)).length;
+    if (count === heard) break;
+    heard = count;
+    await ctx.sleep(6000);
+  }
   await plain.dismissPopups();
   return plain.linesSince(since);
 };

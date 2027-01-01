@@ -44,6 +44,33 @@ export interface TipsNotice {
   onShown: () => void;
 }
 
+/**
+ * The guides' side of the cards (dreamweave/guides/inGame.ts): it hears every event the hook sites report, so no second
+ * hook sits beside a tip's, and may put a "Show me" button on a card.
+ */
+export interface TipsCompanion {
+  event(e: TipEvent): void;
+  /** The card's second button, or null. `shown` once the card is up, `press` opens the clip. */
+  showMe(tipId: string): { label: string; shown(): void; press(): void } | null;
+  /** The player closed the card. */
+  closed(tipId: string): void;
+  /** The tips switch changed. */
+  changed(): void;
+  /** "Show all tips again". */
+  reset(): void;
+}
+
+let companion: TipsCompanion | null = null;
+
+export function setTipsCompanion(c: TipsCompanion | null): void {
+  companion = c;
+}
+
+/** A companion must never take a card or the game down. */
+function withCompanion<T>(run: (c: TipsCompanion) => T): T | null {
+  try { return companion ? run(companion) : null; } catch (err) { console.error('[DreamWeave] tips companion failed', err); return null; }
+}
+
 export interface TipsHostDeps {
   doc: Document;
   storage: () => Storage | null;
@@ -109,8 +136,12 @@ export class TipsHost {
         // An illustration that fails to draw must not cost the player the tip: show the card without it.
         let art: string | undefined;
         try { art = def.art ? renderArt(def.art, this.deps.keys ?? makeKeyLookup(() => null)) : undefined; } catch (err) { console.error('[DreamWeave] tip illustration failed', err); }
-        this.view.show({ title: def.title, body: def.body, anchor: shown.anchor, art });
+        const clip = withCompanion((c) => c.showMe(def.id));
+        // Pressing it is "Got it" as well. The clip opens first, so the card closing does not count it as not taken.
+        const showMe = clip ? { label: clip.label, onClick: () => { withCompanion(() => clip.press()); this.dismiss(); } } : undefined;
+        this.view.show({ title: def.title, body: def.body, anchor: shown.anchor, art, showMe });
         this.shownId = after;
+        if (clip) withCompanion(() => clip.shown());
       }
       else this.hideCard();
     }
@@ -148,24 +179,30 @@ export class TipsHost {
 
   dismiss(): void {
     if (this.noticeShowing) { this.hideCard(); this.pump(); return; }
+    const closed = this.shownId;
     this.engine.dismiss(this.deps.now());
     this.hideCard();
+    if (closed) withCompanion((c) => c.closed(closed));
     this.pump();
   }
 
   setDisabled(disabled: boolean): void {
+    const closed = disabled && !this.noticeShowing ? this.shownId : null;
     this.engine.setDisabled(disabled, this.deps.now());
     // Under the `?tips=0` override the engine already reads disabled, so a "tips off" is no change to it and nothing is saved: write it,
     // as the same click does with no host (setTipsEnabled). "Tips on" is a real change and the engine saves it.
     if (disabled && this.deps.forceDisabled) saveTipsState(this.deps.storage, this.engine.snapshot());
     if (!this.noticeShowing) this.hideCard(); // the notice ignores the tips switch
+    if (closed) withCompanion((c) => c.closed(closed));
     this.pump();
+    withCompanion((c) => c.changed());
   }
 
   resetSeen(): void {
     this.engine.resetSeen(this.deps.now());
     if (!this.noticeShowing) this.hideCard();
     this.pump();
+    withCompanion((c) => c.reset());
   }
 
   destroy(): void {
@@ -301,6 +338,7 @@ export function notify(e: TipEvent): void {
     // A tip must never take the game down.
     console.error('[DreamWeave] tutorial tips failed', err);
   }
+  withCompanion((c) => c.event(e));
 }
 
 /** The host, made on first need from the browser's own deps; null when there is no document to build one on. */
@@ -333,6 +371,11 @@ export function showTipsNotice(n: TipsNotice): boolean {
   }
 }
 
+/** Target/use selection mode is armed, as the probe main.ts set tells it. */
+export function tipsTargetModeActive(): boolean {
+  return targetProbe?.() === true;
+}
+
 /** main.ts: whether target/use selection mode is armed (nothing new shows while it is). */
 export function setTipsTargetModeProbe(probe: () => boolean): void {
   targetProbe = probe;
@@ -363,6 +406,7 @@ export function setTipsEnabled(on: boolean): void {
   if (on) urlOverrideEnded = true;
   const s = loadTipsState(browserStorage);
   saveTipsState(browserStorage, { ...s, disabled: !on });
+  withCompanion((c) => c.changed());
 }
 
 /** "Show all tips again": forget what was seen and turn tips on. */
@@ -370,4 +414,5 @@ export function resetTips(): void {
   if (host) { host.resetSeen(); return; }
   urlOverrideEnded = true;
   saveTipsState(browserStorage, freshTipsState() satisfies TipsState);
+  withCompanion((c) => c.reset());
 }

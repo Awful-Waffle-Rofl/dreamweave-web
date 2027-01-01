@@ -44,6 +44,7 @@ import type { PreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/
 import { CREATOR_COPY } from '../packages/renderer/src/dreamweave/onboarding/copy.js';
 import { CHARGEN_SET_PATH, WORLD_MAP_PATH, resolveRuntimeConfig, worldMapBaseUrl } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { accountBestLevel } from '../packages/renderer/src/dreamweave/guides/accountLevel.js';
 import { resetReturnWiring } from '../packages/renderer/src/dreamweave/return/wiring.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 
@@ -747,6 +748,16 @@ describe('Create', () => {
     expect(r.door.state().view).toBe('character');
     expect(r.door.state().session!.characters.map((c) => c.name)).toEqual(['Aelith Vane']);
     expect(root(r).textContent).toContain('Aelith Vane');
+  });
+
+  it('a character just made here is level 1 before any summary: the account counts as new', async () => {
+    const r = await creatorRig();
+    expect(accountBestLevel()).toBeNull();
+    typeName(r, 'Aelith Vane');
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks();
+    expect(r.door.state().session!.summaries ?? null).toBeNull();
+    expect(accountBestLevel()).toBe(1);
   });
 
   it('NameInUse and NameBanned show inline under the name field; other failures are a banner; the button recovers', async () => {

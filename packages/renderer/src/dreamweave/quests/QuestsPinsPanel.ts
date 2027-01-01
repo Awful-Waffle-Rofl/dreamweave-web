@@ -141,6 +141,8 @@ export interface QuestsPinsDeps {
   keepClear?(): ReadonlyArray<HeightRect>;
   /** The player closed the window. */
   closed?(): void;
+  /** The player opened the window (the HUD icon, the keybind, Options, Track) or picked its Kill tasks tab. */
+  playerOpened?(window: 'quests' | 'killTasks'): void;
   /** The stamp rewards Watari Jun holds, for the folded title and the pop-up; `version` moves with every change of the store. */
   stamps?(): { waiting: readonly StampReward[]; version: number };
 }
@@ -516,6 +518,7 @@ export class QuestsPinsPanel {
     if (this.root) { this.userClose(); return; }
     this.setUi({ closed: false });
     this.open();
+    this.deps.playerOpened?.(this.ui.tab === 'killTasks' ? 'killTasks' : 'quests');
   }
 
   /** The HUD icon: opens the window (it is only on screen while the window is closed). */
@@ -523,6 +526,7 @@ export class QuestsPinsPanel {
     if (this.root) return;
     this.setUi({ closed: false });
     this.open();
+    this.deps.playerOpened?.(this.ui.tab === 'killTasks' ? 'killTasks' : 'quests');
   }
 
   /** Track or Random was pressed from anywhere: the player wants to see the result. */
@@ -673,6 +677,7 @@ export class QuestsPinsPanel {
       // A pointer click leaves no focus behind (Enter opens chat in the game); a keyboard press keeps it.
       if (ev.detail > 0) b.blur();
       this.showTab(id);
+      if (id === 'killTasks') this.deps.playerOpened?.('killTasks');
     });
     this.tabButtons.set(id, b);
     return b;

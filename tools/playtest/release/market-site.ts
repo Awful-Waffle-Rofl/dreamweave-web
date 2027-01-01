@@ -50,6 +50,9 @@ export class MarketSite {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       DOTNET_ROOT: root,
+      // As in the site's container. ACE sends a listing it loaded from the database with its UTC time but without a zone, and .NET reads that as
+      // the local time: on a PC in another zone older listings would look hours newer and sort above the newest.
+      TZ: 'UTC',
       ASPNETCORE_ENVIRONMENT: 'Development',
       Kestrel__Endpoints__Http__Url: url,
       Market__ApiBaseUrl: o.apiUrl,

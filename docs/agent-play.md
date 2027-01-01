@@ -590,7 +590,7 @@ Claude also gets the full play guide as the connector's instructions (`tools/ac-
 
 **Covered or hidden windows:** Chrome stops a hidden, minimized or covered window's frames and throttles its timers. That froze Claude's walks whenever Claude Desktop was in front. The CLI's Playwright browser runs with that throttling switched off. Two fixes:
 - A worker's beat keeps the frame step running without drawing (`scene/BackgroundTicker.ts`).
-- With Claude on, the page's timers ride a worker's clock (`scene/workerTimers.ts`).
+- With Claude on, the page's timers ride a worker's clock (`scene/workerTimers.ts`). DreamWeave's auto-play does the same from its first turn-on (`dreamweave/autoplay/hiddenPace.ts`).
 
 Measured in a real Chrome with the game tab hidden: a walk that never moved in 22 s now arrives in 10 s.
 
