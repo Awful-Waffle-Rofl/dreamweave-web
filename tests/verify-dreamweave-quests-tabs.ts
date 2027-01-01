@@ -443,3 +443,24 @@ describe('the window\'s height with a tab', () => {
     }
   });
 });
+
+describe('what the window reports as the player\'s own opening (guides in the game)', () => {
+  it('says nothing when the client opens it, and names the window or the Kill tasks tab the player asked for', () => {
+    const opened: string[] = [];
+    const r = make({ deps: { playerOpened: (w) => opened.push(w) } });
+    r.frame(); // the window the client opens by itself
+    r.panel.showTab('killTasks'); // also the client's own: a marked kill task row
+    r.panel.showTab('quest');
+    expect(opened).toEqual([]);
+    click(r.tab('killTasks'));
+    expect(opened).toEqual(['killTasks']);
+    click(r.tab('quest'));
+    r.panel.toggle(); // closes
+    r.panel.toggle();
+    expect(opened).toEqual(['killTasks', 'quests']);
+    r.panel.userClose();
+    r.panel.reopen();
+    r.panel.reopen(); // already open
+    expect(opened).toEqual(['killTasks', 'quests', 'quests']);
+  });
+});

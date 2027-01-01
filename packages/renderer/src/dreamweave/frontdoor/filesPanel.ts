@@ -3,6 +3,7 @@
  * and the signed-in "Game files" screen. The DOM per state is built when the state's kind changes; `update` patches it.
  */
 import { canRememberFolder } from '../files/folderRoute.js';
+import type { StartGuide } from '../guides/startGuide.js';
 import { START_COPY as C, TODO_COPY, fill, fmtEta, fmtMb } from './copy.js';
 import type { FilesFlow } from './filesFlow.js';
 import { ICONS, button, checkbox, h, message, progressBar } from './kit.js';
@@ -11,12 +12,26 @@ import type { FileRole, FileRowState, FilesState } from './state.js';
 const ROW_LABEL: Record<FileRole, string> = { local: C.rowLanguage, cell: C.rowWorld, portal: C.rowArt };
 const ROW_TEXT: Record<FileRowState, string> = { done: C.rowDone, downloading: C.rowDownloading, waiting: C.rowWaiting, problem: '' };
 
-export interface FilesPanel { el: HTMLElement; update(f: FilesState): void }
+export interface FilesPanel { el: HTMLElement; update(f: FilesState): void; dispose(): void }
 
-export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
+/** `startGuide` (the Start screen only): the video shown beside a download's progress. */
+export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: () => StartGuide): FilesPanel {
   const filesHost = h(doc, 'div', 'dwfd-files');
   let filesKind: FilesState['kind'] | null = null;
   let patchFiles: (f: FilesState) => void = () => undefined;
+  let guide: StartGuide | null = null;
+  /** A mirror download is on screen: the block's own state. Otherwise it only stays for a video that is playing. */
+  let downloadingMega = false;
+  const dropGuide = (): void => { guide?.dispose(); guide?.el.remove(); guide = null; };
+  /** Put a state's DOM up. A started video that is being kept stays exactly where it is (moving it would stop it): what
+   *  is around it goes, and the new state follows it. */
+  const mount = (wrap: HTMLElement): void => {
+    const old = filesHost.firstElementChild as HTMLElement | null;
+    if (!guide || !old?.contains(guide.el)) { filesHost.replaceChildren(wrap); return; }
+    for (const child of [...old.childNodes]) if (child !== guide.el) child.remove();
+    old.append(...wrap.childNodes);
+    old.style.gap = wrap.style.gap;
+  };
 
   function buildChoose(): (f: FilesState) => void {
     const wrap = h(doc, 'div', 'dwfd-stack');
@@ -72,7 +87,7 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     const problem = h(doc, 'div', 'dwfd-folder-problem');
     own.append(h(doc, 'h3', '', C.ownHeading), h(doc, 'p', '', canRememberFolder(doc.defaultView ?? globalThis) ? C.ownText : C.ownTextNoMemory), input, folderInput, ownActions, scanning);
     wrap.append(reconnect, problem, dl, own, err);
-    filesHost.replaceChildren(wrap);
+    mount(wrap);
     return (f) => {
       if (f.kind !== 'choose') return;
       if (consent.input.checked !== f.consent) consent.input.checked = f.consent;
@@ -105,8 +120,9 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     sourceLine.setAttribute('role', 'status');
     const fellNote = h(doc, 'div');
     const switchBtn = button(doc, C.switchToArchive, { kind: 'ghost', onClick: () => { void files.switchMirror(); } });
-    wrap.append(h(doc, 'div', 'dwfd-progress-top', pct, detail), bar, sourceLine, list, fellNote, keepGoing, stalledNote, h(doc, 'div', 'dwfd-own-actions', restart, switchBtn, cancel));
-    filesHost.replaceChildren(wrap);
+    const actions = h(doc, 'div', 'dwfd-own-actions', restart, switchBtn, cancel);
+    wrap.append(h(doc, 'div', 'dwfd-progress-top', pct, detail), bar, sourceLine, list, fellNote, keepGoing, stalledNote, actions);
+    mount(wrap);
     return (f) => {
       if (f.kind !== 'downloading') return;
       pct.textContent = `${f.pct}%`;
@@ -119,6 +135,20 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
       keepGoing.hidden = !!f.stalled;
       // Only a download has mirrors; a copy of the player's own files shows neither the line nor the button.
       const fromMega = f.source === 'mega';
+      // A download only, whatever the mirror: never a copy or a move of the player's own files.
+      if (fromMega && startGuide && !guide) {
+        guide = startGuide();
+        // A video that ends after the download has: the block goes then.
+        guide.onEnded = () => {
+          if (downloadingMega) return;
+          const held = !!guide?.el.contains(doc.activeElement);
+          dropGuide();
+          if (held) filesHost.querySelector<HTMLElement>('button:not([disabled]):not([hidden])')?.focus();
+        };
+        wrap.insertBefore(guide.el, sourceLine);
+      }
+      else if (!fromMega && !guide?.holding()) dropGuide();
+      downloadingMega = fromMega;
       const onArchive = f.mirror === 'archive';
       sourceLine.hidden = !fromMega;
       const sourceText = f.probing ? C.probingArchive : onArchive ? C.sourceArchive : C.sourceMega;
@@ -160,7 +190,7 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     wrap.append(
       h(doc, 'div', 'dwfd-ready', ICONS.check(doc, 28), h(doc, 'div', '', h(doc, 'div', 'dwfd-ready-title', C.filesReadyTitle), h(doc, 'div', 'dwfd-ready-body', C.filesReadyBody))),
       warn, move, reset);
-    filesHost.replaceChildren(wrap);
+    mount(wrap);
     return (f) => {
       if (f.kind !== 'ready') return;
       warn.replaceChildren(...(f.persistWarning ? [message(doc, 'info', TODO_COPY.persistRefused)] : []));
@@ -185,10 +215,17 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     el: filesHost,
     update(f) {
       if (f.kind !== filesKind) {
+        // A video the player started outlives the download, however it ends (ready, or back to choosing files), until
+        // it ends or is closed; anything else of the block goes with the state.
+        if (f.kind !== 'downloading') downloadingMega = false;
+        if (!guide?.holding()) dropGuide();
+        else if (f.kind === 'downloading') delete guide.el.dataset.afterReady;
+        else guide.el.dataset.afterReady = '1';
         filesKind = f.kind;
         patchFiles = f.kind === 'choose' ? buildChoose() : f.kind === 'downloading' ? buildDownloading() : buildReady();
       }
       patchFiles(f);
     },
+    dispose: dropGuide,
   };
 }

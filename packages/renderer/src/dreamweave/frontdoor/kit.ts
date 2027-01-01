@@ -7,6 +7,7 @@
  * Fonts are self-hosted (fonts/*.woff2, SIL OFL, NOTICE.md): no request leaves for a third-party host.
  */
 import { HEADER_COPY } from './copy.js';
+import { GUIDES_COPY } from '../guides/copy.js';
 import type { ServerStatus } from './serverStatus.js';
 
 export const KIT_STYLE_ID = 'dreamweave-front-door-style';
@@ -62,6 +63,22 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 .dwfd-header[data-variant="app"] .dwfd-nav{margin-left:12px}
 .dwfd-header[data-variant="app"] .dwfd-status{margin-right:auto}
 .dwfd-header[data-variant="start"] .dwfd-nav{margin-left:auto}
+#${FRONT_DOOR_ROOT_ID} .dwfd-guides-link{font-weight:600}
+#${FRONT_DOOR_ROOT_ID} .dwfd-guides-link:hover,#${FRONT_DOOR_ROOT_ID} .dwfd-guides-link:focus-visible{text-decoration:underline;text-underline-offset:4px}
+.dwfd-guide{display:flex;flex-direction:column;gap:12px;margin-top:6px;padding-top:20px;border-top:1px solid var(--dw-border)}
+.dwfd-guide[hidden]{display:none}
+.dwfd-guide[data-after-ready]{margin-top:0;padding-top:0;border-top:0}
+.dwfd-guide-h{margin:0;font-size:16px;font-weight:600}
+.dwfd-guide-frame{position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--dw-border-strong);aspect-ratio:16/9;background:var(--dw-field)}
+.dwfd-guide-poster,.dwfd-guide-video{display:block;width:100%;height:100%;object-fit:cover}
+.dwfd-guide-video{object-fit:contain;background:#000}
+.dwfd-guide-poster:not([src]){visibility:hidden}
+#${FRONT_DOOR_ROOT_ID} .dwfd-guide-close{position:absolute;top:8px;right:8px;width:36px;height:36px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:8px;border:1px solid var(--dw-border-strong);background:rgba(10,17,31,.88);color:var(--dw-text)}
+#${FRONT_DOOR_ROOT_ID} .dwfd-guide-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:68px;height:68px;padding:0;border-radius:50%;border:0;background:var(--dw-gold);color:var(--dw-on-gold);display:flex;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.dwfd-guide-len{position:absolute;right:10px;bottom:10px;padding:3px 8px;border-radius:6px;background:rgba(10,17,31,.88);font-size:13px;font-weight:600}
+.dwfd-guide-foot{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:14px}
+.dwfd-guide-name{color:var(--dw-text-2)}
+.dwfd-guide-all{font-weight:600}
 .dwfd-status{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:999px;background:var(--dw-surface-2);border:1px solid var(--dw-border);font-size:13px;color:var(--dw-text-3);white-space:nowrap}
 .dwfd-status[hidden]{display:none}
 .dwfd-status-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dw-text-5)}
@@ -398,6 +415,8 @@ export interface HeaderModel {
   filesEntry?: { open: boolean; onToggle(): void } | null;
   /** The server status pill (both variants), right of the nav links. Patched in place, never part of headerShape. Absent = checking. */
   status?: ServerStatus;
+  /** "Guides & news", the header's first link (both variants); `opener` is the link. Absent = no link. */
+  onGuides?: (opener: HTMLElement) => void;
 }
 
 const STATUS_LABEL: Record<Exclude<ServerStatus, 'hidden'>, string> = {
@@ -421,9 +440,16 @@ function statusPill(doc: Document, initial: ServerStatus): { el: HTMLElement; pa
 }
 
 /** The header's links (new tab: a same-tab click would unload the page and kill a running download). */
-function navLinks(doc: Document, pairs: ReadonlyArray<readonly [string, string, ((d: Document) => Element)?]>): HTMLElement {
+function navLinks(doc: Document, pairs: ReadonlyArray<readonly [string, string, ((d: Document) => Element)?]>, onGuides?: (opener: HTMLElement) => void): HTMLElement {
   const nav = h(doc, 'nav', 'dwfd-nav');
   nav.setAttribute('aria-label', HEADER_COPY.navLabel);
+  if (onGuides) {
+    const b = h(doc, 'button', 'dwfd-linkbtn dwfd-guides-link', GUIDES_COPY.title);
+    b.type = 'button';
+    b.dataset.role = 'guides-link';
+    b.addEventListener('click', () => onGuides(b));
+    nav.append(b);
+  }
   for (const [text, href, icon] of pairs) {
     // An icon link keeps its word as the accessible name and tooltip.
     const a = icon ? h(doc, 'a', 'dwfd-navicon', icon(doc)) : h(doc, 'a', '', text);
@@ -450,10 +476,10 @@ export function createHeader(doc: Document, m: HeaderModel): HeaderHandle {
   el.append(h(doc, 'div', 'dwfd-brand', ICONS.logo(doc, m.variant === 'app' ? 30 : 34), h(doc, 'span', 'dwfd-wordmark', HEADER_COPY.wordmark)));
   if (m.variant === 'start') {
     const pill = statusPill(doc, m.status ?? 'checking');
-    el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]]), pill.el);
+    el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]], m.onGuides), pill.el);
     return { el, patch: (n) => pill.patch(n.status ?? 'checking') };
   }
-  el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]]));
+  el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]], m.onGuides));
   const pill = statusPill(doc, m.status ?? 'checking');
   el.append(pill.el);
   const right = h(doc, 'div', 'dwfd-header-right');

@@ -9,7 +9,7 @@ let doc: Document;
 beforeEach(async () => { win = await loadDomWindow(); doc = win.document; });
 
 function questsIcon(clicks: string[] = []): HTMLElement {
-  return buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openReport: () => {}, openQuests: () => clicks.push('quests') }).at(-1)!;
+  return buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openHelp: () => {}, openQuests: () => clicks.push('quests') }).at(-1)!;
 }
 const pill = (icon: HTMLElement): HTMLElement | null => icon.querySelector('.dwap-badge');
 

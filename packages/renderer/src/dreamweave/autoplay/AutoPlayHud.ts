@@ -32,6 +32,7 @@
  * button is blurred right after its click.
  */
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { HELP_JOINED_CLASS } from '../guides/chrome.js';
 import { setRynthTier } from '../ui/rynthTiers.js';
 import type { AutoPlayAssist } from './controller.js';
 import { AUTO_PICK_MODULE, type AssistProblems } from './copy.js';
@@ -63,6 +64,8 @@ export interface AutoPlayHudDeps {
   pickFile?(onFile: (file: PickedFile) => void): void;
   /** Icons that sit after Automations in the row (Abilities, Market). */
   extraIcons?: HTMLElement[];
+  /** The player opened the details panel. */
+  onDetailsOpened?(): void;
 }
 
 export interface AutoPlayHud {
@@ -156,6 +159,8 @@ ${r} .dwap-more svg{transition:transform .15s ease}
 ${r} .dwap-more[aria-expanded="true"] svg{transform:rotate(180deg)}
 @media (prefers-reduced-motion:reduce){${r} .dwap-more svg{transition:none}}
 ${r} .dwap-auto{border-radius:6px 0 0 6px}
+/* A guide's strip grows out of the Help icon (dreamweave/guides/strip.ts). */
+${r} .dwap-icon.${HELP_JOINED_CLASS}{border-radius:6px 0 0 6px}
 ${r} .dwap-tray{position:absolute;left:0;top:100%;padding-top:6px}
 ${r} .dwap-tray[hidden]{display:none}
 ${r} .dwap-tray-in{display:flex;flex-direction:column;gap:6px;padding:6px;background:var(--dw-panel);border:1px solid var(--dw-edge);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.55)}
@@ -394,7 +399,7 @@ export function createAutoPlayHud(doc: Document, host: HTMLElement, deps: AutoPl
     more.setAttribute('aria-expanded', pinned ? 'true' : 'false');
     if (!pinned) { showFilter(false); hint.hidden = true; }
   };
-  more.addEventListener('click', () => { if (blocked === null) { pinned = !pinned; sync(); } more.blur(); });
+  more.addEventListener('click', () => { if (blocked === null) { pinned = !pinned; sync(); if (pinned) deps.onDetailsOpened?.(); } more.blur(); });
   // The master button: stops a run; starts one with the enabled modules; with neither enabled starts nothing and says so.
   icon.addEventListener('click', () => {
     if (blocked !== null) {

@@ -4,7 +4,9 @@
  * look preview over `/chargen/v1/` (tools/frontdoor-preview-dev.vite.config.ts maps it from $DW_CHARGEN_SET_DIR).
  * Query: ?summaries=0 (an older server: names only), ?many=1 (a long list), ?full=1 (every slot taken), ?preview=0
  * (no doll), ?files=ready|choose (default ready), ?pick=<name> (select that card after a delay), ?play=1 (press Play),
- * ?panel=1 (open the Game files screen from the header), ?folder=missing (with it: press Choose folder, answered as a folder lacking client_cell_1.dat), ?probe=1 (write layout numbers into #probe). Not part of the shipped build (nothing imports it).
+ * ?panel=1 (open the Game files screen from the header),
+ * ?new=1 (a new account: one level 4 character, so "Your next guide" shows), ?guides=levels|features|patches (open the
+ * Guides & news panel for level 34), ?waiting=1 (a new account of level 1 characters with the download running), ?folder=missing (with it: press Choose folder, answered as a folder lacking client_cell_1.dat), ?probe=1 (write layout numbers into #probe). Not part of the shipped build (nothing imports it).
  */
 import { createFrontDoor, instantClock } from '../frontDoor.js';
 import type { FilesClientLike } from '../filesFlow.js';
@@ -12,6 +14,8 @@ import { START_COPY } from '../copy.js';
 import { parseSummariesJson, type CharacterSummary } from '../../select/summaries.js';
 import type { CharacterSlot } from '../../onboarding/headlessSession.js';
 import { createLookPreview } from '../preview/index.js';
+import { openGuidesPanel } from '../../guides/panel.js';
+import { devGuides } from './guidesDev.js';
 import goldenText from '../../../../../../tests/fixtures/dreamweave-character-summaries-v1-golden.json?raw';
 
 const params = new URLSearchParams(location.search);
@@ -25,12 +29,20 @@ const more: CharacterSummary[] = [
   { ...aerin, guid: 1342177285, name: 'Aelith Vane', level: 34, heritage: 1, gender: 2, template: 'War Mage', town: 'Holtburg', last_played_unix: now - 3600, offline_bonus: { enabled: false, multiplier: 1, seconds: 0, disabled: false }, look: null },
 ];
 const filler: CharacterSummary[] = Array.from({ length: 8 }, (_, i) => ({ ...aerin, guid: 1342177400 + i, name: `Filler ${i + 1}`, level: 40 - i, look: null, last_played_unix: now - (i + 2) * 86400 }));
-const sums = [aerin, talmor, ...more, ...(params.get('many') === '1' ? filler : [])];
+const newcomer: CharacterSummary = { ...aerin, guid: 1342177500, name: 'Tamsin Reed', level: 4, template: 'Archer', town: 'Holtburg', look: null };
+const waiting = params.get('waiting') === '1';
+const beginners = ['Tamsin Reed', 'Orrin Vale', 'Hesta Brook', 'Pell Ashby'].map((name, i): CharacterSummary => ({ ...newcomer, guid: 1342177500 + i, name, level: 1 }));
+const sums = waiting ? beginners : params.get('new') === '1' ? [newcomer] : [aerin, talmor, ...more, ...(params.get('many') === '1' ? filler : [])];
 const characters: CharacterSlot[] = [...sums.map((s) => ({ guid: s.guid, name: s.name, deleted: false })), { guid: 1342177299, name: 'Old Hero', deleted: true }];
 const withSummaries = params.get('summaries') !== '0';
 
-const client = { start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined };
+const listeners = new Set<(p: never) => void>();
+const client = {
+  start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null,
+  onProgress: (cb: (p: never) => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; },
+};
 const door = createFrontDoor({
+  guides: devGuides,
   clock: instantClock(), // fake services: the ACE release gate never waits here
   account: {
     server: 'dreamweave', bridgeUrl: 'ws://fake', welcomeDelayMs: 0, save: async () => undefined, getStored: async () => null,
@@ -41,7 +53,12 @@ const door = createFrontDoor({
   selectPreview: params.get('preview') === '0' ? undefined : (canvas) => createLookPreview(canvas, { baseUrl: '/' }),
   onPlay: (slot) => { const n = document.createElement('pre'); n.id = 'played'; n.textContent = `onPlay ${slot.guid} ${slot.name}`; document.body.append(n); },
 });
-if ((params.get('files') ?? 'ready') === 'ready') door.markFilesReady();
+if (waiting) {
+  // The same press a player makes on Start (the ghost button downloads into the browser where a folder picker exists).
+  document.querySelector<HTMLElement>(document.querySelector('.dwfd-option[data-primary] .dwfd-own-actions') ? '.dwfd-option[data-primary] .dwfd-btn-ghost' : '.dwfd-option[data-primary] button')?.click();
+  const file = (role: string, phase: string) => ({ role, name: role, phase, bytesDone: 0, bytesTotal: 1, written: 0, writtenTotal: 1 });
+  setTimeout(() => { for (const l of listeners) l({ source: 'mega', status: 'downloading', bytesDone: 190 * 1048576, bytesTotal: 500 * 1048576, etaSeconds: 120, rateBps: 1, networkBytes: 0, resumedBytes: 0, perFile: [file('local', 'done'), file('cell', 'downloading'), file('portal', 'pending')] } as never); }, 50);
+} else if ((params.get('files') ?? 'ready') === 'ready') door.markFilesReady();
 const set = (id: string, v: string): void => { const i = document.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); };
 set('dwfd-acct', 'lanternrunner');
 set('dwfd-pw', 'hunter2hunter2');
@@ -82,3 +99,5 @@ if (params.get('probe') === '1') {
     document.body.append(out);
   }, Math.max(4000, delay + 3000));
 }
+const guidesTab = params.get('guides');
+if (guidesTab) setTimeout(() => openGuidesPanel(document, document.body, { level: 34, tab: guidesTab as 'levels' | 'features' | 'patches', source: devGuides.source, zIndex: '10000' }), 1500);
