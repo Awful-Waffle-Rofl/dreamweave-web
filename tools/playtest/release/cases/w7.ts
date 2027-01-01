@@ -26,6 +26,8 @@ export const w7: ReleaseCase = {
     await leave(ctx, plain);
     const control = await enter(ctx, plain, gem);
     const afterControl = await entries(plain, gem);
+    // For 15 minutes after an event one return is free, and a new event in that time adds no second one (ACE Docs/WorldEvents/TECH-DESIGN.md 2.19).
+    ctx.require(!SHELTER_RETURN_LINE.test(control.line), 'a World Event ended on this server in the last 15 minutes, and the control used up its one free return: run W-7 before the other event cases');
     ctx.check('control: without an event, coming back costs an entry', REENTER_LINE.test(control.line) && afterControl === opened - 1, `entries ${opened} -> ${afterControl}; "${control.line}"`);
 
     const instance = (await runOf(staff, plain.name))?.instance;
