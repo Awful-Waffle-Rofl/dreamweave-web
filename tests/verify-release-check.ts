@@ -239,10 +239,13 @@ describe('release check client options', () => {
       const seen = { dialogs: [] as Dialog[], lines: [] as string[], pressed: [] as string[] };
       const port = fakePort(spec.role, seen);
       const name = spec.as;
+      let recalling = false;
       return {
         ...port, name,
         self: async () => ({ guid: 1, name, level: spec.role === 'plain' ? state.level : 275, cell: 0x01f50100, dead: false, combatMode: 'peace' }),
-        sendRaw: async (text) => { sent.push(text); if (text.startsWith('@grantxp')) state.level = 50; if (text === '/mp') seen.lines.push('In Portal Space - Please Wait...'); },
+        sendRaw: async (text) => { sent.push(text); if (text.startsWith('@grantxp')) state.level = 50; if (text === '/mp') recalling = true; },
+        // The recall lands only after the command's own answer, as in the game.
+        mark: async () => { const at = seen.lines.length; if (recalling) { recalling = false; seen.lines.push('In Portal Space - Please Wait...'); } return at; },
         dialogs: async () => (spec.as === 'plain' ? [...state.dialogs] : []),
         press: async () => { state.dialogs.pop(); if (accepts) state.sworn = 'plain'; return true; },
         evaluate: async <T,>(js: string) => {
