@@ -688,28 +688,28 @@ describe('last fix round on the door', () => {
     }
   });
 
-  it('on Start, a video closed after the download hands the focus to the card; one that fails then keeps its link', async () => {
-    const start = async () => {
-      const { doc } = await dom();
-      const p = createFilesPanel(doc, filesFlow(), () => createStartGuide({ doc, source: fakeSource(guideList()), clips: async () => CLIPS, openAll: () => undefined }));
-      doc.body.append(p.el);
-      p.update(downloading());
-      await ticks();
-      p.el.querySelector<HTMLButtonElement>('.dwfd-guide-play')!.click();
-      const choose = { kind: 'choose', consent: true, error: 'The download failed.' } as const;
-      p.update(choose);
-      return { doc, p, choose };
-    };
-    const closed = await start();
-    const x = closed.p.el.querySelector<HTMLButtonElement>('.dwfd-guide-close')!;
+  it('on Start, a video closed after the download hands the focus to the card', async () => {
+    const { doc } = await dom();
+    const p = createFilesPanel(doc, filesFlow(), () => createStartGuide({ doc, source: fakeSource(guideList()), clips: async () => CLIPS, openAll: () => undefined }));
+    doc.body.append(p.el);
+    p.update(downloading());
+    await ticks();
+    p.el.querySelector<HTMLButtonElement>('.dwfd-guide-play')!.click();
+    p.update({ kind: 'choose', consent: true, error: 'The download failed.' });
+    const x = p.el.querySelector<HTMLButtonElement>('.dwfd-guide-close')!;
     x.focus();
     x.click();
-    expect(closed.doc.activeElement!.tagName).toBe('BUTTON');
-    expect(closed.p.el.contains(closed.doc.activeElement)).toBe(true);
-    const failed = await start();
-    fire(failed.p.el.querySelector('video')!, 'error');
-    failed.p.update(failed.choose);
-    expect(failed.p.el.querySelector('a.dwfd-guide-play')).not.toBeNull();
+    expect(doc.activeElement!.tagName).toBe('BUTTON');
+    expect(p.el.contains(doc.activeElement)).toBe(true);
+  });
+
+  it('a video that fails after the download keeps its YouTube link through the next updates', async () => {
+    const s = await waiting();
+    const video = s.play();
+    await s.update({ kind: 'ready', persistWarning: false });
+    fire(video, 'error');
+    await s.update({ kind: 'ready', persistWarning: false });
+    expect(s.block()!.querySelector('a.dwfd-guide-play')).not.toBeNull();
   });
 
   it('the clip set is asked for again after a failed first load', async () => {
