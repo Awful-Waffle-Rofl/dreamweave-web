@@ -407,6 +407,17 @@ plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit co
 - `--group-timeout <min>` ends one hung group without losing the others. `--probe` keeps dev2 of each server logged in, sends
   `@test ping` every few seconds and writes round trips, memory and CPU to `fan/measure.json`.
 
+**Use 2 groups per job, no more.** Measured on `alt` (2026-12-31, other jobs running beside it), release-check groups, 7 min limit:
+
+| Servers | Groups finished | `@test ping` p95 | Linux CPU mean / peak |
+|---|---|---|---|
+| 2 | 2 of 2 | 3.5 s | 29 / 70 % |
+| 3 | 2 of 3 | 11 s | 69 / 95 % |
+| 4 | 1 of 4 | 16 s | 66 / 86 % |
+
+Declare `--mem 6` for 2 groups and give `--group-timeout` room (15 min or more; one case can take 5). Measured on the Linux side:
+MySQL 0.5 GB, each server 0.8 to 1.1 GB, each runner 0.4 to 0.5 GB. The browser (on the Windows side) was not measured.
+
 **Ready-made characters** (all stand in the open world at Holtburg; check the mule's `mule` field, false when the conversion failed):
 
 | key | character | access | level |

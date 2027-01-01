@@ -10,7 +10,7 @@ import { adminCommand } from '../../lib/game-session.ts';
 import { login, type Player } from './chars.ts';
 import { groupCommand, mergeReports, worstExit, type GroupResult } from './fan-lib.ts';
 import type { ReadyCharacter } from './lib.ts';
-import { sleep, waitUntil, type Ace } from './stack.ts';
+import { sleep, type Ace } from './stack.ts';
 
 // ---- measuring ----
 
@@ -146,7 +146,9 @@ export async function fan(o: FanOptions): Promise<number> {
         if (now.at > first.at) m.browserCoresMean = Math.round(10 * Math.max(0, now.cpu - first.cpu) / ((now.at - first.at) / 1000)) / 10;
         last = now;
         const ids = processInfo.map((p) => p.id).join(',');
-        const [mb, free] = (await ps(`[int]((Get-Process -Id ${ids} -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum / 1MB); [int](Get-Counter '\\Memory\\Available MBytes').CounterSamples[0].CookedValue`)).split(/\s+/).map(Number);
+        // Two calls: the memory counter can be refused to a session that may still list processes.
+        const mb = Number(await ps(`[int]((Get-Process -Id ${ids} -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum / 1MB)`));
+        const free = Number(await ps("[int](Get-Counter '\\Memory\\Available MBytes').CounterSamples[0].CookedValue"));
         if (mb > 0) m.browserMbPeak = Math.max(m.browserMbPeak, mb);
         if (free > 0) m.windowsFreeMbMin = Math.min(m.windowsFreeMbMin ?? free, free);
         await sleep(10_000);
@@ -162,7 +164,11 @@ export async function fan(o: FanOptions): Promise<number> {
       p.sent++;
       try {
         await adminCommand(p.player.page, '@test ping');
-        await waitUntil('ping', 30_000, () => p.player.chat.slice(before).some((l) => /ping OK/i.test(l)));
+        // Its own short step: waitUntil's half second would round every round trip up.
+        while (!p.player.chat.slice(before).some((l) => /ping OK/i.test(l))) {
+          if (Date.now() - t > 30_000) throw new Error('no answer');
+          await sleep(20);
+        }
         p.times.push(Date.now() - t);
       } catch { /* counted as unanswered */ }
       await sleep(5000);
