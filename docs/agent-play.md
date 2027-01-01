@@ -16,7 +16,8 @@ Logs web-client sessions into a LOCAL or private server, runs cases of a release
 - **Output** (`--out`, default `verification/release-check/`): `report.json` and `summary.md`, rewritten after every case; a screenshot and
   chat tail per client for a case that did not pass. Exit 0 all pass, 1 any fail, 2 setup, 3 any blocked but no fail.
 - **Status rules:** a failed check is `fail`. A case that cannot reach its starting point, makes no check, skips a part or runs out of time
-  is `blocked`, never `pass`. `ctx.restore` undos run afterwards in reverse order, also after a failure or a time-out.
+  is `blocked`, never `pass`. `ctx.restore` undos run afterwards in reverse order, also after a failure or a time-out. What no script
+  can check goes in `ctx.person(text)`: it is listed in the result and does not change the status.
 - **Page port:** the browser keeps the game files per origin, so Vite takes the page port of the job's own browser slot
   (`release/port.ts`: 3300 + slot, from `AC_ATTACH`), on `127.0.0.1`.
 - **Add a case:** one file under `tools/playtest/release/cases/` exporting a `ReleaseCase` (the types are in `release/lib.ts`), plus one
