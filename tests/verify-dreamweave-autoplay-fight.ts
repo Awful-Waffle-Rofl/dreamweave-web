@@ -292,7 +292,7 @@ describe('Auto Fight on the real engine', () => {
 
   it('the Allegiance Avatar fighting beside the player is never attacked, and the monster behind it is', async () => {
     // As main.ts wires the real host: the server sends the Avatar with the Attackable flag and no pet owner (so it can be healed).
-    host.isAttackable = (g) => { const o = host.objs.get(g); return !!o && isAutomationTarget({ ...o, weenieClassId: o.wcid }); };
+    host.isAttackable = (g) => { const o = host.objs.get(g); return !!o && isAutomationTarget({ ...o, weenieClassId: o.wcid ?? 0 }); };
     melee();
     const AVATAR = 0x80001010, FOE = 0x80001011;
     monster(AVATAR, 23, { name: 'Allegiance Avatar', wcid: ALLEGIANCE_AVATAR_FIGHTER_WCID });
@@ -309,7 +309,7 @@ describe('Auto Fight on the real engine', () => {
     const o = { itemType: 0x10, objectDescFlags: 0x10 };
     expect(ALLEGIANCE_AVATAR_FIGHTER_WCID).toBe(1008504);
     expect(isAutomationTarget({ ...o, weenieClassId: 7 })).toBe(true);
-    expect(isAutomationTarget(o)).toBe(true);
+    expect(isAutomationTarget({ ...o, weenieClassId: 0 })).toBe(true);
     expect(isAutomationTarget({ ...o, weenieClassId: 7, petOwner: 0x50000001 })).toBe(false);
     expect(isAutomationTarget({ ...o, weenieClassId: 1008504 })).toBe(false);
     expect(isAutomationTarget({ ...o, weenieClassId: 1008504 }, 0x200000)).toBe(false);

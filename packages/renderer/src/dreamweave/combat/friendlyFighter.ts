@@ -1,5 +1,6 @@
 /**
- * DreamWeave fork: which objects the automation (Auto Fight, the walker, RynthLink) may treat as attackable.
+ * DreamWeave fork: which objects the automation may treat as attackable: Auto Fight, the walker, and RynthLink's attack
+ * actions (its targeted casts do not ask; the server refuses a harmful one).
  *
  * The server sends one friendly creature with the Attackable flag and no pet owner: the Allegiance Avatar that fights beside
  * its members in the Gauntlet and the private world events. The flag is there so the client lets a player heal and buff it
@@ -15,6 +16,6 @@ import { isObjectAttackable, type AttackableTarget } from '../../input/Interacti
 export const ALLEGIANCE_AVATAR_FIGHTER_WCID = 1008504;
 
 /** isObjectAttackable for the automation: never a friendly the server only describes as attackable. */
-export function isAutomationTarget(o: AttackableTarget & { weenieClassId?: number }, playerFlags = 0): boolean {
+export function isAutomationTarget(o: AttackableTarget & { weenieClassId: number }, playerFlags = 0): boolean {
   return o.weenieClassId !== ALLEGIANCE_AVATAR_FIGHTER_WCID && isObjectAttackable(o, playerFlags);
 }
