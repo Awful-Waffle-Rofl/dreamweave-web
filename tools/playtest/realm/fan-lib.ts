@@ -8,6 +8,13 @@ export function parsePlan(plan: string): string[] {
   return groups;
 }
 
+/** A command without both would run every group on the same cases or into the same folder. */
+export function checkFanCommand(command: readonly string[]): void {
+  for (const mark of ['{cases}', '{out}']) {
+    if (!command.some((w) => w.includes(mark))) throw new Error(`a fan command needs ${mark}, e.g. -- npx tsx tools/playtest/release-check.ts --cases {cases} --out {out}`);
+  }
+}
+
 /** `{cases}` and `{out}` in the command's words. */
 export function groupCommand(command: readonly string[], cases: string, out: string): string[] {
   return command.map((w) => w.split('{cases}').join(cases).split('{out}').join(out));
@@ -34,7 +41,7 @@ export interface GroupResult {
 const cell = (s: string): string => s.replace(/\s+/g, ' ').replace(/\|/g, '/');
 
 /** One report.json and summary.md over the groups. A planned case no report names is listed as blocked, never dropped. */
-export function mergeReports(groups: readonly GroupResult[]): { report: Record<string, unknown>; summary: string } {
+export function mergeReports(groups: readonly GroupResult[]): { exitCode: number; report: Record<string, unknown>; summary: string } {
   const cases: Array<Case & { group: number }> = [];
   for (const g of groups) {
     const got = g.report?.cases ?? [];
@@ -48,7 +55,12 @@ export function mergeReports(groups: readonly GroupResult[]): { report: Record<s
   }
   const count = (s: string): number => cases.filter((c) => c.status === s).length;
   const first = groups.find((g) => g.report)?.report;
-  const exitCode = worstExit(groups.map((g) => g.exit ?? 2));
+  // The process exits alone cannot pass a run: the cases count too, and a group that reported nothing is not a pass.
+  const exitCode = worstExit([
+    ...groups.map((g) => g.exit ?? 2),
+    ...groups.map((g) => g.report?.cases?.length ? 0 : 2),
+    ...cases.map((c) => c.status === 'pass' ? 0 : c.status === 'fail' ? 1 : 3),
+  ]);
   const lines = [
     '# Release check (fan)',
     '',
@@ -65,5 +77,5 @@ export function mergeReports(groups: readonly GroupResult[]): { report: Record<s
     '',
     'Each group\'s own report and evidence are in its folder, g<number>.',
   ];
-  return { report: { schema: 1, exitCode, groups: groups.map(({ n, cases: c, exit, seconds }) => ({ n, cases: c, exit, seconds })), cases }, summary: `${lines.join('\n')}\n` };
+  return { exitCode, report: { schema: 1, exitCode, groups: groups.map(({ n, cases: c, exit, seconds }) => ({ n, cases: c, exit, seconds })), cases }, summary: `${lines.join('\n')}\n` };
 }
