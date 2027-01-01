@@ -3,7 +3,7 @@
  * (ThreadDungeonManager.EmptyGraceMinutesMin; prod 10) and the wait outlasts it. The control is the monarch's own Thread, left empty before
  * any event: it is gone after the same grace.
  */
-import { buy, openShop, prepare, said, swear, waitForAvatar } from '../avatar.ts';
+import { openShop, prepare, swear, waitForAvatar } from '../avatar.ts';
 import { FIELD, Listener, long, protect, stopAfter } from '../event.ts';
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 import { endAfter, enter, ensureThreads, entries, giveGem, leave, runOf, runs } from '../thread.ts';
@@ -58,7 +58,11 @@ export const w6: ReleaseCase = {
     stopAfter(ctx);
     const since = await outsider.mark();
     await openShop(ctx, monarch);
-    const bought = said(await buy(ctx, listener, monarch, ANNOUNCED_EVENT));
+    // Not avatar.ts's buy(): the Avatar's sale gives no item, so the page can report "has not answered" for a purchase the server took
+    // ("Your private World Event is called"). The proof of the purchase is the shelter line the outsider hears.
+    const pressed = await monarch.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.buy(${JSON.stringify(ANNOUNCED_EVENT)})`);
+    const bought = pressed.message.split('\n').join(' | ').slice(0, 300);
+    ctx.log(`the purchase answered: ${bought}`);
     const warned = await outsider.waitLine(SAFE, since, 60_000);
     ctx.check('the outsider inside a Thread hears "Your Thread is safe"', warned.line !== null, warned.line ?? `not heard; the purchase answered: ${bought}`);
     ctx.require(warned.line, `no shelter line after the purchase: ${bought}`);
