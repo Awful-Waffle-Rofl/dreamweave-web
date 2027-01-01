@@ -7,6 +7,7 @@ import { PART_BUILDING, PIPE_MESH_OPAQUE, PIPE_SHADOW, PIPE_SHADOW_CLIP, REC_INT
 import { RainCover } from '../packages/acgl2/src/rain/RainCover.js';
 import { PART_SCENERY } from '../packages/acgl2/src/world/PartFlags.js';
 import { RAIN_BOX_M, RAIN_COVER_SIDE_M, RAIN_DEFAULTS, type RainInput } from '../packages/acgl2/src/rain/contract.js';
+import { linkQueueFor } from '../packages/acgl2/src/gl/LinkQueue.js';
 import { RAIN_COVER_UNIT, TEX_UNIT_MARKER } from '../packages/acgl2/src/gl/Units.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { GLSL_RAIN_COVERED, GLSL_RAIN_COVER_ST, rainCoverSt, rainCovered, rainProgramSources, rainVertex } from '../packages/acgl2/src/shaders/rain.js';
@@ -138,6 +139,56 @@ describe('the map and the drops agree', () => {
     expect(high).toBeLessThan(1); // and every drop is within the map's height range
     expect(worst).toBeLessThan(0.5);
     expect(worst).toBeGreaterThan(0.4); // the corners do come near the edge: a smaller map would fail
+  });
+
+  it('the map stays fixed in the world while the camera moves inside its step', () => {
+    const s = scene();
+    s.part(s.chain(6), [3, 4, -6], PART_BUILDING);
+    const [wx, wz] = [2, 1.5];
+    const first = lightVP(s.linked().calls).at(-1)!;
+    const map = Array.from(first);
+    const roof: V3 = [3.7, 4, -6.2]; // from the camera of the drawing
+    const r = inMap(map, roof);
+    const move: V3 = [3, 3, 3];
+    s.now.at = [NEAR[0] + move[0], NEAR[1] + move[1], NEAR[2] + move[2]];
+    const got = s.run();
+    expect(s.r.a.rainStats!.coverDraws).toBe(1);
+    expect(lightVP(got.calls)).toHaveLength(0);
+    for (const below of [0, 3, 9]) {
+      const p: V3 = [roof[0] + (wx / 9) * below - move[0], roof[1] - below - move[1], roof[2] + (wz / 9) * below - move[2]];
+      const st = rainCoverSt(p, shear(got.calls), coverAt(got.calls));
+      expect(Math.abs(st[0] - r.st[0]) * RAIN_COVER_SIDE_M).toBeLessThan(0.01);
+      expect(Math.abs(st[1] - r.st[1]) * RAIN_COVER_SIDE_M).toBeLessThan(0.01);
+      expect((coverAt(got.calls)[2]! - p[1] / DEPTH_RANGE_M - r.depth) * DEPTH_RANGE_M).toBeCloseTo(below, 2);
+    }
+  });
+});
+
+describe('the caster program', () => {
+  it('with the foliage sway on and linked, u_lightVP goes to the program the shadow pipeline draws with', () => {
+    const s = scene();
+    s.part(s.chain(6), [8, 0, 0], PART_BUILDING);
+    s.linked();
+    const a = s.r.a as unknown as { standardPipelines(): ReadonlyArray<{ program: { name: string; handle: unknown } }>; programs: { get(name: string): { handle: unknown } } };
+    for (let i = 0; i < 4 && a.standardPipelines()[PIPE_SHADOW]!.program.name !== 'shadowSway'; i++) s.run({ sway: true });
+    const caster = a.standardPipelines()[PIPE_SHADOW]!.program;
+    expect(caster.name).toBe('shadowSway');
+    expect(caster.handle).not.toBe(a.programs.get('shadow').handle);
+    const from = s.r.fake.log.length;
+    s.r.a.beginFrame(s.t.frameWith({ ...frame(s.now.at), sway: true, rain: { ...RAIN_DEFAULTS, cover: 2 } })); // beginFrame alone: every draw in it is the cover's
+    let current: unknown = null, uploads = 0, draws = 0;
+    s.r.fake.log.forEach((c, i) => {
+      if (c.name === 'useProgram') current = c.args[0];
+      if (i < from) return;
+      if (c.name === 'uniformMatrix4fv' && (c.args[0] as { name: string }).name === 'u_lightVP') {
+        uploads++;
+        expect((c.args[0] as { program: unknown }).program).toBe(caster.handle);
+        expect(current).toBe(caster.handle);
+      }
+      if (c.name === 'drawElements') { draws++; expect(current).toBe(caster.handle); }
+    });
+    expect(uploads).toBe(1);
+    expect(draws).toBeGreaterThan(0);
   });
 });
 
@@ -346,6 +397,55 @@ describe('without a map the drops draw uncovered', () => {
     expect(s.r.fake.created('framebuffer')).toHaveLength(made + 1);
     expect(s.r.fake.deleted('framebuffer')).toHaveLength(gone + 1);
     expect(w).toHaveBeenCalledTimes(1);
+  });
+
+  it('a context lost before its event: no warning, nothing latched, and the map is made later', () => {
+    const w = warned();
+    let asked = 0, refuse = false;
+    const s = scene(NEAR, { framebufferStatus: () => { asked++; return refuse ? 0 : 0x8cd5; } });
+    s.part(s.chain(6), [8, 0, 0], PART_BUILDING);
+    s.linked({ rain: { ...RAIN_DEFAULTS, cover: 0 } }); // the drops draw and no map has been asked for
+    const made = s.r.fake.created('framebuffer').length, gone = s.r.fake.deleted('framebuffer').length, textures = s.r.fake.deleted('texture').length;
+    const before = asked;
+    refuse = true; s.r.fake.setOptions({ contextLost: true });
+    s.run(); s.run();
+    expect(asked - before).toBe(2); // tried again on the next frame
+    expect(s.r.fake.created('framebuffer')).toHaveLength(made + 2);
+    expect(s.r.fake.deleted('framebuffer')).toHaveLength(gone + 2);
+    expect(s.r.fake.deleted('texture')).toHaveLength(textures + 2);
+    refuse = false; s.r.fake.setOptions({ contextLost: false });
+    s.run();
+    expect(s.r.a.rainStats).toMatchObject({ coverDraws: 1 });
+    s.r.a.restoreContext();
+    expect(s.r.a.finishPrograms()).toBeNull();
+    s.linked(); s.run();
+    expect(s.r.a.rainStats).toMatchObject({ coverDraws: 1, coverRecords: 1 });
+    expect(w).not.toHaveBeenCalled();
+  });
+
+  it('a program link in flight: no framebuffer made and no status asked, and the map comes after it', () => {
+    let asked = 0;
+    const s = scene(NEAR, { framebufferStatus: () => { asked++; return 0x8cd5; } });
+    s.part(s.chain(6), [8, 0, 0], PART_BUILDING);
+    const without = { ...RAIN_DEFAULTS, cover: 0 } as const;
+    s.linked({ rain: without });
+    const pending: Array<() => void> = [];
+    const queue = linkQueueFor(s.r.fake.gl, { parallel: false, timers: { now: () => 0, set: (fn) => { pending.push(fn); return pending.length; }, clear: () => {} } });
+    queue.submit({
+      name: 'land', linked: () => {}, abandon: () => {},
+      issue: () => { const gl = s.r.fake.gl, p = gl.createProgram()!; gl.linkProgram(p); },
+    });
+    pending.shift()!();
+    expect(queue.inFlight).toBe(true);
+    const made = s.r.fake.created('framebuffer').length, before = asked;
+    for (let i = 0; i < 3; i++) expect(s.run().drops).toEqual([6000]);
+    expect(s.r.fake.created('framebuffer')).toHaveLength(made);
+    expect(asked).toBe(before);
+    queue.reset();
+    expect(queue.inFlight).toBe(false);
+    s.run();
+    expect(s.r.fake.created('framebuffer')).toHaveLength(made + 1);
+    expect(s.r.a.rainStats).toMatchObject({ coverDraws: 1 });
   });
 
   it('a throw: one warning, and the drops stay', () => {

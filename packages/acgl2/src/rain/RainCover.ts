@@ -37,7 +37,7 @@ export class RainCover {
   readonly stats = { records: 0, draws: 0 };
   /** The map holds a finished drawing. */
   drawn = false;
-  /** The map cannot be had: no GL call is made to find that out again. */
+  /** The map cannot be had on this context: no GL call is made to find that out again. Never set by a context that is already lost. */
   dead = false;
   private tex: WebGLTexture | null = null;
   private fb: WebGLFramebuffer | null = null;
@@ -56,7 +56,7 @@ export class RainCover {
 
   get texture(): WebGLTexture | null { return this.tex; }
 
-  /** Make the map on the first call. False when there is none: with `dead` set it never will be, without it a program link is in flight and a later frame asks again. */
+  /** Make the map on the first call. False when there is none: with `dead` set it never will be, without it (a program link in flight, a lost context) a later frame asks again. */
   ensureMap(): boolean {
     if (this.tex !== null) return true;
     const gl = this.gl;
@@ -85,7 +85,7 @@ export class RainCover {
       this.cache.bindTexture2D(RAIN_COVER_UNIT, null);
       if (fb) gl.deleteFramebuffer(fb);
       if (t) gl.deleteTexture(t);
-      this.dead = true;
+      this.dead = !gl.isContextLost?.(); // a context lost before its event arrives refuses everything: not the map's fault
       return false;
     }
     this.tex = t; this.fb = fb;

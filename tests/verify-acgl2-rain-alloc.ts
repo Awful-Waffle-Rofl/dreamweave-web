@@ -83,19 +83,20 @@ describe('rain drops: nothing per frame', () => {
     };
     for (let i = 0; i < 3; i++) { r.a.beginFrame(input); r.a.drawSky(target, 0); r.a.drawOpaque(target); r.a.drawSky(target, 1); r.a.drawAlpha(target); }
     for (let i = 0; i < 40; i++) step();
-    const before = r.a.rainStats!.coverDraws, from = n[0]!;
     r.fake.setQuiet(true);
     try {
       // The redraw path runs on every 10th call only, so it takes ten times the warm-up to tier it up as far as a per-frame one (README "Allocation rules").
-      const own = allocPerFrame(step, { frames: 200, warmup: 200000 });
+      for (let i = 0; i < 200_000; i++) step(); // warmed here, so that the draws counted below are those of the probed calls alone
+      const before = r.a.rainStats!.coverDraws, from = n[0]!;
+      const own = allocPerFrame(step, { frames: 200, warmup: 0 });
+      const steps = n[0]! - from, drew = r.a.rainStats!.coverDraws - before;
+      expect(steps).toBeGreaterThanOrEqual(200 * 15); // 15 clean windows at least
+      expect(Math.abs(drew - steps / 10), `${drew} draws in ${steps} probed frames`).toBeLessThanOrEqual(1); // one in ten of the probed frames drew
       console.log(`rain cover: ${describeAlloc(own)}`);
       expect(own.bytesPerFrame, describeAlloc(own)).toBeLessThan(1);
       const ctl = positiveControl({ frames: 200 });
       expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     } finally { r.fake.setQuiet(false); }
-    const steps = n[0]! - from;
-    expect(steps).toBeGreaterThan(200_000);
-    expect(Math.abs(r.a.rainStats!.coverDraws - before - steps / 10)).toBeLessThanOrEqual(1); // one in ten of the probed frames drew
     expect(r.a.rainStats!.coverRecords).toBe(20);
   }, 300_000);
 });
