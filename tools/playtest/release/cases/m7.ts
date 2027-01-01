@@ -77,8 +77,12 @@ export const m7: ReleaseCase = M.watched({
     mule = await M.summon(ctx, c);
     const again = await M.collectHits(c, mark, 2, 30_000);
     ctx.require(again.length >= 2, `the fresh mule did not engage: ${M.hitText(again)}`);
+    // Measured from where the target stands now: it can have moved since the first engagement.
+    const now = (await M.things(c)).find((t) => t.guid === far!.guid);
+    ctx.require(now, 'the far target is not seen before the run');
+    ctx.log(`M-7: Leftbehind stands ${M.groundDistance(now, start).toFixed(1)} m from where you first engaged it`);
     await M.startSampler(c, mule.guid);
-    await M.runTo(c, start.x, start.y + 60);
+    await M.runTo(c, now.x, now.y + 60, 30_000, 1);
     await c.sleep(8000);
     const d = await samples();
     const j = jumpIn(d);
@@ -87,7 +91,7 @@ export const m7: ReleaseCase = M.watched({
     const monster = (await M.things(c)).find((t) => t.guid === far!.guid);
     const me = await M.me(c);
     const monsterAway = monster ? M.groundDistance(monster, me) : NaN;
-    ctx.require(M.groundDistance(start, me) > 50, `the run stopped after ${Math.round(M.groundDistance(start, me))} m`);
+    ctx.require(M.groundDistance(now, me) > 50, `the run ended ${Math.round(M.groundDistance(now, me))} m from the far target`);
     const end = d.at(-1);
     const path = jump ? `jumped ${M.groundDistance(jump.mule, beforeJump!.mule).toFixed(1)} m, ${jump.apart.toFixed(1)} m from you at the next sample` : `no jump over 20 m; farthest ${Math.max(...d.map((s) => s.apart)).toFixed(1)} m`;
     ctx.check('left behind, it appears beside you', !!jump && end!.apart < 6, `${path}; ${end?.apart.toFixed(1)} m from you 8 s after the run; the monster is ${monsterAway.toFixed(1)} m from you`);
@@ -114,7 +118,9 @@ export const m7: ReleaseCase = M.watched({
     // The plan's 60 m. The ground can take the arc from one spot, so a few spots at that range are tried.
     let range = NaN;
     for (const off of [0, -10, 10, -18]) {
-      await M.runTo(c, start.x + off, start.y + 2 + Math.sqrt(60 * 60 - off * off), 30_000, 1);
+      const at = (await M.things(c)).find((t) => t.guid === far!.guid);
+      if (!at) break;
+      await M.runTo(c, at.x + off, at.y + Math.sqrt(60 * 60 - off * off), 30_000, 1);
       const stood = (await M.things(c)).find((t) => t.guid === far!.guid);
       range = stood ? M.groundDistance(stood, await M.me(c)) : NaN;
       if (!(range >= 58 && range <= 62)) continue;
