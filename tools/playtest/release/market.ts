@@ -9,8 +9,11 @@ export const MMD = 250_000;
 
 const num = (s: string): number => Number(s.replace(/,/g, ''));
 
-/** A chat event can carry several lines (the vault and search answers do). */
-export const splitLines = (lines: readonly string[]): string[] => lines.flatMap((l) => l.split('\n')).map((l) => l.trim()).filter((l) => l.length > 0);
+/** A chat event can carry several lines (the vault and search answers do), and starts with its channel: "(system) ...". */
+export const splitLines = (lines: readonly string[]): string[] => lines.flatMap((l) => l.split('\n')).map((l) => l.trim().replace(/^\([a-z]+\)\s+/i, '')).filter((l) => l.length > 0);
+
+/** How many of `name` a vault holds, listed or not. */
+export const vaultCount = (entries: readonly VaultEntry[], name: string): number => entries.filter((e) => e.name === name).reduce((n, e) => n + e.count, 0);
 
 /** Banked pyreals from the answer of `/bank`, or null when the line is not there. */
 export function parseBank(lines: readonly string[]): number | null {

@@ -24,7 +24,7 @@ export function realmControl(env: NodeJS.ProcessEnv = process.env): RealmControl
     apiUrl,
     apiKey: readFileSync(keyFile, 'utf8').trim(),
     async restart() {
-      const r = await fetch(`${control}/restart?server=1`, { method: 'POST', signal: AbortSignal.timeout(600_000) });
+      const r = await fetch(`${control}/restart`, { method: 'POST', signal: AbortSignal.timeout(600_000) });
       if (!r.ok) throw new Error(`the realm did not restart its server: ${(await r.text()).trim().slice(0, 300)}`);
     },
     sql: (statement) => execFileSync(mysql, ['-N', '-B', schema, '-e', statement], { encoding: 'utf8', timeout: 60_000 }).split('\n').filter(Boolean).map((l) => l.split('\t')),

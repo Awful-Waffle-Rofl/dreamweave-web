@@ -1,6 +1,6 @@
 /** K-1: listings close by age, the item stays in the vault and can be listed again (ACE #2953, market #204). Private server only. */
 import type { ReleaseCase } from '../lib.ts';
-import { list, needRealm, openSite, rejoin, sitePlayer, stock, toMarketplace, vault } from '../market-steps.ts';
+import { list, needRealm, openSite, rejoin, settled, sitePlayer, stock, toMarketplace, vault } from '../market-steps.ts';
 
 const OLD = { wcid: 296, name: 'Crown' };
 const NEW = { wcid: 350, name: 'Broad Sword' };
@@ -39,7 +39,7 @@ export const k1: ReleaseCase = {
 
     await ctx.sleep(8000);
     seller = await sitePlayer(site, staff);
-    const after = await seller.myListings();
+    const after = await settled(staff, () => seller.myListings(), (rows) => !rows.some((l) => l.id === oldId) && rows.some((l) => l.id === newId));
     const kept = after.find((l) => l.id === newId);
     ctx.check('the listing is gone from My Listings, the younger one stays', !after.some((l) => l.id === oldId) && !!kept, `My Listings: ${after.map((l) => `#${l.id} ${l.name} ${l.closes ?? ''}`).join('; ') || 'empty'}; ${summary}`);
     ctx.check('a listing with two and a half days left says it closes in 2 days', kept?.closes === 'closes in 2 days', `#${newId}: ${kept?.closes ?? 'no row'}`);
@@ -47,9 +47,10 @@ export const k1: ReleaseCase = {
     await toMarketplace(ctx, staff);
     await staff.send('/mule', { timeoutMs: 5000, quietMs: 1500 });
     await ctx.sleep(4000);
-    const entry = (await vault(staff)).find((e) => e.name === OLD.name);
-    ctx.check('the item is still in the vault, unlisted', !!entry && entry.listing === null, entry ? `/market vault: ${entry.entry}. ${entry.count} x ${entry.name}${entry.listing ? ` [listed #${entry.listing}]` : ''}` : `no ${OLD.name} in /market vault`);
+    const entry = (await vault(ctx, staff)).find((e) => e.name === OLD.name);
+    ctx.check('the item is still in the vault, unlisted', !!entry && entry.listing === null && entry.count === 1, entry ? `/market vault: ${entry.entry}. ${entry.count} x ${entry.name}${entry.listing ? ` [listed #${entry.listing}]` : ''}` : `no ${OLD.name} in /market vault`);
     const again = await list(ctx, staff, OLD.name, 1);
     ctx.check('it can be listed again', again !== oldId, `listed again as #${again} (was #${oldId})`);
+    ctx.person('the listing is aged in the database, not waited for: nobody has seen one reach 60 days by the calendar');
   },
 };

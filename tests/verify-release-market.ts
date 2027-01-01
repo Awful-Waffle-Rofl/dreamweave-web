@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
-import { lossLines, parseBank, parseListed, parseListingIds, parseVault, raceDelayMs, raceOutcome, repeated } from '../tools/playtest/release/market.ts';
+import { lossLines, parseBank, parseListed, parseListingIds, parseVault, raceDelayMs, raceOutcome, repeated, splitLines, vaultCount } from '../tools/playtest/release/market.ts';
 import { realmControl } from '../tools/playtest/release/market-realm.ts';
 
 describe('release market: chat lines', () => {
@@ -21,6 +21,14 @@ describe('release market: chat lines', () => {
       { entry: 1, count: 1, name: 'Salvage (100)', listing: null },
       { entry: 2, count: 98, name: 'Prismatic Taper', listing: 7 },
     ]);
+  });
+
+  it('strips the chat channel, so a line can be matched from its start, and counts a vault by name', () => {
+    expect(splitLines(['(system) [MARKET] Your vault:\n1. 8 x Salvage (100)'])).toEqual(['[MARKET] Your vault:', '1. 8 x Salvage (100)']);
+    expect(parseListingIds(['(system) #4  1 x Leather Cap  5 MMD each  (+Seller)'])).toEqual([4]);
+    const entries = parseVault(['(system) [MARKET] Your vault:\n1. 8 x Salvage (100)\n2. 2 x Cap\n3. 1 x Salvage (100)  [listed #3, 1 at 5 MMD]']);
+    expect(vaultCount(entries, 'Salvage (100)')).toBe(9);
+    expect(vaultCount(entries, 'Crown')).toBe(0);
   });
 
   it('reads the new listing number and the numbers of a search', () => {

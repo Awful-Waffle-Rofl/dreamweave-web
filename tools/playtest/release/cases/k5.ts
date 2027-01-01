@@ -47,5 +47,6 @@ export const k5: ReleaseCase = {
     const seen = new Set([...one.rows, ...two.rows].map((r) => r.id));
     const missing = [...ids.values()].filter((id) => !seen.has(id));
     ctx.check('page 2 continues without repeats', two.rows.length > 0 && again.length === 0 && missing.length === 0, `page size ${PAGE} (released 200); ${two.count}; page 1: ${show(one.rows)}; page 2: ${show(two.rows)}; repeated: ${again.length}; missing: ${missing.length}`);
+    ctx.person('paging at the released page size of 200 rows needs over 200 listings, on three accounts at the least');
   },
 };

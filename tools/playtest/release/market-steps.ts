@@ -4,7 +4,7 @@
  */
 import { recall } from './cases/common.ts';
 import type { CaseContext, ReleaseClient } from './lib.ts';
-import { MMD, parseBank, parseListed, parseVault, splitLines, type VaultEntry } from './market.ts';
+import { MMD, parseBank, parseListed, parseVault, splitLines, vaultCount, type VaultEntry } from './market.ts';
 import { realmControl, type RealmControl } from './market-realm.ts';
 import { MarketSite, type SiteOptions, type SitePlayer } from './market-site.ts';
 
@@ -61,8 +61,9 @@ export async function fund(ctx: CaseContext, staff: ReleaseClient, to: ReleaseCl
   await staff.send('/bank d n', { timeoutMs: 6000, quietMs: 1200 });
   await staff.sleep(1200);
   const sent = await staff.send(`/bank t p ${n * MMD} ${to.name}`, { timeoutMs: 8000, quietMs: 1500 });
-  const got = await to.waitFor(async () => (await bank(ctx, to)) >= before + n * MMD, 10_000);
-  ctx.require(got, `${to.name} did not get ${n} MMD: ${sent.join(' | ')}`);
+  const got = await to.waitFor(async () => (await bank(ctx, to)) !== before, 10_000);
+  const after = await bank(ctx, to);
+  ctx.require(got && after - before === n * MMD, `${to.name} was sent ${n} MMD and the bank went ${mmd(before)} -> ${mmd(after)}: ${sent.join(' | ')}`);
 }
 
 /** Every `[MARKET]` command shares one 1 s cooldown with the bank. */
@@ -71,8 +72,25 @@ export async function market(c: ReleaseClient, command: string, until: RegExp): 
   return splitLines(await c.send(command, { until, timeoutMs: 10_000 }));
 }
 
-export async function vault(c: ReleaseClient): Promise<VaultEntry[]> {
-  return parseVault(await market(c, '/market vault', /\[MARKET\]/));
+export async function vault(ctx: CaseContext, c: ReleaseClient): Promise<VaultEntry[]> {
+  let lines: string[] = [];
+  // The first read of a vault nobody has opened only starts its load: ask again.
+  for (let i = 0; i < 6; i++) {
+    lines = await market(c, '/market vault', /\[MARKET\]/);
+    if (lines.some((l) => /Your vault:|Your vault is empty/.test(l))) return parseVault(lines);
+    await c.sleep(3000);
+  }
+  return ctx.blocked(`${c.name}: /market vault never listed the vault: ${lines.slice(-3).join(' | ') || 'no answer'}`);
+}
+
+/** How many of `name` this player's vault holds. */
+export const held = async (ctx: CaseContext, c: ReleaseClient, name: string): Promise<number> => vaultCount(await vault(ctx, c), name);
+
+/** Read `probe` again until `ok` says yes or the time is up (the site's feed is some seconds behind); gives the last reading. */
+export async function settled<T>(c: ReleaseClient, probe: () => Promise<T>, ok: (v: T) => boolean, ms = 30_000): Promise<T> {
+  let v = await probe();
+  for (let waited = 0; !ok(v) && waited < ms; waited += 3000) { await c.sleep(3000); v = await probe(); }
+  return v;
 }
 
 /** In the Marketplace, `/mule`, then sell the pack items `guids` to the vendor that appears: that is a deposit. */
@@ -84,8 +102,9 @@ export async function deposit(ctx: CaseContext, c: ReleaseClient, guids: readonl
   let last = lines.join(' | ');
   const sold = await c.waitFor(async () => {
     // Only what is still carried: one item's answer must not stop the others, and a sold item cannot be named again.
-    const left = (await c.inventory()).filter((i) => guids.includes(i.guid)).map((i) => `#${i.guid.toString(16)}`);
+    const left = (await c.inventory()).filter((i) => guids.includes(i.guid)).map((i) => i.guid);
     if (left.length === 0) return true;
+    // The page takes a NUMBER as an id and any text as a name.
     last = await c.evaluate<string>(`(async () => { const a = window.__acAgent; const said = []; for (const id of ${JSON.stringify(left)}) { let r = await a.sell(id, null, ${JSON.stringify(`+${vendorName}`)}); if (!r.ok) r = await a.sell(id, null, ${JSON.stringify(vendorName)}); said.push(r.message); } return said.join(' / '); })()`);
     await c.sleep(1500);
     return (await c.inventory()).every((i) => !guids.includes(i.guid));
@@ -95,10 +114,13 @@ export async function deposit(ctx: CaseContext, c: ReleaseClient, guids: readonl
 
 /** `@ci <wcid>` and give back the guid of the new pack item. */
 export async function create(ctx: CaseContext, staff: ReleaseClient, command: string): Promise<number> {
-  const held = new Set((await staff.inventory()).map((i) => i.guid));
+  const had = new Set((await staff.inventory()).map((i) => i.guid));
   const lines = await staff.send(command, { timeoutMs: 2000, quietMs: 300 });
-  const made = await staff.waitFor(async () => (await staff.inventory()).find((i) => !held.has(i.guid)), 6000);
-  ctx.require(made, `${command} put nothing new in the pack: ${lines.join(' | ') || 'no answer'}`);
+  // The exact thing asked for, not any new item: the wcid of `@ci <wcid>`, a salvage bag of `@cisalvage`.
+  const wcid = Number(/^@ci (\d+)/.exec(command)?.[1] ?? NaN);
+  const wanted = (i: { name: string; wcid?: number }): boolean => (Number.isNaN(wcid) ? i.name.startsWith('Salvage') : i.wcid === wcid);
+  const made = await staff.waitFor(async () => (await staff.inventory()).find((i) => !had.has(i.guid) && wanted(i)), 6000);
+  ctx.require(made, `${command} put no such item in the pack: ${lines.join(' | ') || 'no answer'}`);
   return made.guid;
 }
 
@@ -127,7 +149,7 @@ export async function stock(ctx: CaseContext, staff: ReleaseClient, commands: re
 
 /** `/market list` of the unlisted vault entry `name`. Gives the listing number. */
 export async function list(ctx: CaseContext, c: ReleaseClient, name: string, price: number, count = 0): Promise<number> {
-  const entries = await vault(c);
+  const entries = await vault(ctx, c);
   const e = entries.find((x) => x.listing === null && x.name === name);
   ctx.require(e, `${c.name}: no unlisted "${name}" in the vault: ${entries.map((x) => `${x.entry}. ${x.count} x ${x.name}${x.listing ? ` [#${x.listing}]` : ''}`).join(', ') || 'empty'}`);
   const lines = await market(c, `/market list ${e.entry} ${price}${count ? ` ${count}` : ''}`, /\[MARKET\]/);

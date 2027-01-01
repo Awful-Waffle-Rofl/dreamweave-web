@@ -2,9 +2,9 @@
  * K-4: a listing taken down stays down (ACE #2961). The buyer presses Buy on the site (the server handles it on a web thread) while the
  * seller types /market delist in game, many times over, with the delist sent at sweeping offsets; then a restart. Private server only.
  */
-import type { ReleaseCase } from '../lib.ts';
-import { raceDelayMs, raceOutcome, splitLines, type RaceOutcome } from '../market.ts';
-import { create, deposit, fund, list, market, needRealm, openSite, rejoin, sitePlayer, TAPER, toMarketplace } from '../market-steps.ts';
+import type { CaseContext, ReleaseCase } from '../lib.ts';
+import { MMD, raceDelayMs, raceOutcome, splitLines, type RaceOutcome } from '../market.ts';
+import { bank, create, deposit, fund, held, list, market, mmd, needRealm, openSite, rejoin, sitePlayer, TAPER, toMarketplace } from '../market-steps.ts';
 
 const NAME = 'Prismatic Taper';
 const TRIES = 14; // the site allows 15 writes a minute for one session
@@ -14,7 +14,7 @@ export const k4: ReleaseCase = {
   title: 'A listing taken down stays down',
   needs: { clients: ['staff', 'plain'], market: true },
   timeLimitS: 720,
-  async run(ctx) {
+  async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
     const realm = needRealm(ctx);
     await fund(ctx, staff, plain, TRIES + 2);
@@ -28,6 +28,10 @@ export const k4: ReleaseCase = {
     const ids: number[] = [];
     const counts: Record<RaceOutcome, number> = { both: 0, 'buy-refused': 0, 'delist-refused': 0, 'both-refused': 0, unclear: 0 };
     const samples: string[] = [];
+    const b0 = await bank(ctx, plain);
+    const s0 = await bank(ctx, staff);
+    const mine0 = await held(ctx, plain, NAME); // also loads the buyer's vault, so that a purchase can deliver into it
+    const theirs0 = await held(ctx, staff, NAME);
 
     for (let i = 0; i < TRIES; i++) {
       const id = await list(ctx, staff, NAME, 1, 2);
@@ -49,6 +53,17 @@ export const k4: ReleaseCase = {
 
     const rows = realm.sql(`SELECT id, status FROM market_listing WHERE id IN (${ids.join(',')}) AND status = 0`);
     ctx.check('no raced listing is left Active in the database', rows.length === 0, rows.length === 0 ? `${ids.length} listings, none Active; answers: ${JSON.stringify(counts)}` : `still Active: ${rows.map((r) => r[0]).join(', ')}`);
+
+    const sales = realm.sql(`SELECT COUNT(*), COALESCE(SUM(count), 0), COALESCE(SUM(price_Mmd_Total), 0) FROM market_transaction WHERE status = 1 AND listing_Id IN (${ids.join(',')})`)[0]!.map(Number);
+    const [n, units, paid] = sales as [number, number, number];
+    const b1 = await bank(ctx, plain);
+    const s1 = await bank(ctx, staff);
+    const mine1 = await held(ctx, plain, NAME);
+    const theirs1 = await held(ctx, staff, NAME);
+    ctx.check('money adds up over the race: the buyer paid and the seller got exactly the recorded sales', b0 - b1 === paid * MMD && s1 - s0 === paid * MMD, `${n} recorded sales for ${paid} MMD; buyer ${mmd(b0)} -> ${mmd(b1)}, seller ${mmd(s0)} -> ${mmd(s1)}`);
+    ctx.check('tapers add up: each recorded unit moved once, none lost, none doubled', mine1 - mine0 === units && theirs0 - theirs1 === units, `${units} units recorded; vault: buyer ${mine0} -> ${mine1}, seller ${theirs0} -> ${theirs1}`);
+    ctx.check('the site told the buyer of exactly the recorded sales', counts.both + counts['delist-refused'] === n && counts.unclear === 0, `answers ${JSON.stringify(counts)}; ${n} recorded sales`);
+    ctx.person('whether a try landed inside the sub-second window cannot be seen from outside');
 
     await realm.restart();
     await rejoin(ctx, staff);
