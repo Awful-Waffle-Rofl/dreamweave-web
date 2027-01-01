@@ -72,6 +72,18 @@ export function championHealthFromLog(log: string, count: number, finalBoss: str
   return last && early.filter((h) => h > 0).length === count - 1 ? [...early, Number(last[1])] : null;
 }
 
+/**
+ * What a server log says about the elite of the last run that went Active: the waves that had an elite slot (every third one,
+ * wave index 2, 5, ...; one that was skipped spawns nothing and has no such line) and the spawn lines of the elite `wcid`.
+ */
+export function eliteEvidence(log: string, wcid: number): { run: string; eliteWaves: string[]; spawns: string[] } | null {
+  const run = [...log.matchAll(/run=(\d+) state Announced -> Active/g)].pop()?.[1];
+  if (!run) return null;
+  const lines = log.split('\n').filter((l) => l.includes(`run=${run} `));
+  const eliteWaves = lines.filter((l) => { const m = / wave=(\d+) band=\S+ spawned=(\d+)/.exec(l); return !!m && Number(m[1]) % 3 === 2 && Number(m[2]) > 0; });
+  return { run, eliteWaves, spawns: lines.filter((l) => l.includes(` spawn wcid=${wcid} `)) };
+}
+
 /** "Attuned to X. 1 of 50 slain." on a Beast Effigy. */
 export function effigyCount(text: string): { have: number; of: number } | null {
   const m = /(\d+) of (\d+) slain/.exec(text);

@@ -4,7 +4,7 @@ import { clockIn } from '../tools/playtest/release/avatar.ts';
 import { spotAt } from '../tools/playtest/release/cases/w9.ts';
 import { CASES } from '../tools/playtest/release/cases/index.ts';
 import {
-  championHealthFromLog, effigyCount, healthFromAppraisal, Listener, long, parseEventLine, parseFetched, sameChampion, setSettings, startCommand,
+  championHealthFromLog, effigyCount, eliteEvidence, healthFromAppraisal, Listener, long, parseEventLine, parseFetched, sameChampion, setSettings, startCommand,
 } from '../tools/playtest/release/event.ts';
 import type { CaseClients, CaseContext, ReleaseClient } from '../tools/playtest/release/lib.ts';
 
@@ -15,6 +15,19 @@ describe('championHealthFromLog', () => {
     expect(championHealthFromLog(log, 3, 'vhaleth')).toEqual([247500, 247500, 750000]);
     expect(championHealthFromLog(log.replace(fallen(2), ''), 3, 'vhaleth')).toBeNull();
     expect(championHealthFromLog(fallen(1), 3, 'vhaleth')).toBeNull();
+  });
+});
+
+describe('eliteEvidence', () => {
+  const head = '[WORLDEVENT] run=4 state Announced -> Active reason=x';
+  const wave = (w: number, n: number): string => `[WORLDEVENT] run=4 wave=${w} band=42-53 spawned=${n} alive=9`;
+  const elite = '[WORLDEVENT] run=4 spawn wcid=1009368 guid=0x1 loc=0x1';
+  it('counts only a third wave that spawned, and the spawns of the elite in that run', () => {
+    const log = [head, wave(0, 5), wave(1, 5), wave(2, 5), elite].join('\n');
+    expect(eliteEvidence(log, 1009368)).toEqual({ run: '4', eliteWaves: [wave(2, 5)], spawns: [elite] });
+    expect(eliteEvidence([head, wave(0, 5), wave(2, 0), '[WORLDEVENT] run=4 uplift wcid=1009368 to level 42'].join('\n'), 1009368)).toEqual({ run: '4', eliteWaves: [], spawns: [] });
+    expect(eliteEvidence([log, head.replace('run=4', 'run=5')].join('\n'), 1009368)).toEqual({ run: '5', eliteWaves: [], spawns: [] });
+    expect(eliteEvidence('', 1009368)).toBeNull();
   });
 });
 
