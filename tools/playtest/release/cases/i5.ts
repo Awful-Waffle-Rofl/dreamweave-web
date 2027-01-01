@@ -57,52 +57,52 @@ export const i5: ReleaseCase = M.watched({
     let boss = 0;
     ctx.restore("delete Bael'Zharon", async (r) => { if (boss) await M.remove(r.staff, boss); });
 
-    // Two rounds: a later rare of the same kind hides the earlier one in the buff list (52023 over 43473, 52025 over 43474).
-    let piece = 0;
-    for (const [round, wcids] of [[30181, 43473, 43474], [52023, 52025]].entries()) {
-      for (const wcid of wcids) {
-        const { buff } = RARES.find((r) => r.wcid === wcid)!;
-        const used0 = await plain.mark();
-        const used = await M.useItem(plain, held.get(wcid)!);
-        if ((await plain.waitFor(async () => (await plain.dialogs()).length > 0, 3000)) !== null) await plain.answerDialog('Yes');
-        if (buff) ctx.require(await plain.waitFor(async () => (await buffs(plain)).includes(buff), 12_000), `item ${wcid} did not put ${buff} on: ${used}; buffs ${(await buffs(plain)).join(', ')}`);
-        else {
-          const { line, lines } = await plain.waitLine(/You cast Prodigal Acid Bane on /, used0, 12_000);
-          ctx.require(line, `item ${wcid} cast no Bane: ${used}; ${lines.slice(-3).join(' | ')}`);
-          const name = /You cast Prodigal Acid Bane on (.+)$/.exec(line!)![1]!.trim();
-          piece = (await plain.inventory()).find((i) => i.name === name)?.guid ?? 0;
-          ctx.require(piece && await hasBane(plain, piece), `the Bane cannot be read on ${name}`);
-        }
-        await plain.sleep(1500);
-      }
-      if (!boss) {
-        boss = (await M.create(ctx, staff, BAELZHARON))[0]!.guid;
-        // Tolerance NoAttack: only the cast asked for below reaches the plain character.
-        await M.appraise(staff, boss);
-        await M.say(staff, '@setproperty PropertyInt.Tolerance 1', 600);
-      }
-      await M.appraise(staff, target.guid);
-      await M.say(staff, `@castspell ${STRENGTH}`);
-      ctx.require(await plain.waitFor(async () => (await buffs(plain)).some(isStrength), 10_000), `the ordinary buff did not land: ${(await buffs(plain)).join(', ')}`);
-      const all = await buffs(plain);
-      const shown = all.filter((n) => RARES.some((r) => r.buff === n));
-      ctx.require(shown.length >= 2, `fewer than two rare buffs show before the dispel: ${all.join(', ')}`);
+    boss = (await M.create(ctx, staff, BAELZHARON))[0]!.guid;
+    // Tolerance NoAttack: only the cast asked for below reaches the plain character.
+    await M.appraise(staff, boss);
+    await M.say(staff, '@setproperty PropertyInt.Tolerance 1', 600);
+    await M.appraise(staff, target.guid);
 
-      let gone = false;
+    const state = (): Promise<string> => plain.evaluate<string>("(window.__acAgent.observe({ radius: 1, max: 1 }).buffs || []).map((b) => (b.name || b.spellId) + ' ' + Math.round(b.remaining) + 's').join(', ')");
+    const trail: string[] = [];
+    let piece = 0;
+    // The longer-lasting ones first; the two crystals last, so they are still on at the dispel.
+    for (const wcid of [30181, 52023, 52025, 43473, 43474]) {
+      const { buff } = RARES.find((r) => r.wcid === wcid)!;
       const mark = await plain.mark();
-      for (let i = 0; i < 6 && !gone; i++) {
-        await M.appraise(staff, boss);
-        await M.say(staff, `@monsterspell ${NULLIFY} ${target.guid.toString(16)}`, 500);
-        gone = (await plain.waitFor(async () => !(await buffs(plain)).some(isStrength), 5000)) !== null;
+      const used = await M.useItem(plain, held.get(wcid)!);
+      if ((await plain.waitFor(async () => (await plain.dialogs()).length > 0, 1500)) !== null) await plain.answerDialog('Yes');
+      if (buff) ctx.require(await plain.waitFor(async () => (await buffs(plain)).includes(buff), 12_000), `item ${wcid} did not put ${buff} on: ${used}; buffs ${await state()}`);
+      else {
+        const { line, lines } = await plain.waitLine(/You cast Prodigal Acid Bane on /, mark, 12_000);
+        ctx.require(line, `item ${wcid} cast no Bane: ${used}; ${lines.slice(-3).join(' | ')}`);
+        const name = /You cast Prodigal Acid Bane on (.+)$/.exec(line!)![1]!.trim();
+        piece = (await plain.inventory()).find((i) => i.name === name)?.guid ?? 0;
+        ctx.require(piece, `no worn piece named ${name}`);
       }
-      const left = await buffs(plain);
-      const dispel = (await plain.linesSince(mark)).filter((l) => /dispel|casts|resist/i.test(l)).slice(-3).join(' | ');
-      ctx.require(gone, `the ordinary buff never went: ${dispel || 'no line'}; buffs ${left.join(', ')}`);
-      ctx.require((await plain.self()).dead === false && !(await plain.linesSince(mark)).some((l) => /You died|Vitae/.test(l)), 'the plain character died, so the buffs that went say nothing about the dispel');
-      ctx.check(`dispel ${round + 1}: the ordinary buff is gone`, !left.some(isStrength), `before: ${all.join(', ')}; ${dispel}`);
-      const lost = shown.filter((n) => !left.includes(n));
-      const bane = await hasBane(plain, piece);
-      ctx.check(`dispel ${round + 1}: the rare buffs are still there`, lost.length === 0 && bane, `before: ${shown.join(', ')}; after: ${left.join(', ')}; Prodigal Acid Bane on the worn piece: ${bane ? 'yes' : 'no'}; lost: ${lost.join(', ') || 'none'}`);
+      trail.push(`after ${wcid}: ${await state()}`);
     }
+    await M.say(staff, `@castspell ${STRENGTH}`, 300);
+    ctx.require(await plain.waitFor(async () => (await buffs(plain)).some(isStrength), 10_000), `the ordinary buff did not land: ${await state()}`);
+    const before = await state();
+    const all = await buffs(plain);
+    const named = RARES.flatMap((r) => (r.buff ? [r.buff] : []));
+
+    let gone = false;
+    const mark = await plain.mark();
+    for (let i = 0; i < 4 && !gone; i++) {
+      await M.appraise(staff, boss);
+      await M.say(staff, `@monsterspell ${NULLIFY} ${target.guid.toString(16)}`, 300);
+      gone = (await plain.waitFor(async () => !(await buffs(plain)).some(isStrength), 4000)) !== null;
+    }
+    const left = await buffs(plain);
+    const bane = await hasBane(plain, piece);
+    const dispel = (await plain.linesSince(mark)).filter((l) => /dispel|casts|resist/i.test(l)).slice(-3).join(' | ');
+    ctx.require(named.every((n) => all.includes(n)), `not all rare buffs were on before the dispel. ${trail.join('; ')}; before the dispel: ${before}`);
+    ctx.require(gone, `the ordinary buff never went: ${dispel || 'no line'}; buffs ${left.join(', ')}`);
+    ctx.require((await plain.self()).dead === false && !(await plain.linesSince(mark)).some((l) => /You died|Vitae/.test(l)), 'the plain character died, so the buffs that went say nothing about the dispel');
+    ctx.check('the ordinary buff is gone', !left.some(isStrength), `before: ${before}; ${dispel}`);
+    const lost = named.filter((n) => !left.includes(n));
+    ctx.check('the five rare buffs are still there', lost.length === 0 && bane, `after the dispel: ${left.join(', ')}; Prodigal Acid Bane on the worn piece: ${bane ? 'yes' : 'no'}; lost: ${lost.join(', ') || 'none'}`);
   },
 });

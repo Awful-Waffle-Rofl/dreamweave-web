@@ -14,7 +14,7 @@ async function debuffs(c: ReleaseClient, guid: number): Promise<string[] | null>
   await M.appraise(c, guid);
   const text = await M.say(c, '@getenchantments', 600);
   lastEnchantments = text.slice(0, 200) || 'no answer';
-  const named = [...text.matchAll(/Spell: ([^()]*?(?:Vulnerability|Yield|Imperil)[^()]*?) \(/g)].map((m) => m[1]!);
+  const named = [...text.matchAll(/Spell: ([^()]*?(?:Vulnerability|Yield|Imperil|'s Gift|Gossamer Flesh)[^()]*?) \(/g)].map((m) => m[1]!);
   if (named.length > 0 || /Spell: /.test(text)) return named;
   return c.evaluate<string[] | null>(`(() => { const s = window.__ac && window.__ac.combatOverlay && window.__ac.combatOverlay.store; const d = s && s.map.get(${guid >>> 0}); return d && d.length ? d.map((x) => 'spell ' + x.spellId) : null; })()`);
 }
