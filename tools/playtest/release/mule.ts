@@ -154,7 +154,8 @@ export function afterRing<T extends { t: number }>(items: readonly T[], ringTs: 
 /** I-5 after the dispel: a missing buff with time to spare was taken (fail); one whose time was up cannot be judged (skip). */
 export function buffOutcome(named: readonly string[], left: readonly string[], secondsLeft: (name: string) => number, elapsedS: number): { verdict: 'pass' | 'fail' | 'skip'; lost: string[]; ranOut: string[] } {
   const missing = named.filter((n) => !left.includes(n));
-  const lost = missing.filter((n) => secondsLeft(n) > elapsedS + 2);
+  // The server ends a buff on a heartbeat, so it may go up to one heartbeat ahead of the countdown the client shows.
+  const lost = missing.filter((n) => secondsLeft(n) > elapsedS + HEARTBEAT_S + 1);
   const ranOut = missing.filter((n) => !lost.includes(n));
   return { verdict: lost.length > 0 ? 'fail' : ranOut.length > 0 ? 'skip' : 'pass', lost, ranOut };
 }

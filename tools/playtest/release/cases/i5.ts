@@ -65,8 +65,8 @@ export const i5: ReleaseCase = M.watched({
     const state = (): Promise<string> => plain.evaluate<string>("(window.__acAgent.observe({ radius: 1, max: 1 }).buffs || []).map((b) => (b.name || b.spellId) + ' ' + Math.round(b.remaining) + 's').join(', ')");
     const trail: string[] = [];
     let piece = 0;
-    // The longer-lasting ones first; the two crystals last, so they are still on at the dispel.
-    for (const wcid of [30181, 52023, 52025, 43474, 43473]) {
+    // The longer-lasting ones first, then the ordinary buff, and the two crystals (about 15 s) last, so they are fresh at the dispel.
+    const use = async (wcid: number): Promise<void> => {
       const { buff } = RARES.find((r) => r.wcid === wcid)!;
       const mark = await plain.mark();
       const used = await M.useItem(plain, held.get(wcid)!);
@@ -80,9 +80,11 @@ export const i5: ReleaseCase = M.watched({
         ctx.require(piece, `no worn piece named ${name}`);
       }
       trail.push(`after ${wcid}: ${await state()}`);
-    }
+    };
+    for (const wcid of [30181, 52023, 52025]) await use(wcid);
     await M.say(staff, `@castspell ${STRENGTH}`, 300);
     ctx.require(await plain.waitFor(async () => (await buffs(plain)).some(isStrength), 10_000), `the ordinary buff did not land: ${await state()}`);
+    for (const wcid of [43474, 43473]) await use(wcid);
     const before = await state();
     const readAt = Date.now();
     const all = await buffs(plain);

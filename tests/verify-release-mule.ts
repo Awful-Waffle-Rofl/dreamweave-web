@@ -170,10 +170,14 @@ describe('M-8 hits after the ring', () => {
 
 describe('I-5 buffs after the dispel', () => {
   const named = ['Surging Strength', 'Towering Defense'];
-  const seconds = (n: string): number => (n === 'Surging Strength' ? 3 : 12);
+  const seconds = (n: string): number => (n === 'Surging Strength' ? 3 : 13);
 
   it('is a skip, not a pass, when a buff ran out before it could be read', () => {
     expect(buffOutcome(named, ['Towering Defense'], seconds, 5)).toEqual({ verdict: 'skip', lost: [], ranOut: ['Surging Strength'] });
+  });
+
+  it('is a skip within a heartbeat of the countdown, where the server may already have ended it', () => {
+    expect(buffOutcome(['Towering Defense'], [], () => 8, 6).verdict).toBe('skip');
   });
 
   it('fails on a buff that went with time to spare, and passes when all are there', () => {

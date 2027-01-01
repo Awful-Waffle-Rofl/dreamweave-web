@@ -47,6 +47,11 @@ export const m6: ReleaseCase = M.watched({
     const [npc] = await M.create(ctx, c, NPC);
     ctx.restore('delete the NPC', (r) => M.remove(r.staff, npc!.guid));
     const npcBefore = await M.health(c, npc!.guid);
+    // Stand 1.5 m short of the NPC (it was made in front of you): the crowd and the mule then gather within a ring's reach of it.
+    const from = await M.me(c);
+    const stands = (await M.things(c)).find((t) => t.guid === npc!.guid);
+    const gap = stands ? M.groundDistance(stands, from) : 0;
+    if (stands && gap > 1.5) await M.runTo(c, stands.x - ((stands.x - from.x) * 1.5) / gap, stands.y - ((stands.y - from.y) * 1.5) / gap, 10_000, 0.5);
     const crowd = await M.create(ctx, c, M.TOUGH, NAMES.length);
     for (const [i, m] of crowd.entries()) await M.dress(c, m.guid, { name: NAMES[i]!, resist: 0.3, harmless: true });
     mule = await M.summon(ctx, c);

@@ -23,17 +23,20 @@ export const m5: ReleaseCase = M.watched({
     const owner = (await c.self()).name;
     await M.aim(c, target!.guid);
     const mark = await c.mark();
-    const mule = await M.summon(ctx, c, 0);
-    const startT = await c.evaluate<number>('performance.now()');
-    await M.startSampler(c, mule.guid);
     const mine = async (): Promise<M.Line[]> => (await M.timedLines(c, mark)).filter((l) => M.muleHits([l.text], owner).length > 0);
-    const readings: M.DebuffReading[] = [];
+    await M.startSampler(c, 0); // for the projectiles
+    // Asked from before /mule on, so that readings stand on both sides of the mule's first hit.
+    const readings: M.DebuffReading[] = [await M.readDebuffs(c, target!.guid)];
+    await c.send('/mule', { timeoutMs: 1, quietMs: 1 });
+    let startT: number | null = null;
     const until = Date.now() + 30_000;
     while (Date.now() < until) {
       readings.push(await M.readDebuffs(c, target!.guid));
-      if (readings.some((r) => r.enchantments.some(M.isVulnerability)) && (await mine()).length > 0) break;
-      await c.sleep(100);
+      if (startT === null && (await M.findMule(c))) startT = await c.evaluate<number>('performance.now()');
+      if (startT !== null && readings.some((r) => r.enchantments.some(M.isVulnerability)) && (await mine()).length > 0) break;
+      await c.sleep(50);
     }
+    ctx.require(startT !== null, `no mule appeared after /mule: ${(await c.linesSince(mark)).filter((l) => /mule/i.test(l)).slice(-3).join(' | ')}`);
     ctx.require((await c.waitFor(async () => (await mine()).length > 0, 20_000)) !== null, 'the mule wrote no hit line');
     await c.sleep(20_000);
     const endT = await c.evaluate<number>('performance.now()');
