@@ -139,7 +139,12 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
       if (fromMega && startGuide && !guide) {
         guide = startGuide();
         // A video that ends after the download has: the block goes then.
-        guide.onEnded = () => { if (!downloadingMega) dropGuide(); };
+        guide.onEnded = () => {
+          if (downloadingMega) return;
+          const held = !!guide?.el.contains(doc.activeElement);
+          dropGuide();
+          if (held) filesHost.querySelector<HTMLElement>('button:not([disabled]):not([hidden])')?.focus();
+        };
         wrap.insertBefore(guide.el, sourceLine);
       }
       else if (!fromMega && !guide?.holding()) dropGuide();

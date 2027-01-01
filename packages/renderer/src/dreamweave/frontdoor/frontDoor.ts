@@ -513,6 +513,8 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     const showScreen = !!s.filesPanel && s.view !== 'start' && !!s.session && s.play?.phase !== 'handed';
     const opened = showScreen && !screen;
     if (showScreen && !screen) { opener = openerHint ?? (doc.activeElement && doc.activeElement !== doc.body ? (doc.activeElement as HTMLElement) : null); openerHint = null; screen = createFilesScreen(doc, files, () => closeFiles(true)); setDocKeys(true); }
+    // A guide video under the dialog cannot be reached: it pauses.
+    if (opened) for (const v of handle!.el.querySelectorAll('video')) v.pause();
     const closed = !showScreen && !!screen;
     if (closed) { screen!.el.remove(); screen = null; setDocKeys(false); }
     // A modal: the page behind it (header and view) stays visible under the dim but is inert (no focus, no clicks).

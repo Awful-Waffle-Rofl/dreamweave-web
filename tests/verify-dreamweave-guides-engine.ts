@@ -400,6 +400,25 @@ describe('G6: two tabs', () => {
     second.resetNewPlayer();
     expect(loadClipsState(storage)).toEqual({ v: 1, patchOff: true, offered: ['k'], offeredNew: [] });
   });
+
+  it('a clip that waits here and was offered in the other tab is not offered again; an interrupted one comes back', () => {
+    const storage = memory();
+    const tab = () => {
+      const e = new ClipEngine(loadClipsState(storage), (_s, change) => saveClipsState(storage, change));
+      e.enter(); e.setClips(set(newPlayer('vendor', { on: 'vendor' })));
+      return e;
+    };
+    const a = tab(); const b = tab();
+    b.moment({ type: 'vendor' });
+    expect(shown(b, env(0, { blocked: true }))).toBeNull();
+    a.moment({ type: 'vendor' });
+    expect(shown(a, env(0))).toBe('vendor');
+    b.adopt(loadClipsState(storage));
+    expect(shown(b, env(1))).toBeNull();
+    expect(shown(a, env(1, { blocked: true }))).toBeNull();
+    a.adopt(loadClipsState(storage));
+    expect(shown(a, env(2))).toBe('vendor');
+  });
 });
 
 describe('the store\'s change type', () => {

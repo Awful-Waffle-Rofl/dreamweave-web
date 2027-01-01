@@ -22,9 +22,9 @@ export interface StartGuideDeps {
 }
 export interface StartGuide {
   el: HTMLElement;
-  /** The player started the video and it has neither ended nor been closed. */
+  /** The player started the video and it has neither ended nor been closed; also once it failed, for its link. */
   holding(): boolean;
-  /** Called when a started video ends, is closed or fails: the block is back to its small state. */
+  /** Called when a started video ends or is closed: the block is back to its small state. */
   onEnded?: () => void;
   /** No clip set and no Level 0 video: there is nothing to show. `onEmpty` is called when that turns out. */
   empty: boolean;
@@ -45,6 +45,7 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
   const { doc } = d;
   const thumbs = createThumbs(d.source);
   let video: HTMLVideoElement | null = null;
+  let failed = false;
   let gone = false;
   const el = doc.createElement('div');
   el.className = d.compact ? 'dwfd-guide dwfd-guide-compact' : 'dwfd-guide';
@@ -119,9 +120,9 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
         v.addEventListener('error', () => {
           if (video !== v) return;
           video = null;
+          failed = true;
           delete el.dataset.started;
           frame.replaceChildren(img, youtube(`https://www.youtube.com/watch?v=${encodeURIComponent(clip.video)}`, seconds));
-          guide.onEnded?.();
         });
         el.dataset.started = '1';
         video = v;
@@ -170,7 +171,7 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
   const guide: StartGuide = {
     el,
     empty: false,
-    holding: () => video !== null && !video.ended,
+    holding: () => failed || (video !== null && !video.ended),
     dispose() {
       gone = true;
       thumbs.dispose();

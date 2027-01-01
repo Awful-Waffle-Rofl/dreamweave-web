@@ -82,9 +82,13 @@ export class ClipEngine {
     this.state = { ...init, offered: [...init.offered], offeredNew: [...init.offeredNew] };
   }
 
-  /** What is stored now (another tab wrote it) replaces what this page held. */
+  /**
+   * What is stored now (another tab wrote it) replaces what this page held. A clip that waits here and was offered
+   * there is not offered again; one with time left is this page's own, interrupted offer and stays.
+   */
   adopt(s: ClipsState): void {
     this.state = { ...s, offered: [...s.offered], offeredNew: [...s.offeredNew] };
+    this.waiting = this.waiting.filter((w) => w.left !== undefined || !this.wasOffered(w.clip));
   }
 
   // -- read side -------------------------------------------------------------------------------------------
