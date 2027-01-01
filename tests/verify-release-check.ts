@@ -191,6 +191,11 @@ describe('a recall', () => {
     await expect(recall(ctx, client(0x01f5015d, [[]]).c, '/mp', 0x01f5)).resolves.toBeUndefined();
     await expect(recall(ctx, client(0x01f5015d, [[]], {}).c, '/mp', 0x01f5)).rejects.toThrow('did not happen');
   });
+  it('goes to the Marketplace first when /dn is asked from inside its own landblock, where the server refuses it', async () => {
+    const { c, sent } = client(0x00070134, [[], []]);
+    await recall(ctx, c, '/dn', 0x0007).catch(() => undefined); // the fake only ever lands in the Marketplace
+    expect(sent.slice(0, 2)).toEqual(['/mp', '/dn']);
+  });
   it('does not take the landing of an earlier recall for its own', async () => {
     // Outside and too busy: the earlier recall lands during the first send, the second send starts a new one that has not landed yet.
     await expect(recall(ctx, client(0xa9b40019, [BUSY, []], { during: 1 }).c, '/mp', 0x01f5)).rejects.toThrow('did not happen');

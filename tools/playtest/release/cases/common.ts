@@ -23,6 +23,8 @@ export async function teleloc(ctx: CaseContext, c: ReleaseClient, to: Spot): Pro
  * be undone by the recall.
  */
 export async function recall(ctx: CaseContext, c: ReleaseClient, command: string, landblock: number): Promise<void> {
+  // The server refuses `/dn` from inside landblock 0x0007, which the Town Network of the other realm shares: go out first.
+  if (command === '/dn' && landblockOf((await c.self()).cell) === landblock) await recall(ctx, c, '/mp', 0x01f5);
   let there = false;
   let lines: string[] = [];
   for (let tries = 0; ; tries++) {
