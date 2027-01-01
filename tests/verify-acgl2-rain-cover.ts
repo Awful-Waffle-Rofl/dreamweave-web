@@ -302,6 +302,8 @@ describe('when the map is drawn again', () => {
       expect(draws(s), `past the hold, axis ${axis}`).toBe(++expected);
       s.now.at[axis] = line - 0.5; s.run(); // back over the line: the new centre is held in turn
       expect(draws(s), `back, axis ${axis}`).toBe(expected);
+      s.now.at[axis] = NEAR[axis]! + 10 - 6.1; s.run(); s.run(); // and let go of downward too
+      expect(draws(s), `down past the hold, axis ${axis}`).toBe(++expected);
     }
   });
 

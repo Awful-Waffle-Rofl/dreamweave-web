@@ -83,6 +83,7 @@ export class RainCover {
     }
     if (!ok) {
       this.cache.bindTexture2D(RAIN_COVER_UNIT, null);
+      this.cache.bindDrawFramebuffer(null); // the cache must not name a deleted framebuffer
       if (fb) gl.deleteFramebuffer(fb);
       if (t) gl.deleteTexture(t);
       this.dead = !gl.isContextLost?.(); // a context lost before its event arrives refuses everything: not the map's fault

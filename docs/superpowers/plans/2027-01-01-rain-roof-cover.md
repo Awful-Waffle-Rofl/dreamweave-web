@@ -16,8 +16,8 @@ frames pay one texel fetch per vertex and nothing on the CPU.
 
 - **Slant, not straight down.** The drops share one direction, so a drop is covered when the line back along the velocity meets something. The map is a shear: with `kx = windX / fall`, `kz = windZ / fall`,
   `u = x + kx * (y - yr)`, `v = z + kz * (y - yr)`, depth = height. A porch is then wet on the windward edge and dry behind it.
-- **Size.** 80 x 80 m, 512 x 512, `DEPTH_COMPONENT16` (0.5 MiB), 0.156 m a texel. The drop box reaches 13.5 + 16 = 29.5 m from the camera in x and z and the slant adds up to 2.9 m, so a map centred within 5 m of the camera holds every drop
-  (37.4 < 40). The centre snaps to 10 m (64 whole texels), so a texel never moves in the world.
+- **Size.** 80 x 80 m, 512 x 512, `DEPTH_COMPONENT16` (0.5 MiB), 0.156 m a texel. The drop box reaches 13.5 + 16 = 29.5 m from the camera in x and z and the slant adds up to 4 m (the reference height snaps too), so a map centred within 6 m of the camera holds every drop
+  (38.7 < 40). The centre snaps to 10 m (64 whole texels), so a texel never moves in the world, and it holds until the camera is 1 m past the step line, so a camera rocking on a line redraws nothing.
 - **Height range.** From 20 m below to 110 m above the snapped camera height (10 m steps).
 - **What covers.** Static parts of 1 m and more (`CASCADE_FAR` in `world/PartCaster.ts`): buildings and placed objects. Not scenery (`PART_SCENERY`: rain falls through trees), not creatures, players or other server objects, not terrain.
 - **When it is redrawn.** The snapped centre changed, the wind or fall speed changed, or the world's static parts changed since the last draw. Never more than once a frame, and a change of static parts alone at most every 250 ms while blocks stream in.
