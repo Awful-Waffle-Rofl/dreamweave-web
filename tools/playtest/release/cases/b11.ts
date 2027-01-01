@@ -3,7 +3,7 @@
  * and with drawing on, since the prompt starts on a drawn frame. The real trigger needs a slow card and is not tested.
  */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { forcedPage, snap, until } from '../web.ts';
+import { forcedPage, snap, until, WORLD_FRAME } from '../web.ts';
 
 const BODY = 'The game is running slowly on this computer. Choosing a lower setting here should make it smoother.';
 /** Saved graphics choices, the prompt's own bookkeeping left out. */
@@ -27,6 +27,8 @@ export const b11: ReleaseCase = {
     await c.dismissPopups();
     const open = await c.dialogs();
     ctx.require(open.length === 0, `a dialog stays open, so the card cannot show: ${open.map((d) => d.text).join(' | ').slice(0, 200)}`);
+    // A page that never draws the world never opens the card, which says nothing about the card.
+    ctx.require(await until<boolean>(c, WORLD_FRAME, 60_000), 'the forced page drew no frame of the world');
     const first = await until<boolean>(c, `${CARDS}.length > 0`, 60_000);
     const chosen = await c.evaluate<string>(SETTINGS);
     await c.sleep(90_000);
