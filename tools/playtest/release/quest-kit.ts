@@ -56,6 +56,19 @@ export async function seen(c: ReleaseClient, name: string, ms = 15_000): Promise
   return (await c.waitFor(async () => (await nearby(c)).some((o) => o.name === name), ms)) !== null;
 }
 
+/** The realm of the last `[REALM] id=N ...` line (RealmLine.cs), or null when there is none. */
+export function realmId(lines: readonly string[]): number | null {
+  const id = /\[REALM\] id=(\d+)/.exec(lines.filter((l) => l.includes('[REALM] id=')).at(-1) ?? '')?.[1];
+  return id === undefined ? null : Number(id);
+}
+
+/** The server's own word for where the character is; the case is blocked when it is another realm. Returns that line. */
+export async function requireRealm(ctx: CaseContext, c: ReleaseClient, realm: number): Promise<string> {
+  const lines = await c.send('@realm', { until: /\[REALM\] id=/, timeoutMs: 6000 });
+  ctx.require(realmId(lines) === realm, `${c.name} is not in realm ${realm}: ${found(lines, /\[REALM\]/) ?? tail(lines)}`);
+  return found(lines.slice().reverse(), /\[REALM\] id=/)!;
+}
+
 /** A place and the realm its content is in: 0 the base world, 1 the realm of the Marketplace, the Drift and Marae Lassel. */
 export type Place = Spot & { realm?: number };
 
@@ -63,7 +76,7 @@ export type Place = Spot & { realm?: number };
  * Staff goes to the spot in its realm and brings every other client of the case that is listed. `@teleloc` stays in the realm the
  * character is in (after `/mp` that is realm 1, where the base world's spawns are absent), so `@telerealm` sets it. It goes FIRST: a
  * realm change inside one landblock leaves the client's view of it stale (it then cannot see or select the character brought there),
- * and the `@teleloc` that follows loads the target landblock afresh.
+ * and the `@teleloc` that follows loads the target landblock afresh. Each character's realm is then asked of the server.
  */
 export async function goTo(ctx: CaseContext, staff: ReleaseClient, place: Place, ...others: ReleaseClient[]): Promise<void> {
   const lines = await staff.send(`@telerealm ${place.realm ?? 0}`, { until: /Teleporting|Unknown realm/i, timeoutMs: 5000 });
@@ -71,7 +84,11 @@ export async function goTo(ctx: CaseContext, staff: ReleaseClient, place: Place,
   await staff.sleep(3000);
   await teleloc(ctx, staff, place);
   await staff.sleep(1500);
-  for (const c of others) await summon(ctx, staff, c);
+  await requireRealm(ctx, staff, place.realm ?? 0);
+  for (const c of others) {
+    await summon(ctx, staff, c);
+    await requireRealm(ctx, c, place.realm ?? 0);
+  }
 }
 
 /** `@smite all` where nobody else stands: players not in `ours` within view stop it. */

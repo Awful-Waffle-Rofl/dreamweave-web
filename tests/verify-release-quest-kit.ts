@@ -5,7 +5,7 @@ import { huntRow } from '../tools/playtest/release/cases/q2.ts';
 import { MANSION_REFUSAL } from '../tools/playtest/release/cases/q3.ts';
 import { navtoReply } from '../tools/playtest/release/cases/q8.ts';
 import { solveSeconds } from '../tools/playtest/release/cases/q9.ts';
-import { found, guidArg, isPrivateServer, MULE_LINE, outdoorCell, questSteps } from '../tools/playtest/release/quest-kit.ts';
+import { found, guidArg, isPrivateServer, MULE_LINE, outdoorCell, questSteps, realmId } from '../tools/playtest/release/quest-kit.ts';
 
 describe('outdoorCell', () => {
   it('gives the 24 m cell of a landblock-local point', () => {
@@ -68,6 +68,13 @@ describe('the parsers of Q-2 and Q-9', () => {
   it('reads the time to the next solve in seconds', () => {
     expect(solveSeconds('Can Solve: In 0 days, 19 hours, 59 minutes and, 59 seconds. (2027-01-01)')).toBe(71999);
     expect(solveSeconds('Can Solve: Immediately')).toBeNull();
+  });
+});
+
+describe('realmId', () => {
+  it('reads the realm of the last [REALM] line', () => {
+    expect(realmId(['[REALM] id=1 inst=0 eph=0 name=Marketplace', 'x', '[REALM] id=0 inst=0 eph=0 name=Base World'])).toBe(0);
+    expect(realmId(['Teleporting to realm Base World...'])).toBeNull();
   });
 });
 
