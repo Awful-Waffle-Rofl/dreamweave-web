@@ -1063,6 +1063,15 @@ export class DungeonCollision {
     const centres = this.bodySphereHeights.map((h) => ({ x: gx, y: gy, z: feetY + h }));
     return this.scopeFor(centres, this.bodySphereRadius, prevCell).land ? 0 : prevCell >>> 0;
   }
+  /**
+   * BUG.walkin-dungeon-past-block - whether (gx, gy) is within `reach` metres, in the ground plane, of env cell
+   * `cellId`'s own bounds, wherever in its block's frame the cell lies. null when the cell is not registered.
+   */
+  bodyNearCell(cellId: number, gx: number, gy: number, reach: number): boolean | null {
+    const b = this.envCells.get(cellId >>> 0)?.cellBox;
+    if (!b) return null;
+    return gx >= b.minX - reach && gx <= b.maxX + reach && gy >= b.minY - reach && gy <= b.maxY + reach;
+  }
   /** scopeFor's cell-local point (scratch: a scope test never nests). */
   private readonly scopeLocal = { x: 0, y: 0, z: 0 };
   /** scopeFor's preferred cell when no body cell is set: the last one it found a body in. */

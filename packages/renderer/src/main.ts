@@ -420,6 +420,7 @@ import { placementFrameOf, PLACEMENT_RESTING, resolvedPlacementFrameId } from '.
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
 import { populateDungeonCollision, type DungeonCollisionSources } from './world/DungeonCollisionBuild.js';
 import { arrivalMode, confirmSurfaceArrival } from './world/arrivalMode.js';
+import { objectRingPoint, type RingPoint } from './world/objectRingPoint.js';
 import { runRetryingOnArrival } from './dat/streaming/RetryOnArrival.js';
 import { resolveObjectPhysics, createServerObjectMissileSweep, type ObjectPhysicsModel } from './world/ObjectCollision.js';
 import { physicsDescDefaultScriptId, playCreationDefaultScript, playScriptTypeInOrder, playScriptDid, PendingPlayScripts, type PlayScriptSink } from './effects/PlayScriptResolve.js';
@@ -3154,6 +3155,9 @@ async function main() {
   let appliedSurfaceCellGeneration = -1;  // last generation the rule was applied to
   let appliedSurfaceCellId = -1;          // last cell id the rule was applied for
   let currentSurfaceCellId = 0;           // full 32-bit cell id; 0 = outdoors
+  const ringPoint: RingPoint = { x: 0, z: 0, blockX: 0, blockY: 0 }; // playerRingPoint's scratch
+  /** Where the object ring is centred for the player now (world/objectRingPoint.ts). */
+  const playerRingPoint = (): RingPoint => objectRingPoint(playerInDungeon ? 0 : currentSurfaceCellId, playerWorldX, playerWorldZ, ringPoint);
   let surfaceCellZeroFrames = 0;          // debounce for transient containment misses
   // CORE.14.b.1 — reused per-frame view state for portal gating (alloc-free)
   let surfacePortalGatingEnabled = true; // acDebug A/B toggle for verification
@@ -3526,7 +3530,7 @@ async function main() {
     const sc = streamingStep.centreNow(distanceAnchor, playerWorldX, playerWorldZ);
     terrainStreamer.update(sc.x, sc.z);
     feedTerrainCollision(playerWorldX, playerWorldZ);
-    const { blockX, blockY } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
+    const { blockX, blockY } = playerRingPoint();
     // REND.landblock-streaming-one-frame — a wider window (up to 51×51 at
     // draw distance 25) streams in over frames, nearest first; the player's
     // block + neighbours are already there or load on the next pump.
@@ -10696,6 +10700,8 @@ async function main() {
     // BUG.stale-surface-cell-sent — a position about to name a building room the body is nowhere near went out
     // with the land cell instead: drop the room (the per-frame scan finds the real one) and report it once per
     // cell (ErrorReporter dedupes repeats into a count and caps the page's reports), so prod shows a recurrence.
+    // BUG.walkin-dungeon-past-block - near is measured from the room itself: a walk-in dungeon runs far past its block.
+    movementSync.surfaceCellNear = (cellId, x, z, reach) => outdoorCollision.bodyNearCell(cellId, x, z, reach);
     movementSync.onSurfaceCellCorrected = (stale, sent) => {
       if (currentSurfaceCellId === stale) {
         currentSurfaceCellId = 0;
@@ -23853,13 +23859,14 @@ async function main() {
         // The object ring stays on the CHARACTER's block (retail LScape::update_loadpoint), so objects load no later
         // than before and the sync ring is the character's block +/-1; only HIDING a block has hysteresis (the streamer's
         // `viewer`-keyed band: hidden once the character is 48 m past the ring's edge).
-        const { blockX: pbx, blockY: pby } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
+        // In a walk-in interior it is the cell's own block, as in retail (objectRingPoint.ts).
+        const { blockX: pbx, blockY: pby, x: ringX, z: ringZ } = playerRingPoint();
         // BUG.scenery-pop-in-order — the load order leans toward where the
         // character faces (OutdoorMovement's forward: −sin yaw, −cos yaw).
         const yaw = cameraController.playerYaw;
         landblockObjects.setHideBand(distanceAnchor.placed && !distanceAnchor.suspended); // Map View (anchor suspended) keeps the plain ring
         arrivalRing.tick(performance.now());
-        landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ));
+        landblockObjects.pump(pbx, pby, { x: ringX, z: ringZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(ringX, ringZ));
       }
 
       // Dungeon cell streaming — load/unload cells based on proximity

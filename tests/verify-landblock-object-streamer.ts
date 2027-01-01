@@ -30,6 +30,7 @@
  * end state equals loadNow's.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { objectRingPoint } from '../packages/renderer/src/world/objectRingPoint.js';
 import { LandblockObjectStreamer, ringContentReadings, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import type { AnchorHolder } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import type { LoadPolicy } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
@@ -209,6 +210,26 @@ function makeStreamer(opts: HarnessOpts = {}) {
 const cellsOf = (h: ReturnType<typeof makeStreamer>, blockKey: number) => h.streamer.surfaceCellRecord.blocks.get(blockKey)?.meshes;
 
 describe('LandblockObjectStreamer — load registers, unload retires', () => {
+  it('a walk-in dungeon running blocks past its own block stays loaded and shown to its far end (BUG.walkin-dungeon-past-block)', () => {
+    const KEY = (0x20 << 8) | 0x0f, ROOM = 0x200f0100;
+    const walkSouth = (cell: number) => {
+      const h = makeStreamer({ numCells: 2, portals: [{ otherCellId: 0x100 }] });
+      h.streamer.loadNow(0x20, 0x0f);
+      const at: Array<[number, boolean, boolean]> = []; // blocks south, shown, collision kept
+      for (let dz = 60; dz >= -900; dz -= 20) {
+        const p = objectRingPoint(cell, 0x20 * 192 + 50, 0x0f * 192 + dz, { x: 0, z: 0, blockX: 0, blockY: 0 });
+        h.streamer.pump(p.blockX, p.blockY, { x: p.x, z: p.z, dirX: 0, dirZ: -1 });
+        at.push([dz, h.streamer.surfaceCellRecord.blocks.has(KEY) && h.shown.has(KEY), h.cellKeys.has(ROOM)]);
+      }
+      return at;
+    };
+    expect(walkSouth(ROOM).filter(([, shown, kept]) => !shown || !kept)).toEqual([]);
+    // The control: the same walk outdoors hides the block past the ring, then unloads it.
+    const out = walkSouth(0);
+    expect(out.find(([, shown]) => !shown)![0]).toBe(-260);
+    expect(out.find(([, , kept]) => !kept)![0]).toBe(-580);
+  });
+
   it("loads a block's statics (pooled + per-object), building shell and collision keys", () => {
     const h = makeStreamer();
     h.streamer.loadNow(0x20, 0x30);

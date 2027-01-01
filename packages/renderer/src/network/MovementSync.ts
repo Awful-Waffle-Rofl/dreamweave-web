@@ -242,7 +242,11 @@ export function shouldSendPositionEvent(
  */
 export const SURFACE_CELL_FRAME_SLACK = 96;
 
-/** A surface interior cell's frame (origin relative to the cell's landblock) a body could be in. */
+/**
+ * A surface interior cell's frame (origin relative to the cell's landblock) a body could be in. Only the fallback
+ * for a cell the collision world does not hold (MovementSync.surfaceCellNear): the rooms BEHIND a SeenOutside one
+ * can run far past the block (BUG.walkin-dungeon-past-block: the mine at 0x200F reaches y -927).
+ */
 export function surfaceCellFrameSane(localX: number, localY: number): boolean {
   const lo = -SURFACE_CELL_FRAME_SLACK;
   const hi = 192 + SURFACE_CELL_FRAME_SLACK;
@@ -276,6 +280,11 @@ export class MovementSync {
   /** Called with the rejected cell and the land cell sent in its place (main.ts drops the cell, reports it). */
   onSurfaceCellCorrected: ((staleCell: number, sentCell: number) => void) | null = null;
   private lastStaleSurfaceCell = 0;
+  /**
+   * BUG.walkin-dungeon-past-block - is a body at (worldX, worldZ) within `reach` metres of this surface cell's own
+   * volume (DungeonCollision.bodyNearCell)? null: the cell is not registered, so the block frame decides.
+   */
+  surfaceCellNear: ((cellId: number, worldX: number, worldZ: number, reach: number) => boolean | null) | null = null;
 
   /**
    * Report a surface building's interior cell in outgoing positions (retail
@@ -845,7 +854,8 @@ export class MovementSync {
     let surfaceCell = MovementSync.reportSurfaceInteriorCells ? (pos.surfaceCell ?? 0) >>> 0 : 0;
     let staleSurfaceCell = 0;
     if (!pos.inDungeon && (surfaceCell & 0xFFFF) >= 0x100
-      && !surfaceCellFrameSane(pos.worldX - ((surfaceCell >>> 24) & 0xFF) * 192, pos.worldZ - ((surfaceCell >>> 16) & 0xFF) * 192)) {
+      && !(this.surfaceCellNear?.(surfaceCell, pos.worldX, pos.worldZ, SURFACE_CELL_FRAME_SLACK)
+        ?? surfaceCellFrameSane(pos.worldX - ((surfaceCell >>> 24) & 0xFF) * 192, pos.worldZ - ((surfaceCell >>> 16) & 0xFF) * 192))) {
       // BUG.stale-surface-cell-sent — never tell the server we are in a room we are nowhere near: the land
       // cell under the body goes out instead (a dungeon's frame is its own: never checked here).
       staleSurfaceCell = surfaceCell;
