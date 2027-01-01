@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { Executor } from '../packages/acgl2/src/draw/Executor.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
-import { RainPass } from '../packages/acgl2/src/rain/RainPass.js';
+import { RAIN_AT_AMOUNT, RAIN_AT_HEIGHT, RAIN_AT_TIME, RainPass } from '../packages/acgl2/src/rain/RainPass.js';
 import { RAIN_BOX_M, RAIN_DEFAULTS, RAIN_MAX_DROPS, type RainInput } from '../packages/acgl2/src/rain/contract.js';
 import {
   GLSL_RAIN_PCG, GLSL_RAIN_POS, GLSL_RAIN_SPEED, rainDropRel, rainPcg, rainProgramSources, rainVertex, type RainUniforms,
@@ -40,7 +40,7 @@ function rig(opts: { linked?: boolean } = {}) {
   const pass = new RainPass({ gl, cache, executor: new Executor(cache, null), program: () => (opts.linked === false ? null : program), bindFrame: () => { bound++; } });
   /** Stage and draw, and read back what the draw uploaded. */
   const shoot = (cam: V3, yaw: number, o: { amount?: number; time?: number; input?: RainInput | null; pitch?: number } = {}) => {
-    pass.at.amount = o.amount ?? 1; pass.at.timeSec = o.time ?? 12.25; pass.at.heightPx = 1080;
+    pass.at[RAIN_AT_AMOUNT] = o.amount ?? 1; pass.at[RAIN_AT_TIME] = o.time ?? 12.25; pass.at[RAIN_AT_HEIGHT] = 1080;
     const n = pass.stage(o.input === undefined ? RAIN_DEFAULTS : o.input, cam, viewOf(cam, yaw, o.pitch));
     const from = fake.log.length;
     const draws = pass.draw();

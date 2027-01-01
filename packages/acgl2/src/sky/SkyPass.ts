@@ -101,7 +101,8 @@ export class SkyPass {
   private follow = false;
   /** While true `draw` and `hasDraws` leave the rain sheets out (sky probes included): the drops stand in for them (`Acgl2` sets it every frame). */
   hideRainSheets = false;
-  private readonly rain = new Float64Array(1);
+  /** `rainAmount` as a cell, for the frame path: a double handed over through typed arrays is never boxed. */
+  readonly rainCell = new Float64Array(1);
   private readonly m = new Float32Array(16);
   private pipes: ExecPipeline[] | null = null;
   private pipesFor: unknown = null;
@@ -199,13 +200,13 @@ export class SkyPass {
   get evaluator(): SkyObjectsFrame | null { return this.frame; }
 
   /** After `update`: the largest opacity (0..1) of a visible rain sheet of the group in force, 0 for a group that does not rain now. */
-  get rainAmount(): number { return this.rain[0]!; }
+  get rainAmount(): number { return this.rainCell[0]!; }
 
   /** Per frame, after the host's `beginFrame` input is known: pick the day group (rebuilding on a change), evaluate every object. */
   update(f: SkyFrameInput, camera: Float64Array): void {
     if (f.dayGroup !== this.group) this.rebuild(f.dayGroup);
     const fr = this.frame;
-    this.rain[0] = 0;
+    this.rainCell[0] = 0;
     if (!fr) return;
     const hide = this.hide;
     hide.weatherEnabled = f.weatherEnabled; hide.playerOutside = f.playerOutside; hide.fogOverrideActive = f.fogOverrideActive;
@@ -218,7 +219,7 @@ export class SkyPass {
     fr.scrollIn(f.follow);
     fr.placeIn(f.follow);
     for (let i = 0; i < fr.count; i++) {
-      if (this.objs[i]!.rain && fr.visible[i] === 1 && fr.opacity[i]! > this.rain[0]!) this.rain[0] = Math.min(1, fr.opacity[i]!);
+      if (this.objs[i]!.rain && fr.visible[i] === 1 && fr.opacity[i]! > this.rainCell[0]!) this.rainCell[0] = Math.min(1, fr.opacity[i]!);
     }
   }
 

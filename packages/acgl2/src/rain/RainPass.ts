@@ -1,7 +1,7 @@
 /**
  * Falling rain drops (a trial, rain/contract.ts; NOT retail): the pass. One attribute-less instanced draw (shaders/rain.ts), drawn where the sky's front sheet is (`drawSky(t, 1)`).
  * `stage` (per frame, by `Acgl2.beginFrame`) works out the drop count and the uniforms, in doubles; `draw` uploads them and issues the draw. No uniform block and no buffer.
- * With no input, no drops or no linked program `draw` returns before any GL call. Nothing allocates per frame: the per-frame doubles travel in `at`, never as call arguments.
+ * With no input, no drops or no linked program `draw` returns before any GL call. Nothing allocates per frame: the per-frame doubles travel in the typed array `at`, never as call arguments or returns.
  */
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
@@ -9,6 +9,9 @@ import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { uniformOf } from '../gl/Locations.js';
 import { RAIN_SPEED_STEPS } from '../shaders/rain.js';
 import { RAIN_BOX_M, RAIN_CENTRE_M, RAIN_DEFAULTS, RAIN_MAX_DROPS, type RainInput } from './contract.js';
+
+/** The cells of `RainPass.at`. */
+export const RAIN_AT_AMOUNT = 0, RAIN_AT_TIME = 1, RAIN_AT_HEIGHT = 2;
 
 export interface RainDeps {
   gl: WebGL2RenderingContext;
@@ -21,8 +24,8 @@ export interface RainDeps {
 }
 
 export class RainPass {
-  /** This frame's doubles, written by the owner: the rain sheet's opacity 0..1 and the clock before `stage`, the target's height in pixels before `draw`. */
-  readonly at = { amount: 0.5, timeSec: 0.5, heightPx: 1080.5 };
+  /** This frame's doubles, written by the owner (RAIN_AT_*): the rain sheet's opacity 0..1 and the clock before `stage`, the target's height in pixels before `draw`. */
+  readonly at = new Float64Array(3);
   private n = 0;
   private draws = 0;
   private vao: WebGLVertexArrayObject | null = null;
@@ -56,9 +59,9 @@ export class RainPass {
   stage(input: RainInput | null, cam: ArrayLike<number>, view: ArrayLike<number>): number {
     this.n = 0; this.draws = 0;
     if (!input) return 0;
-    const at = this.at;
+    const opacity = this.at[RAIN_AT_AMOUNT]!, clock = this.at[RAIN_AT_TIME]!;
     const drops = Number.isFinite(input.drops) ? input.drops : RAIN_DEFAULTS.drops;
-    const amount = at.amount > 0 ? Math.min(1, at.amount) : 0;
+    const amount = opacity > 0 ? Math.min(1, opacity) : 0;
     const n = Math.min(RAIN_MAX_DROPS, Math.max(0, Math.round(drops * amount))) | 0;
     if (n === 0) return 0;
     const vel = this.vel;
@@ -66,7 +69,7 @@ export class RainPass {
     vel[1] = -(Number.isFinite(input.fallMps) ? input.fallMps : RAIN_DEFAULTS.fallMps);
     vel[2] = Number.isFinite(input.windZ) ? input.windZ : RAIN_DEFAULTS.windZ;
     const shutter = Number.isFinite(input.shutterSec) ? input.shutterSec : RAIN_DEFAULTS.shutterSec;
-    const time = Number.isFinite(at.timeSec) ? at.timeSec : 0;
+    const time = Number.isFinite(clock) ? clock : 0;
     for (let k = 0; k < 3; k++) {
       const box = RAIN_BOX_M[k]!, period = box * RAIN_SPEED_STEPS;
       const centre = -view[2 + 4 * k]! * RAIN_CENTRE_M[k]!; // the camera's forward is minus the view's third row
@@ -82,7 +85,7 @@ export class RainPass {
     return n;
   }
 
-  /** Draw the staged drops over the opaque world (depth tested, never written), the target bound and `at.heightPx` its height. Returns the draw calls made (0 or 1). */
+  /** Draw the staged drops over the opaque world (depth tested, never written), the target bound and `at[RAIN_AT_HEIGHT]` its height. Returns the draw calls made (0 or 1). */
   draw(): number {
     if (this.n === 0) return 0;
     const prog = this.d.program();
@@ -104,7 +107,7 @@ export class RainPass {
     }
     this.d.executor.applyPipeline(this.pipe!);
     cache.bindVertexArray(this.vao);
-    this.look[1] = this.at.heightPx;
+    this.look[1] = this.at[RAIN_AT_HEIGHT]!;
     gl.uniform3fv(this.uFall, this.fall);
     gl.uniform3fv(this.uWrap, this.wrap);
     gl.uniform3fv(this.uCentre, this.centre);

@@ -25,7 +25,7 @@ import { farProgramSources } from './shaders/far.js';
 import { FarScenery, type FarStats } from './far/FarScenery.js';
 import type { FarInput } from './far/contract.js';
 import { rainProgramSources } from './shaders/rain.js';
-import { RainPass } from './rain/RainPass.js';
+import { RAIN_AT_AMOUNT, RAIN_AT_HEIGHT, RAIN_AT_TIME, RainPass } from './rain/RainPass.js';
 import type { RainInput } from './rain/contract.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, viewportProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
@@ -2357,7 +2357,7 @@ export class Acgl2 {
     const p = this.rain;
     if (p === null) return null;
     const s = this.rainStatsOut, ps = p.stats;
-    s.drops = ps.drops; s.draws = ps.draws; s.amount = this.rainReplacing ? p.at.amount : 0; s.replacing = this.rainReplacing;
+    s.drops = ps.drops; s.draws = ps.draws; s.amount = this.rainReplacing ? p.at[RAIN_AT_AMOUNT]! : 0; s.replacing = this.rainReplacing;
     return s;
   }
 
@@ -2380,8 +2380,8 @@ export class Acgl2 {
       if (sky && f.view && this.skyAfterOn && skyDrawnThisFrame(w)) {
         this.rainReplacing = true;
         sky.hideRainSheets = true;
-        pass.at.amount = sky.rainAmount;
-        pass.at.timeSec = f.timeSec ?? 0;
+        pass.at[RAIN_AT_AMOUNT] = sky.rainCell[0]!;
+        pass.at[RAIN_AT_TIME] = f.timeSec ?? 0;
         pass.stage(ri, f.cameraPos, f.view);
       } else pass.stage(null, f.cameraPos, f.view);
     } catch (e) { this.rainFail(`rain frame threw: ${e instanceof Error ? e.message : String(e)}`); }
@@ -2402,7 +2402,7 @@ export class Acgl2 {
     if (pass.stats.drops === 0) return 0;
     try {
       this.bindTarget(t);
-      pass.at.heightPx = t.height;
+      pass.at[RAIN_AT_HEIGHT] = t.height;
       return pass.draw();
     } catch (e) { this.rainFail(`rain draw threw: ${e instanceof Error ? e.message : String(e)}`); return 0; }
   }
