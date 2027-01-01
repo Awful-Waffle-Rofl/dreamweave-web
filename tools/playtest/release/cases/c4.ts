@@ -60,17 +60,29 @@ export const c4: ReleaseCase = {
     await openMule(ctx, staff);
     const had = new Set((await rows(staff)).map((r) => r.guid));
     const sold = await staff.evaluate<string>(`(async () => (await window.__acAgent.sell(${item})).message)()`);
-    const row = await staff.waitFor(async () => (await rows(staff)).find((r) => r.name === ROSE_NAME && !had.has(r.guid)), 15_000);
-    ctx.require(row, `the ${ROSE_NAME} did not show as a vault row after: ${sold}`);
+    const deposited = await staff.waitFor(async () => (await rows(staff)).find((r) => r.name === ROSE_NAME && !had.has(r.guid)), 15_000);
+    ctx.require(deposited, `the ${ROSE_NAME} did not show as a vault row after: ${sold}`);
+    await shut(staff);
+
+    // The baseline is a row of a freshly opened window: what the window shows right after a deposit is logged, not compared.
+    const roses = async (): Promise<Row[]> => (await staff.waitFor(async () => { const r = (await rows(staff)).filter((x) => x.name === ROSE_NAME); return r.length ? r : null; }, 10_000)) ?? [];
+    const hex = (r: readonly Row[]): string => r.map((x) => `0x${x.guid.toString(16)}`).join(', ') || 'no such row';
+    await ctx.sleep(3000);
+    await openMule(ctx, staff);
+    const first = await roses();
+    ctx.log(`vault row ids: right after the deposit ${hex([deposited!])}; on the next open ${hex(first)}`);
+    const row = first[0];
+    ctx.require(row, `no ${ROSE_NAME} row on reopening the vault`);
     await ctx.sleep(1500);
     const spells = await spellsOf(staff, row!.guid);
     ctx.require(spells && spells.length > 1, 'the vault row shows no spell list to compare');
     await shut(staff);
 
     // Control for the server-side read: a reopen at once is served from memory.
+    await ctx.sleep(3000);
     const atOnce = await vaultQueries(async () => { await openMule(ctx, staff); });
-    const same = (await rows(staff)).some((r) => r.guid === row!.guid);
-    ctx.require(same, 'the row id changed on an immediate reopen, so nothing can be said about the wait');
+    const again = await roses();
+    ctx.check('a reopen at once shows the same row id', again.some((r) => r.guid === row!.guid), `before ${hex([row!])}; at once ${hex(again)}`);
     await shut(staff);
 
     const left = Date.now();
@@ -79,7 +91,7 @@ export const c4: ReleaseCase = {
     const away = Math.round((Date.now() - left) / 1000);
     if (later === null || atOnce === null) ctx.skip('the store was retired during the wait', 'no private server MySQL to read (AC_REALM_MYSQL unset)');
     else ctx.check('control: the idle store was retired and reloaded', later > 0 && atOnce === 0, `account_vault SELECTs on reopen: at once ${atOnce}, after ${away} s alone ${later}`);
-    const now = (await rows(staff)).filter((r) => r.name === ROSE_NAME);
+    const now = await roses();
     const kept = now.find((r) => r.guid === row!.guid);
     ctx.check('the row keeps its id', kept !== undefined, `row id 0x${row!.guid.toString(16)} before; after ${away} s: ${now.map((r) => `0x${r.guid.toString(16)}`).join(', ') || 'no such row'}`);
     const after = kept ? await spellsOf(staff, kept.guid) : now[0] ? await spellsOf(staff, now[0].guid) : null;

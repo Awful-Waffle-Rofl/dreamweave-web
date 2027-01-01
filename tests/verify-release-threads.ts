@@ -48,8 +48,8 @@ describe('Thread helper parsers', () => {
   });
 
   it('reads the marks Odda Cray says he pays', () => {
-    const lines = ['Pace-Master Odda Cray tells you, "Under 8:00. That is a mark, and marks are paid. Take these."', 'Under 7:00. That is a mark, and marks are paid.', '%pgs1 buys you a hearing. Under 8:00 buys nothing.'];
-    expect(paidMarks(lines)).toEqual(['8:00', '7:00']);
+    const lines = ['Pace-Master Odda Cray tells you, "Under 8:00. That is a mark, and marks are paid. Take these."', 'Under 7:00. You have stopped reading the walls and started running them. Take these.', 'Under 6:00. There is no line under that one, and there will not be while this season stands.', '8:00 buys you a hearing. 6:00 makes you a name.'];
+    expect(paidMarks(lines)).toEqual(['8:00', '7:00', '6:00']);
   });
 });
 

@@ -162,10 +162,16 @@ export interface Entered { line: string; lines: string[] }
 export async function enter(ctx: CaseContext, c: ReleaseClient, gem: number): Promise<Entered> {
   await c.dismissPopups();
   const from = (await where(c)).cell >>> 16;
-  const since = await c.mark();
-  await c.evaluate(`(async () => { await window.__acAgent.combatMode('peace'); await window.__acAgent.use(${gem}); return true; })()`);
-  const got = await c.waitLine(GEM_ANSWER, since, 20_000);
-  ctx.require(got.line && /opens a way into|You step back into|gathers you back/.test(got.line), `${c.name} did not get into the Thread: ${got.line ?? got.lines.slice(-6).join(' | ') ?? 'no answer'}`);
+  // Just after a recall the character is still in portal space and the use is refused ("You're too busy!"), so it is tried again.
+  let got: { line: string | null; lines: string[] } = { line: null, lines: [] };
+  for (let tries = 0; tries < 4; tries++) {
+    await ctx.sleep(tries === 0 ? 3000 : 5000);
+    const since = await c.mark();
+    await c.evaluate(`(async () => { await window.__acAgent.combatMode('peace'); await window.__acAgent.use(${gem}); return true; })()`);
+    got = await c.waitLine(GEM_ANSWER, since, 20_000);
+    if (got.line || !got.lines.some((l) => /too busy|Portal Space/i.test(l))) break;
+  }
+  ctx.require(got.line && /opens a way into|You step back into|gathers you back/.test(got.line), `${c.name} did not get into the Thread: ${got.line ?? (got.lines.slice(-6).join(' | ') || 'no answer')}`);
   const moved = await c.waitFor(async () => (await where(c)).cell >>> 16 !== from, 40_000);
   ctx.require(moved !== null, `${c.name} never left landblock ${from.toString(16)} after: ${got.line}`);
   await c.sleep(5000);

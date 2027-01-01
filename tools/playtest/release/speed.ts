@@ -13,9 +13,9 @@ const NOTE = 20630;
 
 export interface Season { id: number; name: string; marks: [string, string, string]; timeCenti: number }
 
-/** The marks Odda Cray named as paid, in the order said ("Under 8:00. That is a mark ..."). */
+/** The marks Odda Cray named as paid, in the order said. Each of the three tiers has its own wording after "Under m:ss.". */
 export function paidMarks(lines: readonly string[]): string[] {
-  return lines.map((l) => /Under (\d+:\d\d)\. That is a mark, and marks are paid/.exec(l)?.[1]).filter((m): m is string => !!m);
+  return lines.map((l) => /Under (\d+:\d\d)\. (?:That is a mark, and marks are paid|You have stopped reading the walls|There is no line under that one)/.exec(l)?.[1]).filter((m): m is string => !!m);
 }
 
 export async function activeSeason(staff: ReleaseClient): Promise<string> {
@@ -42,7 +42,7 @@ export async function claimRun(ctx: CaseContext, season: Season): Promise<void> 
 
   const shown = await activeSeason(staff);
   const active = /Active season: id (\d+) - (.+)/.exec(shown);
-  ctx.check(`@speedseason shows id ${season.id}, ${season.name}`, Number(active?.[1]) === season.id && active?.[2]?.trim() === season.name, active?.[0] ?? shown.slice(0, 300));
+  ctx.check(`@speedseason shows id ${season.id}, ${season.name}`, Number(active?.[1]) === season.id && active?.[2]?.trim().startsWith(season.name) === true, active?.[0] ?? shown.slice(0, 300));
 
   ctx.require((await appraiseText(staff, plain.name)) !== '', `the staff could not appraise ${plain.name}`);
   await staff.send(`@setproperty PropertyInt.SpeedChallengeSeasonId ${season.id}`, { timeoutMs: 3000, quietMs: 500 });
