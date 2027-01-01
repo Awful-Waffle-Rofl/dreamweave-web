@@ -111,7 +111,14 @@ async function compareAlfrin(ctx: CaseContext, q: Quest): Promise<string> {
   const near = 'unreached' in beside ? beside.unreached : beside.steps ? routeSummary(beside.steps) : beside.why;
   await recall(ctx, ctx.staff, '/mp', 0x01f5);
   await target(ctx);
-  return `hideout step (same guide): ${hideout}; gather step asked from beside portal 2068: ${near}`;
+  // A pin cannot be set in the dungeon, so `/test navto` (ACE AutoTestArgs.cs) asks for the portal's arrival cell and for the item itself.
+  const tested: string[] = [];
+  for (const what of ['loc 0x019E0114 10 -40 0.005', 'item 30487']) {
+    const lines = await ctx.staff.send(`@test navto ${what}`, { until: /@@T1 \S+ \S+ (OK|ERR|PASS|FAIL)/, timeoutMs: 25_000 });
+    tested.push(`navto ${what}: ${lines.filter((l) => l.includes('@@T1')).at(-1) ?? lines.slice(-2).join(' | ') ?? 'no answer'}`);
+    await ctx.staff.sleep(2000);
+  }
+  return `from the staff character (level ${(await ctx.staff.self()).level}): ${tested.join('; ')}; hideout step (same guide): ${hideout}; gather step asked from beside portal 2068: ${near}`;
 }
 
 export const q6: ReleaseCase = {
