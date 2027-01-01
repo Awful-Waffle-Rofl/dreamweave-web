@@ -401,7 +401,7 @@ plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit co
 **Several servers in one job (`fan`).** One job slot can run several case groups at once, each on a private server of its own:
 
 ```
-... -- npx tsx tools/playtest/realm/realm.ts fan --plan "C-1,Q-1;M-1,M-3" --probe --group-timeout 10 -- npx tsx tools/playtest/release-check.ts --cases {cases} --out {out} --server-build aa9d936ae
+... -- npx tsx tools/playtest/realm/realm.ts fan --plan "C-1,Q-1;M-1,M-3" --probe --group-timeout 10 -- npx tsx tools/playtest/release-check.ts --cases {cases} --out {out} --server-build <the pack.json aceCommit>
 ```
 
 - `--plan`: groups split by `;`, at most 8. `{cases}` and `{out}` are replaced in the command's words; keep them as their own words.
