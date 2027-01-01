@@ -22,6 +22,9 @@ Logs web-client sessions into a LOCAL or private server, runs cases of a release
   can check goes in `ctx.person(text)`: it is listed in the result and does not change the status. A failure that is already a known
   fault goes in `ctx.known(text)`: listed and marked, and it does not decide the status (Q-6's Marketplace half on the two release
   builds from before ACE #2964, and on a run that names no build).
+- **A client that does not open:** when the page is up but the character is not in the world after 120 s, the tab is closed and the
+  client opened once more (180 s). Both show in `report.json` and `summary.md` (`notes`: "opened on the second try", the page's console
+  lines, a screenshot under `open/`). A server refusal (an error on screen, character select or creation up) is not retried.
 - **Page port:** the browser keeps the game files per origin, so Vite takes the page port of the job's own browser slot
   (`release/port.ts`: 3300 + slot, from `AC_ATTACH`), on `127.0.0.1`.
 - **Add a case:** one file under `tools/playtest/release/cases/` exporting a `ReleaseCase` (the types are in `release/lib.ts`), plus one

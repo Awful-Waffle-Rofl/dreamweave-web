@@ -4,6 +4,7 @@
  * and tests/verify-release-check.ts drives this file with fakes. How to add a case: docs/agent-play.md, "Release check".
  */
 import type { AgentPort } from '../runner-core.ts';
+import { OpenFailed, type OpenNote } from './open.ts';
 
 export type Role = 'staff' | 'plain';
 export type Status = 'pass' | 'fail' | 'blocked';
@@ -49,6 +50,8 @@ export interface Self { guid: number; name: string; level: number; cell: number;
 
 /** What the live side (./client.ts) gives for one logged-in character. */
 export interface ClientPort {
+  /** What it took to open this client, when it took more than one try; taken by the first case that gets the client. */
+  openNotes?: OpenNote[];
   role: Role;
   name: string;
   /** Set when the character was handed out ready-made: what it already is, so nothing is done to it again. */
@@ -285,6 +288,8 @@ export interface CaseResult {
   forPerson: string[];
   /** Failures already known, which did not decide the status. */
   knownFaults?: string[];
+  /** Clients that needed a second try to open, or never opened. */
+  notes?: OpenNote[];
   artifacts: string[];
   durationMs: number;
 }
@@ -369,6 +374,7 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
   const restoreErrors: string[] = [];
   const forPerson: string[] = [];
   const knownFaults: string[] = [];
+  const notes: OpenNote[] = [];
   const ports: ClientPort[] = [];
   let artifacts: string[] = [];
   let stopped: string | null = null;
@@ -393,7 +399,11 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
 
   try {
     specs = resolveSpecs(kase.needs.clients ?? []);
-    for (const spec of specs) ports.push(await deps.provider.open(spec));
+    for (const spec of specs) {
+        const port = await deps.provider.open(spec);
+        ports.push(port);
+        notes.push(...(port.openNotes?.splice(0) ?? []));
+      }
     const run = clients(alive);
     if (kase.needs.market) {
       const lines = await run.staff.send('@fetchbool market_enabled', { until: /market_enabled/i });
@@ -418,6 +428,7 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
     };
     stopped = await deadline<string | null>(kase.timeLimitS * 1000, async () => { await deps.prepare?.(ctx, specs); await kase.run(ctx); return null; }, () => `time limit of ${kase.timeLimitS} s reached`);
   } catch (e) {
+    if (e instanceof OpenFailed) notes.push(...e.notes);
     stopped = e instanceof Blocked ? e.message : `error: ${message(e)}`;
   }
   expired = true;
@@ -444,7 +455,7 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
   }
 
   const s = caseStatus(checks, stopped);
-  return { id: kase.id, title: kase.title, ...s, checks, restoreErrors, forPerson, knownFaults, artifacts, durationMs: clock.now() - started };
+  return { id: kase.id, title: kase.title, ...s, checks, restoreErrors, forPerson, knownFaults, notes, artifacts, durationMs: clock.now() - started };
 }
 
 /** Every case runs, whatever the one before it did. `after` is called with each result, so a killed run keeps what it had. */
@@ -487,7 +498,7 @@ export function selectCases(all: readonly ReleaseCase[], want: string): ReleaseC
   return all.filter((c) => ids.includes(c.id.toUpperCase()));
 }
 
-export interface ReportMeta { startedAt: string; clientCommit: string; serverBuild: string }
+export interface ReportMeta { startedAt: string; clientCommit: string; serverBuild: string; /** Setup that needed a second try, outside any case. */ notes?: OpenNote[] }
 export interface Report extends ReportMeta { schema: 1; exitCode: number; cases: CaseResult[] }
 
 export const buildReport = (meta: ReportMeta, cases: CaseResult[]): Report => ({ schema: 1, ...meta, exitCode: exitCode(cases), cases });
@@ -504,12 +515,14 @@ export function summaryMarkdown(r: Report): string {
     '',
     '| Case | Result | Checks | Seconds | Title | Why |',
     '|---|---|---|---|---|---|',
-    ...r.cases.map((c) => `| ${c.id} | ${c.status.toUpperCase()}${(c.restoreErrors?.length ?? 0) > 0 ? ' + RESTORE PROBLEM' : ''}${(c.forPerson?.length ?? 0) > 0 ? ' + FOR A PERSON' : ''}${(c.knownFaults?.length ?? 0) > 0 ? ' + KNOWN FAULT' : ''} | ${c.checks.filter((x) => x.state === 'pass').length}/${c.checks.length} | ${Math.round(c.durationMs / 1000)} | ${cell(c.title)} | ${cell(c.reason ?? '')} |`),
+    ...r.cases.map((c) => `| ${c.id} | ${c.status.toUpperCase()}${(c.restoreErrors?.length ?? 0) > 0 ? ' + RESTORE PROBLEM' : ''}${(c.forPerson?.length ?? 0) > 0 ? ' + FOR A PERSON' : ''}${(c.knownFaults?.length ?? 0) > 0 ? ' + KNOWN FAULT' : ''}${c.notes?.some((n) => n.text.includes('second try')) ? ' + SECOND TRY' : ''} | ${c.checks.filter((x) => x.state === 'pass').length}/${c.checks.length} | ${Math.round(c.durationMs / 1000)} | ${cell(c.title)} | ${cell(c.reason ?? '')} |`),
   ];
+  for (const n of r.notes ?? []) lines.push(`- NOTE: ${n.text.replace(/\n/g, ' ')}`);
   for (const c of r.cases) {
     lines.push('', `## ${c.id} ${c.status.toUpperCase()}`, '');
     for (const k of c.checks) lines.push(`- ${k.state.toUpperCase()} ${cell(k.label)}: ${cell(k.evidence)}`);
     if (c.checks.length === 0) lines.push(`- ${cell(c.reason ?? '')}`);
+    for (const n of c.notes ?? []) lines.push(`- NOTE: ${cell(n.text)}`);
     for (const k of c.knownFaults ?? []) lines.push(`- KNOWN FAULT: ${cell(k)}`);
     for (const p of c.forPerson ?? []) lines.push(`- FOR A PERSON: ${cell(p)}`);
     for (const e of c.restoreErrors) lines.push(`- RESTORE PROBLEM: ${cell(e)}`);

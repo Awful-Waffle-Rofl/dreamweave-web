@@ -6,15 +6,16 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { startDaemon } from '../../ac-agent/client.ts';
 import { drawOneFrame } from '../../lib/draw-one-frame.ts';
-import { createCharacterIfNeeded, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, ownFilesBootParams, redactSecrets, REPO } from '../../lib/game-session.ts';
-import { bootPage, shardTargetProblem, waitForHttp } from '../phase0-gate-lib.ts';
+import { AT_CHAR_SELECT_JS, createCharacterIfNeeded, IN_CHARGEN_JS, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, ownFilesBootParams, redactSecrets, REPO } from '../../lib/game-session.ts';
+import { bootPage, neverInWorld, shardTargetProblem, waitForHttp } from '../phase0-gate-lib.ts';
 import { openBrowserHost, openPlaytestSession, playtestUrlParams, SessionResources, type BrowserHost } from '../session.ts';
 import { ReleaseClient, type ClientPort, type ClientProvider, type Dialog, type Item, type ResolvedSpec, type Role, type Self } from './lib.ts';
+import { openWithRetry, type PageState } from './open.ts';
 import { LOCAL_PORT, refuseBusyPort, slotVitePort } from './port.ts';
 import { pickReady, readReady, READY_ENV, type ReadyCharacter } from './ready.ts';
 
@@ -49,6 +50,27 @@ function portOver(role: Role, name: string, page: Page, agent: ClientPort['agent
   };
 }
 
+/** What the page shows when the wait for the world has run out. */
+const PAGE_STATE_JS = `(() => {
+  const ui = window.__ac && window.__ac.gameUI;
+  const shown = document.getElementById('disconnected-text');
+  let dialogs = []; try { dialogs = window.__acAgent.observe({ radius: 1, max: 1 }).dialogs.map((d) => d.text); } catch { /* not up */ }
+  return { screen: String(ui && ui.uiManager && ui.uiManager.currentScreen), visibility: document.visibilityState, connecting: !!(ui && ui.connectingScreenShown === true),
+    characters: ${AT_CHAR_SELECT_JS}, chargen: ${IN_CHARGEN_JS}, disconnected: shown ? (shown.textContent || '').trim().slice(0, 300) : '', dialogs };
+})()`;
+
+/** The tab's console, page errors, failed requests and sockets, for a try that never reaches the world. */
+function watch(page: Page, note: (line: string) => void): void {
+  page.on('console', (m) => note(`console.${m.type()}: ${m.text()}`));
+  page.on('pageerror', (e) => note(`pageerror: ${e.message}`));
+  page.on('requestfailed', (r) => note(`request failed: ${r.url()} ${r.failure()?.errorText ?? ''}`));
+  page.on('websocket', (ws) => {
+    note(`websocket opened: ${ws.url()}`);
+    ws.on('close', () => note(`websocket closed: ${ws.url()}`));
+    ws.on('socketerror', (e) => note(`websocket error: ${e}`));
+  });
+}
+
 export class LiveProvider implements ClientProvider {
   private readonly root = new SessionResources();
   private host: BrowserHost | null = null;
@@ -57,7 +79,43 @@ export class LiveProvider implements ClientProvider {
   private readonly open_ = new Set<Live>();
   private seq = 0;
 
-  constructor(private readonly log: (line: string) => void) {}
+  /** `openDir`: where the screenshot of a try that never reached the world goes. */
+  constructor(private readonly log: (line: string) => void, private readonly openDir?: string) {}
+
+  /**
+   * One client into the world, with a second try when the first never gets there (open.ts). `attempt` answers null when the page opened but
+   * the character never was in the world; it throws for anything else, which is not retried.
+   */
+  private async intoWorld(who: string, profile: string, attempt: (resources: SessionResources, worldMs: number, onPage: (page: Page) => void) => Promise<Omit<Live, 'resources' | 'profile'> | null>): Promise<Live> {
+    const opened = await openWithRetry<Live>(who, async (n, worldMs) => {
+      const resources = new SessionResources();
+      const entry = { resources, profile } as Live;
+      this.open_.add(entry);
+      let page: Page | null = null;
+      const lines: string[] = [];
+      const note = (line: string): void => { lines.push(redact(line.replace(/password=[^&\s]*/g, 'password=***')).slice(0, 300)); if (lines.length > 80) lines.shift(); };
+      const value = await attempt(resources, worldMs, (p) => { page = p; watch(p, note); });
+      if (value) {
+        this.open_.delete(entry);
+        return { ok: true, value: { ...value, resources, profile } };
+      }
+      const seen = page as Page | null;
+      const state = seen ? await seen.evaluate<PageState>(PAGE_STATE_JS).catch(() => null) : null;
+      const files: string[] = [];
+      if (seen && this.openDir) {
+        mkdirSync(this.openDir, { recursive: true });
+        const shot = join(this.openDir, `${who.replace(/[^\w-]+/g, '-')}-try${n}.png`);
+        await seen.screenshot({ path: shot, timeout: 20_000 }).then(() => files.push(shot)).catch(() => undefined);
+      }
+      return { ok: false, state, console: lines, files, close: async () => { this.open_.delete(entry); await resources.close(profile); } };
+    });
+    const live = opened.value;
+    if (opened.notes.length > 0) {
+      for (const n of opened.notes) this.log(n.text);
+      live.port.openNotes = opened.notes;
+    }
+    return live;
+  }
 
   /**
    * Serve this worktree as the agent TEST build and set AC_BASE, unless a page is already served. On 127.0.0.1, the origin the queue's own
@@ -116,33 +174,39 @@ export class LiveProvider implements ClientProvider {
 
   private async openStaff(as: string, ready: ReadyCharacter | null): Promise<Live> {
     const profile = `release-${RUN}-${as}`;
-    const resources = new SessionResources();
-    this.open_.add({ resources, profile } as Live);
     const login = this.staffLogin(ready);
-    const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, ...(login ? { login } : {}), urlParams: urlParams(), log: this.log });
-    if (!opened.ok) throw new Error(`the ${as} client did not open (exit ${opened.exit})`);
-    const { page, agent, character } = opened.session;
-    await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 90_000 });
-    // Developer and Admin characters carry a leading '+'. A plain staff account would make every setup command silently do nothing.
-    if (!character.startsWith('+')) throw new Error(`the ${as} account entered as "${character}", which is not a staff character`);
-    this.log(`${as} client in world as ${character}`);
-    const port = portOver('staff', character, page, agent);
-    await new ReleaseClient(port).dismissPopups();
-    return { port, page, resources, profile };
+    return this.intoWorld(`the ${as} client`, profile, async (resources, worldMs, onPage) => {
+      const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, worldMs, onPage, ...(login ? { login } : {}), urlParams: urlParams(), log: this.log });
+      if (!opened.ok) {
+        if (opened.noWorld) return null;
+        throw new Error(`the ${as} client did not open (exit ${opened.exit})`);
+      }
+      const { page, agent, character } = opened.session;
+      await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 90_000 });
+      // Developer and Admin characters carry a leading '+'. A plain staff account would make every setup command silently do nothing.
+      if (!character.startsWith('+')) throw new Error(`the ${as} account entered as "${character}", which is not a staff character`);
+      this.log(`${as} client in world as ${character}`);
+      const port = portOver('staff', character, page, agent);
+      await new ReleaseClient(port).dismissPopups();
+      return { port, page };
+    });
   }
 
   private async openReady(c: ReadyCharacter): Promise<Live> {
     const profile = `release-${RUN}-ready-${++this.seq}`;
-    const resources = new SessionResources();
-    this.open_.add({ resources, profile } as Live);
-    const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, login: { account: c.account, password: c.password }, urlParams: urlParams(), log: this.log });
-    if (!opened.ok) throw new Error(`the ready-made client ${c.key} did not open (exit ${opened.exit})`);
-    const { page, agent, character } = opened.session;
-    await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 90_000 });
-    this.log(`plain client in world as ${character} (ready-made ${c.key}, level ${c.level}${c.mule ? ', mule' : ''})`);
-    const port: ClientPort = { ...portOver('plain', character, page, agent), ready: { level: c.level, mule: !!c.mule } };
-    await new ReleaseClient(port).dismissPopups();
-    return { port, page, resources, profile };
+    return this.intoWorld(`the ready-made client ${c.key}`, profile, async (resources, worldMs, onPage) => {
+      const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, worldMs, onPage, login: { account: c.account, password: c.password }, urlParams: urlParams(), log: this.log });
+      if (!opened.ok) {
+        if (opened.noWorld) return null;
+        throw new Error(`the ready-made client ${c.key} did not open (exit ${opened.exit})`);
+      }
+      const { page, agent, character } = opened.session;
+      await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 90_000 });
+      this.log(`plain client in world as ${character} (ready-made ${c.key}, level ${c.level}${c.mule ? ', mule' : ''})`);
+      const port: ClientPort = { ...portOver('plain', character, page, agent), ready: { level: c.level, mule: !!c.mule } };
+      await new ReleaseClient(port).dismissPopups();
+      return { port, page };
+    });
   }
 
   /** A new account, a new character, then the daemon on that tab. */
@@ -154,37 +218,40 @@ export class LiveProvider implements ClientProvider {
     const word = letters(7);
     const name = `Relcheck ${word[0]!.toUpperCase()}${word.slice(1)}`;
     const profile = `release-${RUN}-plain-${n}`;
-    const resources = new SessionResources();
-    this.open_.add({ resources, profile } as Live);
-    const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, pageOnly: true, log: this.log });
-    if (!opened.ok) throw new Error(`the plain client did not open (exit ${opened.exit})`);
-    const { page, agent, readIdentity } = opened.session;
-    const url = gameUrl({ params: urlParams(), env: { ...process.env, AC_ACCOUNT: account, AC_PASSWORD: password, AC_URL: undefined } });
-    const refused = shardTargetProblem([{ label: 'login URL', value: url }]);
-    if (refused) throw new Error(refused);
-    // An account with no character opens character creation by itself (URL login); the wait fills it in.
-    const make = createCharacterIfNeeded(name);
-    const boot = await bootPage({
-      goto: async () => { await page.goto(url, { waitUntil: 'domcontentloaded' }); },
-      readIdentity,
-      importFiles: () => importDreamWeaveFilesIfRequested(page, { attached: !!process.env.AC_ATTACH }),
-      inWorld: async () => {
-        if (await isTrue(page, IN_WORLD_JS)) return true;
-        await make(page);
-        return false;
-      },
-      log: this.log,
-    }, 150_000);
-    if (boot) throw new Error(`a new plain character never entered the world: ${redact(boot.message)}`);
-    await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 60_000 });
-    const self = await page.evaluate<string>('window.__acAgent.self().name');
-    await startDaemon({ profile, attach: (await this.browser()).cdp, attachCharacter: self, timeoutMs: 120_000 });
-    const port = portOver('plain', self, page, agent);
-    // A new character starts in the Training Academy with a welcome popup, which would be taken for the next dialog.
-    await page.waitForTimeout(3000);
-    await new ReleaseClient(port).dismissPopups();
-    this.log(`plain client in world as ${self} (new account ${account})`);
-    return { port, page, resources, profile };
+    return this.intoWorld(`the new plain client ${account}`, profile, async (resources, worldMs, onPage) => {
+      const opened = await openPlaytestSession({ port: LOCAL_PORT, attach: process.env.AC_ATTACH || undefined, host: await this.browser(), profile, character: null, chatSource: 'page', command: '@test', resources, pageOnly: true, onPage, log: this.log });
+      if (!opened.ok) throw new Error(`the plain client did not open (exit ${opened.exit})`);
+      const { page, agent, readIdentity } = opened.session;
+      const url = gameUrl({ params: urlParams(), env: { ...process.env, AC_ACCOUNT: account, AC_PASSWORD: password, AC_URL: undefined } });
+      const refused = shardTargetProblem([{ label: 'login URL', value: url }]);
+      if (refused) throw new Error(refused);
+      // An account with no character opens character creation by itself (URL login); the wait fills it in.
+      const make = createCharacterIfNeeded(name);
+      const boot = await bootPage({
+        goto: async () => { await page.goto(url, { waitUntil: 'domcontentloaded' }); },
+        readIdentity,
+        importFiles: () => importDreamWeaveFilesIfRequested(page, { attached: !!process.env.AC_ATTACH }),
+        inWorld: async () => {
+          if (await isTrue(page, IN_WORLD_JS)) return true;
+          await make(page);
+          return false;
+        },
+        log: this.log,
+      }, worldMs);
+      if (boot) {
+        if (neverInWorld(boot.message)) return null;
+        throw new Error(`a new plain character never entered the world: ${redact(boot.message)}`);
+      }
+      await page.waitForFunction('!!(window.__acAgent && window.__acAgent.self())', undefined, { timeout: 60_000 });
+      const self = await page.evaluate<string>('window.__acAgent.self().name');
+      await startDaemon({ profile, attach: (await this.browser()).cdp, attachCharacter: self, timeoutMs: 120_000 });
+      const port = portOver('plain', self, page, agent);
+      // A new character starts in the Training Academy with a welcome popup, which would be taken for the next dialog.
+      await page.waitForTimeout(3000);
+      await new ReleaseClient(port).dismissPopups();
+      this.log(`plain client in world as ${self} (new account ${account})`);
+      return { port, page };
+    });
   }
 
   async done(port: ClientPort): Promise<void> {

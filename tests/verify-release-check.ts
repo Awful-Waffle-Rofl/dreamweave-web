@@ -9,6 +9,7 @@ import {
   Blocked, caseStatus, exitCode, firstMatch, ReleaseClient, runCase, selectCases,
   resetClient, resolveSpecs, RESTORE_LIMIT_MS, summaryMarkdown, buildReport, withNotRun, type CaseContext, type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase, type ResolvedSpec,
 } from '../tools/playtest/release/lib.ts';
+import { FIRST_TRY_MS, OpenFailed, openWithRetry, refusalOf, SECOND_TRY_MS, type PageState, type Tried } from '../tools/playtest/release/open.ts';
 import { refuseBusyPort, slotVitePort } from '../tools/playtest/release/port.ts';
 import { prepareClients } from '../tools/playtest/release/prepare.ts';
 import { pickReady, readReady, type ReadyCharacter } from '../tools/playtest/release/ready.ts';
@@ -442,5 +443,79 @@ describe('release check restores that load a page or log out', () => {
     const port = fakePort('staff');
     port.evaluate = (async () => 'game') as ClientPort['evaluate'];
     await expect(new ReleaseClient(port, fakeClock()).logOut()).rejects.toThrow('did not reach character select');
+  });
+});
+
+describe('release check second try to open a client', () => {
+  const hung: PageState = { screen: 'undefined', visibility: 'hidden', connecting: false, characters: false, chargen: false, disconnected: '', dialogs: [] };
+  // A stand-in page: one entry per try, 'up' or what the page showed when the wait ran out.
+  const standIn = (...tries: Array<'up' | { state: PageState | null; console: string[] }>) => {
+    const seen = { waits: [] as number[], closed: 0 };
+    const attempt = async (_n: 1 | 2, worldMs: number): Promise<Tried<string>> => {
+      seen.waits.push(worldMs);
+      const t = tries[seen.waits.length - 1]!;
+      return t === 'up' ? { ok: true, value: 'port' } : { ok: false, ...t, files: ['shot.png'], close: async () => { seen.closed++; } };
+    };
+    return { seen, attempt };
+  };
+  const hang = { state: hung, console: ['console.log: [dw] booting'] };
+
+  it('opens once more after a hang, and says so with what the page showed', async () => {
+    const p = standIn(hang, 'up');
+    const got = await openWithRetry('the ready-made client plain10', p.attempt);
+    expect(got.value).toBe('port');
+    expect(p.seen).toEqual({ waits: [FIRST_TRY_MS, SECOND_TRY_MS], closed: 1 });
+    expect(got.notes.map((n) => n.text)).toEqual([
+      'the ready-made client plain10: try 1 did not reach the world in 120 s (screen undefined, tab hidden)',
+      'the ready-made client plain10 opened on the second try',
+    ]);
+    expect(got.notes[0]).toMatchObject({ console: hang.console, files: ['shot.png'] });
+  });
+
+  it('gives up after two hangs', async () => {
+    const p = standIn(hang, hang);
+    const failed = await openWithRetry('c', p.attempt).catch((e: unknown) => e as OpenFailed);
+    expect(failed).toBeInstanceOf(OpenFailed);
+    expect((failed as OpenFailed).message).toContain('either try');
+    expect((failed as OpenFailed).notes).toHaveLength(2);
+    expect(p.seen.closed).toBe(2);
+  });
+
+  it('does not retry a refusal by the server, and shows its words', async () => {
+    const line = 'console.warn: [AC] ACE: connection failure ID_ConnectionError_PlayerAlreadyLoggedOn: "That account is in use."';
+    const p = standIn({ state: { ...hung, screen: 'disconnected' }, console: [line] }, 'up');
+    await expect(openWithRetry('c', p.attempt)).rejects.toThrow('That account is in use.');
+    expect(p.seen.waits).toEqual([FIRST_TRY_MS]);
+  });
+
+  it('tells a server answer from a hang', () => {
+    expect(refusalOf(hung, [])).toBeNull();
+    expect(refusalOf(null, [])).toBeNull();
+    expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'Your account name or password is wrong.' }, [])).toContain('password is wrong');
+    expect(refusalOf({ ...hung, dialogs: ['Character error'] }, [])).toBe('Character error');
+    expect(refusalOf({ ...hung, characters: true }, [])).toContain('character select');
+    expect(refusalOf({ ...hung, chargen: true }, [])).toContain('creation');
+    expect(refusalOf({ ...hung, screen: 'game' }, [])).toContain('in the game');
+    // Nothing came back at all: the client's own notice is not the server refusing.
+    const silent = 'console.warn: [AC] ACE: connection failure ID_NetError_CantSocket: "Cannot connect"';
+    expect(refusalOf({ ...hung, screen: 'disconnected', disconnected: 'Cannot connect' }, [silent])).toBeNull();
+  });
+
+  it('puts the second try into the report and the summary', async () => {
+    const note = { text: 'plain opened on the second try', console: ['console.log: x'], files: [] };
+    const withNote = { ...provider, open: async (spec: ResolvedSpec) => ({ ...fakePort(spec.role), openNotes: [note] }) };
+    const result = await runCase(kase(async (ctx) => { ctx.check('ok', true, 'x'); }), { provider: withNote, deadline: at, clock: fakeClock() });
+    const report = buildReport({ startedAt: 's', clientCommit: 'c', serverBuild: 'b' }, [result]);
+    expect(report.cases[0]!.notes).toEqual([note]);
+    expect(summaryMarkdown(report)).toContain('| T-1 | PASS + SECOND TRY |');
+    expect(summaryMarkdown(report)).toContain('- NOTE: plain opened on the second try');
+  });
+
+  it('keeps the notes of a client that never opened on the blocked case', async () => {
+    const note = { text: 'c: try 2 did not reach the world', console: [], files: [] };
+    const never = { ...provider, open: async (): Promise<ClientPort> => { throw new OpenFailed('c did not open', [note]); } };
+    const result = await runCase(kase(async () => {}), { provider: never, deadline: at, clock: fakeClock() });
+    expect(result.status).toBe('blocked');
+    expect(result.notes).toEqual([note]);
   });
 });
