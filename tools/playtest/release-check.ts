@@ -11,7 +11,7 @@
  * for release/lib.ts and release/cases/route.ts (status rules, restore order and restore-after-throw, dialog pick, line matching).
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { REPO } from '../lib/game-session.ts';
 import { runLive } from '../lib/perf-preflight.ts';
@@ -62,9 +62,14 @@ async function main(): Promise<number> {
     for (const c of CASES) console.log(`${c.id.padEnd(6)} ${c.title} [${(c.needs.clients ?? []).map((n) => (typeof n === 'string' ? n : JSON.stringify(n))).join('+') || 'no client'}, ${c.timeLimitS} s]`);
     return 0;
   }
-  let cases: ReleaseCase[];
-  try { cases = selectCases(CASES, arg('--cases') ?? ''); } catch (e) { console.error((e as Error).message); return EXIT_SETUP; }
   const out = resolve(arg('--out') ?? join(REPO, 'verification', 'release-check'));
+  let cases: ReleaseCase[];
+  try { cases = selectCases(CASES, arg('--cases') ?? ''); } catch (e) {
+    // An older report left in place would read as this run's.
+    for (const name of ['report.json', 'summary.md']) rmSync(join(out, name), { force: true });
+    console.error((e as Error).message);
+    return EXIT_SETUP;
+  }
   mkdirSync(out, { recursive: true });
   const meta: ReportMeta = {
     startedAt: new Date().toISOString(),

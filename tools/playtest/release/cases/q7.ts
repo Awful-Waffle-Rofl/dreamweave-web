@@ -58,15 +58,23 @@ async function levelLimit(ctx: CaseContext, label: string): Promise<void> {
   if (why) return ctx.skip(label, why);
   const low = await navto(ctx);
   if (!low) return ctx.skip(label, '/navto quest gave no route and no refusal');
-  // The control: the same request from the same spot by the same character, raised past the limit, must find a way.
-  const xp = (await xpForLevel(150)) - (await xpForLevel(level));
+  await judgeLevelLimit(ctx, label, level, low, () => navto(ctx));
+}
+
+/**
+ * The control: the same request from the same spot by the same character, raised past the limit, must find a way. Without a character that
+ * really reached the level there is no control, and nothing is judged.
+ */
+export async function judgeLevelLimit(ctx: CaseContext, label: string, level: number, low: string[], again: () => Promise<string[] | null>, xpFor: (level: number) => Promise<bigint> = xpForLevel): Promise<void> {
+  const xp = (await xpFor(150)) - (await xpFor(level));
   await ctx.staff.send(`@grantxp ${ctx.plain.name} ${xp}`, { until: /granted|Usage|not found/i, timeoutMs: 8000 });
-  await ctx.plain.waitFor(async () => (await ctx.plain.self()).level >= 150, 20_000);
+  const raised = await ctx.plain.waitFor(async () => { const now = (await ctx.plain.self()).level; return now >= 150 ? now : null; }, 20_000);
+  if (raised === null) return ctx.skip(label, `the character did not reach level 150 (it is level ${(await ctx.plain.self()).level}), so there is no control`);
   await ctx.plain.sleep(2000);
-  const high = await navto(ctx);
-  if (!high || firstMatch(high, ROUTE) === undefined) return ctx.skip(label, `no route at level ${(await ctx.plain.self()).level} either, so the level limit cannot be told from another cause: ${(high ?? []).slice(-3).join(' | ')}`);
+  const high = await again();
+  if (!high || firstMatch(high, ROUTE) === undefined) return ctx.skip(label, `no route at level ${raised} either, so the level limit cannot be told from another cause: ${(high ?? []).slice(-3).join(' | ')}`);
   const hit = firstMatch(low, NO_ROUTE);
-  ctx.check(label, hit !== undefined, `at level ${level}: ${hit ?? low.slice(-4).join(' | ')}; control at level 150: ${firstMatch(high, ROUTE)}`);
+  ctx.check(label, hit !== undefined, `at level ${level}: ${hit ?? low.slice(-4).join(' | ')}; control at level ${raised}: ${firstMatch(high, ROUTE)}`);
 }
 
 export const q7: ReleaseCase = {
