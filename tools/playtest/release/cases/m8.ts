@@ -51,7 +51,8 @@ export const m8: ReleaseCase = M.watched({
     const a = { guid: first }, b = { guid: second };
     await M.summon(ctx, c);
     const owner = (await c.self()).name;
-    for (const [name, guid] of [[FIRST.name, a.guid], [SECOND.name, b.guid], [FIRST.name, a.guid]] as const) {
+    /** One aim at one target: checks it and gives null, or gives why it could not be judged. */
+    const aimOnce = async (name: string, guid: number): Promise<{ label: string; why: string } | null> => {
       const mark = await c.mark();
       const said: string[] = [];
       let landed: number | null = null;
@@ -59,7 +60,7 @@ export const m8: ReleaseCase = M.watched({
         said.push(await c.evaluate<string>(`window.__acAgent.cast(${AIM}, ${guid >>> 0}).then((r) => r.message)`));
         await c.waitFor(async () => { landed = (await M.timedLines(c, mark)).find((l) => yours(l.text, name, 'Harm Other'))?.t ?? null; return landed !== null; }, 5000);
       }
-      if (landed === null) { ctx.skip(`aimed at ${name}`, `your aimed spell never landed on it: ${said.join('; ').slice(0, 200)}`); continue; }
+      if (landed === null) return { label: `aimed at ${name}`, why: `your aimed spell never landed on it: ${said.join('; ').slice(0, 200)}` };
       const ringed: string[] = [];
       for (let i = 0; i < 2; i++) {
         await c.sleep(1800);
@@ -73,7 +74,7 @@ export const m8: ReleaseCase = M.watched({
       // A resisted or evaded ring reached it too.
       const reached = (x: string, n: string): boolean => yours(x, n, 'Ring') || new RegExp(`${n} (resists|evade)`).test(x);
       const ringHit = [FIRST.name, SECOND.name].filter((n) => held.some((l) => reached(l.text, n)));
-      if (ringHit.length < 2) ctx.skip(`aimed at ${name}: the ring hits both`, `your ring's lines within 9 s of the bolt name only ${ringHit.join(', ') || 'none'}; the ring's answer: ${ringed.join(' / ').replace(/\n/g, ' ').slice(0, 300)}`);
+      if (ringHit.length < 2) return { label: `aimed at ${name}: the ring hits both`, why: `your ring's lines within 9 s of the bolt name only ${ringHit.join(', ') || 'none'}; the ring's answer: ${ringed.join(' / ').replace(/\n/g, ' ').slice(0, 300)}` };
       else {
         // Only a hit after the ring shows what the mule did once the ring had hit the other one.
         const ringTs = held.filter((l) => reached(l.text, FIRST.name) || reached(l.text, SECOND.name)).map((l) => l.t);
@@ -81,9 +82,20 @@ export const m8: ReleaseCase = M.watched({
         const when = `your last ring line ${Math.round(ringT! - landed!)} ms after the aimed spell, ${after.length} mule hit line(s) after it`;
         const label = `aimed at ${name}: every mule hit is on it`;
         if (hits.some((h) => h.target !== name)) ctx.check(label, false, `${M.hitText(hits)} from 1.5 s to 9 s after your aimed spell landed; ${when}`);
-        else if (after.length < 2) ctx.skip(label, `${when}: too few to judge`);
+        else if (after.length < 2) return { label, why: `${when}: too few to judge` };
         else ctx.check(label, true, `${M.hitText(hits)} from 1.5 s to 9 s after your aimed spell landed; ${when}; your ring hit both`);
       }
+      return null;
+    };
+    // A ring that lands late leaves too little of the 9 s hold to judge: aim again, three times in all.
+    for (const [name, guid] of [[FIRST.name, a.guid], [SECOND.name, b.guid], [FIRST.name, a.guid]] as const) {
+      let unjudged = await aimOnce(name, guid);
+      for (let i = 1; i < 3 && unjudged !== null; i++) {
+        ctx.log(`${unjudged.label}: not judged, aiming again (${unjudged.why.slice(0, 160)})`);
+        await c.sleep(3000);
+        unjudged = await aimOnce(name, guid);
+      }
+      if (unjudged !== null) ctx.skip(unjudged.label, unjudged.why);
     }
   },
 });
