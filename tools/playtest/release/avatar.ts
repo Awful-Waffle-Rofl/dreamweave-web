@@ -38,8 +38,10 @@ export async function prepare(ctx: CaseContext, more: readonly Setting[] = []): 
   return { monarch, vassal };
 }
 
-/** The vassal swears to the monarch; the monarch answers Yes to the server's dialog. */
+/** The vassal swears to the monarch; the monarch answers Yes to the server's dialog. An oath from an earlier run stands. */
 export async function swear(ctx: CaseContext, { monarch, vassal }: Allegiance): Promise<string> {
+  const pane0 = await vassal.evaluate<string>('(async () => await window.__acAgent.allegiance())()');
+  if (pane0.includes(monarch.name)) return `${vassal.name} was already sworn to ${monarch.name}`;
   const patron = (await monarch.self()).guid;
   // Starts the request and does not wait: the page's call resolves only after the patron answers or 5 s pass.
   await vassal.evaluate(`(() => { window.__acAgent.swearAllegiance(${patron}); return true; })()`);
