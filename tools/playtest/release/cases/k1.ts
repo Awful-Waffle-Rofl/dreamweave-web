@@ -31,6 +31,7 @@ export const k1: ReleaseCase = {
     realm.sql(`UPDATE market_listing SET created_At = UTC_TIMESTAMP() - INTERVAL 1380 HOUR WHERE id = ${newId}`);
     const mark = realm.log().length;
     await realm.restart();
+    await rejoin(ctx, staff); // first, so that a later failure does not leave the next case without a staff client
     const closedRe = new RegExp(`\\[MARKET\\] listing ${oldId} expired[^\\n]*`);
     const closed = await staff.waitFor(async () => closedRe.exec(realm.log().slice(mark))?.[0], 90_000);
     ctx.check('the pass 30 s after a start closes the old listing', !!closed, closed ?? `no "listing ${oldId} expired" line in the server log 90 s after the restart`);
@@ -43,7 +44,6 @@ export const k1: ReleaseCase = {
     ctx.check('the listing is gone from My Listings, the younger one stays', !after.some((l) => l.id === oldId) && !!kept, `My Listings: ${after.map((l) => `#${l.id} ${l.name} ${l.closes ?? ''}`).join('; ') || 'empty'}; ${summary}`);
     ctx.check('a listing with two and a half days left says it closes in 2 days', kept?.closes === 'closes in 2 days', `#${newId}: ${kept?.closes ?? 'no row'}`);
 
-    await rejoin(ctx, staff);
     await toMarketplace(ctx, staff);
     await staff.send('/mule', { timeoutMs: 5000, quietMs: 1500 });
     await ctx.sleep(4000);
