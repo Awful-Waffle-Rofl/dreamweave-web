@@ -272,6 +272,10 @@ Where this section and the text above differ, this section is what the code does
 - Out of mana: what the mana covers is cast first. The wand is never brought out while it covers no due buff, by the spell's known cost: the weapon
   stays in hand and the line says waiting for mana. With the wand already out, the round is left after 5 seconds with a monster in range, 30
   without, and a pressing round with a monster on the character at once.
+- One thing brings the wand out all the same: a spell that gives mana back (Stamina to Mana) which the recharge would cast once the wand is in
+  hand, by its own settings (mana below "Get Mana at", stamina enough to give some) and not resting after refusals. The wait below comes first.
+- A spell's cost is never taken to be more than the maximum mana, so a buff that costs more is still tried with a full bar; a refusal then rests
+  it. A refusal raises a buff's cost above the spell table's only when the bar held the table's cost.
 - After a round was left for want of mana, none starts for 60 seconds while a monster is in Monster Range or on the character, attacking at that
   moment or not, even if the mana covers a cheap buff meanwhile. With nothing in range one starts as soon as the mana covers a due buff. Once it
   does, the wield that the want of mana emptied is no longer counted as empty.

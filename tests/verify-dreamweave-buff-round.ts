@@ -26,7 +26,7 @@ const ITEMS: Record<number, { name: string; itemType: number; slot?: string; mas
   [COAT]: { name: 'Leather Coat', itemType: 0x2, slot: 'ChestArmor', mask: EM_CHEST },
 };
 
-const STRENGTH = 1, BLOOD = 2, ACID = 3, QUICK = 4, MIGHT6 = 6, MIGHT7 = 7, GEM_SPELL = 10, HASTE_OTHER = 11, HEAL = 12, HEAL_STRONG = 13, BANE1 = 14, BANE6 = 15;
+const STRENGTH = 1, BLOOD = 2, ACID = 3, QUICK = 4, MIGHT6 = 6, MIGHT7 = 7, GEM_SPELL = 10, HASTE_OTHER = 11, HEAL = 12, HEAL_STRONG = 13, BANE1 = 14, BANE6 = 15, STAM = 16;
 const CREATURE = 4, ITEM = 3, LIFE = 2;
 const SCHOOL: Record<number, string> = { [CREATURE]: 'Creature', [ITEM]: 'Item', [LIFE]: 'Life' };
 type Row = { name: string; desc: string; category: number; school: number; bitfield: number; power: number; duration: number; baseMana: number; targetType?: number };
@@ -41,6 +41,7 @@ const TABLE = new Map<number, Row>([
   [GEM_SPELL, row('Benediction', 900, CREATURE, "Increases the caster's Focus by 10 points.")],
   [HEAL, { ...row('Mend Self 1', 67, LIFE, "Restores 20-45 points of the caster's Health."), duration: 0 }],
   [HEAL_STRONG, { ...row('Mend Self 2', 67, LIFE, "Restores 40-75 points of the caster's Health.", 50), duration: 0 }],
+  [STAM, { ...row('Stamina to Mana Self 1', 83, LIFE, "Drains one-half of the caster's Stamina and gives 90% of that to his/her Mana."), duration: 0, baseMana: 0 }],
   [HASTE_OTHER, row('Haste Other 1', 3, CREATURE, "Increases the target's Coordination by 10 points.", 1, 0x4)],
   [BANE1, { ...row('Etch Ward 1', 162, ITEM, "Increases a shield or piece of armor's resistance to acid damage by 10%", 1, 0x4), targetType: 0x2 }],
   [BANE6, { ...row('Etch Ward 6', 162, ITEM, "Increases a shield or piece of armor's resistance to acid damage by 60%", 250, 0x4), targetType: 0x2 }],
@@ -1058,6 +1059,150 @@ describe('when the buff assist buffs', () => {
       expect(wields()).toEqual([w(WAND), w(SWORD)]);
       expect(t.vm.buffAssist()).toMatchObject({ phase: 'held', heldFor: 'mana' });
       expect(line(t)).toBe('Buffs: waiting for mana');
+    });
+
+    /** Each spell costs its own baseMana; Stamina to Mana turns half the stamina into mana. Call after setup. */
+    const priced = () => {
+      host.cast = (sid) => {
+        const s = TABLE.get(sid)!;
+        host.sent.push(`cast ${sid}`);
+        if (host.me.mana.current < s.baseMana) { api.pushChat("You don't have enough Mana to cast this spell.", 0); return true; }
+        host.me.mana.current -= s.baseMana;
+        api.pushChat(`You cast ${s.name} on yourself`, 7);
+        if (sid === STAM) {
+          const moved = Math.round(host.me.stamina.current / 2);
+          host.me.stamina.current -= moved;
+          host.me.mana.current = Math.min(host.me.mana.max, host.me.mana.current + Math.round(moved * 0.9));
+        } else if (sid === HEAL) host.me.health.current = host.me.health.max;
+        else host.buffs = [...host.buffs.filter((b) => b.spellId !== sid), { spellId: sid, name: s.name, remaining: s.duration }];
+        return true;
+      };
+    };
+    const up = () => sorted(host.buffs.map((b) => b.spellId!));
+    const wandsOut = () => wields().filter((x) => x === w(WAND)).length;
+
+    it('refused with less mana than it costs: the buff is not held to more than its cost', async () => {
+      TABLE.get(QUICK)!.baseMana = 70;
+      try {
+        const t = setup({ spells: [STRENGTH, QUICK] });
+        host.me.mana.max = 200;
+        host.me.mana.current = 80;
+        priced();
+        const from = host.t;
+        await until(t, from + 45_000);
+        // Sent with 60 in the bar and the wand in hand, refused, then the round left.
+        expect(casts()).toEqual([STRENGTH, QUICK]);
+        expect(wields()).toEqual([w(WAND), w(SWORD)]);
+        host.me.mana.current = 75;
+        // Past the minute the buff rests after its ten waits with the wand out.
+        await until(t, from + 150_000);
+        expect(up()).toEqual([STRENGTH, QUICK]);
+      } finally { TABLE.get(QUICK)!.baseMana = 20; }
+    });
+
+    it('mana short of every buff and a Stamina to Mana to refill it with: the caster comes out, refills and buffs', async () => {
+      const t = setup({ spells: [...FOUR, STAM] });
+      host.me.mana.max = 100;
+      host.me.mana.current = 5;
+      host.me.stamina.current = host.me.stamina.max = 200;
+      priced();
+      await t.drive(20);
+      expect(casts()).toContain(STAM);
+      expect(up()).toEqual(sorted(FOUR));
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+    });
+
+    it('the same with too little stamina for the refill: the caster stays away', async () => {
+      const t = setup({ spells: [...FOUR, STAM] });
+      host.me.mana.max = 100;
+      host.me.mana.current = 5;
+      host.me.stamina.current = 1;
+      priced();
+      await t.drive(20);
+      expect(wields()).toEqual([]);
+      expect(line(t)).toBe('Buffs: waiting for mana');
+    });
+
+    it('a heal due first neither brings the caster out by itself nor hides the refill', async () => {
+      const t = setup({ spells: [...FOUR, STAM, HEAL] });
+      host.me.mana.max = 100;
+      host.me.mana.current = 5;
+      host.me.health.current = 5;
+      host.me.stamina.current = 1;
+      priced();
+      await t.drive(20);
+      expect(wields()).toEqual([]);
+      host.me.stamina.current = host.me.stamina.max = 200;
+      const from = host.t;
+      await until(t, from + 120_000);
+      expect(casts()).toContain(STAM);
+      expect(up()).toEqual(sorted(FOUR));
+    });
+
+    it('the refill with a monster in range: it waits out the minute after a dry round, then refills and buffs, one wand a minute', async () => {
+      const t = setup({ spells: [...FOUR, STAM] });
+      host.me.mana.max = 100;
+      host.me.mana.current = 25;
+      host.me.stamina.current = 1;
+      priced();
+      t.drudge(15);
+      const from = host.t;
+      // One buff, then nothing to cast the next with and no stamina to refill from: left after the patience.
+      await until(t, from + 12_000);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      const left = host.t;
+      // Stamina to refill from, and mana for one buff: still no wand before the minute is over.
+      host.me.stamina.current = host.me.stamina.max;
+      host.me.mana.current = 30;
+      await until(t, left + 45_000);
+      expect(wandsOut()).toBe(1);
+      await until(t, left + 100_000);
+      expect(wandsOut()).toBe(2);
+      expect(casts()).toContain(STAM);
+      expect(up()).toEqual(sorted(FOUR));
+    });
+
+    it('a monster on you but out of Monster Range while the minute runs: no wand, though the mana covers a buff', async () => {
+      const t = setup();
+      const from = await dry(t);
+      t.drudge(15);
+      await until(t, from + 9000);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      t.gone();
+      const left = host.t;
+      t.profile.settings!.AttackDistance = 3;
+      t.drudge(5);
+      host.me.mana.current = 30;
+      for (let i = 0; host.t < left + 45_000; i++) {
+        await tick(100);
+        if (i % 10 === 0) api.pushChat('Drudge Skulker hits you for 3 points of bludgeoning damage!', 0x15);
+        await t.doStep();
+      }
+      expect(wandsOut()).toBe(1);
+    });
+
+    it('a buff that costs more than your maximum mana is tried on a full bar', async () => {
+      TABLE.get(QUICK)!.baseMana = 120;
+      try {
+        const t = setup({ spells: [QUICK] });
+        host.me.mana.current = host.me.mana.max = 100;
+        await t.drive(8);
+        expect(up()).toEqual([QUICK]);
+      } finally { TABLE.get(QUICK)!.baseMana = 20; }
+    });
+
+    it('and one the server refuses then is said once and rests, with no loop of wields', async () => {
+      TABLE.get(QUICK)!.baseMana = 120;
+      try {
+        const t = setup({ spells: [QUICK] });
+        host.me.mana.current = host.me.mana.max = 100;
+        priced();
+        const from = host.t;
+        await until(t, from + 5 * 60_000);
+        expect(casts()).toEqual([QUICK]);
+        expect(wields()).toEqual([w(WAND), w(SWORD)]);
+        expect(line(t)).toBe('Buffs: waiting for mana');
+      } finally { TABLE.get(QUICK)!.baseMana = 20; }
     });
 
     it('the mana covers no due buff: the caster is not brought out, and once it does, it is', async () => {

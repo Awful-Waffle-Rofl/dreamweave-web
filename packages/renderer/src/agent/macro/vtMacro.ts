@@ -499,9 +499,9 @@ export class VtMacro {
   /** The last planning look found a buff that cannot wait for a fight or a corpse (buffStep). */
   private buffUrgent = false;
   /**
-   * The buff casts the server refused for want of mana: what counts as enough (what there was then plus the baseMana: the
-   * server asks more than baseMana for a bane, ManaMod per worn piece), what there was, your maximum then, the maximum
-   * to pass before the hold ends, and when.
+   * The buff casts the server refused for want of mana: what counts as enough (the baseMana, or, refused with that much in
+   * the bar, what there was then plus the baseMana: the server asks more than baseMana for a bane, ManaMod per worn piece),
+   * what there was, your maximum then, the maximum to pass before the hold ends, and when.
    */
   private readonly manaRefused = new Map<number, { need: number; had: number; max: number; past: number; at: number }>();
   /** Your maximum mana before the buff caster was taken in hand: a weapon's set may give more than the caster's. */
@@ -510,8 +510,23 @@ export class VtMacro {
   /** What counts as enough mana for `spellId` (`unknown`: with no baseMana to go by): never more than you can hold. */
   private manaNeed(spellId: number, unknown: number): number {
     const r = this.manaRefused.get(spellId);
-    if (r) return Math.min(this.api.self()?.mana.max ?? Infinity, r.need);
-    return this.api.spellTableData()?.spells.get(spellId)?.baseMana ?? unknown;
+    const need = r ? r.need : this.api.spellTableData()?.spells.get(spellId)?.baseMana;
+    return need === undefined ? unknown : Math.min(this.api.self()?.mana.max ?? Infinity, need);
+  }
+
+  /** As the last decision left it: with the caster in hand, would the recharge cast mana back to you now (casterMayComeOut)? */
+  private refillWaits: () => boolean = () => false;
+
+  /**
+   * DreamWeave fork, the buff assist: may the caster come out now for a buff that costs `cost`, as far as mana goes? In this order:
+   * 1. Bar: no, while `barred` (a round was left for want of mana under a minute ago and a monster is about).
+   * 2. Cover: yes when the mana covers the cost. A caster in hand already is not held back (it waits as before, leaveForMana).
+   * 3. Refill: yes when, with the caster in hand, the recharge would cast a spell that restores mana now (known, not resting,
+   *    castable, mana low enough and stamina enough: planRecharge's own rules), which it does not plan before the caster is out.
+   */
+  private casterMayComeOut(barred: boolean, cost: number, mana: number): boolean {
+    if (barred) return false;
+    return this.casterInHand() || cost <= mana || this.refillWaits();
   }
 
   /**
@@ -1729,6 +1744,13 @@ export class VtMacro {
     const critical = this.splitStep(p, settings, 'critical');
     if (critical) return critical;
 
+    // Only the spells that give mana back are offered, so a heal or a revitalize due first does not hide the refill.
+    this.refillWaits = () => planRecharge({
+      vitals: { health: { cur: me.health.cur, max: me.health.max }, stamina: { cur: me.stamina.cur, max: me.stamina.max }, mana: { cur: me.mana.cur, max: me.mana.max } },
+      stance: 'magic', hasTarget, settings, skills, consumables: this.items(p.vtank.consumables), rechargeFamilies: fam.recharge, level: me.level,
+      spells: this.rechargeable(known).filter((s) => fam.recharge.bySpell.get(s.id)?.dest === 'mana'),
+    })?.kind === 'cast';
+
     // 2. Recharge.
     let r = planRecharge({
       vitals: { health: { cur: me.health.cur, max: me.health.max }, stamina: { cur: me.stamina.cur, max: me.stamina.max }, mana: { cur: me.mana.cur, max: me.mana.max } },
@@ -2286,9 +2308,8 @@ export class VtMacro {
         this.buffHeld = 'mana';
         return null;
       }
-      // Nor is the caster brought out for a buff the mana does not cover (by what the spell is known to cost): the weapon
-      // stays in hand. One in hand already waits as before (leaveForMana).
-      if (next && (manaWait || (!this.casterInHand() && need(next) > mana))) {
+      // Nor is the caster brought out, or a new round begun, where mana says no: the weapon stays in hand.
+      if (next && !this.casterMayComeOut(manaWait, need(next), mana)) {
         this.buffHeld = 'mana';
         this.round.ended();
         return null;
@@ -2357,7 +2378,8 @@ export class VtMacro {
           const max = this.api.self()?.mana.max ?? Infinity;
           // The weapon going back must not read as a higher maximum.
           const past = this.round.displaced(this.api.inventory()) ? Math.max(max, this.maxBeforeWand ?? max) : max;
-          this.manaRefused.set(next.spell.id, { need: had + base, had, max, past, at: this.now() });
+          // Refused with the listed cost in the bar: the server asks more than the table says. With less, it says only that.
+          this.manaRefused.set(next.spell.id, { need: had >= base ? had + base : base, had, max, past, at: this.now() });
           this.round.starve();
         }
         const waited = res.message.startsWith(MANA_WAIT);
