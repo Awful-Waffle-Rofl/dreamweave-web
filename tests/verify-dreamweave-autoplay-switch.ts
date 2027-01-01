@@ -56,7 +56,9 @@ describe('auto-play switch', () => {
       const start = guardStartAutoPlay(withWorkerTimers(() => { starts++; }, p.host, p.makeWorker));
       p.host.setTimeout(() => {}, 50); // auto-play never used: the browser's own timers
       expect(p.native).toEqual([50]); expect(p.workers).toHaveLength(0);
-      start(); p.answer(0); start();
+      start();
+      expect(p.posted).toMatchObject([{ op: 'set', id: 0, ms: 0 }]); // what the real worker answers at once
+      p.answer(0); start();
       expect(starts).toBe(2); expect(p.workers).toHaveLength(1);
       p.host.setTimeout(() => {}, 200);
       expect(p.native).toEqual([50]); // the run's wait was not left on the slowed clock
@@ -69,6 +71,7 @@ describe('auto-play switch', () => {
       const start = guardStartAutoPlay(withWorkerTimers(() => { starts++; }, p.host, p.makeWorker));
       start(); p.host.setTimeout(() => {}, 200);
       expect(starts).toBe(1); expect(p.native).toEqual([200]);
+      start(); expect(p.workers).toHaveLength(1); // still waiting for the first one's answer
       p.workers[0].onerror?.();
       start(); p.answer(1); p.host.setTimeout(() => {}, 300);
       expect(p.workers).toHaveLength(2); expect(p.native).toEqual([200]);
