@@ -228,12 +228,13 @@ describe('release check client options', () => {
     const sent: string[] = [];
     const state = { level: 1, dialogs: [] as Dialog[], sworn: '' };
     const open = async (spec: ResolvedSpec): Promise<ClientPort> => {
-      const port = fakePort(spec.role);
+      const seen = { dialogs: [] as Dialog[], lines: [] as string[], pressed: [] as string[] };
+      const port = fakePort(spec.role, seen);
       const name = spec.as;
       return {
         ...port, name,
         self: async () => ({ guid: 1, name, level: spec.role === 'plain' ? state.level : 275, cell: 0x01f50100, dead: false, combatMode: 'peace' }),
-        sendRaw: async (text) => { sent.push(text); if (text.startsWith('@grantxp')) state.level = 50; },
+        sendRaw: async (text) => { sent.push(text); if (text.startsWith('@grantxp')) state.level = 50; if (text === '/mp') seen.lines.push('In Portal Space - Please Wait...'); },
         dialogs: async () => (spec.as === 'plain' ? [...state.dialogs] : []),
         press: async () => { state.dialogs.pop(); if (accepts) state.sworn = 'plain'; return true; },
         evaluate: async <T,>(js: string) => {
