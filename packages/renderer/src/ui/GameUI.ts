@@ -7017,8 +7017,8 @@ export class GameUI {
     this.playUISound(Sound.UI_EnterPortal);
     this.callbacks.onTeleportInProgressChanged?.(true);
     this.startTeleportLoop();
-    // BeginTeleportAnimation hides the SmartBox at once. With no world frame on the canvas (a login) the page's
-    // #111 is all that shows until the loop's next pass mounts the overlay, so mount it now, once; that pass's
+    // BeginTeleportAnimation hides the SmartBox at once. With no world frame on the canvas (a login) the canvas's
+    // flat dark background is all that shows until the loop's next pass mounts the overlay, so mount it now, once; that pass's
     // tunnelShown then skips its own mount. A pinned still mounts on its own pass, at the pinned time.
     if (!this.pinningPortalSpace && !this.tunnelMounted && this.uiHost?.worldFramePresented?.() === false) {
       this.mountPortalSpaceTunnel();

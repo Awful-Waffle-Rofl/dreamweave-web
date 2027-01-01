@@ -535,7 +535,7 @@ export class FarScenery {
       this.pipeProg = prog.handle;
       const base = { program: prog, depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: false, colorWrite: true, pass: 0 } as const;
       this.pipe = { ...base, blend: null };
-      this.pipeA2c = { ...base, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA }, alphaToCoverage: true }; // alpha: a card over the sky (whose own alpha is below 1) leaves the canvas opaque there
+      this.pipeA2c = { ...base, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA }, alphaToCoverage: true }; // alpha: a card over the sky is covered there (the canvas stays opaque; the god rays read it, PostStage.needsCoverage)
       const u = (n: string): WebGLUniformLocation | null => uniformOf(gl, prog.handle, n);
       this.loc = { sec: u('u_secRel'), chr: u('u_char'), far: u('u_far'), model: u('u_model'), born: u('u_born') };
       cache.useProgram(prog.handle);

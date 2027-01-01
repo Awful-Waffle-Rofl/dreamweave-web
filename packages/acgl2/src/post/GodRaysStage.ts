@@ -2,7 +2,7 @@
  * The god rays stage (W4, the `godRays` effect, High): screen-space light shafts from the sun through the trees and buildings that stand between it and the viewer. Three passes (shaders/godRays.ts):
  * a quarter-size mask of the sky around the sun, a quarter-size radial blur of it toward the sun, and a full-size composite that adds the rays, tinted by the sun's colour, to the picture.
  *
- * It declares `needsDepth` (the sky is where the scene depth was never written) and not `hdr`, and it runs at order 900. The grade is not a stage of a frame that has rays: while the stage is enabled and
+ * It declares `needsDepth` (the mask's sky is where the scene depth was never written), `needsCoverage` (the composite weighs each pixel by how much of it the world covers) and not `hdr`, and it runs at order 900. The grade is not a stage of a frame that has rays: while the stage is enabled and
  * nothing else needs the float picture, the grade stays inline (every scene program grades its own colour, PostChain.active()), so the picture the stage reads is already graded and the rays are added
  * to it in display space. It is not `direct` and not `inlineable`: it is a real stage, so while it is enabled the world draws through the chain (the offscreen RGBA8 scene target, the resolve and the
  * stage passes). The host (dreamweave/acgl2/godRaysHost.ts) enables it only on frames that have rays to draw (the sun on or near the screen, outdoors, the sun disc shown); on every other frame
@@ -176,6 +176,7 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
     id: GODRAYS_STAGE_ID,
     order: GODRAYS_STAGE_ORDER,
     needsDepth: true,
+    needsCoverage: true,
     enabled(): boolean { return input().strength > 0; },
     /**
      * The link happens here, before the world is drawn: a failed link turns off this stage alone (the chain leaves it out of the frame, so a frame that asked for rays is the frame without them, the inline
@@ -209,7 +210,7 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
         gl.useProgram(p.mask); gl.uniform1i(uniformOf(gl, p.mask, 'u_depth'), 1);
         gl.useProgram(p.blur); gl.uniform1i(uniformOf(gl, p.blur, 'u_mask'), 0);
         gl.useProgram(p.comp);
-        gl.uniform1i(uniformOf(gl, p.comp, 'u_color'), 0); gl.uniform1i(uniformOf(gl, p.comp, 'u_depth'), 1); gl.uniform1i(uniformOf(gl, p.comp, 'u_rays'), 2);
+        gl.uniform1i(uniformOf(gl, p.comp, 'u_color'), 0); gl.uniform1i(uniformOf(gl, p.comp, 'u_rays'), 2);
       }
       if (t === null) {
         // The targets are refused: this frame's picture passes through untouched (tint 0), and `prepare` keeps the stage off from the next frame.
@@ -220,7 +221,6 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
         tintV.fill(0);
         gl.uniform3fv(p.compTint, tintV);
         gl.bindTexture(gl.TEXTURE_2D, c.color);
-        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, c.depth);
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, c.color);
         c.drawFullscreen();
       } else {

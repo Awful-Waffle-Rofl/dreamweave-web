@@ -271,9 +271,9 @@ export class GrassPass {
     if (have && this.pipeProg[k] === prog.handle) return have;
     const gl = this.d.gl;
     this.pipeProg[k] = prog.handle;
-    // Opaque: depth test LESS and write, no cull. Alpha-to-coverage (a multisampled target, a soft edge): the same state with the foliage clip draw's blend, ONE / ZERO colour and the destination's alpha kept.
+    // Opaque: depth test LESS and write, no cull. Alpha-to-coverage (a multisampled target, a soft edge): the same state with the foliage clip draw's blend, ONE / ZERO colour and the coverage in alpha.
     return this.pipes[k] = a2c
-      ? { program: prog, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE }, depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: false, colorWrite: true, pass: 0, alphaToCoverage: true }
+      ? { program: prog, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA }, depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: false, colorWrite: true, pass: 0, alphaToCoverage: true }
       : { program: prog, blend: null, depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: false, colorWrite: true, pass: 0 };
   }
 

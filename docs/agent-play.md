@@ -6,6 +6,44 @@ tell any Claude Code session 'go play' and they'd be able to", with automation (
 `docs/automation-and-plugins.md`) planned on the same layer, and Claude able to **configure** a player's
 routines, not only play.
 
+## Release check (`tools/playtest/release-check.ts`)
+
+Logs web-client sessions into a LOCAL or private server, runs cases of a release test plan by itself and writes pass or fail with evidence.
+
+- **Run:** `npx tsx tools/playtest/release-check.ts --list` (no server). A live run goes through the queue:
+  `sim submit --class batch --no-page --source worktree:<abs path> --repo dreamweave-web --label release-check --budget 18m --pull verification/release-check -- npx tsx tools/playtest/release-check.ts --cases C-2,I-1 --server-build <ace sha> --commit <sha>`.
+  `--no-page` is required: the tool serves this worktree itself as the agent TEST build. On a private realm (`tools/playtest/realm`) the realm's page and accounts are used as given.
+- **Output** (`--out`, default `verification/release-check/`): `report.json` and `summary.md`, rewritten after every case; a screenshot and
+  chat tail per client for a case that did not pass. Exit 0 all pass, 1 any fail, 2 setup, 3 any blocked but no fail.
+- **The report** holds every selected case from the start (`blocked: not run` until it has run). A failed restore gives exit 3 and is
+  marked in the table, as is a case with a part for a person. Chat lines reach a case without their channel prefix.
+- **Status rules:** a failed check is `fail`. A case that cannot reach its starting point, makes no check, skips a part or runs out of time
+  is `blocked`, never `pass`. `ctx.restore` undos run afterwards in reverse order, also after a failure or a time-out. What no script
+  can check goes in `ctx.person(text)`: it is listed in the result and does not change the status. A failure that is already a known
+  fault goes in `ctx.known(text)`: listed and marked, and it does not decide the status (Q-6's Marketplace half until the ACE fix is in).
+- **Page port:** the browser keeps the game files per origin, so Vite takes the page port of the job's own browser slot
+  (`release/port.ts`: 3300 + slot, from `AC_ATTACH`), on `127.0.0.1`.
+- **Add a case:** one file under `tools/playtest/release/cases/` exporting a `ReleaseCase` (the types are in `release/lib.ts`), plus one
+  import line and one list line in `release/cases/index.ts`, both sorted by id. Shared steps are in `cases/common.ts`. Write the case's
+  run as `async run(ctx: CaseContext)`: `ctx.require` is an assertion function and needs the written type.
+
+### Clients a case asks for
+
+`needs.clients` lists them; each entry is `'staff'`, `'plain'` or `{ role, as?, level?, mule?, allegianceWith? }`.
+
+- `staff` is the queue's account, kept for the run. A second `'staff'` is named `staff2` and needs `--accounts 2`. Commands are plain
+  staff commands; `@test` needs server switches.
+- `plain` is a new account and character (the local server creates an account on first login). A case with a `plain` client lists `staff` first.
+- `as` names a client (`ctx.client('vassal')`); the defaults are `staff`, `staff2`, `plain`, `plain2`, and so on. `ctx.staff` and `ctx.plain`
+  are the first of each, `ctx.plains` all the plain ones.
+- `level`: at least this level (staff `@grantxp`, at most 275). `mule`: converted at Porter-Master Ozawa Nen (level 50 or below).
+  `allegianceWith`: sworn to the client with that `as`, listed earlier. All three happen before `run`, and one that does not take is `blocked`.
+- **Ready-made characters:** when `AC_REALM_CHARACTERS` names a JSON file `{ characters: [{ key, account, password, name, access, level, mule }] }`,
+  staff and plain clients are taken from it (each at most once per run; a mule only for `mule`, the lowest level that is high enough).
+  When none fits, a new one is made.
+- A new character starts in the Training Academy with a welcome popup; the runner closes one-button popups on entry. Recalls refuse there:
+  bring the character out with `summon` (`@teletome`).
+
 ## The DreamWeave agent TEST build (owner ruling 2026-12-11)
 
 A DreamWeave player bundle exposes no page agent API: `window.__acAgent` is not in it. Automated live playtests of DreamWeave on a

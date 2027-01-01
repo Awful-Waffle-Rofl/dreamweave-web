@@ -7,7 +7,8 @@
  *   BLUR  (quarter size)  a radial blur of the mask toward the sun, GODRAYS_TAPS taps with a per-tap decay and a per-pixel start jitter (turns the stepping of 40 taps over a long ray into fine
  *                         grain the upsample hides). Normalised, so a pixel whose whole ray is unoccluded sky near the sun reads the mask's own value.
  *   COMPOSITE (full size) the input colour plus the rays, tinted by the sun's colour times the strength. The rays over the SKY are scaled down (GODRAYS_SKY_SHARE): shafts are what the occluders
- *                         cast, not a second glare around the disc.
+ *                         cast, not a second glare around the disc. How much of a pixel is sky is the scene's ALPHA (PostStage.needsCoverage), not its depth: a leaf's soft edge writes no depth, so a depth
+ *                         test took it for sky and left it unlit between a lit leaf and a bright sky, a dark outline round every branch (owner, 2026-12-31).
  *
  * Colour space: the scene is display-encoded (gamma-space), the tint is retail's gamma-space sun colour, and the add happens in that space with nothing re-encoded, like the grade does.
  */
@@ -89,21 +90,23 @@ void main() {
 }
 `;
 
-/** COMPOSITE: `u_color` (unit 0, the picture so far), `u_depth` (unit 1), `u_rays` (unit 2, linear, quarter size), `u_tint` (rgb = the sun's colour times the gain times the strength), `u_skyShare`. */
+/** COMPOSITE: `u_color` (unit 0, the picture so far; its alpha is the solid world's coverage), `u_rays` (unit 2, linear, quarter size), `u_tint` (rgb = the sun's colour times the gain times the strength), `u_skyShare`. */
 export const GODRAYS_COMPOSITE_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
-uniform sampler2D u_depth;
 uniform sampler2D u_rays;
 uniform vec3 u_tint;
 uniform float u_skyShare;
 out vec4 o_color;
-${SKY}vec3 dwGrAdd( vec3 base, float r, float sky ) {
+vec3 dwGrAdd( vec3 base, float r, float sky ) {
   return base + u_tint * ( r * mix( 1.0, u_skyShare, sky ) );
+}
+vec4 dwGrPixel( vec4 s, float r ) {
+  float sky = 1.0 - clamp( s.a, 0.0, 1.0 );
+  return vec4( dwGrAdd( s.rgb, r, sky ), 1.0 ); // the coverage is spent: the canvas stays opaque
 }
 void main() {
   ivec2 p = ivec2( gl_FragCoord.xy );
   vec4 s = texelFetch( u_color, p, 0 );
   float r = texture( u_rays, gl_FragCoord.xy / vec2( textureSize( u_color, 0 ) ) ).r;
-  float sky = step( SKY_DEPTH, texelFetch( u_depth, p, 0 ).r );
-  o_color = vec4( dwGrAdd( s.rgb, r, sky ), s.a );
+  o_color = dwGrPixel( s, r );
 }
 `;

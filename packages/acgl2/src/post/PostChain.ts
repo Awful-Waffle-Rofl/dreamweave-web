@@ -60,6 +60,8 @@ export interface PostFrameApi {
    * framebuffer for the markers drawn after it. May throw (an incomplete framebuffer): the frame fails like any other pass.
    */
   begin(width: number, height: number, keepDepth: boolean): WebGLFramebuffer;
+  /** A stage of this frame reads the scene alpha as coverage (`PostStage.needsCoverage`): the host clears the scene target to alpha 0, not 1, and says so on the draw target (`DrawTarget.coverage`). Valid after `active()`; absent = false. */
+  coverage?(): boolean;
   /** Resolve, run the stages, composite onto the default framebuffer (left bound, the viewport the whole buffer). Call `Acgl2.invalidateGlState()` after. */
   end(): void;
   /**
@@ -147,6 +149,7 @@ export class PostChain implements PostFrameApi {
   private enabledN = 0;
   private wantHdr = false;
   private wantDepth = false;
+  private wantCoverage = false;
   private keepDepth = false;
   private gpu: Gpu | null = null;
   private vao: WebGLVertexArrayObject | null = null;
@@ -199,6 +202,9 @@ export class PostChain implements PostFrameApi {
   /** The scene target holds RGBA16F colour right now (set by `begin`, cleared when the targets are freed). */
   hdrTarget(): boolean { return this.gpu !== null && this.gpu.format === 'rgba16f'; }
 
+  /** A stage of this frame reads the scene alpha as coverage (set by `active()`). */
+  coverage(): boolean { return this.wantCoverage; }
+
   /** The registered stage ids in run order (enabled or not). */
   stageIds(): string[] { return this.stages.map((s) => s.id); }
 
@@ -207,7 +213,7 @@ export class PostChain implements PostFrameApi {
     let n = 0;
     const prevN = this.enabledN;
     if (this.broken) { for (let i = 0; i < prevN; i++) en[i] = null as unknown as PostStage; this.enabledN = 0; return false; }
-    let hdr = false, depth = false;
+    let hdr = false, depth = false, coverage = false;
     for (let i = 0; i < this.stages.length; i++) {
       const s = this.stages[i];
       if (!s.enabled()) continue;
@@ -216,6 +222,7 @@ export class PostChain implements PostFrameApi {
       n++;
       if (s.hdr === true) hdr = true;
       if (s.needsDepth === true) depth = true;
+      if (s.needsCoverage === true) coverage = true;
     }
     // The inline grade (every scene program grades its own colour, Frame.grade) stands in for the grade STAGE whenever nothing else on the chain needs the grade to run on the finished, blended, HDR picture:
     // the grade is the only inlineable stage enabled, no other enabled stage declares `hdr`, no diagnostics mode is on, and the twins have not failed. Alone it is the whole chain (no scene target, the
@@ -242,6 +249,7 @@ export class PostChain implements PostFrameApi {
     const on = n > 0 || this.debug === 'target' || this.debug === 'identity' || this.debug === 'depth';
     this.wantHdr = on && hdr;
     this.wantDepth = on && (depth || this.debug === 'depth');
+    this.wantCoverage = coverage;
     // Queue mode (gl/LinkQueue.ts): the frame draws on the canvas until the composite has linked, and no target is made (its status is asked) while a link is in flight.
     if (on && deferredLinks(this.gl) !== null && !this.compositesReady()) return false;
     if (on && linkInFlight(this.gl) && !this.checked.has(this.chooseFormat())) return false; // a new format's sample count and status are asked: the canvas draws until then

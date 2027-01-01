@@ -425,7 +425,7 @@ describe('the pipeline table and the executor state', () => {
         expect(a2c[i].programMulti).toBe(std[i].programMulti);
         expect(a2c[i].pass).toBe(PASS_CLIP_A2C);
         expect(a2c[i].alphaToCoverage).toBe(true);
-        expect(a2c[i].blend).toEqual({ src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE });
+        expect(a2c[i].blend).toEqual({ src: gl.ONE, dst: gl.ZERO, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA });
         expect(a2c[i].depthWrite).toBe(true);
         expect(a2c[i].depthTest).toBe(true);
         expect(a2c[i].cullBack).toBe(true);
