@@ -186,7 +186,9 @@ export class LiveProvider implements ClientProvider {
   }
 
   async done(port: ClientPort): Promise<void> {
-    if (port.role === 'staff') return;
+    // A staff tab serves the next case too, unless its character was logged out.
+    if (port.role === 'staff' && !port.gone) return;
+    for (const [as, l] of this.staff) if (l.port === port) this.staff.delete(as);
     for (const l of this.open_) {
       if (l.port !== port) continue;
       // Log out before the tab goes, so the character is not left in the world.

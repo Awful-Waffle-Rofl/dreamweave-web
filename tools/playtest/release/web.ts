@@ -5,7 +5,7 @@
  * the top and have their own test (tests/verify-release-check-web.ts).
  */
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { REPO } from '../../lib/game-session.ts';
 import { Blocked, type CaseClients, type CaseContext, type ReleaseClient } from './lib.ts';
 import { teleloc } from './cases/common.ts';
@@ -230,9 +230,15 @@ export async function relog(ctx: CaseContext, c: ReleaseClient): Promise<void> {
   await c.sleep(6000);
 }
 
-/** A picture of the client, kept with the report (the job pulls verification/release-check). */
+/** Where pictures go: beside the report (`--out`, as release-check.ts reads it), so a job that pulls the report gets them too. */
+export function picturesDir(argv: readonly string[], repo: string): string {
+  const at = argv.indexOf('--out');
+  return join(resolve((at >= 0 ? argv[at + 1] : undefined) ?? join(repo, 'verification', 'release-check')), 'pictures');
+}
+
+/** A picture of the client, kept with the report. */
 export async function snap(ctx: CaseContext, c: ReleaseClient, name: string): Promise<string> {
-  const dir = join(REPO, 'verification', 'release-check', 'pictures');
+  const dir = picturesDir(process.argv, REPO);
   mkdirSync(dir, { recursive: true });
   const path = join(dir, `${name}.png`);
   try { await c.raw.screenshot(path); ctx.log(`  picture ${path}`); } catch (e) { ctx.log(`  no picture ${name}: ${(e as Error).message}`); }
@@ -351,16 +357,32 @@ export const ASSESS_TEXTS = `(() => {
   return [...new Set([...w.querySelectorAll('canvas[data-rc-text]')].filter((e) => e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== 'hidden').map((e) => e.dataset.rcText))];
 })()`;
 
+/**
+ * True once the client has drawn a new frame of the world since the last ask: the frame loop moved on, with no portal space over the
+ * world and the tab shown (the client's own rule for a world frame, main.ts). The page must draw (`norender=0`).
+ */
+export const WORLD_FRAME = `(() => {
+  const ui = window.__ac && window.__ac.gameUI;
+  const frames = window.acDebug.frameStats().frames;
+  const before = window.__rcFrames;
+  window.__rcFrames = frames;
+  return before !== undefined && frames > before && !!ui && !ui.portalSpaceCovering && !ui.worldHiddenByPortalSpace && document.visibilityState === 'visible';
+})()`;
+
 /** An evidence string on one line: tooltips and server messages carry line breaks. */
 export const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, ' / ');
 
 const IN_WORLD = "!!(window.__acAgent && window.__acAgent.self() && window.__acAgent.status().screen === 'world')";
+/** In the world, in a document loaded after `loadPage` marked the one it left: the old page is in the world too. */
+export const LOADED = `!window.__rcOld && ${IN_WORLD}`;
+/** Longer than `loadPage` waits: the runner cuts a restore off after its limit, and this one loads a page. */
+export const PAGE_RESTORE_MS = 210_000;
 
 /** Load the address kept or built in the page itself (it may carry the login, so it never leaves the page) and wait for the world. */
 async function loadPage(c: ReleaseClient, urlExpression: string): Promise<boolean> {
-  await c.evaluate(`(() => { const to = ${urlExpression}; setTimeout(() => location.assign(to), 100); })()`);
+  await c.evaluate(`(() => { const to = ${urlExpression}; window.__rcOld = true; setTimeout(() => location.assign(to), 100); })()`);
   await c.sleep(5000);
-  return (await c.waitFor(async () => c.evaluate<boolean>(IN_WORLD).catch(() => false), 180_000)) !== null;
+  return (await c.waitFor(async () => c.evaluate<boolean>(LOADED).catch(() => false), 180_000)) !== null;
 }
 
 /**
@@ -372,7 +394,7 @@ export async function forcedPage(ctx: CaseContext, c: ReleaseClient, params: Rec
   ctx.restore('the page as it was', async (raw) => {
     const back = of(raw);
     if (!(await loadPage(back, "sessionStorage.getItem('rcBack') || location.href"))) throw new Error('the page did not come back into the world');
-  });
+  }, PAGE_RESTORE_MS);
   const set = Object.entries(params).map(([k, v]) => `u.searchParams.set(${q(k)}, ${q(v)});`).join(' ');
   ctx.require(await loadPage(c, `(() => { const u = new URL(location.href); ${set} return u.href; })()`), `the page with ${JSON.stringify(params)} did not get back into the world`);
   await c.sleep(5000);
