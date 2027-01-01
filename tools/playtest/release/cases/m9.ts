@@ -8,7 +8,7 @@ import * as M from '../mule.ts';
 const LOOKS = [{ wcid: 2491, name: 'tumerok-overlord', want: 'a weapon and a shield', blades: 1, shields: 1 }, { wcid: 46508, name: 'spectral-blade-master', want: 'two blades', blades: 2, shields: 0 }];
 export const PICTURE_DIR = 'verification/release-check/pictures';
 
-export const m9: ReleaseCase = {
+export const m9: ReleaseCase = M.watched({
   id: 'M-9',
   title: 'Shield and second weapon show',
   needs: { clients: ['staff'] },
@@ -38,4 +38,4 @@ export const m9: ReleaseCase = {
     }
     ctx.person(`shield on the arm, a blade in each hand: look at the m9-*.png pictures`);
   },
-};
+});

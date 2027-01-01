@@ -4,7 +4,7 @@ import * as M from '../mule.ts';
 
 const TUMEROK = 2485;
 
-export const m7: ReleaseCase = {
+export const m7: ReleaseCase = M.watched({
   id: 'M-7',
   title: 'Mule 46 m leash',
   needs: { clients: ['staff'] },
@@ -65,4 +65,4 @@ export const m7: ReleaseCase = {
     if (!(away > 46) || !landed) ctx.skip('it ignores the monster at 60 m', `the shot did not start right: far monster ${away.toFixed(1)} m away, your spell reached it: ${landed} (${casts.join('; ').slice(0, 200)})`);
     else ctx.check('it ignores the monster at 60 m and keeps working near you', hits.some((h) => h.target === 'Closeby') && !hits.some((h) => h.target === 'Leftbehind') && Math.max(...second) <= 46, `you hit Leftbehind ${away.toFixed(1)} m away; ${M.hitText(hits)}; mule at most ${Math.max(...second).toFixed(1)} m from you`);
   },
-};
+});

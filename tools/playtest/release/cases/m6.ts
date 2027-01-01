@@ -16,7 +16,7 @@ const tallyNames = (bs: Array<{ name: string; count: number }>): string => {
   return [...m].map(([k, n]) => `${n} cast(s) of ${k}`).join(', ') || 'none';
 };
 
-export const m6: ReleaseCase = {
+export const m6: ReleaseCase = M.watched({
   id: 'M-6',
   title: 'Ring spells on groups',
   needs: { clients: ['staff'] },
@@ -82,4 +82,4 @@ export const m6: ReleaseCase = {
     ctx.require(swung.length >= 3, `the fighter wrote ${swung.length} hit line(s) in 30 s`);
     ctx.check('a fighter never casts a ring', fighter.every((b) => b.count < RING), `${M.hitText(swung)}; casts: ${tallyNames(fighter)}`);
   },
-};
+});

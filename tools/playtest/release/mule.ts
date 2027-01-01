@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 /**
  * Release check: the Fighting Mule helper (cases M-*, I-5, I-8). Setup 2 and 3 of the test plan as functions, the summon damage
  * parser and an in-page sampler for what a chat line cannot say (where the mule stands, how many projectiles a cast released).
@@ -5,7 +6,7 @@
  * NOT sent with a pet owner (WorldObject_Networking.SendsPetOwnerToClient), so the name is what marks your own one. Its damage line
  * is Pet.FormatDamageMessage.
  */
-import type { CaseContext, ReleaseClient } from './lib.ts';
+import type { CaseContext, ReleaseClient, ReleaseCase } from './lib.ts';
 
 export const MULE_WCID = 1003160;
 export const EFFIGY_WCID = 1003152;
@@ -404,3 +405,51 @@ export interface Line { t: number; text: string }
 /** Chat lines with the page's clock, so a hit can be set beside the cast that made it. */
 export const timedLines = (c: ReleaseClient, since: number): Promise<Line[]> =>
   c.evaluate<Line[]>(`window.__acAgent.events(${Number(since)}).filter((e) => e.type === 'chat').map((e) => ({ t: Math.round(e.t ?? e.at ?? 0), text: e.text }))`);
+
+// ---- the server log ------------------------------------------------------------------------------------------------------------------
+
+/** Lines that name a mule and read like a fault but are known to be harmless. */
+export const HARMLESS_LOG = [/World watchdog poll failed/];
+const STAMP = /^\d{4}-\d\d-\d\d (\d\d):(\d\d):(\d\d)[,.](\d{3})/;
+
+const stampMs = (record: string): number => {
+  const m = STAMP.exec(record);
+  return m ? ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000 + Number(m[4]) : NaN;
+};
+
+/** Every ERROR, FATAL or exception record of a server log that names a mule: the record with the first of its stack, what the server
+ * wrote in the second before it, and the mule's next [MULE CASTS] line (its look, role and level). */
+export function muleFaults(log: string): string[] {
+  const records: string[] = [];
+  for (const line of log.split('\n')) {
+    if (STAMP.test(line) || records.length === 0) records.push(line);
+    else records[records.length - 1] += `\n${line}`;
+  }
+  return records.flatMap((r, i) => {
+    if (!/ (ERROR|FATAL) *:|Exception/.test(r) || !/Mule/i.test(r) || HARMLESS_LOG.some((h) => h.test(r))) return [];
+    const at = stampMs(r);
+    const before = records.slice(Math.max(0, i - 8), i).filter((p) => at - stampMs(p) <= 1000 && !/SLOW_TICK/.test(p)).map((p) => p.split('\n')[0]!.slice(24, 200));
+    const casts = records.slice(i + 1).find((p) => p.includes('[MULE CASTS]'));
+    return [`${r.split('\n').slice(0, 5).map((l) => l.trim()).join(' / ')} || in the second before: ${before.join(' / ') || 'nothing'} || ${casts ? casts.split('\n')[0]!.slice(24) : 'no [MULE CASTS] line after it'}`];
+  });
+}
+
+const serverLog = (): string | null => (process.env.AC_REALM_LOG ? readFileSync(process.env.AC_REALM_LOG, 'utf8') : null);
+
+/** Every mule case: it fails when the server log of its time holds a fault that names a mule, however the case itself went. */
+export function watched(kase: ReleaseCase): ReleaseCase {
+  return {
+    ...kase,
+    async run(ctx: CaseContext) {
+      const from = serverLog()?.length;
+      try {
+        await kase.run(ctx);
+      } finally {
+        if (from !== undefined) {
+          const faults = muleFaults(serverLog()!.slice(from));
+          ctx.check('no server exception or ERROR names a mule', faults.length === 0, faults.length === 0 ? 'none in the server log of this case' : `${faults.length}: ${faults[0]!.slice(0, 900)}`);
+        } else ctx.log('the server log cannot be read here, so it was not searched for mule faults');
+      }
+    },
+  };
+}

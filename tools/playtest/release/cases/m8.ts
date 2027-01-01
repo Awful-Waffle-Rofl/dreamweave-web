@@ -5,7 +5,7 @@ import * as M from '../mule.ts';
 const BOLT = 27;
 const RING = 1785;
 
-export const m8: ReleaseCase = {
+export const m8: ReleaseCase = M.watched({
   id: 'M-8',
   title: 'Summons stay on your target',
   needs: { clients: ['staff'] },
@@ -40,4 +40,4 @@ export const m8: ReleaseCase = {
       else ctx.check(`aimed at ${name}: every mule hit is on it`, hits.length >= 2 && hits.every((h) => h.target === name), `${M.hitText(hits)}; your spells hit both`);
     }
   },
-};
+});

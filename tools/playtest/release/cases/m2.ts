@@ -30,7 +30,7 @@ async function cast(ctx: CaseContext, c: ReleaseClient, spell: number, target: n
   return false;
 }
 
-export const m2: ReleaseCase = {
+export const m2: ReleaseCase = M.watched({
   id: 'M-2',
   title: 'A weapon aura leaves with the weapon',
   needs: { clients: ['staff'] },
@@ -73,4 +73,4 @@ export const m2: ReleaseCase = {
     const again = await look(c, mule);
     ctx.check('Blood Drinker did not come back', again.weapon !== null && !again.aura && again.buff, `next fighter: ${again.text}`);
   },
-};
+});

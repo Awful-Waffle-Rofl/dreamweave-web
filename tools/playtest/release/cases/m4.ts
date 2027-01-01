@@ -21,7 +21,7 @@ async function hurt(ctx: CaseContext, c: ReleaseClient, wcid: number, mule: M.Wo
   return { ok: min < full!, evidence: `${mule.name} health ${full} -> lowest ${min} with 3 x ${crowd[0]!.name}${wcid === ARCHER ? `; ${shots} arrow object(s) seen` : ''}` };
 }
 
-export const m4: ReleaseCase = {
+export const m4: ReleaseCase = M.watched({
   id: 'M-4',
   title: 'Non-human mule looks take hits',
   needs: { clients: ['staff'] },
@@ -46,10 +46,8 @@ export const m4: ReleaseCase = {
       const text = readFileSync(log, 'utf8');
       const all = text.split('\n');
       const bad = all.filter((l) => /GetEffectiveArmorVsType/.test(l));
-      const ticks = all.flatMap((l, i) => (/Monster_Tick threw for .*'s Mule/.test(l) ? [all.slice(i, i + 4).join(' ')] : []));
       ctx.require(text.length > 0, 'the server log is empty');
       ctx.check('no GetEffectiveArmorVsType exception in the server log', bad.length === 0, `${all.length} log lines; GetEffectiveArmorVsType: ${bad.length}`);
-      ctx.check('no exception from a mule tick in the server log', ticks.length === 0, ticks.length === 0 ? 'none' : `${ticks.length}: ${ticks[0]!.slice(0, 400)}`);
     }
   },
-};
+});

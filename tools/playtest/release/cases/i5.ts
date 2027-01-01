@@ -24,7 +24,7 @@ const hasBane = async (c: ReleaseClient, piece: number): Promise<boolean> => {
 };
 const isStrength = (n: string): boolean => /^Strength (Other )?VI$/.test(n);
 
-export const i5: ReleaseCase = {
+export const i5: ReleaseCase = M.watched({
   id: 'I-5',
   title: 'Monster dispels leave rare buffs on',
   needs: { clients: ['staff', 'plain'] },
@@ -94,4 +94,4 @@ export const i5: ReleaseCase = {
     const bane = await hasBane(plain, piece);
     ctx.check('the five rare buffs are still there', lost.length === 0 && bane, `after the dispel: ${left.join(', ')}; Prodigal Acid Bane on the worn piece: ${bane ? 'yes' : 'no'}; lost: ${lost.join(', ') || 'none'}`);
   },
-};
+});

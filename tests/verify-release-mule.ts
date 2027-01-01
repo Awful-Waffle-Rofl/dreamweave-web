@@ -1,6 +1,6 @@
 /** Release check: the pure part of the Fighting Mule helper (tools/playtest/release/mule.ts). No browser, no server. */
 import { describe, expect, it } from 'vitest';
-import { bursts, coordsOf, createdLines, globalPlace, groundDistance, healthValue, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
+import { bursts, coordsOf, createdLines, globalPlace, groundDistance, healthValue, muleFaults, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
 
 describe('summon damage lines (ACE Pet.FormatDamageMessage)', () => {
   it('reads a typed, a critical, an untyped and a health line', () => {
@@ -76,5 +76,26 @@ describe('the Audit channel echo of @create', () => {
       "+Realmadmin Two's Mule hits Drudge Prowler for 36 fire damage!",
     ];
     expect(createdLines(lines, '+Realmadmin Two')).toEqual([{ name: 'Drudge Prowler', guid: 0x800003e9 }]);
+  });
+});
+
+describe('server log faults that name a mule', () => {
+  const log = [
+    "2026-12-31 17:56:36,100 INFO : [CMD_AUDIT] Bob @create 185",
+    "2026-12-31 17:56:36,799 ERROR: Landblock 0x1048FFFF.TickMultiThreadedWork: Monster_Tick threw for 0x80000410:Bob's Mule [1003160 - CombatPet]",
+    'System.NullReferenceException: Object reference not set to an instance of an object.',
+    '   at ACE.Server.WorldObjects.Creature.GetMaxRange()',
+    "2026-12-31 17:56:39,463 INFO : [MULE CASTS] Bob's Mule (account 1, form 217, MeleeCaster, level 10): 2 physical attacks",
+    '2026-12-31 17:57:00,000 ERROR: World watchdog poll failed for a Mule',
+    '2026-12-31 17:57:01,000 ERROR: something else broke',
+  ].join('\n');
+
+  it('quotes the fault, the second before it and the mule line after it, and skips known and unrelated lines', () => {
+    const faults = muleFaults(log);
+    expect(faults).toHaveLength(1);
+    expect(faults[0]).toContain('Creature.GetMaxRange');
+    expect(faults[0]).toContain('@create 185');
+    expect(faults[0]).toContain('form 217, MeleeCaster');
+    expect(muleFaults("2026-12-31 17:56:05,205 INFO : [MULE CASTS] Bob's Mule (form 217)")).toEqual([]);
   });
 });

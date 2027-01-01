@@ -20,7 +20,7 @@ async function debuffs(c: ReleaseClient, guid: number): Promise<string[] | null>
   return c.evaluate<string[] | null>(`(() => { const s = window.__ac && window.__ac.combatOverlay && window.__ac.combatOverlay.store; const d = s && s.map.get(${guid >>> 0}); return d && d.length ? d.map((x) => 'spell ' + x.spellId) : null; })()`);
 }
 
-export const m5: ReleaseCase = {
+export const m5: ReleaseCase = M.watched({
   id: 'M-5',
   title: 'Hybrid opens with its debuff',
   needs: { clients: ['staff'] },
@@ -58,4 +58,4 @@ export const m5: ReleaseCase = {
     const swings = lines.filter((l) => !/\b(cold|acid|electric)\b/.test(l.text)).length;
     ctx.log(`M-5 lines: ${lines.slice(0, 12).map((l) => l.text).join(' | ')} (${swings} could be swings)`);
   },
-};
+});

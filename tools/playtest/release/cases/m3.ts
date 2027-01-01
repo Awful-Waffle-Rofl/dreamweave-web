@@ -21,7 +21,7 @@ const status = async (c: ReleaseClient): Promise<{ text: string; level: number; 
   return { text, level: s?.level ?? NaN, toNext: s?.toNext ?? null };
 };
 
-export const m3: ReleaseCase = {
+export const m3: ReleaseCase = M.watched({
   id: 'M-3',
   title: 'Owner earns XP and Luminance from the mule',
   needs: { clients: ['staff', { role: 'plain', level: 50 }] },
@@ -70,4 +70,4 @@ export const m3: ReleaseCase = {
     const nearer = after.level > before.level || (after.level === before.level && after.toNext !== null && after.toNext < before.toNext!);
     ctx.check('the mule needs less XP to its next level', nearer, `level ${before.level}, ${before.toNext} to go -> level ${after.level}, ${after.toNext} to go`);
   },
-};
+});

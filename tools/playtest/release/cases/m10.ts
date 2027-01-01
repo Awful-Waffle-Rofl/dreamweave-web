@@ -6,7 +6,7 @@ const LOOKS = [{ wcid: 44651, name: 'Pillar of Fire' }, { wcid: 28447, name: 'Bu
 const PROWLER = 192;
 const LINE = "Your mule's form has no melee attack of its own, so it fights with an improvised strike.";
 
-export const m10: ReleaseCase = {
+export const m10: ReleaseCase = M.watched({
   id: 'M-10',
   title: 'Odd mule looks can fight',
   needs: { clients: ['staff'] },
@@ -39,4 +39,4 @@ export const m10: ReleaseCase = {
     if (improvised.length > 0) ctx.check('a look without its own attack says so', true, `"${LINE}" (${improvised.join(', ')})`);
     else ctx.skip('a look without its own attack says so', 'none of the looks tried showed the improvised strike line');
   },
-};
+});

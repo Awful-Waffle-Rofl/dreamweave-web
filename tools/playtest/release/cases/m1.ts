@@ -7,7 +7,7 @@ const THIEF = 1218;
 const ZHARALIM = 11506;
 const PROWLER = 192;
 
-export const m1: ReleaseCase = {
+export const m1: ReleaseCase = M.watched({
   id: 'M-1',
   title: 'Mule role and element commands',
   needs: { clients: ['staff'] },
@@ -67,4 +67,4 @@ export const m1: ReleaseCase = {
     const zharalim = await M.say(c, '/mule role mage');
     ctx.check('Zharalim cannot be a mage', zharalim.includes('cannot be a mage: this creature has no damage spells a mule can cast.'), zharalim);
   },
-};
+});

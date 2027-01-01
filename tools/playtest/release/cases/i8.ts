@@ -2,7 +2,7 @@
 import type { CaseContext, ReleaseCase } from '../lib.ts';
 import * as M from '../mule.ts';
 
-export const i8: ReleaseCase = {
+export const i8: ReleaseCase = M.watched({
   id: 'I-8',
   title: 'Summon damage names the type',
   needs: { clients: ['staff'] },
@@ -18,4 +18,4 @@ export const i8: ReleaseCase = {
     ctx.check('a hit line with its damage type', hits.some((h) => h.type !== null), lines.slice(0, 3).join(' | ') || 'no hit line');
     ctx.check('every hit line names a type', hits.length > 0 && hits.every((h) => h.type !== null), M.hitText(hits));
   },
-};
+});
