@@ -56,6 +56,10 @@ export interface SnapControllerDeps {
   resetSizes?(ids: readonly number[]): void;
   /** Redraws the sizes that depend on the screen or on a docked edge (the docks have just been placed). */
   refit?(): void;
+  /** Brings every window not being dragged fully onto the screen; true when one moved. Saves nothing. */
+  clamp?(): boolean;
+  /** The size of a window in the layout that is not on screen: its stored one fitted, else its default. */
+  sizeOf?(windowId: number): Size | null;
   /**
    * The web client's own window rects, carried with the docks as record v2. Absent: docks only, as record v1, and
    * the three members below are not used.
@@ -84,11 +88,6 @@ export class SnapController implements WindowSnapHooks {
   private wireVersion = 1;
   private resetBeforeLoad = false;
   private resetting = false;
-  /**
-   * The size each window was last drawn at this session. A followed window's place is not written to storage, so a
-   * closed one is placed by its dock at this size when it opens again.
-   */
-  private lastSizes = new Map<number, Size>();
 
   constructor(private readonly deps: SnapControllerDeps) {
     if (!deps.rectStore) return;
@@ -100,10 +99,7 @@ export class SnapController implements WindowSnapHooks {
 
   private sizes(over?: Map<number, Size>): Map<number, Size> {
     const out = new Map<number, Size>();
-    for (const [id, r] of this.deps.rects()) {
-      out.set(id, { w: r.w, h: r.h });
-      if (r.w > 0 && r.h > 0) this.lastSizes.set(id, { w: r.w, h: r.h });
-    }
+    for (const [id, r] of this.deps.rects()) out.set(id, { w: r.w, h: r.h });
     if (over) for (const [id, s] of over) out.set(id, s);
     return out;
   }
@@ -160,12 +156,13 @@ export class SnapController implements WindowSnapHooks {
   placeFor(windowId: number, w?: number, h?: number): Pos | null {
     if (!this.isLoaded && !this.touched.has(windowId)) return null;
     if (!this.layout.windows.has(windowId)) return null;
+    // The size given, else the drawn one, else the one the host knows: a window not yet shown has its dock too.
     let over: Map<number, Size> | undefined;
-    if (w !== undefined && h !== undefined) over = new Map([[windowId, { w, h }]]);
+    if (w !== undefined && h !== undefined && w > 0 && h > 0) over = new Map([[windowId, { w, h }]]);
     else if (!this.deps.rects().has(windowId)) {
-      const last = this.deps.rectStore ? this.lastSizes.get(windowId) : undefined;
-      if (!last) return null;
-      over = new Map([[windowId, last]]);
+      const size = this.deps.sizeOf?.(windowId);
+      if (!size) return null;
+      over = new Map([[windowId, size]]);
     }
     return this.resolve(over).get(windowId) ?? null;
   }
@@ -227,6 +224,7 @@ export class SnapController implements WindowSnapHooks {
       base = { windows };
       mustSave = json === null;
     }
+    if (uncopied && this.deps.rectStore) this.deriveHiddenDocks(base);
     for (const id of this.touched) {
       const s = this.layout.windows.get(id);
       if (s) base.windows.set(id, s); else base.windows.delete(id);
@@ -247,6 +245,34 @@ export class SnapController implements WindowSnapHooks {
     this.deps.markDocksRev?.(DOCKS_REV);
     this.placeDocks();
     if (mustSave) this.save();
+  }
+
+  /**
+   * The first copy: a window that is closed or hidden at login (the panels window, the power bar, the combat window, a
+   * closed chat) docks too, from its copied place and the size the host knows for it. A window with a dock already, or
+   * with no copied place, is left alone.
+   */
+  private deriveHiddenDocks(base: UiLayout): void {
+    const drawn = this.deps.rects();
+    const screen = this.deps.screen();
+    const all = new Map<number, Rect>();
+    const hidden: number[] = [];
+    for (const id of SNAPPABLE_WINDOW_IDS) {
+      const r = drawn.get(id);
+      if (r) { if (this.deps.fallback(id)) all.set(id, r); continue; }
+      const at = this.deps.fallback(id);
+      const size = at && this.deps.sizeOf?.(id);
+      if (!at || !size) continue;
+      // Where it would be drawn: a place saved on a larger screen is brought onto this one.
+      all.set(id, { x: Math.max(0, Math.min(at.x, screen.w - size.w)), y: Math.max(0, Math.min(at.y, screen.h - size.h)), w: size.w, h: size.h });
+      if (!base.windows.has(id) && !this.touched.has(id)) hidden.push(id);
+    }
+    if (hidden.length === 0) return;
+    const derived = deriveFromPositions(all, screen);
+    for (const id of hidden) {
+      const s = derived.windows.get(id);
+      if (s && !(isFollow(s) && wouldLoop(base, id, s.to))) base.windows.set(id, s);
+    }
   }
 
   private visibleOnly(pos: Map<number, Pos>, skip?: (id: number) => boolean): Map<number, Pos> {
@@ -349,13 +375,22 @@ export class SnapController implements WindowSnapHooks {
     this.placeDocks();
   }
 
-  /** Places every dock; then sizes follow the room at each docked edge, and the docks are placed at those sizes. */
+  /**
+   * Fit, then docks, then every window not being dragged fully on screen: sizes follow the room at each docked edge,
+   * the docks are placed at those sizes, and the clamp has the last word. A window the clamp moved takes its
+   * followers with it. Saves nothing.
+   */
   private placeDocks(): void {
     const place = (): void => this.deps.applyPositions(this.visibleOnly(this.resolve(), (id) => this.dragging.has(id)));
     place();
-    if (!this.deps.refit) return;
-    this.deps.refit();
-    place();
+    if (this.deps.refit) {
+      this.deps.refit();
+      place();
+    }
+    if (this.deps.clamp?.()) {
+      place();
+      this.deps.clamp();
+    }
   }
 
   resetLayout(): void {
@@ -390,7 +425,6 @@ export class SnapController implements WindowSnapHooks {
     this.droppedBeforeLoad = false;
     this.dragging.clear();
     this.memRev = 0; // the next session may be another character's
-    this.lastSizes.clear();
     this.deps.rectStore?.clear();
     this.wireVersion = 1;
     this.resetBeforeLoad = false;

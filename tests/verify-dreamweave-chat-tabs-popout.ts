@@ -32,6 +32,7 @@ import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/ed
 import { ChatMessageType } from '../packages/shared/src/enums/ChatMessageType.js';
 import { serializeGameplayOptions, parseGameplayOptions, BinaryReader } from '@ac/network';
 import type { GameplayOptionsData } from '@ac/network';
+import { wireWindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/wireWindowSnap.js';
 
 const DOM_GLOBALS = [
   'window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event',
@@ -313,6 +314,31 @@ describe('chat tabs pop-out - tabs 1-4', () => {
     mainInput.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(r.ui.commandSourceWindowId).toBe(8);
     expect(r.ui.commandFromMainEntry).toBe(true);
+  });
+
+  it("Main's pop-out record keeps the size chosen, not the one a small screen draws", async () => {
+    const first = await buildRig();
+    first.ui.popOutChatTab('main');
+    const main = first.inst('main');
+    main.w = 400; main.h = 900; // chosen on a bigger screen; this one draws less of it
+    main.panelEl.style.height = '700px';
+    first.ui.chatContainer.appendChild(first.ui.chatTabMainLog); // as a re-rendered main window holds it
+    first.ui.mountChatTabs();
+    first.ui.persistChatTabsRecord();
+    expect(JSON.parse(domWindow.localStorage.getItem(chatTabsStorageKey(SCOPE))!).mainRect).toMatchObject({ h: 900 });
+  });
+
+  it('a tab popped out after the layout arrived is at its dock', async () => {
+    const { ui } = await buildRig();
+    const wiring = wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: () => {}, log: () => {} });
+    wiring.onPlayerDescription();
+    wiring.controller.onLayoutLoaded('{"v":1,"windows":{"2":{"h":"right","v":"bottom","dx":0,"dy":0}}}');
+    expect(ui.popOutChatTab(1)).toBe(true);
+    const el = ui.floatyChatInstances.find((i: any) => i.def.index === 1).panelEl as HTMLElement;
+    const px = (v: string): number => parseInt(v, 10);
+    expect([px(el.style.left) + px(el.style.width), px(el.style.top) + px(el.style.height)])
+      .toEqual([ui.hudScreen().w, ui.hudScreen().h]);
+    wiring.teardown();
   });
 
   it('options round trip through the real codec: visible, x/y/w/h and title of a popped-out tab', async () => {

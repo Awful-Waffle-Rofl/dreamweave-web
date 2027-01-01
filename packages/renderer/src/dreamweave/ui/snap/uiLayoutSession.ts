@@ -39,6 +39,8 @@ export interface UiLayoutSession {
   request(): boolean;
   onConnectionEvent(e: { type: string; data?: unknown }): boolean;
   save(json: string): void;
+  /** Sends the held save now; nothing held (or after teardown) sends nothing. */
+  flush(): void;
   teardown(): void;
 }
 
@@ -116,6 +118,13 @@ export function wireUiLayout(deps: UiLayoutSessionDeps): UiLayoutSession {
       serverVersion = r.version;
       deps.onLoaded(r.msg.kind === 'layout' ? r.msg.json : null, r.version);
       return true;
+    },
+    flush(): void {
+      if (pending === null) return;
+      if (timer !== null) { deps.clearTimer(timer); timer = null; }
+      const json = pending;
+      pending = null;
+      sendSave(json);
     },
     save(json: string): void {
       if (!answered) return;

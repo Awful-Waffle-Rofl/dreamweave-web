@@ -57,6 +57,8 @@ export interface PinsWindowDeps {
   loadPosition(): { x: number; y: number } | null;
   savePosition(p: { x: number; y: number }): void;
   placeFor?(w: number, h: number): { x: number; y: number } | null;
+  /** After an open, close or drag: fit, docks and the screen clamp. */
+  settled?(): void;
   snapHooks?(): WindowSnapHooks | null;
   /** Windows a window growing downward stops above and scrolls instead (the toolbar, the main chat, the panels). Asked at each redraw. */
   keepClear?(): ReadonlyArray<{ id?: number; x: number; y: number; w: number; h: number }>;
@@ -190,6 +192,7 @@ export class PinsWindow {
     this.lastHeight = -1;
     if (this.lastInput) this.render(this.lastInput);
     this.deps.onOpenChanged?.(true);
+    this.deps.settled?.();
   }
 
   /** The screen in the HUD's design px, which everything here is in (below 800x600 the HUD is drawn scaled down). */
@@ -209,7 +212,7 @@ export class PinsWindow {
     this.renameInput = null;
     this.cancelRename = null;
     this.confirmClearAll = false;
-    if (was) this.deps.onOpenChanged?.(false);
+    if (was) { this.deps.onOpenChanged?.(false); this.deps.settled?.(); }
   }
 
   /** The world session ended: the window goes; the next character's saved choice is read when it next updates. */
@@ -381,7 +384,7 @@ export class PinsWindow {
       doc: this.doc, handle: title, root: () => this.root, windowId: PINS_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
       scale: () => hudDesignScale(this.host),
       ignore: (t) => t.classList.contains('dwqp-x'),
-      moved: (r) => this.deps.savePosition({ x: r.x, y: r.y }),
+      moved: (r) => { this.deps.savePosition({ x: r.x, y: r.y }); this.deps.settled?.(); },
     });
     return title;
   }
