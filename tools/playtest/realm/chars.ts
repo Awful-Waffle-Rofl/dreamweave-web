@@ -11,7 +11,7 @@ import { DatDatabase } from '../../../packages/dat-parser/src/DatDatabase.ts';
 import { DatReader } from '../../../packages/dat-parser/src/DatReader.ts';
 import { FileDatBytes } from '../../../packages/dat-parser/src/node/FileDatBytes.ts';
 import { XpTable } from '../../../packages/dat-parser/src/file-types/XpTable.ts';
-import { adminCommand, enterWorld, gameUrl, sessionArgs } from '../../lib/game-session.ts';
+import { adminCommand, chatLine, enterWorld, gameUrl, sessionArgs } from '../../lib/game-session.ts';
 import { type CharacterSpec } from './lib.ts';
 import { sleep, waitUntil, type Ace } from './stack.ts';
 
@@ -85,7 +85,13 @@ export async function raiseAndSummon(helper: Player, target: Player, spec: Chara
 
 /** Setup 4: a level 50 or lower character takes the strap from the porter. Two Yes/No windows; there is no way back. */
 export async function makeMule(helper: Player, target: Player, spec: CharacterSpec): Promise<void> {
+  // The Marketplace recall first: a later @teleloc stays in the realm the recall arrived in, where the porter stands.
+  // A recall needs a helper whose academy recall block is already gone (the build's second pass).
+  await chatLine(helper.page, '/mp');
+  await waitSelf(helper, 'the Marketplace recall', (s) => block(s.cell) === '0X01F5', 45_000);
+  await sleep(2500);
   await adminCommand(helper.page, `@teleloc ${PORTER.loc}`);
+  await sleep(2500);
   const at = await waitSelf(helper, 'teleloc to the porter', (s) => block(s.cell) === '0X01F5');
   await adminCommand(helper.page, `@teletome ${spec.name}`);
   await waitSelf(target, `${spec.name} in the Marketplace`, (s) => block(s.cell) === block(at.cell));

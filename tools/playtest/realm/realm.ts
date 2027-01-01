@@ -27,7 +27,7 @@ type Charset = 'all' | 'min' | 'mule' | 'none';
 const SUBSETS: Record<Exclude<Charset, 'all' | 'none'>, string[]> = { min: ['admin1', 'plain275'], mule: ['admin1', 'mule'] };
 const specsFor = (set: Charset): CharacterSpec[] => set === 'none' ? [] : set === 'all' ? [...CHARACTERS] : CHARACTERS.filter((c) => SUBSETS[set].includes(c.key));
 /** Bump when the way characters are made changes, so the PCs build them again. */
-const CHARS_REVISION = 2;
+const CHARS_REVISION = 3;
 const charsDir = (set: Charset): string => join(readyDir(), 'chars', createHash('sha256').update(`${CHARS_REVISION}${JSON.stringify(specsFor(set))}`).digest('hex').slice(0, 16));
 
 const newRunDir = (): string => {
@@ -76,7 +76,6 @@ async function buildChars(set: Charset): Promise<void> {
     const xp = levelXp(datDir());
     const made: ReadyCharacter[] = [];
     let helper: Player | null = null;
-    let muleFailed = '';
     for (const spec of specsFor(set)) {
       await t.run(`chars: ${spec.key}`, async () => {
         const password = secret();
@@ -90,14 +89,12 @@ async function buildChars(set: Charset): Promise<void> {
           await raiseAndSummon(p, p, spec, xp).catch((e) => { throw new Error(`helper: ${(e as Error).message}`); });
         } else {
           await raiseAndSummon(helper, p, spec, xp);
-          // A mule that cannot be made must not cost the other characters: it is cached as a plain one, mule false.
-          if (spec.mule) await makeMule(helper, p, spec).catch((e) => { muleFailed = (e as Error).message; console.warn(`[realm] WARNING: no mule character: ${muleFailed}`); });
           await sleep(2000);
           await p.close();
           open.splice(open.indexOf(p), 1);
           ace!.send(`boot account ${spec.account}`);
         }
-        made.push({ key: spec.key, account: spec.account, password, name: spec.name, access: spec.access, level: spec.level, mule: !!spec.mule && !muleFailed });
+        made.push({ key: spec.key, account: spec.account, password, name: spec.name, access: spec.access, level: spec.level, mule: false });
       });
     }
     for (const p of open.splice(0)) await p.close();
@@ -113,10 +110,30 @@ async function buildChars(set: Charset): Promise<void> {
       const row = rows.find((r) => r[0].replace(/^\+/, '') === c.name);
       if (!row) throw new Error(`${c.name} was not saved`);
       if (Number(row[1]) < c.level) throw new Error(`${c.name} is level ${row[1]}, wanted ${c.level}`);
-      if (c.mule && row[2] !== '1') throw new Error(`${c.name} is not a mule`);
     }
     // A character that left the Training Academy by command keeps its recall block until this is gone.
     mysql.exec('DELETE b FROM biota_properties_bool b JOIN `character` c ON c.id = b.object_Id WHERE b.type = 107;', ['ace_shard']);
+    // Second pass, now that recalls work: the mule. One that cannot be made must not cost the other characters, so it
+    // is cached as a plain one (mule false).
+    const mule = specsFor(set).find((s) => s.mule);
+    if (mule) {
+      await t.run('chars: mule conversion', async () => {
+        const who = (key: string): ReadyCharacter => made.find((c) => c.key === key)!;
+        await ace!.start();
+        const helper = await login({ base, bridge, account: who('admin1').account, password: who('admin1').password });
+        open.push(helper);
+        const target = await login({ base, bridge, account: who(mule.key).account, password: who(mule.key).password });
+        open.push(target);
+        await makeMule(helper, target, mule);
+        for (const p of open.splice(0)) await p.close();
+        await ace!.shutdown();
+        const done = mysql!.exec(`SELECT COUNT(*) FROM biota_properties_bool WHERE type = 9023 AND value = 1;`, ['ace_shard']).trim();
+        if (done !== '1') throw new Error(`the shard holds ${done} mules, wanted 1`);
+        who(mule.key).mule = true;
+      }).catch((e) => console.warn(`[realm] WARNING: no mule character: ${(e as Error).message}`));
+      for (const p of open.splice(0)) await p.close();
+      await ace!.shutdown();
+    }
     await mysql.stop();
     const part = `${final}.part`;
     rmSync(part, { recursive: true, force: true });
