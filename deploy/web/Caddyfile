@@ -19,10 +19,6 @@
 	# The world map set (docs/world-map-set.md): images are named by content hash, the pointer is not.
 	header /worldmap/v1/*.jpg Cache-Control "public, max-age=31536000, immutable"
 	header /worldmap/v1/pointer.json Cache-Control "no-cache"
-	# Guide clips (docs/guide-clips.md): video and poster are named by content hash, the set file is not.
-	header /guides/v1/*.mp4 Cache-Control "public, max-age=31536000, immutable"
-	header /guides/v1/*.jpg Cache-Control "public, max-age=31536000, immutable"
-	header /guides/v1/clips.json Cache-Control "no-cache"
 	header /version.json Cache-Control "no-store"
 	# DreamWeave fork: hidden from search engines unless entrypoint.sh says open (fails closed: unset is noindex).
 	@noindex expression `{env.ACJS_INDEXING} != "open"`
