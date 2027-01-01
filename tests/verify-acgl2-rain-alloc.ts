@@ -77,13 +77,13 @@ describe('rain drops: nothing per frame', () => {
     const a = r.a as unknown as { world: unknown; frameCamera: Float64Array; rainFrame(f: unknown, w: unknown): void };
     const n = new Int32Array(1);
     const step = (): void => {
-      input.cameraPos[0] = a.frameCamera[0] = (n[0]! / 10 & 1) === 0 ? 104 : 106; // across the step at 105 every 10th frame
+      input.cameraPos[0] = a.frameCamera[0] = (n[0]! / 10 & 1) === 0 ? 100 : 110; // a whole step, past the hold, every 10th frame
       n[0] = n[0]! + 1;
       a.rainFrame(input, a.world);
     };
     for (let i = 0; i < 3; i++) { r.a.beginFrame(input); r.a.drawSky(target, 0); r.a.drawOpaque(target); r.a.drawSky(target, 1); r.a.drawAlpha(target); }
     for (let i = 0; i < 40; i++) step();
-    const before = r.a.rainStats!.coverDraws;
+    const before = r.a.rainStats!.coverDraws, from = n[0]!;
     r.fake.setQuiet(true);
     try {
       // The redraw path runs on every 10th call only, so it takes ten times the warm-up to tier it up as far as a per-frame one (README "Allocation rules").
@@ -93,7 +93,9 @@ describe('rain drops: nothing per frame', () => {
       const ctl = positiveControl({ frames: 200 });
       expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     } finally { r.fake.setQuiet(false); }
-    expect(r.a.rainStats!.coverDraws - before).toBeGreaterThan(2000); // one in ten of the probed frames drew
+    const steps = n[0]! - from;
+    expect(steps).toBeGreaterThan(200_000);
+    expect(Math.abs(r.a.rainStats!.coverDraws - before - steps / 10)).toBeLessThanOrEqual(1); // one in ten of the probed frames drew
     expect(r.a.rainStats!.coverRecords).toBe(20);
   }, 300_000);
 });

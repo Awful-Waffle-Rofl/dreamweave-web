@@ -105,7 +105,7 @@ describe('the map and the drops agree', () => {
     });
   }
 
-  it('every drop of the box is inside the map, at every yaw and with the camera anywhere in its 10 m step', () => {
+  it('every drop of the box is inside the map, at every yaw and with the camera up to 6 m off the drawn centre on every axis', () => {
     const s = scene();
     s.linked();
     const pass = (s.r.a as unknown as { rain: { centre: Float32Array; coverAt: Float32Array; coverShear: Float32Array } }).rain;
@@ -116,8 +116,8 @@ describe('the map and the drops agree', () => {
       const dot = (a: V3): number => a[0] * cam[0] + a[1] * cam[1] + a[2] * cam[2];
       return new Float64Array([r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0, -dot(r), -dot(u), dot(f), 1]);
     };
-    const offsets = [-4.999, 0, 4.999];
-    let worst = 0, checked = 0;
+    const offsets = [-6, 0, 6]; // half a step and the hold: as far as a drawn centre is kept
+    let worst = 0, checked = 0, low = 1, high = 0;
     for (const dx of offsets) for (const dy of offsets) for (const dz of offsets) for (let deg = 0; deg < 360; deg += 10) {
       const cam: V3 = [NEAR[0] + dx, NEAR[1] + dy, NEAR[2] + dz];
       const pitch = ((deg / 10) % 3 - 1) * 1.4;
@@ -126,11 +126,16 @@ describe('the map and the drops agree', () => {
       for (let corner = 0; corner < 8; corner++) {
         const p = [0, 1, 2].map((k) => pass.centre[k]! + ((corner >> k & 1) - 0.5) * RAIN_BOX_M[k]!);
         const st = rainCoverSt(p, pass.coverShear, pass.coverAt);
+        const depth = pass.coverAt[2]! - p[1]! / DEPTH_RANGE_M;
+        low = Math.min(low, depth); high = Math.max(high, depth);
         worst = Math.max(worst, Math.abs(st[0] - 0.5), Math.abs(st[1] - 0.5));
         checked++;
       }
     }
     expect(checked).toBe(27 * 36 * 8);
+    expect(s.r.a.rainStats!.coverDraws).toBe(1); // the one map drawn at the start served every pose: the camera really was off its centre
+    expect(low).toBeGreaterThan(0);
+    expect(high).toBeLessThan(1); // and every drop is within the map's height range
     expect(worst).toBeLessThan(0.5);
     expect(worst).toBeGreaterThan(0.4); // the corners do come near the edge: a smaller map would fail
   });
@@ -220,16 +225,33 @@ describe('when the map is drawn again', () => {
     expect(draws(s)).toBe(1);
     s.now.at[0] = 104.9; s.run();
     expect(draws(s)).toBe(1);
-    s.now.at[0] = 105.1; s.run(); s.run();
+    s.now.at[0] = 106.1; s.run(); s.run();
     expect(draws(s)).toBe(2);
-    s.now.at[1] = 55.1; s.run(); s.run();
+    s.now.at[1] = 56.1; s.run(); s.run();
     expect(draws(s)).toBe(3);
-    s.now.at[2] = 94.9; s.run(); s.run();
+    s.now.at[2] = 93.9; s.run(); s.run();
     expect(draws(s)).toBe(4);
     s.run({ rain: wind(3, 1.5) }); s.run({ rain: wind(3, 1.5) });
     expect(draws(s)).toBe(5);
     s.run({ rain: { ...wind(3, 1.5), fallMps: 6 } });
     expect(draws(s)).toBe(6);
+  });
+
+  it('not while the camera rocks across a step line, in x, y or z; once when it is more than 1 m past the line', () => {
+    const s = scene();
+    s.part(s.chain(6), [8, 0, 0], PART_BUILDING);
+    s.linked();
+    let expected = 1;
+    expect(draws(s)).toBe(expected);
+    for (const axis of [0, 1, 2]) {
+      const line = NEAR[axis]! + 5;
+      for (let i = 0; i < 10; i++) { s.now.at[axis] = line + (i % 2 === 0 ? -0.5 : 0.5); s.run(); }
+      expect(draws(s), `rocking, axis ${axis}`).toBe(expected);
+      s.now.at[axis] = line + 1.1; s.run(); s.run();
+      expect(draws(s), `past the hold, axis ${axis}`).toBe(++expected);
+      s.now.at[axis] = line - 0.5; s.run(); // back over the line: the new centre is held in turn
+      expect(draws(s), `back, axis ${axis}`).toBe(expected);
+    }
   });
 
   it('once after a static part is added or freed, no sooner than 250 ms after the last drawing', () => {
@@ -349,7 +371,7 @@ describe('the sun shadow in the same frame', () => {
       s.part(s.chain(3), [0, 0, -8], PART_SCENERY);
       s.run({ rain }); s.run({ rain });
       return [0, 1].map(() => {
-        s.now.at[0] = s.now.at[0] === 100 ? 106 : 100; // the cover draws again in both of the frames compared
+        s.now.at[0] = s.now.at[0] === 100 ? 107 : 100; // the cover draws again in both of the frames compared
         s.r.a.beginFrame(s.t.frameWith({ ...frame(s.now.at), rain }));
         const from = s.r.fake.log.length;
         const records = s.r.a.drawShadowCasters(1024, MAP);

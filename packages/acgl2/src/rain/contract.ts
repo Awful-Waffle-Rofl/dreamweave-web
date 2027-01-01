@@ -25,6 +25,8 @@ export const RAIN_MAX_DROPS = 20000;
 export const RAIN_COVER_SIDE_M = 80;
 export const RAIN_COVER_TEXELS = 512;
 export const RAIN_COVER_STEP_M = 10;
+/** A drawn map keeps its centre on an axis until the camera is this far past the step line there, so a camera rocking on a line does not draw every frame. */
+export const RAIN_COVER_HOLD_M = 1;
 export const RAIN_COVER_DOWN_M = 20;
 export const RAIN_COVER_UP_M = 110;
 export const RAIN_COVER_MIN_MS = 250;

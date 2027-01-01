@@ -4,7 +4,7 @@
  *
  * The map is a shear. With `kx = windX / fall` and `kz = windZ / fall`, a point (x, y, z) lands at `u = x + kx * (y - yr)`, `v = z + kz * (y - yr)`, so every point of one drop path lands on one texel,
  * and the depth is the height (0 at the top of the range, 1 at its bottom): LESS keeps the highest thing. Its centre (cu, cv) and reference height yr are the camera snapped to RAIN_COVER_STEP_M, a whole
- * number of texels, so a texel never moves in the world. Both matrices are worked out in doubles from differences, so no absolute world coordinate reaches float32.
+ * number of texels, so a texel never moves in the world; each of the three keeps its drawn value until the camera is RAIN_COVER_HOLD_M past the step line. Both matrices are worked out in doubles from differences, so no absolute world coordinate reaches float32.
  *
  * The casters are the static parts of 1 m and more (PartCaster.ts far cascade) that are neither scenery nor in the dynamic band, drawn with the sun shadow's caster program: the owner (`Acgl2`) does the
  * uploads and the draw; this class holds the map, the list and the transforms. Nothing allocates per frame once the list has its working size and the map exists.
@@ -19,12 +19,14 @@ import { PART_SCENERY } from '../world/PartFlags.js';
 import type { World } from '../world/World.js';
 import { REC_INTS } from '../draw/Executor.js';
 import { PIPE_SHADOW, PIPE_SHADOW_CLIP } from '../draw/Pipelines.js';
-import { RAIN_COVER_DOWN_M, RAIN_COVER_MIN_MS, RAIN_COVER_SIDE_M, RAIN_COVER_STEP_M, RAIN_COVER_TEXELS, RAIN_COVER_UP_M } from './contract.js';
+import { RAIN_COVER_DOWN_M, RAIN_COVER_HOLD_M, RAIN_COVER_MIN_MS, RAIN_COVER_SIDE_M, RAIN_COVER_STEP_M, RAIN_COVER_TEXELS, RAIN_COVER_UP_M } from './contract.js';
 
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 /** The cells of `RainCover.map` (and the first five of `want`). */
 const CU = 0, CV = 1, YR = 2, KX = 3, KZ = 4, DRAWN_AT = 5;
 const RANGE_M = RAIN_COVER_UP_M + RAIN_COVER_DOWN_M;
+/** How far the camera may be from a drawn map's centre (or reference height) on an axis before that axis is snapped again. */
+const HOLD_M = RAIN_COVER_STEP_M / 2 + RAIN_COVER_HOLD_M;
 
 export class RainCover {
   /** The frame's clock in seconds (NaN: there is none), written by the owner before `stale`. */
@@ -96,9 +98,11 @@ export class RainCover {
    */
   stale(revision: number, vel: Float64Array, cam: Float64Array, every: boolean): boolean {
     const w = this.want, m = this.map, fall = -vel[1]!;
-    w[CU] = Math.round(cam[0]! / RAIN_COVER_STEP_M) * RAIN_COVER_STEP_M;
-    w[CV] = Math.round(cam[2]! / RAIN_COVER_STEP_M) * RAIN_COVER_STEP_M;
-    w[YR] = Math.round(cam[1]! / RAIN_COVER_STEP_M) * RAIN_COVER_STEP_M;
+    // Each axis on its own: the drawn value while the camera is near it, else the camera snapped.
+    const du = cam[0]! - m[CU]!, dv = cam[2]! - m[CV]!, dy = cam[1]! - m[YR]!, drawn = this.drawn;
+    w[CU] = drawn && du <= HOLD_M && du >= -HOLD_M ? m[CU]! : Math.round(cam[0]! / RAIN_COVER_STEP_M) * RAIN_COVER_STEP_M;
+    w[CV] = drawn && dv <= HOLD_M && dv >= -HOLD_M ? m[CV]! : Math.round(cam[2]! / RAIN_COVER_STEP_M) * RAIN_COVER_STEP_M;
+    w[YR] = drawn && dy <= HOLD_M && dy >= -HOLD_M ? m[YR]! : Math.round(cam[1]! / RAIN_COVER_STEP_M) * RAIN_COVER_STEP_M;
     w[KX] = vel[0]! / fall;
     w[KZ] = vel[2]! / fall;
     if (!this.drawn || every) return true;
