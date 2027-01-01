@@ -33,14 +33,22 @@ export const m5: ReleaseCase = M.watched({
     await M.dress(c, target!.guid, { resist: 0.3, harmless: true });
     const owner = (await c.self()).name;
     const mark = await c.mark();
-    const mule = await M.summon(ctx, c);
+    const mule = await M.summon(ctx, c, 0);
     await M.startSampler(c, mule.guid);
     const mine = async (): Promise<M.Line[]> => (await M.timedLines(c, mark)).filter((l) => M.muleHits([l.text], owner).length > 0);
-    ctx.require(await c.waitFor(async () => (await mine()).length > 0, 30_000), 'the mule wrote no hit line in 30 s');
-    const atFirst = (await debuffs(c, target!.guid)) ?? [];
-    const hitsThen = (await mine()).length;
-    let later: string[] = atFirst;
-    if (later.length === 0) await c.waitFor(async () => { later = (await debuffs(c, target!.guid)) ?? []; return later.length > 0; }, 15_000);
+    // Read the debuff over and over, counting the hit lines before each reading: a reading that shows none after a hit is the fault.
+    let hitsBefore = 0;
+    let found: string[] = [];
+    let missedAfterHit = 0;
+    await c.waitFor(async () => {
+      const hits = (await mine()).length;
+      const now = (await debuffs(c, target!.guid)) ?? [];
+      if (now.length === 0) { if (hits > 0) missedAfterHit = hits; return false; }
+      found = now;
+      hitsBefore = hits;
+      return true;
+    }, 30_000);
+    ctx.require((await c.waitFor(async () => (await mine()).length > 0, 20_000)) !== null, 'the mule wrote no hit line');
     await c.sleep(20_000);
     const lines = await mine();
     const gaps = lines.slice(1).map((l, i) => l.t - lines[i]!.t);
@@ -48,9 +56,9 @@ export const m5: ReleaseCase = M.watched({
     const { seen } = await M.readSampler(c);
     const summary = M.bursts(seen).slice(0, 12).map((b) => `${b.name} x${b.count}`).join(', ');
     ctx.person('after the Vulnerability, its strongest damage spell, then swings and spells mixed');
-    if (atFirst.length > 0 && hitsThen <= 1) ctx.check('a Vulnerability is on the target by the first damage', true, `${atFirst.join(', ')}, read with ${hitsThen} mule hit line(s) so far`);
-    else if (atFirst.length === 0 && later.length > 0) ctx.check('a Vulnerability is on the target by the first damage', false, `none at the first damage; ${later.join(', ')} only later`);
-    else ctx.skip('a Vulnerability is on the target by the first damage', atFirst.length > 0 ? `${atFirst.join(', ')} was read only after ${hitsThen} hit lines, so the order is not known` : `no debuff was ever read; last @getenchantments answer: ${lastEnchantments}`);
+    if (missedAfterHit > 0) ctx.check('a Vulnerability is on the target by the first damage', false, `${missedAfterHit} mule hit(s) were written and the target still had none; later: ${found.join(', ') || 'never'}`);
+    else if (found.length > 0 && hitsBefore <= 1) ctx.check('a Vulnerability is on the target by the first damage', true, `${found.join(', ')}, first read with ${hitsBefore} mule hit line(s) written, and no reading after a hit showed none`);
+    else ctx.skip('a Vulnerability is on the target by the first damage', found.length > 0 ? `${found.join(', ')} was first read after ${hitsBefore} hit lines, so the order is not known` : `no debuff was ever read; last @getenchantments answer: ${lastEnchantments}`);
     ctx.check('it keeps fighting without standing still', lines.length >= 8 && longest <= 6000, `${lines.length} mule hits in about 30 s, longest gap ${longest} ms; projectiles: ${summary || 'none'}`);
     ctx.log(`M-5 lines: ${lines.slice(0, 12).map((l) => l.text).join(' | ')}`);
   },

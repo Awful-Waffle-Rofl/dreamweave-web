@@ -216,7 +216,7 @@ export async function setLook(ctx: CaseContext, c: ReleaseClient, wcid: number):
 }
 
 /** Summon the fighting mule (`/mule`, outdoors away from the peaceful areas), waiting out the combat lockouts. */
-export async function summon(ctx: CaseContext, c: ReleaseClient): Promise<WorldThing> {
+export async function summon(ctx: CaseContext, c: ReleaseClient, settleMs = 1500): Promise<WorldThing> {
   let lines: string[] = [];
   for (let tries = 0; tries < 6; tries++) {
     const old = await findMule(c);
@@ -226,7 +226,7 @@ export async function summon(ctx: CaseContext, c: ReleaseClient): Promise<WorldT
     if (/summoned .* too recently|too busy/i.test(lines.join(' '))) { await c.sleep(3000); continue; }
     let mule: WorldThing | null = null;
     await c.waitFor(async () => { mule = await findMule(c); return mule !== null && (old === null || mule.guid !== old.guid); }, 8000);
-    if (mule) { await c.sleep(1500); return mule; }
+    if (mule) { await c.sleep(settleMs); return mule; }
     await c.sleep(3000);
   }
   ctx.require(false, `no mule appeared after /mule: ${lines.join(' | ') || 'no answer'}`);

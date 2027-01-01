@@ -44,12 +44,17 @@ export const m8: ReleaseCase = M.watched({
         await c.waitFor(async () => { landed = (await M.timedLines(c, mark)).find((l) => yours(l.text, name, 'Harm Other'))?.t ?? null; return landed !== null; }, 5000);
       }
       if (landed === null) { ctx.skip(`aimed at ${name}`, `your aimed spell never landed on it: ${said.join('; ').slice(0, 200)}`); continue; }
-      said.push(await c.evaluate<string>(`window.__acAgent.cast(${RING}, null).then((r) => r.message)`));
-      await c.sleep(9000);
+      const ringed: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        await c.sleep(1800);
+        ringed.push(await c.evaluate<string>(`window.__acAgent.cast(${RING}, null).then((r) => r.message)`));
+        if ((await c.waitFor(async () => { const l = await M.timedLines(c, mark); return [FIRST.name, SECOND.name].every((n) => l.some((x) => x.t >= landed! + 1500 && yours(x.text, n))); }, 2500)) !== null) break;
+      }
+      await c.sleep(4000);
       const held = (await M.timedLines(c, mark)).filter((l) => l.t >= landed! + 1500 && l.t <= landed! + 9000);
       const hits = held.flatMap((l) => M.muleHits([l.text], owner));
       const ringHit = [FIRST.name, SECOND.name].filter((n) => held.some((l) => yours(l.text, n)));
-      if (ringHit.length < 2) ctx.skip(`aimed at ${name}: the ring hits both`, `your ring's lines within 9 s of the bolt name only ${ringHit.join(', ') || 'none'}: ${said.join('; ').slice(0, 200)}`);
+      if (ringHit.length < 2) ctx.skip(`aimed at ${name}: the ring hits both`, `your ring's lines within 9 s of the bolt name only ${ringHit.join(', ') || 'none'}; the ring's answer: ${ringed.join(' / ').replace(/\n/g, ' ').slice(0, 300)}`);
       else if (hits.length < 2) ctx.skip(`aimed at ${name}: every mule hit is on it`, `only ${hits.length} mule hit line(s) from 1.5 s to 9 s after the aimed spell landed`);
       else ctx.check(`aimed at ${name}: every mule hit is on it`, hits.every((h) => h.target === name), `${M.hitText(hits)} from 1.5 s to 9 s after your aimed spell landed; your ring hit both`);
     }

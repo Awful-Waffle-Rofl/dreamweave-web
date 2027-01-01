@@ -67,7 +67,7 @@ export const i5: ReleaseCase = M.watched({
     const trail: string[] = [];
     let piece = 0;
     // The longer-lasting ones first; the two crystals last, so they are still on at the dispel.
-    for (const wcid of [30181, 52023, 52025, 43473, 43474]) {
+    for (const wcid of [30181, 52023, 52025, 43474, 43473]) {
       const { buff } = RARES.find((r) => r.wcid === wcid)!;
       const mark = await plain.mark();
       const used = await M.useItem(plain, held.get(wcid)!);
@@ -85,6 +85,7 @@ export const i5: ReleaseCase = M.watched({
     await M.say(staff, `@castspell ${STRENGTH}`, 300);
     ctx.require(await plain.waitFor(async () => (await buffs(plain)).some(isStrength), 10_000), `the ordinary buff did not land: ${await state()}`);
     const before = await state();
+    const readAt = Date.now();
     const all = await buffs(plain);
     const named = RARES.flatMap((r) => (r.buff ? [r.buff] : []));
 
@@ -96,13 +97,18 @@ export const i5: ReleaseCase = M.watched({
       gone = (await plain.waitFor(async () => !(await buffs(plain)).some(isStrength), 4000)) !== null;
     }
     const left = await buffs(plain);
+    const elapsed = (Date.now() - readAt) / 1000;
     const bane = await hasBane(plain, piece);
     const dispel = (await plain.linesSince(mark)).filter((l) => /dispel|casts|resist/i.test(l)).slice(-3).join(' | ');
     ctx.require(named.every((n) => all.includes(n)), `not all rare buffs were on before the dispel. ${trail.join('; ')}; before the dispel: ${before}`);
     ctx.require(gone, `the ordinary buff never went: ${dispel || 'no line'}; buffs ${left.join(', ')}`);
     ctx.require((await plain.self()).dead === false && !(await plain.linesSince(mark)).some((l) => /You died|Vitae/.test(l)), 'the plain character died, so the buffs that went say nothing about the dispel');
     ctx.check('the ordinary buff is gone', !left.some(isStrength), `before: ${before}; ${dispel}`);
-    const lost = named.filter((n) => !left.includes(n));
-    ctx.check('the five rare buffs are still there', lost.length === 0 && bane, `after the dispel: ${left.join(', ')}; Prodigal Acid Bane on the worn piece: ${bane ? 'yes' : 'no'}; lost: ${lost.join(', ') || 'none'}`);
+    const secondsLeft = (n: string): number => Number(new RegExp(`${n} (\\d+)s`).exec(before)?.[1] ?? 0);
+    const missing = named.filter((n) => !left.includes(n));
+    const lost = missing.filter((n) => secondsLeft(n) > elapsed + 2);
+    ctx.require(/dispels:/.test(dispel), `no dispel line: ${dispel || 'none'}`);
+    ctx.check('the dispel names no rare buff', !named.some((n) => dispel.includes(n)) && !/Prodigal/.test(dispel), dispel);
+    ctx.check('the five rare buffs are still there', lost.length === 0 && bane, `after the dispel (${elapsed.toFixed(0)} s after the last reading): ${left.join(', ')}; Prodigal Acid Bane on the worn piece: ${bane ? 'yes' : 'no'}; ran out on their own: ${missing.map((n) => `${n} (had ${secondsLeft(n)} s)`).join(', ') || 'none'}; lost: ${lost.join(', ') || 'none'}`);
   },
 });

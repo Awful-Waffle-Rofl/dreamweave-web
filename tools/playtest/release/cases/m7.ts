@@ -3,7 +3,7 @@ import type { CaseContext, ReleaseCase } from '../lib.ts';
 import * as M from '../mule.ts';
 
 const TUMEROK = 2485;
-const HARM = 1176; // Harm Other VI: no projectile, so no ground in the way
+const ARC = 2744; // Flame Arc VI: it arcs over the ground a flat bolt hits
 
 export const m7: ReleaseCase = M.watched({
   id: 'M-7',
@@ -23,7 +23,7 @@ export const m7: ReleaseCase = M.watched({
     ctx.person('walking away from a mule during a mule duel');
 
     const [far] = await M.create(ctx, c, M.TOUGH);
-    await M.dress(c, far!.guid, { name: 'Leftbehind', harmless: true, still: true });
+    await M.dress(c, far!.guid, { name: 'Leftbehind', resist: 0.02, harmless: true, still: true });
     let mark = await c.mark();
     let mule = await M.summon(ctx, c);
     const engaged = await M.collectHits(c, mark, 2, 30_000);
@@ -52,7 +52,8 @@ export const m7: ReleaseCase = M.watched({
     // A second monster beside the mule, and the first 60 m away: shoot the far one.
     const [near] = await M.create(ctx, c, M.TOUGH);
     await M.dress(c, near!.guid, { name: 'Closeby', harmless: true });
-    await M.say(c, `@addspell ${HARM}`);
+    await M.say(c, `@addspell ${ARC}`);
+    await M.runTo(c, start.x, start.y + 51); // still past the leash, inside an arc's reach
     const wand = await M.ci(ctx, c, 2472);
     await c.evaluate(`window.__acAgent.equip(${wand}).then((r) => r.message)`);
     await c.sleep(2000);
@@ -60,13 +61,13 @@ export const m7: ReleaseCase = M.watched({
     await M.startSampler(c, mule.guid);
     mark = await c.mark();
     const casts: string[] = [];
-    for (let i = 0; i < 3; i++) { casts.push(await c.evaluate<string>(`window.__acAgent.cast(${HARM}, ${far!.guid >>> 0}).then((r) => r.message)`)); await c.sleep(5000); }
+    for (let i = 0; i < 3; i++) { casts.push(await c.evaluate<string>(`window.__acAgent.cast(${ARC}, ${far!.guid >>> 0}).then((r) => r.message)`)); await c.sleep(5000); }
     const shot = await c.linesSince(mark);
     const hits = M.muleHits(shot, owner);
     const second = (await M.readSampler(c)).track.filter((s) => s.mule !== null).map((s) => M.groundDistance(s.mule!, s.me));
     const farNow = (await M.things(c)).find((t) => t.guid === far!.guid);
     const away = farNow ? M.groundDistance(farNow, await M.me(c)) : NaN;
-    const landed = shot.some((l) => /^(\([a-z]+\) )?(With |You )/.test(l) && /Leftbehind/.test(l) && /Harm|drain/.test(l));
+    const landed = shot.some((l) => /^(\([a-z]+\) )?(With |You )/.test(l) && /Leftbehind/.test(l) && /Flame Arc/.test(l));
     if (!(away > 46) || !landed) ctx.skip('it ignores the monster at 60 m', `the shot did not start right: far monster ${away.toFixed(1)} m away, your spell reached it: ${landed} (${casts.join('; ').slice(0, 200)})`);
     else ctx.check('it ignores the monster at 60 m and keeps working near you', hits.some((h) => h.target === 'Closeby') && !hits.some((h) => h.target === 'Leftbehind') && Math.max(...second) <= 46, `you hit Leftbehind ${away.toFixed(1)} m away; ${M.hitText(hits)}; mule at most ${Math.max(...second).toFixed(1)} m from you`);
   },
