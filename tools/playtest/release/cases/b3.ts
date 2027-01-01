@@ -5,8 +5,8 @@
  */
 import { MATERIAL_NAMES } from '../../../../packages/shared/src/loot/MaterialTypes.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { handOver, teleloc } from './common.ts';
-import { countOf, hookText, hoverItem, materialName, materialNameProblem, press, select, snap, staffTargets, until, visibleTexts } from '../web.ts';
+import { handOver, recall, teleloc } from './common.ts';
+import { countOf, createMonster, FAR_SPOT, hookText, nearbyGuid, hoverItem, materialName, materialNameProblem, press, select, snap, staffTargets, until, visibleTexts } from '../web.ts';
 
 const LINEN_WCID = 20987;
 const MONSTER_WCID = 4212;
@@ -72,15 +72,14 @@ function doubled(texts: string[]): string[] {
 
 async function corpse(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
   // A far spot of the staff's own, so nobody else stands by the monster.
-  await staff.send('@tele 82.0N, 62.0E', { timeoutMs: 3000, quietMs: 800 });
-  await staff.sleep(8000);
+  await recall(ctx, staff, '/mp', 0x01f5);
+  await teleloc(ctx, staff, FAR_SPOT);
   await hookText(staff);
-  await staff.send(`@create ${MONSTER_WCID}`, { timeoutMs: 3000, quietMs: 600 });
-  const mob = await until<number>(staff, `(() => { const o = window.__acAgent.observe({ radius: 30 }).nearby.find((x) => x.name === '${MONSTER}'); return o ? o.guid : null; })()`, 10_000);
-  if (!mob) return ctx.skip('on a corpse', `@create ${MONSTER_WCID} made no ${MONSTER}`);
+  const mob = await createMonster(ctx, staff, MONSTER_WCID);
+  if (!mob) return ctx.skip('on a corpse', `@create ${MONSTER_WCID} made nothing`);
   await select(staff, mob);
   await staff.send('@smite', { timeoutMs: 4000, quietMs: 1000 });
-  const body = await until<number>(staff, `(() => { const o = window.__acAgent.observe({ radius: 30 }).nearby.find((x) => x.name === 'Corpse of ${MONSTER}'); return o ? o.guid : null; })()`, 20_000);
+  const body = await until<number>(staff, nearbyGuid(`Corpse of ${MONSTER}`), 20_000);
   if (!body) return ctx.skip('on a corpse', 'no corpse after @smite');
   const used = await staff.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.use(${body})`);
   await staff.sleep(5000);
@@ -94,6 +93,7 @@ async function corpse(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
 }
 
 async function vendor(ctx: CaseContext, staff: ReleaseClient, c: ReleaseClient): Promise<void> {
+  await recall(ctx, staff, '/mp', 0x01f5);
   await teleloc(ctx, staff, VENDOR);
   await staff.send(`@teletome ${c.name}`, { timeoutMs: 3000, quietMs: 500 });
   if (!(await c.waitFor(async () => ((await c.self()).cell >>> 16) === (VENDOR.cell >>> 16), 25_000))) return ctx.skip('at a vendor', 'the plain character did not arrive at the vendor');

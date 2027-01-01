@@ -4,7 +4,8 @@
  * element (pointer events switched on for the reading) must be that text itself. A picture goes with it.
  */
 import type { CaseContext, ReleaseCase } from '../lib.ts';
-import { hookText, press, select, snap, until } from '../web.ts';
+import { recall, teleloc } from './common.ts';
+import { createMonster, FAR_SPOT, hookText, press, select, snap, until } from '../web.ts';
 
 const WCID = 23205;
 /** Drawn texts holding a health of a million or more, with what lies on top at five points along each. */
@@ -31,19 +32,13 @@ export const b4: ReleaseCase = {
   timeLimitS: 180,
   async run(ctx: CaseContext) {
     const c = ctx.staff;
-    await c.send('@tele 82.0N, 62.0E', { timeoutMs: 3000, quietMs: 800 });
-    await c.sleep(8000);
+    // A far outdoor spot of the case's own, so nobody else stands by the monster.
+    await recall(ctx, c, '/mp', 0x01f5);
+    await teleloc(ctx, c, FAR_SPOT);
     ctx.restore('back to the Marketplace', (raw) => raw.staff.send('/mp', { timeoutMs: 3000, quietMs: 800 }));
     await hookText(c);
-    const find = `(() => { const o = window.__acAgent.observe({ radius: 40 }).nearby.find((x) => /Monouga/.test(x.name) && !/Corpse/.test(x.name)); return o ? o.guid : null; })()`;
-    await c.send(`@create ${WCID}`, { timeoutMs: 3000, quietMs: 600 });
-    const mob = await until<number>(c, find, 10_000);
-    ctx.require(mob, `@create ${WCID} made no Monouga`);
-    ctx.restore('delete the Monouga', async (raw) => {
-      await raw.staff.evaluate(`window.__acAgent.select(${mob})`);
-      await raw.staff.sleep(800);
-      await raw.staff.send('@delete', { timeoutMs: 3000, quietMs: 800 });
-    });
+    const mob = await createMonster(ctx, c, WCID);
+    ctx.require(mob, `@create ${WCID} made nothing`);
     await select(c, mob);
     await press(c, 'Examine Selected Object');
     await until(c, `${HEALTH}.length > 0`, 10_000);

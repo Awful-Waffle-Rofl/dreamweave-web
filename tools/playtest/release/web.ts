@@ -100,6 +100,12 @@ export async function hookText(c: ReleaseClient): Promise<void> {
         };
       }
     }
+    // Titles and readouts are drawn onto a canvas that already exists: renderToCanvas(context, text, ...).
+    for (let p = Object.getPrototypeOf(r); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+      if (!Object.prototype.hasOwnProperty.call(p, 'renderToCanvas')) continue;
+      const draw = p.renderToCanvas;
+      p.renderToCanvas = function (ctx, text, ...rest) { if (ctx && ctx.canvas) ctx.canvas.dataset.rcText = String(text); return draw.call(this, ctx, text, ...rest); };
+    }
     window.__rcTextHook = true;
     return true;
   })()`);
@@ -226,3 +232,31 @@ export async function openQuests(c: ReleaseClient): Promise<void> {
   await click(c, '.dwap-quests');
   if (!(await until(c, "!!document.querySelector('#dw-quests-pins')"))) throw new Blocked(`${c.name}: the Quests window did not open`);
 }
+
+/** The guid of a nearby object by name: the whole list, not its first entries. */
+export const nearbyGuid = (name: string): string => `(() => { const o = window.__acAgent.observe({ radius: 40, max: 2000 }).nearby.find((x) => x.name === ${q(name)}); return o ? o.guid : null; })()`;
+
+/**
+ * `@create` one monster and give its guid from the server's own line. Its delete is registered BEFORE anything can fail, so a case that
+ * stops early leaves nothing standing on a shared server. Null when the server made nothing.
+ */
+export async function createMonster(ctx: CaseContext, staff: ReleaseClient, wcid: number): Promise<number | null> {
+  const made: number[] = [];
+  ctx.restore(`delete the created ${wcid}`, async (raw) => {
+    for (const guid of made) {
+      await raw.staff.evaluate(`window.__acAgent.select(${guid})`);
+      await raw.staff.sleep(1000);
+      await raw.staff.send('@delete', { until: /has deleted/i, timeoutMs: 5000 });
+    }
+  });
+  const lines = await staff.send(`@create ${wcid}`, { until: /has created .*\(0x[0-9A-F]+\) at/i, timeoutMs: 6000 });
+  for (const l of lines) {
+    const m = /has created .*\(0x([0-9A-F]+)\) at/i.exec(l);
+    if (m && l.includes(staff.name)) made.push(parseInt(m[1]!, 16) >>> 0);
+  }
+  await staff.sleep(1500);
+  return made.at(-1) ?? null;
+}
+
+/** An outdoor spot far from every town (ace_world_prod: an object of landblock 0x3126 stands at it), for a monster of a case's own. */
+export const FAR_SPOT = { cell: 0x3126002a, x: 127.9, y: 36.9, z: 101.5 };

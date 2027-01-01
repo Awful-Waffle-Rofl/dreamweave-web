@@ -4,8 +4,8 @@
  * radar dot from the radar's own dot list; the beam is drawn by the graphics card, so it is left to a person with a picture.
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
-import { teleloc } from './common.ts';
-import { click, select, snap, until } from '../web.ts';
+import { recall, teleloc } from './common.ts';
+import { click, nearbyGuid, select, snap, until } from '../web.ts';
 
 /** ace_world_prod landblock_instance of wcid 718: 0xA9B40141 at 139.2, 18.3, 94.0. */
 const INSIDE = { cell: 0xa9b40141, x: 138.0, y: 17.0, z: 94.01 };
@@ -24,9 +24,10 @@ export const b7: ReleaseCase = {
   timeLimitS: 240,
   async run(ctx: CaseContext) {
     const c = ctx.staff;
+    await recall(ctx, c, '/mp', 0x01f5);
     await teleloc(ctx, c, INSIDE);
     await c.sleep(4000);
-    const npc = await until<number>(c, `(() => { const o = window.__acAgent.observe({ radius: 30 }).nearby.find((x) => x.name === '${SHOPKEEPER}'); return o ? o.guid : null; })()`, 10_000);
+    const npc = await until<number>(c, nearbyGuid(SHOPKEEPER), 15_000);
     ctx.require(npc, `${SHOPKEEPER} is not in the shop`);
     if (!(await c.evaluate<boolean>("!!document.querySelector('#dw-pins-window')"))) await click(c, '.dwap-pins');
     ctx.require(await until(c, "!!document.querySelector('#dw-pins-window .dwqp-pin-target')"), 'the Pins window has no Pin target button (pins off on this server?)');
