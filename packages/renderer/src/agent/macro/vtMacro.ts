@@ -521,8 +521,9 @@ export class VtMacro {
    * DreamWeave fork, the buff assist: may the caster come out now for a buff that costs `cost`, as far as mana goes? In this order:
    * 1. Bar: no, while `barred` (a round was left for want of mana under a minute ago and a monster is about).
    * 2. Cover: yes when the mana covers the cost. A caster in hand already is not held back (it waits as before, leaveForMana).
-   * 3. Refill: yes when, with the caster in hand, the recharge would cast a spell that restores mana now (known, not resting,
-   *    castable, mana low enough and stamina enough: planRecharge's own rules), which it does not plan before the caster is out.
+   * 3. Refill: yes when, with the caster in hand, the recharge would cast a spell that restores mana now, a spell it can pay
+   *    for and that gives back more than it costs (known, not resting, castable, mana low enough: planRecharge's own rules,
+   *    given the cost), which it does not plan before the caster is out.
    */
   private casterMayComeOut(barred: boolean, cost: number, mana: number): boolean {
     if (barred) return false;
@@ -1744,17 +1745,20 @@ export class VtMacro {
     const critical = this.splitStep(p, settings, 'critical');
     if (critical) return critical;
 
+    // The buff assist: both the recharge and the question below give planRecharge the cost, so neither plans a Stamina to Mana
+    // the mana does not pay for, or one that gives back less than it costs.
+    const manaCost = assist ? (spellId: number): number => this.manaNeed(spellId, 0) : undefined;
     // Only the spells that give mana back are offered, so a heal or a revitalize due first does not hide the refill.
     this.refillWaits = () => planRecharge({
       vitals: { health: { cur: me.health.cur, max: me.health.max }, stamina: { cur: me.stamina.cur, max: me.stamina.max }, mana: { cur: me.mana.cur, max: me.mana.max } },
-      stance: 'magic', hasTarget, settings, skills, consumables: this.items(p.vtank.consumables), rechargeFamilies: fam.recharge, level: me.level,
+      stance: 'magic', hasTarget, settings, skills, consumables: this.items(p.vtank.consumables), rechargeFamilies: fam.recharge, level: me.level, manaCost,
       spells: this.rechargeable(known).filter((s) => fam.recharge.bySpell.get(s.id)?.dest === 'mana'),
     })?.kind === 'cast';
 
     // 2. Recharge.
     let r = planRecharge({
       vitals: { health: { cur: me.health.cur, max: me.health.max }, stamina: { cur: me.stamina.cur, max: me.stamina.max }, mana: { cur: me.mana.cur, max: me.mana.max } },
-      stance, hasTarget, settings, spells: this.rechargeable(spells), skills, consumables: this.items(p.vtank.consumables),
+      stance, hasTarget, settings, spells: this.rechargeable(spells), skills, consumables: this.items(p.vtank.consumables), manaCost,
       // A getter: the table is one pass over the whole spell table (about 9-12 ms at 4x CPU throttle in the first decide) and planRecharge
       // reads it only to rank a spell or a caster item, so a decide with every vital above its level builds nothing. Never spread this object.
       get rechargeFamilies() { return fam.recharge; },

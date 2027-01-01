@@ -1162,6 +1162,75 @@ describe('when the buff assist buffs', () => {
       expect(up()).toEqual(sorted(FOUR));
     });
 
+    it('the refill stops once a cast would give back less than it costs, and the buffs go on', async () => {
+      TABLE.get(STAM)!.baseMana = 10;
+      try {
+        // 100 stamina at a cost of 10: casts giving 45, 23 and 12, and a fourth would give 5.
+        const t = setup({ spells: [STRENGTH, QUICK, BLOOD, STAM] });
+        host.me.mana.max = 400;
+        host.me.mana.current = 20;
+        host.me.stamina.current = host.me.stamina.max = 100;
+        priced();
+        await t.drive(20);
+        expect(casts()).toEqual([STRENGTH, BLOOD, QUICK, STAM, STAM, STAM].sort((a, b) => a - b));
+        expect(up()).toEqual(sorted([STRENGTH, QUICK, BLOOD]));
+      } finally { TABLE.get(STAM)!.baseMana = 0; }
+    });
+
+    it('mana for the buff and stamina too low to be worth it: the buff lands and no Stamina to Mana is cast', async () => {
+      TABLE.get(STAM)!.baseMana = 10;
+      TABLE.get(STRENGTH)!.baseMana = 10;
+      try {
+        const t = setup({ spells: [STRENGTH, STAM] });
+        host.me.mana.max = 100;
+        host.me.mana.current = 11;
+        host.me.stamina.current = 2;
+        priced();
+        await t.drive(8);
+        expect(casts()).toEqual([STRENGTH]);
+        expect(up()).toEqual([STRENGTH]);
+      } finally { TABLE.get(STAM)!.baseMana = 0; TABLE.get(STRENGTH)!.baseMana = 20; }
+    });
+
+    it('a refill the mana does not pay for brings no wand, monsters in bouts; once regeneration pays it, it refills and buffs', async () => {
+      TABLE.get(STAM)!.baseMana = 15;
+      try {
+        const t = setup({ spells: [...FOUR, STAM] });
+        priced();
+        // "Get Mana at" is 50%: one refill with the stamina full takes the mana past it.
+        host.me.mana.max = 60;
+        host.me.mana.current = 5;
+        const wield = host.wield;
+        const wands: number[] = [];
+        host.wield = (g) => { host.pending = false; if (g === WAND) wands.push(host.me.mana.current); return wield(g); };
+        api.routine.start(t.profile);
+        const start = host.t;
+        let regen = start;
+        let bout = 0;
+        /** 5 s of one monster hitting, then 8 s with none; stamina comes back at once, mana a point every 35 s (13 after 5 minutes). */
+        const play = async (until: number) => {
+          for (let half = Math.round((host.t - start) / 500); host.t < until; half++) {
+            const phase = half % 26;
+            if (phase === 0) host.add({ guid: DRUDGE + ++bout, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 22 });
+            if (phase === 10) host.objs.delete(DRUDGE + bout);
+            if (phase < 10 && phase % 2 === 1) api.pushChat('Drudge Skulker hits you for 3 points of bludgeoning damage!', 0x15);
+            host.pending = false;
+            await tick(500);
+            host.me.stamina.current = host.me.stamina.max;
+            while (host.t >= regen + 35_000) { regen += 35_000; host.me.mana.current = Math.min(60, host.me.mana.current + 1); }
+          }
+        };
+        await play(start + 5 * 60_000);
+        expect(host.me.mana.current).toBeLessThan(15);
+        expect(wands).toEqual([]);
+        await play(start + 9 * 60_000);
+        expect(wands.length).toBeGreaterThan(0);
+        expect(Math.min(...wands)).toBeGreaterThanOrEqual(15);
+        expect(casts()).toContain(STAM);
+        expect(up()).toEqual(sorted(FOUR));
+      } finally { TABLE.get(STAM)!.baseMana = 0; }
+    });
+
     it('a monster on you but out of Monster Range while the minute runs: no wand, though the mana covers a buff', async () => {
       const t = setup();
       const from = await dry(t);

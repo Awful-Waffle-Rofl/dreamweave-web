@@ -116,6 +116,11 @@ export interface RechargeInput {
   casterItems?: PlanItem[];
   /** Your level, for an item's UseRequiresLevel. */
   level?: number;
+  /**
+   * DreamWeave fork, the buff assist (left out, as VTank, by everything else): the mana a spell costs. With it, a level that
+   * turns stamina into mana is planned only when your mana covers that cost and it gives back more than it costs.
+   */
+  manaCost?: (spellId: number) => number;
 }
 
 export type RechargeAction =
@@ -298,7 +303,7 @@ interface Ctx {
 
 /** The highest-power spell of `kind` you can cast (power + Hunt threshold ≤ buffed skill), self or other. */
 function bestSpell(ctx: Ctx, kind: RechargeKind, self: boolean, dest?: Vital): { spell: PlanSpell; fam: RechargeFamily } | null {
-  const { spells, skills, rechargeFamilies } = ctx.input;
+  const { spells, skills, rechargeFamilies, manaCost, vitals } = ctx.input;
   let best: { spell: PlanSpell; fam: RechargeFamily } | null = null;
   for (const spell of spells) {
     const fam = rechargeFamilies.bySpell.get(spell.id);
@@ -306,6 +311,10 @@ function bestSpell(ctx: Ctx, kind: RechargeKind, self: boolean, dest?: Vital): {
     const skill = skills.find((k) => k.id === SCHOOL_SKILL[spell.school]);
     if (!skill || skill.training === 'untrained') continue;
     if (spell.power + ctx.threshold > skill.buffed) continue;
+    if (manaCost && kind === 'stam-to-mana') {
+      const cost = manaCost(spell.id);
+      if (cost > vitals.mana.cur || transferGain(fam, vitals.stamina.cur) <= cost) continue;
+    }
     if (!best || spell.power > best.spell.power) best = { spell, fam };
   }
   return best;
