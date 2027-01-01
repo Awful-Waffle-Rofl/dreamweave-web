@@ -40,6 +40,26 @@ ${R}[data-fit="fit"] .dwfd-main{flex:1 1 0;min-height:0;width:100%;box-sizing:bo
 .dwfs-create:hover:not(:disabled){border-color:var(--dw-gold);color:var(--dw-gold-pale)}
 .dwfs-create:disabled{opacity:.5;cursor:default}
 .dwfs-create svg{stroke:currentColor}
+.dwfs-guides{display:flex;flex-direction:column}
+.dwfs-guides:empty{display:none}
+.dwfs-next{margin-top:14px;border-radius:12px;border:1px solid var(--dw-border-strong);background:var(--dw-surface-2);padding:14px}
+.dwfs-next-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-8px -8px 2px 0}
+.dwfs-next-title{font-size:14px;font-weight:600;color:var(--dw-text)}
+${R} .dwfs-guides-x{flex:none;width:44px;height:44px;padding:0;border:0;border-radius:10px;background:transparent;color:var(--dw-text-4);display:flex;align-items:center;justify-content:center}
+${R} .dwfs-next-link{display:flex;gap:14px;align-items:center}
+${R} .dwfs-next-link:hover,${R} .dwfs-next-link:focus-visible{text-decoration:none}
+.dwfs-next-shot{position:relative;flex:none;width:148px;max-width:42%;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:var(--dw-field)}
+.dwfs-next-shot img{display:block;width:100%;height:100%;object-fit:cover}
+.dwfs-next-shot img:not([src]){visibility:hidden}
+.dwfs-next-len{position:absolute;right:6px;bottom:6px;padding:2px 6px;border-radius:5px;background:rgba(10,17,31,.88);font-size:12px;font-weight:600;color:var(--dw-text)}
+.dwfs-next-words{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dwfs-next-name{font-size:16px;font-weight:600;color:var(--dw-text)}
+.dwfs-next-sub{font-size:14px;line-height:1.45;color:var(--dw-text-2);overflow-wrap:anywhere}
+.dwfs-next-watch{display:inline-flex;align-items:center;gap:4px;font-size:14px;font-weight:600}
+.dwfs-patch{margin-top:14px;display:flex;align-items:center;gap:10px;padding-left:16px;border-radius:12px;border:1px solid var(--dw-border);font-size:14px}
+.dwfs-patch-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dw-gold)}
+${R} .dwfs-patch-open{flex:1;min-width:0;padding:12px 0;border:0;background:transparent;font:inherit;text-align:left;line-height:1.45;color:var(--dw-gold-light)}
+${R} .dwfs-patch-open:hover{color:var(--dw-gold-pale);text-decoration:underline;text-underline-offset:4px}
 .dwfs-doll{position:relative;min-height:520px;flex:1;border-radius:16px;border:1px solid var(--dw-border);background:radial-gradient(460px 360px at 50% 40%,#1d3157 0%,#0c1526 75%);overflow:hidden}
 .dwfs-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 .dwfs-title{position:absolute;top:20px;left:24px;right:280px;pointer-events:none}

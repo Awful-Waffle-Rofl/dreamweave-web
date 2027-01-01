@@ -39,6 +39,8 @@ Skills: `dw-live-runs` (live tools against a game server), `privacy-scan` (refus
   pinned cell.dat and portal.dat. Pixels only: no landblock, terrain, height, object or texture data a client
   could parse back into world files. Fetched when the Map panel or World Map window opens; never committed
   (`docs/world-map-set.md`). Nothing else derived from cell.dat is hosted.
+- The guide clip set (`/guides/v1/`, `docs/guides-clip-set.md`) is short cuts of DreamWeave's own videos, not game files;
+  it is hosted by us and never committed.
 - **Automation is allowed in the DreamWeave edition, except inside Threads, where it must be off** (owner
   ruling; the server rules ban automation in Threads only). It ships through the auto-play switch (Auto Fight and
   Patrol, design: `docs/superpowers/specs/2026-12-01-autoplay-mvp-design.md`), which must refuse to start, and
