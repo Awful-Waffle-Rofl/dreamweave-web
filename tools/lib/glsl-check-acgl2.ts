@@ -35,7 +35,7 @@ export function acgl2Programs(): GlslProgram[] {
     for (const s of grassProgramSources(GRASS_ALL_PROGRAMS, true)) out.push({ name: `acgl2/${v.id}/${s.name}+receive`, vertex: s.vertex, fragment: s.fragment });
     // far scenery (the Distant Trees box, on in High): its own ProgramSet, so a compile error would only show as no far trees
     for (const p of farProgramSources(v.params)) pushWithTwins(out, `acgl2/${v.id}/${p.name}`, p);
-    // falling rain drops (a trial, off by default): likewise its own ProgramSet, so a compile error would only show as the sheets staying
+    // falling rain drops: likewise its own ProgramSet, so a compile error would only show as the sheets staying
     for (const p of rainProgramSources()) pushWithTwins(out, `acgl2/${v.id}/${p.name}`, p);
     // the soft glow variants (softGlow, Medium and High) with their grade twins and their VIVID twins (High: vividGrade + softGlow): each is compiled by the core only while the effect is on, and a link failure
     // in a vivid twin latches the vivid grade off for the whole context, so a compile error here would only show as a High frame without vivid

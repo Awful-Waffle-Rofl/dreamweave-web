@@ -79,3 +79,11 @@ export const WATER_SKY_CUBE_UNIT = TEX_UNIT_SKY_VEIL;
  * either goes through the state cache, so whichever draws next binds its own texture.
  */
 export const SOFT_DEPTH_UNIT = TEX_UNIT_SKY_NOISE;
+
+/**
+ * The rain's roof cover map (`highp sampler2D u_rainCover`, VERTEX stage of the `rain` program only, read with texelFetch; `rain/RainCover.ts`). All 16 units are taken, so it SHARES unit 13 with the
+ * world markers' texture on purpose (not a TEX_UNIT_ export: the unique-slot guard is about accidental collisions). Safe because no program has both samplers (tests/verify-acgl2-rain-cover.ts pins it),
+ * the `shadow` program that draws INTO the map samples neither (no feedback loop), no sampler object is ever bound on the unit, and both bind their own texture through the state cache before they draw:
+ * the drops in the after-world sky pass, the markers after the alpha list.
+ */
+export const RAIN_COVER_UNIT = TEX_UNIT_MARKER;

@@ -208,7 +208,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly grassDrawing?: boolean;
   readonly grassStats?: { readonly instances: number; readonly draws: number; readonly rebuilds: number; readonly style?: number; readonly samples?: number; readonly edge?: string; readonly groundCells?: number; readonly loadedCells?: number; readonly groundArmed?: boolean } | null;
   readonly grassProgramFailure?: string | null;
-  /** Falling rain drops (a trial; optional: an older core lacks them): the pass's counters (null while no frame asks) and why the drops were turned off (null: they were not). */
+  /** Falling rain drops (optional: an older core lacks them): the pass's counters (null while no frame asks) and why the drops were turned off (null: they were not). */
   readonly rainStats?: { readonly drops: number; readonly draws: number; readonly amount: number; readonly replacing: boolean } | null;
   readonly rainFailure?: string | null;
   /** The live grass programs carry the sun-shadow receiver (compiled in); absent on an older core. */
@@ -476,7 +476,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   expose();
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
-  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, farScenery: () => farSceneryInput(handle.knobs.farScenery, deps.sources.farSceneryRow?.() === true), rain: () => rainInput(handle.knobs.rain), grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null, handle.knobs.grassBand ?? null, handle.knobs.grassRadius ?? null), particleRecords: gpuParticlesOn, ...deps.sources, farLodScheme: () => deps.sources.farLodScheme?.() ?? 'retail', camera: host.cameraRecord });
+  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, farScenery: () => farSceneryInput(handle.knobs.farScenery, deps.sources.farSceneryRow?.() === true), rain: () => rainInput(handle.knobs.rain, deps.sources.rainDrops?.() === true), grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null, handle.knobs.grassBand ?? null, handle.knobs.grassRadius ?? null), particleRecords: gpuParticlesOn, ...deps.sources, farLodScheme: () => deps.sources.farLodScheme?.() ?? 'retail', camera: host.cameraRecord });
   /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
   const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   const linkQueue = deps.linkQueueOn ?? linkQueueOn;
@@ -598,7 +598,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       if (!linkQueue() || !a || !handle.enabled || contextLost || !a.prepare) return false;
       try {
         const effects = deps.gfxEffects?.();
-        if (effects) { a.invalidateGlState(); a.prepare(programPlan(effects, handle.knobs, deps.sources.farSceneryRow?.() === true)); }
+        if (effects) { a.invalidateGlState(); a.prepare(programPlan(effects, handle.knobs, deps.sources.farSceneryRow?.() === true, deps.sources.rainDrops?.() === true)); }
       } catch (err) { log('[acgl2] starting the programs ahead threw', err); }
       return true;
     },

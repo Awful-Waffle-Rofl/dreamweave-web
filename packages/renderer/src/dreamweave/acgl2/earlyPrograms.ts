@@ -7,6 +7,7 @@
 import type { LinkQueue, ProgramBank, ProgramPlanInput } from '@ac/acgl2';
 import { farSceneryRowOn } from '../gfx/farTerrain.js';
 import { createGfxSettings, type GfxSettingsDeps } from '../gfx/GfxSettings.js';
+import { rainDropsOn } from '../gfx/rain.js';
 import { doorLinks, type DoorLinks } from '../frontdoor/doorLinks.js';
 import type { FrontDoorHandoff } from '../frontdoor/handoff.js';
 import { earlyProgramsOn, linkQueueOn, oneCopyOn } from '../perf/perfSwitch.js';
@@ -63,7 +64,7 @@ export function earlyProgramsRefusal(d: EarlyProgramsDeps): string | null {
 export function earlyProgramsInput(d: EarlyProgramsDeps, m: Pick<Core, 'shaderParamsFor' | 'particleStoreGate'>, gl: WebGL2RenderingContext, caps: ReturnType<Core['readCapabilities']>): ProgramPlanInput {
   const { active, effects } = createGfxSettings({ isSoftware: () => d.softwareGpu, ...(d.storage !== undefined ? { storage: d.storage } : {}) }).get();
   return {
-    features: featurePlan(effects, createAcgl2Handle(d.search).knobs, farSceneryRowOn(active, d.farSceneryRow)),
+    features: featurePlan(effects, createAcgl2Handle(d.search).knobs, farSceneryRowOn(active, d.farSceneryRow), rainDropsOn(active)),
     look: initGradeLook(effects),
     oneCopy: (d.oneCopyOn ?? oneCopyOn)(),
     params: m.shaderParamsFor(caps, acgl2FilterSpace(d.search), (d.particleRecords ?? (() => gpuParticlesInit().particleRecords === true))() && m.particleStoreGate(gl) === null),

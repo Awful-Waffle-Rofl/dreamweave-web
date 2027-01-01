@@ -14,6 +14,7 @@ import type { FrameInputSources } from './frameInput.js';
  *   Environment Texture Detail -> environmentTextureShift: the model / surface arrays' base mip level.
  *   Distant Terrain Detail (DreamWeave tier row) -> farLodScheme: the landscape blocks' LOD bands.
  *   Distant Trees (DreamWeave tier row) -> farSceneryRow: whether trees are drawn past the object ring; the install joins it with the `farScenery` knob.
+ *   The graphics preset -> rainDrops: falling rain drops with every preset but Classic (no row of its own); the install joins it with the `rain` knob.
  *   Environment Detail Textures -> detailTexturing: the building and env-cell detail pass (A4.6).
  *   Landscape Detail Textures (1999 only), Multiple Pass Alpha -> carried, not drawn (retail's landscape pass is off in the EoL client; M4).
  * Landscape Draw Distance, Degrade Distance, Adaptive Degrade (+ Bias), Landscape Texture Detail and Screen Brightness reach acgl2 elsewhere
@@ -32,6 +33,8 @@ export interface OptionSources {
   farLodScheme(): FarLodScheme;
   /** The Distant Trees row through the Classic rule (gfx/farTerrain.ts farSceneryRowOn). */
   farSceneryRow(): boolean;
+  /** Whether the preset draws falling rain drops in place of the rain sheets (gfx/rain.ts rainDropsOn). */
+  rainDrops(): boolean;
   /**
    * The "Environment Detail Textures" option (`DetailTexturing.isEnabled`: Render.BuildingDetailTextures, `SmartBox::SetDetailTexturing @ 00451df0`, default on in
    * the EoL client). acgl2 draws the region's building and env-cell detail texture with it (A4.6), the same switch that drives three's building / environment
@@ -52,6 +55,7 @@ export interface OptionSourceDeps {
   detail: { readonly isEnabled: boolean; readonly isLandscapeEnabled: boolean };
   farLodScheme(): FarLodScheme;
   farSceneryRow(): boolean;
+  rainDrops(): boolean;
   multiPassAlpha(): boolean;
 }
 
@@ -63,6 +67,7 @@ export function acgl2OptionSources(d: OptionSourceDeps): OptionSources {
     environmentHighRes: () => (d.textures.usesHighResLevel('environment') ? d.highResDb() : null),
     farLodScheme: () => d.farLodScheme(),
     farSceneryRow: () => d.farSceneryRow(),
+    rainDrops: () => d.rainDrops(),
     detailTexturing: () => d.detail.isEnabled,
     landscapeDetailTextures: () => d.detail.isLandscapeEnabled,
     multiPassAlpha: () => d.multiPassAlpha(),

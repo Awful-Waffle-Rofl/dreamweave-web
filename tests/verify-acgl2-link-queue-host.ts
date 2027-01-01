@@ -202,23 +202,23 @@ describe('the switch and the plan', () => {
   const KNOBS = { grass: null, grassStyle: null, grassShadow: null };
 
   it('plans the far scenery only while its knob is on', () => {
-    expect(programPlan({}, { ...KNOBS, farScenery: true }, false).farScenery).toBe(true);
-    expect(programPlan({}, { ...KNOBS, farScenery: false }, true)).not.toHaveProperty('farScenery');
-    expect(programPlan({}, { ...KNOBS, farScenery: null }, true).farScenery).toBe(true); // no knob: the Distant Trees row
-    expect(programPlan({}, { ...KNOBS, farScenery: null }, false)).not.toHaveProperty('farScenery');
+    expect(programPlan({}, { ...KNOBS, farScenery: true }, false, false).farScenery).toBe(true);
+    expect(programPlan({}, { ...KNOBS, farScenery: false }, true, false)).not.toHaveProperty('farScenery');
+    expect(programPlan({}, { ...KNOBS, farScenery: null }, true, false).farScenery).toBe(true); // no knob: the Distant Trees row
+    expect(programPlan({}, { ...KNOBS, farScenery: null }, false, false)).not.toHaveProperty('farScenery');
   });
 
   it('asks for what the settings draw with', () => {
-    expect(programPlan({}, KNOBS, false)).toEqual({ sway: false, detailFade: false, softGlow: false, water: 0, grass: null, godRays: false });
-    const high = programPlan({ foliage: true, softGlow: true, water: true, waterdetail: true, grass: true, shadows: true, godRays: true }, KNOBS, false);
+    expect(programPlan({}, KNOBS, false, false)).toEqual({ sway: false, detailFade: false, softGlow: false, water: 0, grass: null, godRays: false });
+    const high = programPlan({ foliage: true, softGlow: true, water: true, waterdetail: true, grass: true, shadows: true, godRays: true }, KNOBS, false, false);
     expect(high).toMatchObject({ sway: true, detailFade: true, softGlow: true, water: 2, godRays: true });
     expect(high.grass).toMatchObject({ receiver: true });
     expect(high.grass!.programs).toBeGreaterThan(0);
   });
 
   it('the grass knobs win over the effect', () => {
-    expect(programPlan({ grass: true }, { ...KNOBS, grass: false }, false).grass).toBeNull();
-    expect(programPlan({}, { ...KNOBS, grass: true, grassShadow: false, grassStyle: GRASS_DEFAULT_STYLE }, false).grass).toMatchObject({ receiver: false });
+    expect(programPlan({ grass: true }, { ...KNOBS, grass: false }, false, false).grass).toBeNull();
+    expect(programPlan({}, { ...KNOBS, grass: true, grassShadow: false, grassStyle: GRASS_DEFAULT_STYLE }, false, false).grass).toMatchObject({ receiver: false });
   });
 });
 

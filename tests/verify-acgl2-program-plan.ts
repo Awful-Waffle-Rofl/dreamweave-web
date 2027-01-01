@@ -53,10 +53,16 @@ describe('the program plan is what the instance links', () => {
     expect(r.plan.filter((s) => s.name.startsWith('far')).length).toBe(3);
   });
 
-  it('High with rain drops (?acgl2rain=1)', async () => {
-    const r = await compare('high', 'queued', true, '?acgl2rain=1');
-    expect(r.linked).toEqual(r.planned);
-    expect(r.plan.filter((s) => s.name.startsWith('rain')).length).toBe(1);
+  it('the rain drops: with every preset but Classic; ?acgl2rain= forces them either way', async () => {
+    const rain = async (preset: GfxPreset, search = ''): Promise<number> => {
+      const r = await compare(preset, 'queued', true, search);
+      expect(r.linked).toEqual(r.planned);
+      return r.plan.filter((s) => s.name.startsWith('rain')).length;
+    };
+    for (const p of ['low', 'medium', 'high'] as const) expect(await rain(p), p).toBe(1);
+    expect(await rain('classic')).toBe(0);
+    expect(await rain('classic', '?acgl2rain=1')).toBe(1);
+    expect(await rain('high', '?acgl2rain=0')).toBe(0);
   });
 
   it('is ordered longest first by the cost table', () => {

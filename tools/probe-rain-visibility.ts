@@ -10,6 +10,7 @@
  *
  * Usage: AC_URL='http://localhost:<vite>/?ace&bridge=ws://localhost:<bridge>&account=<a>&password=<a>' \
  *   npx tsx tools/probe-rain-visibility.ts [outDir]
+ * With a preset other than Classic the rain is falling drops; add `&acgl2rain=0` to AC_URL to measure the two rain domes.
  * The account's character must stand outdoors. Uses a real GPU (headful) window.
  */
 import { chromium, type Page } from 'playwright';
