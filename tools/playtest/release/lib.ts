@@ -55,6 +55,8 @@ export interface ClientPort {
   name: string;
   /** Set when the character was handed out ready-made: what it already is, so nothing is done to it again. */
   ready?: { level: number; mule: boolean };
+  /** Set by `logOut`: nothing is left to reset, and the tab is closed at the end of the case, a staff one too. */
+  gone?: boolean;
   /** walkTo / use / give / useOn / appraise / equip and the rest of the playtest's agent port. */
   agent: AgentPort;
   /** The newest page event: `linesSince(mark)` gives the chat that came after it. */
@@ -116,6 +118,19 @@ export class ReleaseClient {
   dialogs(): Promise<Dialog[]> { this.alive(); return this.port.dialogs(); }
   evaluate<T>(js: string): Promise<T> { this.alive(); return this.port.evaluate<T>(js); }
   sleep(ms: number): Promise<void> { this.alive(); return this.clock.sleep(ms); }
+
+  /** Log the character out for good (to character select). A later case that asks for this client gets a new one. */
+  async logOut(): Promise<void> {
+    this.alive();
+    // Rejected when the character is already out; the screen below is what counts.
+    await this.port.evaluate('window.__acAgent.logout()').catch(() => undefined);
+    this.port.gone = true;
+    const out = await this.waitFor(async () => (await this.port.evaluate<string>('String(window.__ac?.gameUI?.uiManager?.currentScreen)')) === 'character-select', 40_000);
+    if (out === null) throw new Error(`${this.name} did not reach character select`);
+  }
+
+  /** The case logged this character out. */
+  get loggedOut(): boolean { return this.port.gone === true; }
 
   /** How many of `wcid` the character holds, stacks added up. */
   async count(wcid: number): Promise<number> { return countWcid(await this.inventory(), wcid); }
@@ -247,7 +262,7 @@ export interface CaseContext extends CaseClients {
   /** A failure of a part that is already a known fault: listed and marked in the result, does not decide the status. */
   known(what: string): void;
   /** An undo that ALWAYS runs after the case, in reverse order of registration. */
-  restore(label: string, fn: (c: CaseClients) => Promise<unknown>): void;
+  restore(label: string, fn: (c: CaseClients) => Promise<unknown>, limitMs?: number): void;
   http(url: string, init?: { method?: string }): Promise<HttpAnswer>;
   sleep(ms: number): Promise<void>;
   log(line: string): void;
@@ -331,6 +346,7 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
 /** Leave the character usable for the next case: no dialog, peace mode, alive. Gives what could not be put right. */
 export async function resetClient(c: ReleaseClient): Promise<string[]> {
   const problems: string[] = [];
+  if (c.loggedOut) return problems;
   for (let i = 0; i < 5; i++) {
     const d = pickDialog(await c.dialogs());
     if (!d) break;
@@ -351,7 +367,7 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
   const log = deps.log ?? (() => {});
   const started = clock.now();
   const checks: Check[] = [];
-  const restores: Array<{ label: string; fn: (c: CaseClients) => Promise<unknown> }> = [];
+  const restores: Array<{ label: string; fn: (c: CaseClients) => Promise<unknown>; limitMs: number }> = [];
   const restoreErrors: string[] = [];
   const forPerson: string[] = [];
   const knownFaults: string[] = [];
@@ -397,7 +413,7 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
       require: (cond, reason) => { if (!cond) throw new Blocked(reason); },
       person: (what) => { forPerson.push(what); },
       known: (what) => { if (closed || expired) return; knownFaults.push(what); log(`  [known fault] ${what}`); },
-      restore: (label, fn) => { restores.push({ label, fn }); },
+      restore: (label, fn, limitMs = RESTORE_LIMIT_MS) => { restores.push({ label, fn, limitMs }); },
       http: deps.http ?? httpGet,
       sleep: (ms) => { alive(); return clock.sleep(ms); },
       log,
@@ -417,8 +433,8 @@ export async function runCase(kase: ReleaseCase, deps: RunDeps): Promise<CaseRes
   const raw = clients(() => {});
   for (const r of restores.reverse()) {
     try {
-      const late = await deadline<boolean>(RESTORE_LIMIT_MS, async () => { await r.fn(raw); return false; }, () => true);
-      if (late) restoreErrors.push(`${r.label}: not finished in ${RESTORE_LIMIT_MS / 1000} s`);
+      const late = await deadline<boolean>(r.limitMs, async () => { await r.fn(raw); return false; }, () => true);
+      if (late) restoreErrors.push(`${r.label}: not finished in ${r.limitMs / 1000} s`);
     } catch (e) { restoreErrors.push(`${r.label}: ${message(e)}`); }
   }
   for (const c of raw.all) {

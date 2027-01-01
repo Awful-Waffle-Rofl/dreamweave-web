@@ -4,7 +4,7 @@
  */
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { ensureHeld } from './common.ts';
-import { api, clearMonsters, found, goTo, guidArg, tail } from '../quest-kit.ts';
+import { api, clearMonsters, found, goTo, guidArg, nearby, tail } from '../quest-kit.ts';
 
 const EFFIGY = 1003152;
 const SPOT = { cell: 0x4fc30025, x: 103, y: 96, z: 0.01 }; // flat ground at a remote lifestone
@@ -29,7 +29,10 @@ async function attune(ctx: CaseContext, staff: ReleaseClient, creature: number, 
     const picked = await api(c, `select(${guidArg(target)})`);
     if (!picked.ok) throw new Error(`could not select the created ${name}: ${picked.message}`);
     await c.sleep(800);
-    await c.send('@delete', { timeoutMs: 3000, quietMs: 500 });
+    const said = await c.send('@delete', { timeoutMs: 3000, quietMs: 500 });
+    // A refused delete leaves the monster; the restore then tries again.
+    const gone = await c.waitFor(async () => !(await nearby(c, 200)).some((o) => o.guid >>> 0 === target >>> 0), 6000);
+    if (gone === null) throw new Error(`the created ${name} is still there after @delete: ${tail(said)}`);
     target = 0;
   };
   ctx.restore(`remove the created ${name}`, async (raw) => { if (target) await remove(raw.staff); });

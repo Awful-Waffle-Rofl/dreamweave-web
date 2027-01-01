@@ -201,7 +201,7 @@ export const b3: ReleaseCase = {
     ctx.log(`  GPU of this PC's browser: ${await c.evaluate<string>("(() => { const g = document.createElement('canvas').getContext('webgl2'); const e = g && g.getExtension('WEBGL_debug_renderer_info'); return e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'not readable'; })()")}`);
     await corpse(ctx, staff);
     await vendor(ctx, staff, c);
-      ctx.person('a loot filter with a name rule picks the same items as before: the panel picks the .utl file through an input that is never put in the page, and the case runner hands a case no Playwright page; only the stored names the rules match on were read');
+    ctx.person('a loot filter with a name rule picks the same items as before: the panel picks the .utl file through an input that is never put in the page, and the case runner hands a case no Playwright page; only the stored names the rules match on were read');
     await until(c, 'true', 100);
   },
 };

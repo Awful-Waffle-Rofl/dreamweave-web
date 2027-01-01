@@ -80,7 +80,11 @@ const calmed = new WeakSet<CaseContext>();
  */
 export async function calm(ctx: CaseContext, staff: ReleaseClient): Promise<void> {
   if (calmed.has(ctx)) return;
-  ctx.restore('staff attackable again', (raw) => raw.staff.send('@attackable on', { timeoutMs: 3000, quietMs: 500 }));
+  // The flag is saved with the character, so a pool character left unattackable must show in the report.
+  ctx.restore('staff attackable again', async (raw) => {
+    const back = await raw.staff.send('@attackable on', { until: /attack you normally/i, timeoutMs: 5000 });
+    if (!found(back, /attack you normally/i)) throw new Error(`@attackable on was not answered: ${tail(back)}`);
+  });
   const said = await staff.send('@attackable off', { until: /only attack you if provoked/i, timeoutMs: 5000 });
   ctx.require(found(said, /only attack you if provoked/i), `@attackable off did not take: ${tail(said)}`);
   calmed.add(ctx);
