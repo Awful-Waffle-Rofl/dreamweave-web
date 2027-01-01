@@ -1,25 +1,25 @@
 /**
  * The realm's proof run (`realm.ts smoke`): in every realm of the job an Admin and a plain character are in the world
- * at the same time, `@test ping` answers and a chat line is heard. Prints the server build, the quest guide count,
- * the timings and the peak memory.
+ * at the same time, `@test ping` answers and a chat line is heard; then a console command and a restart of server 1.
+ * Prints the server build, the quest guide count, the timings and the peak memory.
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { adminCommand, chatLine } from '../../lib/game-session.ts';
 import { login, self, type Player } from './chars.ts';
 import type { ReadyCharacter } from './lib.ts';
 import type { RealmInfo } from './realm.ts';
 import { waitUntil } from './stack.ts';
 
-/** Working set of the job's own browser (the Windows Edge it attaches to, or this PC's Chromium), in MB. */
-function browserMb(): number | null {
-  const port = /:(\d+)/.exec(process.env.AC_ATTACH ?? '')?.[1];
-  if (!port) return null;
-  const ps = `$all = Get-CimInstance Win32_Process -Filter "Name='msedge.exe'"; $ids = @($all | Where-Object { $_.CommandLine -like '*--remote-debugging-port=${port}*' } | ForEach-Object { $_.ProcessId }); `
-    + `do { $more = @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId }); $ids += $more } while ($more.Count); `
-    + `[int](($all | Where-Object { $ids -contains $_.ProcessId } | Measure-Object WorkingSetSize -Sum).Sum / 1MB)`;
+/** Working set of the job's own browser (all its processes, as the browser lists them) on the PC's Windows side, in MB. */
+async function browserMb(p: Player): Promise<number | null> {
   try {
+    const cdp = await p.browser.newBrowserCDPSession();
+    const { processInfo } = await cdp.send('SystemInfo.getProcessInfo');
+    await cdp.detach();
+    const ids = processInfo.map((x) => x.id).join(',');
     const exe = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
+    const ps = `[int]((Get-Process -Id ${ids} -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum / 1MB)`;
     const out = Number(execFileSync(exe, ['-NoProfile', '-Command', ps], { encoding: 'utf8', timeout: 60_000 }).trim());
     return out > 0 ? out : null;
   } catch (e) { console.warn(`[smoke] browser memory not read: ${(e as Error).message.slice(0, 200)}`); return null; }
@@ -27,8 +27,7 @@ function browserMb(): number | null {
 
 async function main(): Promise<void> {
   const info = JSON.parse(readFileSync(process.env.AC_REALM_INFO!, 'utf8')) as RealmInfo;
-  let peakBrowser = 0;
-  const sample = (): void => { const mb = browserMb(); if (mb) peakBrowser = Math.max(peakBrowser, mb); };
+  let peakBrowser: number | null = null;
   const open: Player[] = [];
   const failures: string[] = [];
   const t0 = Date.now();
@@ -63,12 +62,29 @@ async function main(): Promise<void> {
     console.log(`[smoke] server ${s.n} build: ACE ${info.aceCommit.slice(0, 9)}; ${pick(/version|ACEmulator - /i).join(' || ')}`);
     console.log(`[smoke] server ${s.n} guides: ${pick(/guide/i).join(' || ') || 'no log line names the guides'}`);
   }));
-  sample();
+  if (open[0]) peakBrowser = await browserMb(open[0]);
+
+  // The console, and the restart one case needs: server 1 goes down and comes back on the same database.
+  const first = info.servers[0];
+  const before = readFileSync(first.log).length;
+  writeFileSync(first.console, 'fetchbool autotest_commands_enabled\n');
+  await waitUntil('console reply', 30_000, () => /autotest_commands_enabled/.test(readFileSync(first.log).subarray(before).toString('utf8')));
+  console.log('[smoke] console command answered in the server log');
+  const pages = open.length;
+  for (const p of open.splice(0)) await p.close();
+  const t1 = Date.now();
+  const r = await fetch(`${process.env.AC_REALM_CONTROL}/restart?server=1`, { method: 'POST' });
+  if (!r.ok) failures.push(`restart: ${await r.text()}`);
+  else {
+    const { AC_ACCOUNT: account = '', AC_PASSWORD: password = '' } = process.env;
+    const back = await login({ base: info.page, bridge: first.bridge, account, password });
+    console.log(`[smoke] server 1 restarted and ${(await self(back))?.name} back in the world after ${Math.round((Date.now() - t1) / 1000)} s`);
+    await back.close();
+  }
 
   const memory = JSON.parse(readFileSync(info.memoryLog, 'utf8')) as { mysqlMb: number; aceMb: number[] };
   console.log(`[smoke] timings (s): ${info.timings.map(([k, v]) => `${k}=${v}`).join(', ')}; logins and checks=${Math.round((Date.now() - t0) / 1000)}`);
-  console.log(`[smoke] peak memory (MB): mysqld=${memory.mysqlMb} ace=${memory.aceMb.join('+')} browser(${open.length} pages)=${peakBrowser || 'not measured'}`);
-  for (const p of open) await p.close();
+  console.log(`[smoke] peak memory (MB): mysqld=${memory.mysqlMb} ace=${memory.aceMb.join('+')} browser(${pages} pages)=${peakBrowser ?? 'not measured'}`);
   if (failures.length) { console.error(`[smoke] FAIL\n${failures.join('\n')}`); process.exitCode = 1; return; }
   console.log('[smoke] OK');
 }
