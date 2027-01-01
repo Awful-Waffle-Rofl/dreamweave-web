@@ -29,7 +29,8 @@ export const t1: ReleaseCase = {
         for (const o of now.filter((x) => x.wcid !== undefined && PORTAL_LAYERS.includes(x.wcid))) layers.set(o.guid, o);
         return now;
       };
-      await note();
+      // The exit portal can appear a little after the entry, and only the entry room is sure to see it.
+      await staff.waitFor(async () => { await note(); return seen.size > 0 ? true : null; }, 30_000);
       // The run must have finished populating before a pillar can be placed.
       let placed = '';
       const queued = await staff.waitFor(async () => { placed = await encounterPlace(staff, 'defense'); if (/Queued /.test(placed)) return true; await ctx.sleep(3000); return null; }, 45_000);
