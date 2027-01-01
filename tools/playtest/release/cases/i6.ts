@@ -8,13 +8,14 @@ import type { Page } from 'playwright';
 import { createCharacterIfNeeded } from '../../../lib/game-session.ts';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import { api, clearMonsters, found, goTo, isPrivateServer, q, tail } from '../quest-kit.ts';
-import { ensureHeld } from './common.ts';
+import { ensureHeld, landblockOf } from './common.ts';
 
 const FOCI = 'Foci of Strife';
 const DRUDGE = 7; // Drudge Skulker
 const SPELL = 27; // Flame Bolt I
 // An empty mountain lifestone far from the towns: the drudge is the only creature, and nobody else is there for the smite.
-const SPOT = { cell: 0x4fc30025, x: 111, y: 96, z: 0.01 };
+// Well clear of the Life Stone at 111.3 96, which the client counts as blocking the bolt's line.
+const SPOT = { cell: 0x4fc30025, x: 100, y: 108, z: 0.01 };
 const FOCI_WCID = 15271;
 const WANT = /cannot cast this War Magic spell because you have no Foci of Strife or Infused War Magic augmentation/;
 const WHERE = /Buy a Foci of Strife from Aun Amanaualuan/;
@@ -47,6 +48,18 @@ async function warMage(ctx: CaseContext, c: ReleaseClient): Promise<string> {
   return inWorld as string;
 }
 
+/**
+ * What shows the bolt did something: its hit or resist line, else the drudge gone while the mage is alive and still in its landblock
+ * (a dead mage stands at its lifestone and sees no drudge).
+ */
+export function boltEffect(hit: string | null, drudgeInView: boolean, me: { dead: boolean; cell: number }, spot: number): string | null {
+  if (hit) return hit;
+  return !drudgeInView && !me.dead && landblockOf(me.cell) === landblockOf(spot) ? 'the Drudge Skulker is dead' : null;
+}
+
+/** The client's own refusal, "<spell> not cast: <reason>": it sent nothing. A refusal by the server reads "not cast at <target>". */
+export const CLIENT_REFUSED = /\bnot cast: /i;
+
 async function cast(c: ReleaseClient, target: string, waitMs = 6000): Promise<string[]> {
   const since = await c.mark();
   const r = await api(c, `cast(${SPELL}, ${q(target)})`);
@@ -68,6 +81,8 @@ export const i6: ReleaseCase = {
     // The War Magic character stays on its account and would be that account's next login.
     ctx.require(isPrivateServer(), 'this case leaves a new level 1 War Magic character on a staff account: it needs a private server');
     const account = ctx.client('mage');
+    // Registered first, so it runs last: the War Mage must not stay standing where the next case fights.
+    ctx.restore('log the War Magic character out', (raw) => raw.client('mage').logOut());
     const name = await warMage(ctx, account);
     const mage = Object.create(account, { name: { get: () => name } }) as ReleaseClient;
     await goTo(ctx, staff, SPOT);
@@ -90,6 +105,8 @@ export const i6: ReleaseCase = {
     await api(mage, `combatMode('magic')`);
     await mage.sleep(3000);
     const first = await cast(mage, 'Drudge Skulker');
+    // Only the client's refusal blocks: a server that let the bolt fly without the Foci must fail the checks below.
+    ctx.require(!found(first, CLIENT_REFUSED), `the first cast did not reach the server: ${tail(first)}`);
     const shown = await popups(mage);
     const text = shown[0]?.text ?? '';
     ctx.check('the popup says what is missing', WANT.test(text), text || `no popup; chat: ${tail(first)}`);
@@ -120,8 +137,8 @@ export const i6: ReleaseCase = {
     const bad = found(third, /don't have all the components|missing/i);
     const words = found(third, /You say, "/);
     // Words are said before the cast resolves, so the bolt must also have done something.
-    const dead = !(await mage.evaluate<boolean>(`window.__acAgent.observe({ radius: 30, max: 60, full: true }).nearby.some((o) => o.name === 'Drudge Skulker')`));
-    const effect = found(third, /points with Flame Bolt I\b|Drudge Skulker resists your spell/i) ?? (dead ? 'the Drudge Skulker is dead' : null);
+    const inView = await mage.evaluate<boolean>(`window.__acAgent.observe({ radius: 30, max: 60, full: true }).nearby.some((o) => o.name === 'Drudge Skulker')`);
+    const effect = boltEffect(found(third, /points with Flame Bolt I\b|Drudge Skulker resists your spell/i), inView, await mage.self(), SPOT.cell);
     ctx.check('with the Foci the spell goes off', words !== null && effect !== null && !bad && (await popups(mage)).length === 0, `${words ?? 'no spell words'}; ${effect ?? 'no hit or resist'}; chat: ${tail(third, 6)}`);
     await api(mage, `combatMode('peace')`);
   },
