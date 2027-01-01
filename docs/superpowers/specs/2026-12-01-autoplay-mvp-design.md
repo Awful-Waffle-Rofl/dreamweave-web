@@ -86,7 +86,8 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
 - Style comes from `planCombat` (`agent/macro/combatPlan.ts`): weapon by elemental weakness, war/void
   for casters, missile with ammo, else melee.
 - Vitals: the engine's recharge step (heal, stamina, mana by spell, kit or food) stays on with its
-  defaults (heal 75%, stamina 50%, mana 50%).
+  defaults (heal 75%, stamina 50%, mana 50%). A kit costs 1 stamina per 5 points restored (ACE `Healer.GetHealAmount`),
+  so none is used while 5 x your stamina is under both the missing amount and 10% of the vital's maximum.
 - Targets: monsters only (`classify`, `agent/AgentApi.ts:837-845`). Another player's pet is excluded
   explicitly. So is the Allegiance Avatar that fights beside its members: the server sends it as attackable so it
   can be healed (`isAutomationTarget`, `dreamweave/combat/friendlyFighter.ts`).
