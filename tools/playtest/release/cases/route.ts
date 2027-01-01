@@ -12,12 +12,20 @@ export const TOLERANCE_UNITS = 0.3;
 
 export const outdoor = (cell: number): boolean => { const low = cell & 0xffff; return low >= 1 && low <= 0x40; };
 
-/** Global metres of every outdoor point of the route, in order: each step's start, and where it lands. */
+/**
+ * Global metres of every point of the route that is on the map, in order: each step's start, and where it lands. A portal inside a building has
+ * an indoor cell but a real map position, so an indoor point counts when it lies near the point before it; a dungeon's landblock is far off.
+ */
 export function outdoorPoints(steps: readonly RouteStep[]): Array<{ x: number; y: number }> {
   const out: Array<{ x: number; y: number }> = [];
+  const take = (s: { cell: number; x: number; y: number; z: number }): void => {
+    const p = globalOf(s);
+    const last = out.at(-1);
+    if (outdoor(s.cell) || (last !== undefined && Math.hypot(p.x - last.x, p.y - last.y) <= MAX_FINAL_WALK_M)) out.push(p);
+  };
   for (const s of steps) {
-    if (outdoor(s.cell)) out.push(globalOf({ cell: s.cell, x: s.x, y: s.y, z: s.z }));
-    if (s.toCell !== 0 && outdoor(s.toCell)) out.push(globalOf({ cell: s.toCell, x: s.toX, y: s.toY, z: s.toZ }));
+    take(s);
+    if (s.toCell !== 0) take({ cell: s.toCell, x: s.toX, y: s.toY, z: s.toZ });
   }
   return out;
 }

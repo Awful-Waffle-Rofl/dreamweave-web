@@ -141,6 +141,11 @@ describe('release check cases', () => {
     expect(checkRoute([portal], { at: '32.4S, 13.7E' }).ok).toBe(false);
     expect(checkRoute([portal], { endsIn: 0x0159 }).ok).toBe(true);
     expect(checkRoute([], { endsIn: 0x0159 }).ok).toBe(false);
+    // A portal inside a building (an indoor cell at a real map position) is the place; a dungeon cell far off the map is not.
+    const town: RouteStep = { ...portal, x: portal.x + 500, toCell: 0, label: 'Take Portal' };
+    const inBuilding: RouteStep = { ...portal, cell: (cell & 0xffff0000 | 0x0102) >>> 0, label: 'Take Shops' };
+    const inDungeon: RouteStep = { ...portal, cell: 0x01590100, x: 10, y: -20, toCell: 0, label: 'Find it' };
+    expect(checkRoute([town, inBuilding, inDungeon], { at: '32.4S, 12.7E' }).ok).toBe(true);
     // The server's own lengths decide the walks: a lone walk of 26 km ends at the right spot and is still no route to it.
     const walk: RouteStep = { ...portal, toCell: 0, label: 'Walk to it', distance: 26_000 };
     const at = { at: '32.4S, 12.7E' };
