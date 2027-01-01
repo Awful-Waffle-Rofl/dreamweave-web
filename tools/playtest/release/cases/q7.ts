@@ -13,6 +13,8 @@ async function routeTo(ctx: CaseContext, label: string, spot: Spot, expect: RegE
   await plain.send('/pin clear all', { timeoutMs: 3000, quietMs: 600 });
   const pinned = await plain.send('/pin here', { timeoutMs: 4000, quietMs: 800 });
   ctx.log(`  /pin here: ${pinned.join(' | ') || 'no answer'}`);
+  // PinPlaceRule.cs: the server pins nothing inside a dungeon, so such a destination cannot be reached this way.
+  if (pinned.some((l) => /can't be placed inside a dungeon/i.test(l))) return ctx.skip(label, `no pin can be set at ${spot.cell.toString(16)}: ${pinned.join(' | ')}`);
   await teleloc(ctx, staff, AWAY);
   await summon(ctx, staff, plain);
   let lines: string[] = [];

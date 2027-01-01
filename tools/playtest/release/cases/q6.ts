@@ -58,13 +58,13 @@ async function directions(ctx: CaseContext, c: ReleaseClient): Promise<{ steps: 
 async function one(ctx: CaseContext, c: ReleaseClient, q: Quest): Promise<void> {
   await c.send('/quest untrack', { timeoutMs: 3000, quietMs: 500 });
   // @qst acts on the selected creature: select ourselves.
-  await c.evaluate(`window.__acAgent.select(${JSON.stringify(`#${(await c.self()).guid.toString(16)}`)})`);
+  await c.evaluate(`window.__acAgent.select(${(await c.self()).guid})`);
   await c.sleep(500);
   const rows = [...q.steps.flatMap((s) => [row(q.guide, s), `${row(q.guide, s)}:mark`]), ...(q.erase ?? [])];
   for (const r of rows) await qst(c, 'erase', r);
   for (const s of q.stamp) await qst(c, 'stamp', s);
   ctx.restore(`erase the ${q.guide} rows`, async (raw) => {
-    await raw.staff.evaluate(`window.__acAgent.select(${JSON.stringify(`#${(await raw.staff.self()).guid.toString(16)}`)})`);
+    await raw.staff.evaluate(`window.__acAgent.select(${(await raw.staff.self()).guid})`);
     for (const s of q.stamp) if (s.startsWith('QuestTracker:')) await qst(raw.staff, 'erase', s);
   });
   const tracked = await c.send(`/quest track ${q.guide}`, { until: /Tracking:|No quest|locked|can only|requires|not /i, timeoutMs: 6000 });

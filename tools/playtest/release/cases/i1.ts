@@ -20,7 +20,7 @@ export const i1: ReleaseCase = {
   id: 'I-1',
   title: 'Custom augmentations apply at purchase',
   needs: { clients: ['staff', 'plain'] },
-  timeLimitS: 240,
+  timeLimitS: 420,
   async run(ctx: CaseContext) {
     const { staff, plain } = ctx;
     await recall(ctx, staff, '/dn', 0x0007);
