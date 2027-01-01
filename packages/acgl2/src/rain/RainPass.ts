@@ -41,7 +41,13 @@ export class RainPass {
   private readonly centre = new Float32Array(3);
   private readonly streak = new Float32Array(3);
   private readonly look = new Float32Array(2);
-  private readonly vel = new Float64Array(3);
+  /** The drops' velocity of the last staged frame, m/s (the cover's slant). */
+  readonly vel = new Float64Array(3);
+  /** The cover's receiver terms, written by the owner (`RainCover.receiver`); `coverShear[2]` 0 = no cover. */
+  readonly coverAt = new Float32Array(3);
+  readonly coverShear = new Float32Array(3);
+  private uCoverAt: WebGLUniformLocation | null = null;
+  private uCoverShear: WebGLUniformLocation | null = null;
   private readonly statsOut = { drops: 0, draws: 0 };
 
   constructor(private readonly d: RainDeps) {}
@@ -99,6 +105,8 @@ export class RainPass {
       this.uCentre = uniformOf(gl, prog.handle, 'u_rainCentre');
       this.uStreak = uniformOf(gl, prog.handle, 'u_rainStreak');
       this.uLook = uniformOf(gl, prog.handle, 'u_rainLook');
+      this.uCoverAt = uniformOf(gl, prog.handle, 'u_rainCoverAt');
+      this.uCoverShear = uniformOf(gl, prog.handle, 'u_rainCoverShear');
       this.pipe = {
         program: prog, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA }, // alpha "over": an opaque target stays opaque
         depthTest: true, depthWrite: false, depthFunc: gl.LESS, cullBack: false, colorWrite: true, pass: 0,
@@ -113,7 +121,9 @@ export class RainPass {
     gl.uniform3fv(this.uCentre, this.centre);
     gl.uniform3fv(this.uStreak, this.streak);
     gl.uniform2fv(this.uLook, this.look);
-    cache.note(5);
+    gl.uniform3fv(this.uCoverAt, this.coverAt);
+    gl.uniform3fv(this.uCoverShear, this.coverShear);
+    cache.note(7);
     cache.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.n);
     this.draws = 1;
     return 1;

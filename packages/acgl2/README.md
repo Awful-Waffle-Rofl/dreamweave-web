@@ -538,7 +538,11 @@ Retail builds trees, bushes and rocks only in the 3x3 blocks around the player. 
 - World fixed: a drop's world position is `r * box + s * velocity * time` wrapped into a 32 x 16 x 32 m box; only which copy of the box it is shown in follows the camera. The box corner and the fall offset are wrapped in doubles on the CPU.
 - The count follows the opacity of the group's rain sheet (`SkyPass.rainAmount`), so a group with no rain draws nothing and rain fades in and out as before.
 - The sheets draw until the program has linked, wherever the after-world pass does not draw (indoors, where the back sheet still shows through a window), and for good after a link failure or a throw (one `console.warn`).
-- Not modelled: roof cover (drops fall through porches and eaves), splashes, wet ground, snow.
+- Roof cover (`rain/RainCover.ts`): drops stop at roofs, porches and eaves. A depth map, 80 x 80 m and 512 x 512, is drawn from above along the rain's slant with the sun shadow's caster program, and the vertex shader reads one texel of it to drop a streak that has something above its head. It works on every preset, with or without a sun shadow. `knobs.rain = { cover: 0 }` turns it off, `{ cover: 2 }` redraws it every frame (for measuring).
+- What covers: static parts of 1 m and more (the far caster cascade), which is buildings and placed objects. Not scenery (rain falls through trees), not creatures, players or other server objects, not terrain, not env cells.
+- The map is fixed in the world: its centre snaps to 10 m, a whole number of texels. It is drawn again when that centre or the wind or fall speed changes, or when a static part that can cover is added or freed (`World.coverRevision`; for that alone at most every 250 ms, while blocks stream in). It is not drawn in a group with no rain, indoors or with the drops off. A billboard part turning is not a change.
+- If the map cannot be had (no framebuffer, a throw) the drops fall everywhere, after one `console.warn`.
+- Not modelled: splashes, wet ground, snow.
 
 ### World markers (M6)
 

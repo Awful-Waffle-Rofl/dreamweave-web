@@ -249,6 +249,7 @@ export function rainInput(knob: Acgl2Knobs['rain']): RainInput | null {
   rainMerged.windZ = knob.windZ ?? RAIN_DEFAULTS.windZ;
   rainMerged.shutterSec = knob.shutterSec ?? RAIN_DEFAULTS.shutterSec;
   rainMerged.brightness = knob.brightness ?? RAIN_DEFAULTS.brightness;
+  rainMerged.cover = knob.cover; // absent: on (rain/contract.ts)
   return rainMerged;
 }
 

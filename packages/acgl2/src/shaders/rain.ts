@@ -11,8 +11,11 @@
  *   u_rainCentre  the box centre relative to the camera
  *   u_rainStreak  velocity * shutter
  *   u_rainLook    x = brightness, y = the target's height in pixels
+ *   u_rainCover   the roof cover map (rain/RainCover.ts), depth 0 at the top of its range
+ *   u_rainCoverAt     x, y = added to a drop's sheared coordinate to get its map coordinate; z = the map depth at the camera's height
+ *   u_rainCoverShear  x, y = the slant (wind / fall); z = 1 when the map is to be read
  */
-import { RAIN_BOX_M } from '../rain/contract.js';
+import { RAIN_BOX_M, RAIN_COVER_DOWN_M, RAIN_COVER_SIDE_M, RAIN_COVER_TEXELS, RAIN_COVER_UP_M } from '../rain/contract.js';
 import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_PRECISION, GLSL_VERSION } from './common.js';
 import type { ProgramSource } from './index.js';
 
@@ -22,6 +25,9 @@ export const RAIN_SPEED_STEPS = 20;
 const WIDTH_M = 0.0045, WIDTH_PX_1080 = 0.75, WIDTH_PX_MIN = 0.8;
 /** An end of a streak nearer than this (view depth, metres) drops the whole streak. */
 export const RAIN_NEAR_CUT_M = 0.35;
+/** A drop is covered only when something is this far above it, metres (the map's own surface is not under itself). */
+export const RAIN_COVER_SLACK_M = 0.05;
+const COVER_RANGE_M = RAIN_COVER_UP_M + RAIN_COVER_DOWN_M;
 
 const f = (n: number): string => (Number.isInteger(n) ? `${n}.0` : String(n));
 
@@ -46,6 +52,16 @@ export const GLSL_RAIN_POS = `vec3 rainDropPos(vec3 r, float s, vec3 fall, vec3 
   return fract(r + s * fall / box - wrap) * box - box * 0.5 + centre;
 }
 `;
+/** Where a camera-relative position lands in the cover map, 0..1 across it: `k` is the slant, `at` the camera's place. */
+export const GLSL_RAIN_COVER_ST = `vec2 rainCoverSt(vec3 p, vec2 k, vec2 at) {
+  return (p.xz + k * p.y) / ${f(RAIN_COVER_SIDE_M)} + at;
+}
+`;
+/** Whether the map holds something above a drop at map depth `depth`. Outside the map, and over a texel nothing was drawn to (1), it does not. */
+export const GLSL_RAIN_COVERED = `bool rainCovered(vec2 st, float depth, float stored) {
+  return st.x >= 0.0 && st.x < 1.0 && st.y >= 0.0 && st.y < 1.0 && stored < 1.0 && depth - stored > ${f(RAIN_COVER_SLACK_M / COVER_RANGE_M)};
+}
+`;
 /** A drop shows the whole sky: all of the sun on the ambient, never darker than 0.3. */
 export const GLSL_RAIN_LIGHT = `vec3 rainLight(vec3 ambient, vec3 sun) {
   return max(min(ambient + sun, 1.0), 0.3);
@@ -65,10 +81,13 @@ uniform vec3 u_rainWrap;
 uniform vec3 u_rainCentre;
 uniform vec3 u_rainStreak;
 uniform vec2 u_rainLook;
+uniform highp sampler2D u_rainCover;
+uniform vec3 u_rainCoverAt;
+uniform vec3 u_rainCoverShear;
 out vec2 v_e; // x across the streak, -1..1; y along it, 0 head to 1 tail
 out float v_alpha;
 out vec3 v_light;
-${GLSL_RAIN_PCG}${GLSL_RAIN_SPEED}${GLSL_RAIN_POS}${GLSL_RAIN_LIGHT}void main() {
+${GLSL_RAIN_PCG}${GLSL_RAIN_SPEED}${GLSL_RAIN_POS}${GLSL_RAIN_COVER_ST}${GLSL_RAIN_COVERED}${GLSL_RAIN_LIGHT}void main() {
   uvec3 hr = rainPcg(uvec3(uint(gl_InstanceID), 7u, 91u));
   uvec3 hq = rainPcg(uvec3(uint(gl_InstanceID), 53u, 13u));
   vec3 r = vec3(hr >> 8u) * (1.0 / 16777216.0);
@@ -77,6 +96,15 @@ ${GLSL_RAIN_PCG}${GLSL_RAIN_SPEED}${GLSL_RAIN_POS}${GLSL_RAIN_LIGHT}void main() 
   float s = rainSpeed(q.x);
   vec3 head = rainDropPos(r, s, u_rainFall, u_rainWrap, box, u_rainCentre);
   vec3 tail = head - u_rainStreak * (s * (0.75 + 0.5 * q.y));
+  if (u_rainCoverShear.z > 0.5) { // the tail is on the same path as the head, so one texel answers for the streak
+    vec2 st = rainCoverSt(head, u_rainCoverShear.xy, u_rainCoverAt.xy);
+    float stored = texelFetch(u_rainCover, ivec2(clamp(st, 0.0, 0.99999) * ${f(RAIN_COVER_TEXELS)}), 0).r;
+    if (rainCovered(st, u_rainCoverAt.z - head.y / ${f(COVER_RANGE_M)}, stored)) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      v_e = vec2(0.0); v_alpha = 0.0; v_light = vec3(0.0);
+      return;
+    }
+  }
   vec4 ch = u_viewProj * vec4(head, 1.0);
   vec4 ct = u_viewProj * vec4(tail, 1.0);
   if (ch.w < ${f(RAIN_NEAR_CUT_M)} || ct.w < ${f(RAIN_NEAR_CUT_M)}) {
@@ -137,6 +165,15 @@ export function rainPcg(x: number, y: number, z: number): [number, number, numbe
   return [x, y, z];
 }
 const unit = (h: number): number => (h >>> 8) / 16777216;
+
+/** The JS twin of `rainCoverSt`. */
+export function rainCoverSt(p: ArrayLike<number>, k: ArrayLike<number>, at: ArrayLike<number>): [number, number] {
+  return [(p[0]! + k[0]! * p[1]!) / RAIN_COVER_SIDE_M + at[0]!, (p[2]! + k[1]! * p[1]!) / RAIN_COVER_SIDE_M + at[1]!];
+}
+/** The JS twin of `rainCovered`. */
+export function rainCovered(st: ArrayLike<number>, depth: number, stored: number): boolean {
+  return st[0]! >= 0 && st[0]! < 1 && st[1]! >= 0 && st[1]! < 1 && stored < 1 && depth - stored > RAIN_COVER_SLACK_M / COVER_RANGE_M;
+}
 
 /** The uniforms a drop's position reads. */
 export interface RainUniforms { fall: ArrayLike<number>; wrap: ArrayLike<number>; centre: ArrayLike<number> }
