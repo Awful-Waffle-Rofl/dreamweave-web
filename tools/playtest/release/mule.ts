@@ -142,8 +142,20 @@ export async function create(ctx: CaseContext, c: ReleaseClient, wcid: number, n
   return fresh;
 }
 
-/** `@delete` acts on the last appraised object. */
+/** `/mule` commands share a short server cooldown ("too recently"): send again after it. */
+export async function command(c: ReleaseClient, text: string, quietMs = 800): Promise<string[]> {
+  let lines: string[] = [];
+  for (let tries = 0; tries < 5; tries++) {
+    lines = await c.send(text, { timeoutMs: 6000, quietMs });
+    if (!lines.some((l) => /too recently/i.test(l))) return lines;
+    await c.sleep(3000);
+  }
+  return lines;
+}
+
+/** `@delete` takes the selected object before the appraised one (AdminCommands.HandleDeleteSelected), so select it first. */
 export async function remove(c: ReleaseClient, guid: number): Promise<void> {
+  await c.evaluate(`Promise.resolve(window.__acAgent.select(${guid >>> 0})).then(() => 1)`);
   await appraise(c, guid);
   await c.send('@delete', { timeoutMs: 2000, quietMs: 300 });
   await c.waitFor(async () => !(await things(c)).some((t) => t.guid === guid), 5000);
@@ -183,7 +195,7 @@ export async function summon(ctx: CaseContext, c: ReleaseClient): Promise<WorldT
   let lines: string[] = [];
   for (let tries = 0; tries < 6; tries++) {
     const old = await findMule(c);
-    lines = await c.send('/mule', { timeoutMs: 3000, quietMs: 800 });
+    lines = await command(c, '/mule');
     const wait = /(?:Try again in|You can summon it again) (\d+) second|can fight again in (\d+) second/.exec(lines.join(' | '));
     if (wait) { await c.sleep((Number(wait[1] ?? wait[2]) + 1) * 1000); continue; }
     if (/summoned .* too recently|too busy/i.test(lines.join(' '))) { await c.sleep(3000); continue; }
@@ -197,7 +209,7 @@ export async function summon(ctx: CaseContext, c: ReleaseClient): Promise<WorldT
 }
 
 export async function dismiss(c: ReleaseClient): Promise<void> {
-  await c.send('/mule dismiss', { timeoutMs: 3000, quietMs: 600 });
+  await command(c, '/mule dismiss', 600);
   await c.waitFor(async () => (await findMule(c)) === null, 5000);
 }
 
@@ -274,7 +286,7 @@ const AUDIT = /on the Audit channel/;
 
 /** A chat line or command; the answer joined to one string, the audit echo left out. */
 export async function say(c: ReleaseClient, text: string, quietMs = 1200): Promise<string> {
-  return (await c.send(text, { timeoutMs: 6000, quietMs })).filter((l) => !AUDIT.test(l)).map((l) => l.replace(/^\((system|other|channel|combat|magic)\) /, '')).join(' ');
+  return (await command(c, text, quietMs)).filter((l) => !AUDIT.test(l)).map((l) => l.replace(/^\((system|other|channel|combat|magic)\) /, '')).join(' ');
 }
 
 /** Put the stock look back on the account's mule (the Bokrok Lugian effigy shares the default look and its progress). */

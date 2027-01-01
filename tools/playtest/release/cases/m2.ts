@@ -10,7 +10,7 @@ const WAND = 2472;
 /** What the mule holds, its Strength, and whether the weapon's appraisal lists the aura (ACE shows a wielder's auras on the weapon). */
 async function look(c: ReleaseClient, mule: M.WorldThing): Promise<{ strength: number; weapon: string | null; aura: boolean; text: string }> {
   const a = await M.appraise(c, mule.guid);
-  const weapon = (await M.things(c)).find((t) => t.wielder === mule.guid && t.name === 'Fire Tachi') ?? null;
+  const weapon = (await M.things(c)).find((t) => t.wielder === mule.guid && (t.itemType & 0x1) !== 0) ?? null; // a melee weapon
   const w = weapon ? await M.appraise(c, weapon.guid) : null;
   const aura = !!w && [...w.spellIds, ...w.activeSpellIds].some((s) => (s & 0x7fffffff) === BLOOD_DRINKER);
   const strength = M.parseStat(a.text, 'Strength') ?? NaN;
