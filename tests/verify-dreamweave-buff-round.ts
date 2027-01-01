@@ -1,7 +1,7 @@
 /**
  * When the buff assist buffs, and what it says of itself (docs/superpowers/specs/2026-12-26-autoplay-loot-buff-design.md,
- * "Buffing"): never under attack, one round per lull, what is due by 5 minutes before a fight and by 10 when nothing is in
- * range, a wait for mana that never stands the run still, and the status a panel reads.
+ * "Buffing"): one round per lull, what is due by 5 minutes whatever is going on and by 10 when nothing is in range and no
+ * monster is on you, a wait for mana that never stands the run still, and the status a panel reads.
  *
  * The spell table is a small synthetic one (names invented, descriptions in the tables' own phrasing), so it runs without
  * DAT files; the clock is the fake host's.
@@ -14,8 +14,8 @@ import { assistStatusLines } from '../packages/renderer/src/dreamweave/autoplay/
 import { VtMacro } from '../packages/renderer/src/agent/macro/vtMacro.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
-const SWORD = 0x50000c11, WAND = 0x50000c12, GEM = 0x50000c16, SCARAB = 0x50000c17, AXE = 0x50000c18, DRUDGE = 0x80005011;
-const EM_MELEE = 0x00100000, EM_HELD = 0x01000000;
+const SWORD = 0x50000c11, WAND = 0x50000c12, GEM = 0x50000c16, SCARAB = 0x50000c17, AXE = 0x50000c18, COAT = 0x50000c19, DRUDGE = 0x80005011;
+const EM_MELEE = 0x00100000, EM_HELD = 0x01000000, EM_CHEST = 0x00000200;
 
 const ITEMS: Record<number, { name: string; itemType: number; slot?: string; mask?: number }> = {
   [SWORD]: { name: 'Practice Sword', itemType: 0x1, slot: 'MeleeWeapon', mask: EM_MELEE },
@@ -23,12 +23,13 @@ const ITEMS: Record<number, { name: string; itemType: number; slot?: string; mas
   [GEM]: { name: "Asheron's Benediction", itemType: 0x800 },
   [SCARAB]: { name: 'Gold Scarab', itemType: 0x1000 },
   [AXE]: { name: 'Hand Axe', itemType: 0x1, slot: 'MeleeWeapon', mask: EM_MELEE },
+  [COAT]: { name: 'Leather Coat', itemType: 0x2, slot: 'ChestArmor', mask: EM_CHEST },
 };
 
-const STRENGTH = 1, BLOOD = 2, ACID = 3, QUICK = 4, MIGHT6 = 6, MIGHT7 = 7, GEM_SPELL = 10, HASTE_OTHER = 11, HEAL = 12, HEAL_STRONG = 13;
+const STRENGTH = 1, BLOOD = 2, ACID = 3, QUICK = 4, MIGHT6 = 6, MIGHT7 = 7, GEM_SPELL = 10, HASTE_OTHER = 11, HEAL = 12, HEAL_STRONG = 13, BANE1 = 14, BANE6 = 15, STAM = 16;
 const CREATURE = 4, ITEM = 3, LIFE = 2;
 const SCHOOL: Record<number, string> = { [CREATURE]: 'Creature', [ITEM]: 'Item', [LIFE]: 'Life' };
-type Row = { name: string; desc: string; category: number; school: number; bitfield: number; power: number; duration: number; baseMana: number };
+type Row = { name: string; desc: string; category: number; school: number; bitfield: number; power: number; duration: number; baseMana: number; targetType?: number };
 const row = (name: string, category: number, school: number, desc: string, power = 1, bitfield = 0xc): Row => ({ name, desc, category, school, bitfield, power, duration: 1800, baseMana: 20 });
 const TABLE = new Map<number, Row>([
   [STRENGTH, row('Might Self 1', 1, CREATURE, "Increases the caster's Strength by 10 points.")],
@@ -40,11 +41,36 @@ const TABLE = new Map<number, Row>([
   [GEM_SPELL, row('Benediction', 900, CREATURE, "Increases the caster's Focus by 10 points.")],
   [HEAL, { ...row('Mend Self 1', 67, LIFE, "Restores 20-45 points of the caster's Health."), duration: 0 }],
   [HEAL_STRONG, { ...row('Mend Self 2', 67, LIFE, "Restores 40-75 points of the caster's Health.", 50), duration: 0 }],
+  [STAM, { ...row('Stamina to Mana Self 1', 83, LIFE, "Drains one-half of the caster's Stamina and gives 90% of that to his/her Mana."), duration: 0, baseMana: 0 }],
   [HASTE_OTHER, row('Haste Other 1', 3, CREATURE, "Increases the target's Coordination by 10 points.", 1, 0x4)],
+  [BANE1, { ...row('Etch Ward 1', 162, ITEM, "Increases a shield or piece of armor's resistance to acid damage by 10%", 1, 0x4), targetType: 0x2 }],
+  [BANE6, { ...row('Etch Ward 6', 162, ITEM, "Increases a shield or piece of armor's resistance to acid damage by 60%", 250, 0x4), targetType: 0x2 }],
 ]);
+/** Twelve more families, each at 10 to 15 mana, for a buff list about as long as a played character's. */
+const MANY: Array<[string, string]> = [
+  ['Brawn', "Increases the caster's Endurance by 10 points."],
+  ['Will', "Increases the caster's Self by 10 points."],
+  ['Club Ward', "Reduces damage the caster takes from Bludgeoning by 10%"],
+  ['Frost Ward', "Reduces damage the caster takes from Cold by 10%"],
+  ['Flame Ward', "Reduces damage the caster takes from Fire by 10%"],
+  ['Spark Ward', "Reduces damage the caster takes from Lightning by 10%"],
+  ['Point Ward', "Reduces damage the caster takes from Piercing by 10%"],
+  ['Edge Ward', "Reduces damage the caster takes from Slashing by 10%"],
+  ['Thick Hide', "Increases the caster's natural armor by 20 points."],
+  ['Mending', "Increases the rate at which the caster regains Health by 10%."],
+  ['Wind', "Increases the rate at which the caster regains Stamina by 15%."],
+  ['Wellspring', "Increases the rate at which the caster regains Mana by 15%."],
+];
+const MANY_IDS = MANY.map(([name, desc], i) => {
+  TABLE.set(100 + i, { ...row(`${name} Self 1`, 200 + i, i < 2 ? CREATURE : LIFE, desc), baseMana: 10 + (i % 6) });
+  return 100 + i;
+});
 /** The four buffs of the timing rows, each with its own time left: the two edges of 5 and of 10 minutes. */
 const FOUR = [STRENGTH, QUICK, BLOOD, ACID];
 const EDGES: Record<number, number> = { [STRENGTH]: 299, [QUICK]: 301, [BLOOD]: 599, [ACID]: 601 };
+/** The same with nothing under 5 minutes, and all four there: under 10, so due when idle, and still waiting for a fight. */
+const CALM_EDGES: Record<number, number> = { ...EDGES, [STRENGTH]: 301 };
+const CALM: Record<number, number> = { [STRENGTH]: 500, [QUICK]: 500, [BLOOD]: 500, [ACID]: 500 };
 
 interface Setup {
   spells?: number[];
@@ -107,7 +133,7 @@ describe('when the buff assist buffs', () => {
     sync();
     const spells = o.spells ?? FOUR;
     (host as unknown as { spellTableData: () => unknown }).spellTableData = () => ({ spells: TABLE });
-    host.spells = () => spells.map((id) => { const s = TABLE.get(id)!; const self = (s.bitfield & 0x8) !== 0; return { id, name: s.name, school: SCHOOL[s.school], level: 1, category: s.category, power: s.power, duration: s.duration, self, buff: true, ...(self ? {} : { targetType: 0x10 }) }; });
+    host.spells = () => spells.map((id) => { const s = TABLE.get(id)!; const self = (s.bitfield & 0x8) !== 0; return { id, name: s.name, school: SCHOOL[s.school], level: 1, category: s.category, power: s.power, duration: s.duration, self, buff: true, ...(self ? {} : { targetType: s.targetType ?? 0x10 }) }; });
     (host as unknown as { skillList: () => unknown[] }).skillList = () => [[31, 'Creature Enchantment'], [32, 'Item Enchantment'], [33, 'Life Magic']]
       .map(([id, name]) => { const v = worn.has(WAND) && o.wandSkill !== undefined ? o.wandSkill : o.skill ?? 150; return { id, name, training: o.untrained?.includes(name as string) ? 'untrained' : 'trained', base: v, buffed: v }; });
     for (const [id, remaining] of Object.entries(o.left ?? {})) host.buffs.push({ spellId: Number(id), name: TABLE.get(Number(id))!.name, remaining });
@@ -188,16 +214,16 @@ describe('when the buff assist buffs', () => {
   const attacksSent = () => host.sent.filter((x) => x.startsWith(`attack ${DRUDGE.toString(16)}`)).length;
 
   describe('the table of when, with buffs at 299, 301, 599 and 601 s left', () => {
-    it('a monster attacking you: nothing is cast', async () => {
-      const t = setup({ left: EDGES });
+    it('a monster attacking you: nothing at 300 s or more is cast', async () => {
+      const t = setup({ left: CALM_EDGES, range: 1 });
       await t.attacked();
       await t.drive(3);
       expect(casts()).toEqual([]);
       expect(wields()).toEqual([]);
     });
 
-    it('a monster attacking you in a run with combat off: nothing is cast', async () => {
-      const t = setup({ left: EDGES, combat: false });
+    it('a monster attacking you in a run with combat off: nothing at 300 s or more is cast', async () => {
+      const t = setup({ left: CALM_EDGES, range: 1, combat: false });
       await t.attacked();
       await t.drive(3);
       expect(casts()).toEqual([]);
@@ -247,8 +273,8 @@ describe('when the buff assist buffs', () => {
     expect(wields()).toEqual([w(WAND), w(SWORD)]);
   });
 
-  it('held for 10 minutes of fighting: still no cast', async () => {
-    const t = setup();
+  it('held for 10 minutes of fighting with nothing under 5 minutes left: still no cast', async () => {
+    const t = setup({ left: CALM, range: 1 });
     await t.attacked();
     api.routine.start(t.profile);
     for (let i = 0; i < 100; i++) {
@@ -275,7 +301,7 @@ describe('when the buff assist buffs', () => {
     for (const combat of [true, false]) {
       host.sent.length = 0;
       host.objs.delete(DRUDGE);
-      const t = setup({ combat, range: 10 });
+      const t = setup({ left: CALM, combat, range: 10 });
       t.drudge(20);
       await tick(100);
       api.pushChat('Drudge Skulker scorches you for 30 points with Flame Bolt II.', 0x15);
@@ -287,7 +313,7 @@ describe('when the buff assist buffs', () => {
     }
   });
 
-  /** A round begun, then broken off by a hit; the time of the last look at the attacker. */
+  /** A round of buffs with 5 to 10 minutes left begun, then broken off by a hit; the time of the last look at the attacker. */
   const interrupted = async (t: ReturnType<typeof setup>) => {
     for (let i = 0; i < 5 && !casts().length; i++) await t.doStep();
     expect(casts()).toHaveLength(1);
@@ -301,7 +327,7 @@ describe('when the buff assist buffs', () => {
   };
 
   it('interrupted, then quiet for 4.9 s: no wand; at 5 s the round resumes with what is left', async () => {
-    const t = setup();
+    const t = setup({ left: CALM });
     const seen = await interrupted(t);
     await tick(seen + 4900 - host.t);
     await t.doStep();
@@ -313,7 +339,7 @@ describe('when the buff assist buffs', () => {
 
   it('a monster back within the 5 quiet seconds starts them again', async () => {
     // Combat off: no attack step, so each decision is where the clock puts it.
-    const t = setup({ combat: false });
+    const t = setup({ left: CALM, combat: false });
     const seen = await interrupted(t);
     await tick(seen + 3000 - host.t);
     await t.attacked();
@@ -328,7 +354,7 @@ describe('when the buff assist buffs', () => {
   });
 
   it('five interrupted rounds, and the sixth still goes out after its 5 quiet seconds', async () => {
-    const t = setup();
+    const t = setup({ left: CALM });
     const labels: string[] = [];
     for (let round = 1; round <= 5; round++) {
       // The wand, then magic mode; the hit comes before the first cast.
@@ -442,7 +468,7 @@ describe('when the buff assist buffs', () => {
   });
 
   it('buffAssist(): held, while a due round waits for a fight', async () => {
-    const t = setup({ left: EDGES });
+    const t = setup({ left: CALM_EDGES, range: 1 });
     await t.attacked();
     await t.doStep();
     expect(t.vm.buffAssist()).toMatchObject({ phase: 'held', heldFor: 'fight', up: 4, nextInS: 0 });
@@ -621,11 +647,234 @@ describe('when the buff assist buffs', () => {
     });
   });
 
+  // Owner, 2027-01-01: 10 minutes or less is recast out of a fight, 5 minutes or less whatever the character is doing.
+  describe('a buff under 5 minutes left is recast whatever is going on', () => {
+    const hit = () => api.pushChat('Drudge Skulker hits you for 3 points of bludgeoning damage!', 0x15);
+    /** `n` decisions with the Drudge hitting you before each. */
+    const underFire = async (t: ReturnType<typeof setup>, n: number) => { for (let i = 0; i < n; i++) { hit(); await t.doStep(); } };
+    const until = async (t: ReturnType<typeof setup>, done: () => boolean) => { for (let i = 0; i < 20 && !done(); i++) await underFire(t, 1); expect(done()).toBe(true); };
+
+    it('299 s left with a monster attacking: one round of all under 10 minutes, the weapon back, the attack again', async () => {
+      const t = setup({ left: EDGES });
+      await t.attacked();
+      await underFire(t, 1);
+      expect(t.vm.buffAssist()).toMatchObject({ phase: 'casting', heldFor: null });
+      expect(line(t)).not.toMatch(/fight/);
+      await underFire(t, 12);
+      expect(casts()).toEqual(sorted([STRENGTH, QUICK, BLOOD]));
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      const attack = host.sent.findIndex((x) => x.startsWith('attack '));
+      expect(attack).toBeGreaterThan(host.sent.indexOf(w(SWORD)));
+    });
+
+    it('301 s left with a monster attacking: nothing is cast, in Monster Range or out of it', async () => {
+      for (const range of [30, 1]) {
+        const t = setup({ left: CALM_EDGES, range });
+        await t.attacked();
+        await underFire(t, 5);
+        expect(casts(), `range ${range}`).toEqual([]);
+        expect(wields(), `range ${range}`).toEqual([]);
+      }
+    });
+
+    it('attacked in the middle of a round with such buffs left: the round is not cut', async () => {
+      const t = setup();
+      for (let i = 0; i < 5 && !casts().length; i++) await t.doStep();
+      await t.attacked();
+      await underFire(t, 12);
+      expect(casts()).toEqual(sorted(FOUR));
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+    });
+
+    it('a round begun in a lull, one of its buffs reaching 5 minutes midway: not cut from then on', async () => {
+      const t = setup({ left: CALM });
+      for (let i = 0; i < 5 && !casts().length; i++) await t.doStep();
+      for (const b of host.buffs) if (b.remaining < 600) b.remaining = 299;
+      await t.doStep();
+      await t.attacked();
+      await underFire(t, 12);
+      expect(casts()).toEqual(sorted(FOUR));
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+    });
+
+    it('a level just learned waits for the lull while the lower one has 20 minutes, and not with under 5', async () => {
+      const t = setup({ spells: [STRENGTH, MIGHT6], skill: 300, left: { [STRENGTH]: 1200 } });
+      await t.attacked();
+      await underFire(t, 4);
+      expect(casts()).toEqual([]);
+      expect(wields()).toEqual([]);
+      expect(t.vm.buffAssist()).toMatchObject({ phase: 'held', heldFor: 'fight' });
+      host.buffs[0]!.remaining = 299;
+      await until(t, () => casts().length > 0);
+      expect(casts()).toEqual([MIGHT6]);
+    });
+
+    it('the same for a buff on an item: a lower level on the armor is not read as missing', async () => {
+      const t = setup({ spells: [BANE1], skill: 300, has: [SWORD, WAND, COAT], worn: [SWORD, COAT] });
+      const send = host.cast!;
+      host.cast = (sid, target) => {
+        if (sid !== BANE1 && sid !== BANE6) return send(sid, target);
+        host.sent.push(`cast ${sid}`);
+        api.pushChat(`You cast ${TABLE.get(sid)!.name} on Leather Coat`, 7);
+        return true;
+      };
+      await t.drive(8);
+      expect(casts()).toEqual([BANE1]);
+      // A new run: what the wand was seen to cover is forgotten, so only the armor says the family is up.
+      t.vm.newBuffRun();
+      const known = host.spells;
+      host.spells = () => [...known(), { id: BANE6, name: 'Etch Ward 6', school: 'Item', level: 6, category: 162, power: 250, duration: 1800, self: false, buff: true, targetType: 0x2 }];
+      host.sent.length = 0;
+      await t.attacked();
+      await underFire(t, 4);
+      expect(casts()).toEqual([]);
+      expect(wields()).toEqual([]);
+      // 200 s left of the low one (the item timers go by the wall clock).
+      vi.setSystemTime(Date.now() + 1_600_000);
+      host.t += 1_600_000;
+      await until(t, () => casts().length > 0);
+      expect(casts()).toEqual([BANE6]);
+    });
+
+    it('no mana for it: the fight goes on and the wand stays away', async () => {
+      cost = 20;
+      host.me.mana.current = 5;
+      const t = setup();
+      await t.attacked();
+      await underFire(t, 6);
+      expect(wields()).toEqual([]);
+      expect(attacksSent()).toBeGreaterThan(0);
+      expect(line(t)).toBe('Buffs: waiting for mana');
+    });
+
+    it('mana gone before the first cast: that wield is not held against the buffs once the mana is back', async () => {
+      const t = setup();
+      await t.attacked();
+      await underFire(t, 1); // the wand
+      expect(wields()).toEqual([w(WAND)]);
+      cost = 20;
+      host.me.mana.current = 5;
+      await underFire(t, 2);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      expect(casts()).toEqual([]);
+      const left = host.t;
+      host.me.mana.current = 100;
+      while (host.t < left + 70_000) { await underFire(t, 1); host.t += 2000; }
+      expect(casts().length).toBeGreaterThan(0);
+    });
+
+    it('mana that runs out every time the wand comes out: at most one pair a minute', async () => {
+      cost = 20;
+      const t = setup();
+      const wield = host.wield;
+      host.wield = (g) => { host.me.mana.current = g === WAND ? 5 : 100; return wield(g); };
+      host.me.mana.current = 100;
+      await t.attacked();
+      const end = host.t + 10 * 60_000;
+      while (host.t < end) { await underFire(t, 1); host.t += 2000; }
+      expect(casts()).toEqual([]);
+      // Taken up again each minute (the bar above is what bounds it), and no oftener.
+      expect(wields().length).toBeGreaterThanOrEqual(12);
+      expect(wields().length).toBeLessThanOrEqual(22);
+    });
+
+    it('a wand that can cast none of it: one pair, attacked or not, and the line does not blame the fight', async () => {
+      const t = setup({ spells: [STRENGTH], skill: 400, wandSkill: 10 });
+      await t.attacked();
+      await underFire(t, 20);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      expect(t.vm.buffAssist()).toMatchObject({ phase: 'held', heldFor: 'retry' });
+    });
+
+    it('out of mana midway in a fight: the round is left at once, and not taken up again for a minute', async () => {
+      const t = setup();
+      await t.attacked();
+      await until(t, () => casts().length > 0);
+      cost = 20;
+      host.me.mana.current = 5;
+      await underFire(t, 2);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      expect(casts()).toHaveLength(1);
+      const left = host.t;
+      host.me.mana.current = 100;
+      while (host.t < left + 50_000) { await underFire(t, 1); host.t += 2000; }
+      expect(wields()).toHaveLength(2);
+      host.t = left + 61_000;
+      await underFire(t, 12);
+      expect(casts()).toEqual(sorted(FOUR));
+      expect(wields()).toHaveLength(4);
+    });
+
+    it('monsters for an hour on end, 30 minute buffs: none runs out, and the fight goes on between the rounds', async () => {
+      const t = setup({ left: Object.fromEntries(FOUR.map((id) => [id, 1800])) });
+      // A wield ends the server's attack, so the next order goes out anew.
+      const wield = host.wield;
+      host.wield = (g) => { host.pending = false; return wield(g); };
+      await t.attacked();
+      const end = host.t + 60 * 60_000;
+      let at = host.t;
+      let least = Infinity;
+      let putBack = 0;
+      while (host.t < end) {
+        hit();
+        if ((await t.doStep())?.startsWith('buff: round over: ')) putBack++;
+        host.t += 5000;
+        for (const b of host.buffs) b.remaining -= (host.t - at) / 1000;
+        at = host.t;
+        least = Math.min(least, ...host.buffs.map((b) => b.remaining));
+      }
+      expect(least).toBeGreaterThan(240);
+      expect(casts().length).toBeGreaterThanOrEqual(2 * FOUR.length);
+      // Two rounds, each ended by its own put-back step (the attack here would take the sword up by itself).
+      expect(putBack).toBe(2);
+      expect(wields()).toEqual([w(WAND), w(SWORD), w(WAND), w(SWORD)]);
+      // Attacks before the first round, between the two and after the last.
+      const between: string[][] = [[]];
+      let out = false;
+      for (const x of host.sent) {
+        if (x === w(WAND)) out = true;
+        else if (x === w(SWORD)) { out = false; between.push([]); } else if (!out) between.at(-1)!.push(x);
+      }
+      expect(between.map((b) => b.some((x) => x.startsWith('attack ')))).toEqual([true, true, true]);
+    });
+
+    it('a corpse waiting with nothing in range: it goes before the corpse', async () => {
+      const t = setup({ left: EDGES });
+      t.profile.modules.looting = true;
+      t.profile.settings!.EnableLooting = true;
+      (api.routine as unknown as { killsToLoot: () => Array<{ name: string; at: number }> }).killsToLoot = () => [{ name: 'Drudge Skulker', at: host.t }];
+      api.routine.start(t.profile);
+      await tick(20_000);
+      expect(casts()).toEqual(sorted([STRENGTH, QUICK, BLOOD]));
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+    });
+
+    it('nothing stays pressing once the round is over: 5 to 10 minutes left waits for the fight again', async () => {
+      const t = setup({ left: { [STRENGTH]: 299, [QUICK]: 1800, [BLOOD]: 1800, [ACID]: 1800 }, range: 1 });
+      await t.attacked();
+      await until(t, () => wields().length === 2);
+      for (const b of host.buffs) if (b.spellId === QUICK) b.remaining = 599;
+      await underFire(t, 4);
+      expect(casts()).toEqual([STRENGTH]);
+      expect(wields()).toHaveLength(2);
+      expect(t.vm.buffAssist()).toMatchObject({ phase: 'held', heldFor: 'fight' });
+    });
+
+    it('buffs off in the call: never, unless a waiting corpse is the only reason', async () => {
+      const t = setup();
+      await t.attacked();
+      const look = (corpseWaits: boolean) => t.vm.decide(t.profile as never, t.profile.settings!, { combat: false, buffing: false, idle: false, corpseWaits });
+      expect(look(false)).toBeNull();
+      expect(wields()).toEqual([]);
+      expect(look(true)?.label).toMatch(/^buff: .*wielding Training Wand/);
+    });
+  });
+
   describe('what else holds the buffs', () => {
     const mark = () => api.look({ radius: 60 }).nearby.find((o) => o.guid === DRUDGE);
 
     it('a monster that cast at you, for 10 s from its last cast and not the minute the mark stays', async () => {
-      const t = setup({ range: 10 });
+      const t = setup({ left: CALM, range: 10 });
       t.drudge(20);
       await tick(100);
       api.pushChat('Drudge Skulker casts Flame Bolt II on you', 7);
@@ -641,7 +890,7 @@ describe('when the buff assist buffs', () => {
     });
 
     it('a monster coming at you', async () => {
-      const t = setup({ range: 10 });
+      const t = setup({ left: CALM, range: 10 });
       t.drudge(20);
       host.objs.get(DRUDGE)!.seeks = { guid: host.me.guid, kind: 'stick' };
       await tick(500);
@@ -651,8 +900,8 @@ describe('when the buff assist buffs', () => {
       expect(wields()).toEqual([]);
     });
 
-    it('a Force Buff round waits for the attacker too', async () => {
-      const t = setup();
+    it('a Force Buff round with nothing under 5 minutes left waits for the attacker too', async () => {
+      const t = setup({ left: CALM });
       await t.attacked();
       t.vm.forceBuff();
       await t.drive(3);
@@ -664,11 +913,14 @@ describe('when the buff assist buffs', () => {
   describe('the buffs cast while you walk (buffDueStep)', () => {
     const due = (t: ReturnType<typeof setup>) => t.vm.buffDueStep(t.profile as never, t.profile.settings!);
 
-    it('nothing under attack', async () => {
-      const t = setup();
+    // Level 6 known with level 1 still up for 20 minutes: due here, and nothing that cannot wait.
+    it('under attack, only what has under 5 minutes left', async () => {
+      const t = setup({ spells: [STRENGTH, MIGHT6], skill: 300, left: { [STRENGTH]: 1200 } });
       expect(due(t)).not.toBeNull();
       await t.attacked();
       expect(due(t)).toBeNull();
+      host.buffs[0]!.remaining = 299;
+      expect(due(t)).not.toBeNull();
     });
 
     it('the bar over, the status no longer reads held', async () => {
@@ -724,7 +976,7 @@ describe('when the buff assist buffs', () => {
   });
 
   it('the status line: a fight, idle, and buffs that are not landing', async () => {
-    const t = setup({ left: EDGES });
+    const t = setup({ left: CALM_EDGES, range: 1 });
     await t.attacked();
     await t.doStep();
     expect(line(t)).toBe('Buffs: waiting for the fight to end');
@@ -784,6 +1036,14 @@ describe('when the buff assist buffs', () => {
       return host.t;
     };
     const until = async (t: ReturnType<typeof setup>, at: number) => { while (host.t < at) await t.doStep(); };
+    /** The mana is there when the wand is first brought out, and gone with it in hand. */
+    const drainedOnWield = () => {
+      cost = 20;
+      host.me.mana.current = 30;
+      const wield = host.wield;
+      let drain = true;
+      host.wield = (g) => { if (g === WAND && drain) { drain = false; host.me.mana.current = 5; } return wield(g); };
+    };
 
     it('a monster come into range: after a few seconds the weapon goes back, the fight goes on, and the wand stays away', async () => {
       const t = setup();
@@ -801,7 +1061,309 @@ describe('when the buff assist buffs', () => {
       expect(line(t)).toBe('Buffs: waiting for mana');
     });
 
-    it('nothing in range: the wait goes on, is given up after 30 s so the run moves on, and is taken up a minute later', async () => {
+    /** Each spell costs its own baseMana; Stamina to Mana turns half the stamina into mana. Call after setup. */
+    const priced = () => {
+      host.cast = (sid) => {
+        const s = TABLE.get(sid)!;
+        host.sent.push(`cast ${sid}`);
+        if (host.me.mana.current < s.baseMana) { api.pushChat("You don't have enough Mana to cast this spell.", 0); return true; }
+        host.me.mana.current -= s.baseMana;
+        api.pushChat(`You cast ${s.name} on yourself`, 7);
+        if (sid === STAM) {
+          const moved = Math.round(host.me.stamina.current / 2);
+          host.me.stamina.current -= moved;
+          host.me.mana.current = Math.min(host.me.mana.max, host.me.mana.current + Math.round(moved * 0.9));
+        } else if (sid === HEAL) host.me.health.current = host.me.health.max;
+        else host.buffs = [...host.buffs.filter((b) => b.spellId !== sid), { spellId: sid, name: s.name, remaining: s.duration }];
+        return true;
+      };
+    };
+    const up = () => sorted(host.buffs.map((b) => b.spellId!));
+    const wandsOut = () => wields().filter((x) => x === w(WAND)).length;
+
+    it('refused with less mana than it costs: the buff is not held to more than its cost', async () => {
+      TABLE.get(QUICK)!.baseMana = 70;
+      try {
+        const t = setup({ spells: [STRENGTH, QUICK] });
+        host.me.mana.max = 200;
+        host.me.mana.current = 80;
+        priced();
+        const from = host.t;
+        await until(t, from + 45_000);
+        // Sent with 60 in the bar and the wand in hand, refused, then the round left.
+        expect(casts()).toEqual([STRENGTH, QUICK]);
+        expect(wields()).toEqual([w(WAND), w(SWORD)]);
+        host.me.mana.current = 75;
+        // Past the minute the buff rests after its ten waits with the wand out.
+        await until(t, from + 150_000);
+        expect(up()).toEqual([STRENGTH, QUICK]);
+      } finally { TABLE.get(QUICK)!.baseMana = 20; }
+    });
+
+    it('mana short of every buff and a Stamina to Mana to refill it with: the caster comes out, refills and buffs', async () => {
+      const t = setup({ spells: [...FOUR, STAM] });
+      host.me.mana.max = 100;
+      host.me.mana.current = 5;
+      host.me.stamina.current = host.me.stamina.max = 200;
+      priced();
+      await t.drive(20);
+      expect(casts()).toContain(STAM);
+      expect(up()).toEqual(sorted(FOUR));
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+    });
+
+    it('the same with too little stamina for the refill: the caster stays away', async () => {
+      const t = setup({ spells: [...FOUR, STAM] });
+      host.me.mana.max = 100;
+      host.me.mana.current = 5;
+      host.me.stamina.current = 1;
+      priced();
+      await t.drive(20);
+      expect(wields()).toEqual([]);
+      expect(line(t)).toBe('Buffs: waiting for mana');
+    });
+
+    it('a heal due first neither brings the caster out by itself nor hides the refill', async () => {
+      const t = setup({ spells: [...FOUR, STAM, HEAL] });
+      host.me.mana.max = 100;
+      host.me.mana.current = 5;
+      host.me.health.current = 5;
+      host.me.stamina.current = 1;
+      priced();
+      await t.drive(20);
+      expect(wields()).toEqual([]);
+      host.me.stamina.current = host.me.stamina.max = 200;
+      const from = host.t;
+      await until(t, from + 120_000);
+      expect(casts()).toContain(STAM);
+      expect(up()).toEqual(sorted(FOUR));
+    });
+
+    it('the refill with a monster in range: it waits out the minute after a dry round, then refills and buffs, one wand a minute', async () => {
+      const t = setup({ spells: [...FOUR, STAM] });
+      host.me.mana.max = 100;
+      host.me.mana.current = 25;
+      host.me.stamina.current = 1;
+      priced();
+      t.drudge(15);
+      const from = host.t;
+      // One buff, then nothing to cast the next with and no stamina to refill from: left after the patience.
+      await until(t, from + 12_000);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      const left = host.t;
+      // Stamina to refill from, and mana for one buff: still no wand before the minute is over.
+      host.me.stamina.current = host.me.stamina.max;
+      host.me.mana.current = 30;
+      await until(t, left + 45_000);
+      expect(wandsOut()).toBe(1);
+      await until(t, left + 100_000);
+      expect(wandsOut()).toBe(2);
+      expect(casts()).toContain(STAM);
+      expect(up()).toEqual(sorted(FOUR));
+    });
+
+    it('the refill stops once a cast would give back less than it costs, and the buffs go on', async () => {
+      TABLE.get(STAM)!.baseMana = 10;
+      try {
+        // 100 stamina at a cost of 10: casts giving 45, 23 and 12, and a fourth would give 5.
+        const t = setup({ spells: [STRENGTH, QUICK, BLOOD, STAM] });
+        host.me.mana.max = 400;
+        host.me.mana.current = 20;
+        host.me.stamina.current = host.me.stamina.max = 100;
+        priced();
+        await t.drive(20);
+        expect(casts()).toEqual([STRENGTH, BLOOD, QUICK, STAM, STAM, STAM].sort((a, b) => a - b));
+        expect(up()).toEqual(sorted([STRENGTH, QUICK, BLOOD]));
+      } finally { TABLE.get(STAM)!.baseMana = 0; }
+    });
+
+    it('mana for the buff and stamina too low to be worth it: the buff lands and no Stamina to Mana is cast', async () => {
+      TABLE.get(STAM)!.baseMana = 10;
+      TABLE.get(STRENGTH)!.baseMana = 10;
+      try {
+        const t = setup({ spells: [STRENGTH, STAM] });
+        host.me.mana.max = 100;
+        host.me.mana.current = 11;
+        host.me.stamina.current = 2;
+        priced();
+        await t.drive(8);
+        expect(casts()).toEqual([STRENGTH]);
+        expect(up()).toEqual([STRENGTH]);
+      } finally { TABLE.get(STAM)!.baseMana = 0; TABLE.get(STRENGTH)!.baseMana = 20; }
+    });
+
+    it('a refill the mana does not pay for brings no wand, monsters in bouts; once regeneration pays it, it refills and buffs', async () => {
+      TABLE.get(STAM)!.baseMana = 15;
+      try {
+        const t = setup({ spells: [...FOUR, STAM] });
+        priced();
+        // "Get Mana at" is 50%: one refill with the stamina full takes the mana past it.
+        host.me.mana.max = 60;
+        host.me.mana.current = 5;
+        const wield = host.wield;
+        const wands: number[] = [];
+        host.wield = (g) => { host.pending = false; if (g === WAND) wands.push(host.me.mana.current); return wield(g); };
+        api.routine.start(t.profile);
+        const start = host.t;
+        let regen = start;
+        let bout = 0;
+        /** 5 s of one monster hitting, then 8 s with none; stamina comes back at once, mana a point every 35 s (13 after 5 minutes). */
+        const play = async (until: number) => {
+          for (let half = Math.round((host.t - start) / 500); host.t < until; half++) {
+            const phase = half % 26;
+            if (phase === 0) host.add({ guid: DRUDGE + ++bout, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 22 });
+            if (phase === 10) host.objs.delete(DRUDGE + bout);
+            if (phase < 10 && phase % 2 === 1) api.pushChat('Drudge Skulker hits you for 3 points of bludgeoning damage!', 0x15);
+            host.pending = false;
+            await tick(500);
+            host.me.stamina.current = host.me.stamina.max;
+            while (host.t >= regen + 35_000) { regen += 35_000; host.me.mana.current = Math.min(60, host.me.mana.current + 1); }
+          }
+        };
+        await play(start + 5 * 60_000);
+        expect(host.me.mana.current).toBeLessThan(15);
+        expect(wands).toEqual([]);
+        await play(start + 9 * 60_000);
+        expect(wands.length).toBeGreaterThan(0);
+        expect(Math.min(...wands)).toBeGreaterThanOrEqual(15);
+        expect(casts()).toContain(STAM);
+        expect(up()).toEqual(sorted(FOUR));
+      } finally { TABLE.get(STAM)!.baseMana = 0; }
+    });
+
+    it('a monster on you but out of Monster Range while the minute runs: no wand, though the mana covers a buff', async () => {
+      const t = setup();
+      const from = await dry(t);
+      t.drudge(15);
+      await until(t, from + 9000);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      t.gone();
+      const left = host.t;
+      t.profile.settings!.AttackDistance = 3;
+      t.drudge(5);
+      host.me.mana.current = 30;
+      for (let i = 0; host.t < left + 45_000; i++) {
+        await tick(100);
+        if (i % 10 === 0) api.pushChat('Drudge Skulker hits you for 3 points of bludgeoning damage!', 0x15);
+        await t.doStep();
+      }
+      expect(wandsOut()).toBe(1);
+    });
+
+    it('a buff that costs more than your maximum mana is tried on a full bar', async () => {
+      TABLE.get(QUICK)!.baseMana = 120;
+      try {
+        const t = setup({ spells: [QUICK] });
+        host.me.mana.current = host.me.mana.max = 100;
+        await t.drive(8);
+        expect(up()).toEqual([QUICK]);
+      } finally { TABLE.get(QUICK)!.baseMana = 20; }
+    });
+
+    it('and one the server refuses then is said once and rests, with no loop of wields', async () => {
+      TABLE.get(QUICK)!.baseMana = 120;
+      try {
+        const t = setup({ spells: [QUICK] });
+        host.me.mana.current = host.me.mana.max = 100;
+        priced();
+        const from = host.t;
+        await until(t, from + 5 * 60_000);
+        expect(casts()).toEqual([QUICK]);
+        expect(wields()).toEqual([w(WAND), w(SWORD)]);
+        expect(line(t)).toBe('Buffs: waiting for mana');
+      } finally { TABLE.get(QUICK)!.baseMana = 20; }
+    });
+
+    it('the mana covers no due buff: the caster is not brought out, and once it does, it is', async () => {
+      // Nothing tried yet and no monster anywhere: only the cost in the spell table says no.
+      const t = setup({ spells: [STRENGTH] });
+      cost = 20;
+      host.me.mana.current = 5;
+      await t.drive(4);
+      expect(wields()).toEqual([]);
+      expect(line(t)).toBe('Buffs: waiting for mana');
+      host.me.mana.current = 20;
+      await t.drive(8);
+      expect(casts()).toEqual([STRENGTH]);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+    });
+
+    // A live run (2027-01-01): 396 max mana, 90 left when every buff was stripped, mana back at 12 a minute, monsters dying and
+    // respawning so that for a second or two none was attacking. The wand came out every 20 to 40 s, at 2 or 3 mana too.
+    it('10 minutes of it, mana nearly empty and bouts of monsters: one wand a minute at most, and the buffs still come back', async () => {
+      const spells = [...FOUR, ...MANY_IDS];
+      const costs = spells.map((id) => TABLE.get(id)!.baseMana);
+      const cheapest = Math.min(...costs);
+      const t = setup({ spells });
+      host.cast = (sid) => {
+        const s = TABLE.get(sid)!;
+        host.sent.push(`cast ${sid}`);
+        if (host.me.mana.current < s.baseMana) { api.pushChat("You don't have enough Mana to cast this spell.", 0); return true; }
+        host.me.mana.current -= s.baseMana;
+        api.pushChat(`You cast ${s.name} on yourself`, 7);
+        host.buffs = [...host.buffs.filter((b) => b.spellId !== sid), { spellId: sid, name: s.name, remaining: s.duration }];
+        return true;
+      };
+      const wield = host.wield;
+      const wands: Array<{ at: number; mana: number }> = [];
+      host.wield = (g) => {
+        host.pending = false;
+        if (g === WAND) wands.push({ at: host.t, mana: host.me.mana.current });
+        return wield(g);
+      };
+      host.me.mana.max = 396;
+      host.me.mana.current = 90;
+      // One monster that stands in range and never hits, and one after another that does.
+      host.add({ guid: DRUDGE + 100, name: 'Drudge Lurker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 32 });
+      api.routine.start(t.profile);
+      const start = host.t;
+      let regen = start;
+      let dryAt = Infinity;
+      let upAtDry = 0;
+      let bout = 0;
+      const attacks = new Array<number>(10).fill(0);
+      let counted = 0;
+      for (let second = 0; host.t < start + 10 * 60_000; second++) {
+        // 9 s of one monster hitting, then 2 s with it dead and the next not there yet.
+        const phase = second % 11;
+        if (phase === 0) host.add({ guid: DRUDGE + ++bout, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 22 });
+        if (phase === 9) host.objs.delete(DRUDGE + bout);
+        if (phase > 0 && phase < 9) api.pushChat('Drudge Skulker hits you for 3 points of bludgeoning damage!', 0x15);
+        // A swing ends on the server; the next order is the macro's.
+        host.pending = false;
+        await tick(500);
+        while (host.t >= regen + 5000) { regen += 5000; host.me.mana.current = Math.min(396, host.me.mana.current + 1); }
+        const minute = Math.min(9, Math.floor((host.t - start) / 60_000));
+        const sent = host.sent.filter((x) => x.startsWith('attack ')).length;
+        attacks[minute]! += sent - counted;
+        counted = sent;
+        if (dryAt === Infinity && host.me.mana.current < cheapest) { dryAt = host.t; upAtDry = host.buffs.length; }
+      }
+      expect(dryAt).toBeLessThan(start + 60_000);
+      const after = wands.filter((x) => x.at > dryAt);
+      expect(after.length, 'the wand does come out again').toBeGreaterThanOrEqual(3);
+      const gaps = after.slice(1).map((x, i) => x.at - after[i]!.at);
+      expect(Math.min(...gaps), JSON.stringify(after.map((x) => [Math.round((x.at - start) / 1000), x.mana]))).toBeGreaterThanOrEqual(60_000);
+      expect(wands.filter((x) => x.mana < cheapest)).toEqual([]);
+      expect(host.buffs.length).toBeGreaterThan(upAtDry + 3);
+      expect(attacks.every((n) => n > 0), JSON.stringify(attacks)).toBe(true);
+    });
+
+    it('left after the patience, a monster still in range: a buff the mana covers waits out the minute, then goes', async () => {
+      const t = setup();
+      const from = await dry(t);
+      t.drudge(15);
+      await until(t, from + 9000);
+      expect(wields()).toEqual([w(WAND), w(SWORD)]);
+      const left = host.t;
+      host.me.mana.current = 30;
+      await until(t, left + 45_000);
+      expect(wields()).toHaveLength(2);
+      await until(t, left + 75_000);
+      expect(wields().slice(2, 3)).toEqual([w(WAND)]);
+    });
+
+    it('nothing in range: the wait goes on, is given up after 30 s so the run moves on, and is taken up again once the mana covers a buff', async () => {
       const t = setup();
       const from = await dry(t);
       await until(t, from + 20_000);
@@ -813,6 +1375,10 @@ describe('when the buff assist buffs', () => {
       expect(await t.doStep()).toBeNull();
       expect(t.vm.buffAssist().phase).toBe('held');
       await tick(60_000);
+      await t.doStep();
+      // Not for a buff the mana does not cover, however long it has been.
+      expect(wields()).toEqual([]);
+      host.me.mana.current = 30;
       await t.doStep();
       expect(wields()).toEqual([w(WAND)]);
     });
@@ -831,10 +1397,9 @@ describe('when the buff assist buffs', () => {
       expect(casts()).toEqual(sorted([QUICK, BLOOD, ACID]));
     });
 
-    it('nothing landed before the mana ran out: the wand comes back after 10 minutes, or at once when the mana is there', async () => {
-      cost = 20;
-      host.me.mana.current = 5;
+    it('nothing landed before the mana ran out: no wand while it covers no buff, and at once when it does', async () => {
       const t = setup();
+      drainedOnWield();
       const from = host.t;
       await until(t, from + 45_000);
       expect(wields()).toEqual([w(WAND), w(SWORD)]);
@@ -847,9 +1412,8 @@ describe('when the buff assist buffs', () => {
     });
 
     it('mana back after the buffs went to rest, the round not yet left: the wand comes out again at once', async () => {
-      cost = 20;
-      host.me.mana.current = 5;
       const t = setup({ spells: [STRENGTH] });
+      drainedOnWield();
       const from = host.t;
       await until(t, from + 60_000);
       expect(wields()).toEqual([w(WAND), w(SWORD)]);
@@ -859,9 +1423,8 @@ describe('when the buff assist buffs', () => {
     });
 
     it('mana back after a monster in range stood between, with nothing due before a fight: the wand comes out again at once', async () => {
-      cost = 20;
-      host.me.mana.current = 5;
       const t = setup({ spells: [STRENGTH, QUICK], left: { [STRENGTH]: 500, [QUICK]: 500 } });
+      drainedOnWield();
       const from = host.t;
       await until(t, from + 45_000);
       expect(wields()).toEqual([w(WAND), w(SWORD)]);
@@ -1004,7 +1567,7 @@ describe('when the buff assist buffs', () => {
   });
 
   it('a round under way goes on although a corpse is waiting; one waiting before it begins holds the idle buffs', async () => {
-    const t = setup();
+    const t = setup({ left: CALM });
     t.profile.modules.looting = true;
     t.profile.settings!.EnableLooting = true;
     const engine = api.routine as unknown as { killsToLoot: () => Array<{ name: string; at: number }> };
@@ -1240,7 +1803,7 @@ describe('when the buff assist buffs', () => {
     });
 
     it('a monster attacking ends the wait at once, counts no try, and the buffs go up after the fight', async () => {
-      const t = setup();
+      const t = setup({ left: CALM });
       const cast = silent();
       await t.doStep(); // the wield
       await t.doStep(); // magic mode
@@ -1260,11 +1823,25 @@ describe('when the buff assist buffs', () => {
       expect(casts()).toEqual(sorted(FOUR));
     });
 
+    it('with a buff under 5 minutes left, a monster attacking does not end the wait', async () => {
+      const t = setup();
+      const cast = silent();
+      await t.doStep(); // the wield
+      await t.doStep(); // magic mode
+      const step = await start(t);
+      await t.attacked();
+      await tick(500);
+      expect(step.res).toBeUndefined();
+      expect(cast).toHaveBeenCalledTimes(1);
+      await tick(5_000);
+      expect(step.res).toEqual({ ok: false, message: 'no answer in 10 s' });
+    });
+
     const RETRY_LINE = 'Buffs: not landing, trying again later';
     const look = (t: ReturnType<typeof setup>) => t.vm.decide(t.profile as never, t.profile.settings!, { combat: true, buffing: false, idle: false });
 
     it('a wield cut by an attacker that lands afterwards is still put back, and nothing wields meanwhile', async () => {
-      const t = setup();
+      const t = setup({ left: CALM });
       let busy = true;
       host.busy = () => busy;
       const equip = vi.spyOn(api, 'equip');
@@ -1332,7 +1909,7 @@ describe('when the buff assist buffs', () => {
     });
 
     it('a cast cut while it still waits for the client is not sent after all, nor is magic mode', async () => {
-      const t = setup();
+      const t = setup({ left: CALM });
       await t.doStep(); // the wield
       await t.doStep(); // magic mode
       let busy = true;
@@ -1362,7 +1939,7 @@ describe('when the buff assist buffs', () => {
     };
 
     it('a wand that lands after equip gave up is still put away: the mace comes back', async () => {
-      const t = setup();
+      const t = setup({ left: CALM });
       slowWand(true);
       await t.doStep(); // the wield, unanswered
       expect(worn.has(SWORD)).toBe(true);
@@ -1379,7 +1956,7 @@ describe('when the buff assist buffs', () => {
     });
 
     it('two wands that land late do not count as wields without an answer', async () => {
-      const t = setup();
+      const t = setup({ left: CALM });
       slowWand(true);
       for (let i = 0; i < 2; i++) {
         await t.doStep();

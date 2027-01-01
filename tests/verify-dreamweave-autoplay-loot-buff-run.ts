@@ -528,7 +528,8 @@ describe('auto-play with Buff and Loot, end to end', () => {
     invariants();
   });
 
-  it('2: attacked mid-round: the weapon back, the fight, the corpse, then the rest of the round with nothing recast', async () => {
+  it('2: attacked mid-round with 5 to 10 minutes left: the weapon back, the fight, the corpse, then the rest with nothing recast', async () => {
+    game.buffsAt(500);
     await start();
     await until(() => up() === 1, 30_000, 'the first buff');
     const hit = game.t;
@@ -537,7 +538,6 @@ describe('auto-play with Buff and Loot, end to end', () => {
     
     await until(() => !game.monsters.has(m), 20_000, 'the fight won');
     const dead = game.t;
-    expect([...allLines], [...allLines].join('|')).toContain(AUTO_STATUS.buffsHeld);
     await until(() => up() === 4 && corpsesDone() && geared(), 60_000, 'the corpse and the round');
     // The cast in flight may still go; none is begun while the monster lives.
     expect(game.log.filter((l) => l.what.startsWith('cast ') && l.at > hit + 500 && l.at < dead), trace()).toEqual([]);
@@ -548,16 +548,48 @@ describe('auto-play with Buff and Loot, end to end', () => {
     invariants();
   });
 
+  it('2: a buff that waits for the fight says so: 500 s left, and a monster out of Monster Range casting at you', async () => {
+    game.buffsAt(1800);
+    await start();
+    const m = game.monster({ at: 20, hostile: false });
+    await step(1000);
+    const castsAtYou = () => api.pushChat('Drudge Skulker casts Flame Bolt II on you', 7);
+    castsAtYou();
+    game.buffsAt(500);
+    for (let i = 0; i < 6; i++) { await step(3000); castsAtYou(); }
+    expect(lines, trace()).toContain(AUTO_STATUS.buffsHeld);
+    expect(wieldsOf(WAND), trace()).toEqual([]);
+    game.monsters.delete(m);
+    game.objs.delete(m);
+    await until(() => up() === 4 && geared(), 60_000, 'the round after the fight');
+    armed();
+  });
+
+  it('2: attacked mid-round with buffs not on you: the round runs through, then the fight', async () => {
+    await start();
+    await until(() => up() === 1, 30_000, 'the first buff');
+    const m = game.monster();
+    await until(() => up() === 4, 30_000, 'the round under attack');
+    expect(game.monsters.has(m)).toBe(true);
+    expect(wieldsOf(SWORD).filter((w) => w.at < game.landed.at(-1)!.at), trace()).toEqual([]);
+    await until(() => !game.monsters.has(m) && corpsesDone() && geared(), 60_000, 'the fight and the corpse');
+    expect(sorted(casts())).toEqual(sorted(BUFFS));
+    expect(wieldsOf(WAND)).toHaveLength(1);
+    armed();
+    invariants();
+  });
+
   // The step that first sees a kill's corpse has only asked for its description: the corpse is stood for, or idle work
   // (a buff round here, a patrol leg below) goes first.
-  for (const [mins, at] of [[5, 200], [10, 500]] as const) {
-    it(`3: under ${mins} minutes as a kill leaves its corpse, nothing else in range: the corpse first, then the buffs`, async () => {
+  for (const [mins, at, corpseFirst] of [[5, 200, false], [10, 500, true]] as const) {
+    it(`3: under ${mins} minutes as a kill leaves its corpse, nothing else in range: the ${corpseFirst ? 'corpse first, then the buffs' : 'buffs first, then the corpse'}`, async () => {
       game.buffsAt(1800);
       await start();
       game.monster();
       game.onKill = () => { game.buffsAt(at); };
       await until(() => up() === 4 && game.corpses.size === 1 && corpsesDone() && geared(), 60_000, 'both');
-      expect(picks().at(-1)!.at, trace()).toBeLessThan(wieldsOf(WAND)[0]!.at);
+      if (corpseFirst) expect(picks().at(-1)!.at, trace()).toBeLessThan(wieldsOf(WAND)[0]!.at);
+      else expect(picks()[0]!.at, trace()).toBeGreaterThan(game.landed.at(-1)!.at);
       expect(left([...game.corpses.keys()][0]!)).toEqual(['Stone Urn']);
       armed();
       invariants();
@@ -820,17 +852,16 @@ describe('auto-play with Buff and Loot, end to end', () => {
   });
 
   it('9: the corpse overdue in the middle of a round: looted, the round finished, the weapon back, no loop', async () => {
+    // A round begun with nothing near and nothing under 5 minutes left: an overdue corpse still cuts that one.
     game.buffsAt(1800);
-    const m = game.monster({ at: 6, hp: 40, hostile: false });
-    await start();
-    await until(() => game.log.some((l) => l.what.startsWith('attack ')), 20_000, 'the fight');
-    // Late in the fight's step the corpse appears and the buffs fall due, so the round starts before the corpse has waited 8 s.
-    await step(8000);
-    const k = game.corpse();
-    game.buffsAt(200);
     const lag = LAG.cast;
     LAG.cast = 2900;
     try {
+      await start();
+      game.buffsAt(500);
+      await until(() => wieldsOf(WAND).length === 1, 20_000, 'the wand asked for');
+      const k = game.corpse();
+      const m = game.monster({ at: 6, hp: 40, hostile: false });
       await until(() => up() === 4 && corpsesDone() && !game.monsters.has(m) && geared(), 180_000, 'all done');
       await step(10_000);
       expect(left(k)).toEqual(['Stone Urn']);
@@ -844,22 +875,46 @@ describe('auto-play with Buff and Loot, end to end', () => {
     } finally { LAG.cast = lag; }
   });
 
-  it('9: the corpse overdue before anything in the round has landed: looted, and the buffs go out after', async () => {
+  it('9: the corpse overdue in the middle of a round with under 5 minutes left: the round is finished first', async () => {
     game.buffsAt(1800);
     const m = game.monster({ at: 6, hp: 40, hostile: false });
     await start();
     await until(() => game.log.some((l) => l.what.startsWith('attack ')), 20_000, 'the fight');
+    await step(8000);
     const k = game.corpse();
-    await step(5000);
     game.buffsAt(200);
+    let died = Infinity;
+    game.onKill = () => { died = Math.min(died, game.t); };
+    const lag = LAG.cast;
+    LAG.cast = 2900;
+    try {
+      await until(() => up() === 4 && corpsesDone() && !game.monsters.has(m) && geared(), 180_000, 'all done');
+      await step(10_000);
+      expect(left(k)).toEqual(['Stone Urn']);
+      expect(uses(k)[0]!.at, `the corpse cut the round\n${trace()}`).toBeGreaterThan(game.landed.at(-1)!.at);
+      expect(uses(k)[0]!.at, `the corpse waited the fight out\n${trace()}`).toBeLessThan(died);
+      expect(sorted(casts()), trace()).toEqual(sorted(BUFFS));
+      expect(wieldsOf(WAND), trace()).toHaveLength(1);
+      armed();
+      invariants();
+    } finally { LAG.cast = lag; }
+  });
+
+  it('9: the corpse overdue before anything in the round has landed: looted, and the buffs go out after', async () => {
+    game.buffsAt(500);
     // Every cast fizzles until the corpse has been used: the corpse cuts the round with nothing landed.
+    let k = 0;
     const send = game.cast!;
     game.cast = (id, target) => {
-      if (uses(k).length) return send(id, target);
+      if (k && uses(k).length) return send(id, target);
       game.log.push({ at: game.t, what: `cast ${id}` });
       setTimeout(() => api.pushChat('Your spell fizzled.', 0), LAG.cast);
       return true;
     };
+    await start();
+    await until(() => wieldsOf(WAND).length === 1, 20_000, 'the wand asked for');
+    k = game.corpse();
+    const m = game.monster({ at: 6, hp: 40, hostile: false });
     await until(() => up() === 4 && corpsesDone() && !game.monsters.has(m) && geared(), 180_000, 'all done');
     await step(10_000);
     expect(left(k)).toEqual(['Stone Urn']);

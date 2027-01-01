@@ -1708,8 +1708,9 @@ export class RoutineEngine {
     // The monsters that keep a loot from starting. The loot assist: only those the macro would fight, as the leg's look judges.
     const lootHeld = inRange && !(assisted && p.vtank && !this.macroFoes(monsters, this.api.self(), range).found.length);
     const awaited = assisted && corpses.awaited;
-    // The loot assist's 8 second rule: the one case a corpse comes before the fight.
-    if (this.corpseStarved(corpses.ready, obs.nearby) && inRange) {
+    // The loot assist's 8 second rule: the one case a corpse comes before the fight. A pressing buff round is finished first.
+    // (corpseStarved goes first: it records how long each corpse has waited.)
+    if (this.corpseStarved(corpses.ready, obs.nearby) && inRange && !this.vt?.buffRoundPressing()) {
       // Recharging still comes first: the planners' say with no fighting and no buffs.
       const vt = p.vtank ? (this.vt = this.vtReady()) : null;
       const heal = vt && this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat: false, buffing: false, idle: false }));
@@ -1725,7 +1726,12 @@ export class RoutineEngine {
       // with Boost Loot Priority it comes first outright.
       if (lootDue && truthySetting(st.LootPriorityBoost) && !inRange) { /* loot first, below */ } else {
         const vt = this.vt;
-        const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: truthySetting(st.EnableBuffing) && p.modules.buffs && (vt.buffRoundUnderWay() || !(lootDue && !inRange)), idle: !inRange && !lootDue }));
+        const step = this.part(ROUTINE_PHASE.plan, () => {
+          const buffs = truthySetting(st.EnableBuffing) && p.modules.buffs;
+          // A corpse waiting with nothing in range holds the buffs; the buff assist still casts one with little time left (vtMacro.ts).
+          const corpseWaits = buffs && lootDue && !inRange && !vt.buffRoundUnderWay();
+          return vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: buffs && !corpseWaits, idle: !inRange && !lootDue, corpseWaits });
+        });
         this.watchCombatIdle(combat && inRange && !step, monsters.find((o) => o.dist <= range)?.name ?? null);
         // A route walk broken off for monsters the macro then has nothing to do about (no weapon, ...): not broken off for those again at once.
         if (yieldedFor && !step) this.ignoreYielded(yieldedFor, monsters);

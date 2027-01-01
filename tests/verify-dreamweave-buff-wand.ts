@@ -232,8 +232,10 @@ describe('the buff assist\'s wand', () => {
     expect(wields()).toEqual([w(WAND), w(SWORD), `wieldAt ${SHIELD.toString(16)} ${EM_SHIELD.toString(16)}`]);
   });
 
-  it('attacked mid-round: the next step wields the sword, not a cast', async () => {
+  it('attacked mid-round with nothing under 5 minutes: the next step wields the sword, not a cast', async () => {
     const t = setup();
+    // Up with 500 s left: due with nothing near, and still waiting for a fight (under 300 s would not, verify-dreamweave-buff-round.ts).
+    host.buffs = [STRENGTH, BLOOD, HERMETIC].map((spellId) => ({ spellId, name: TABLE.get(spellId)!.name, remaining: 500 }));
     for (let i = 0; i < 6 && !casts().length; i++) await t.doStep();
     expect(casts()).toHaveLength(1);
     t.drudge();
