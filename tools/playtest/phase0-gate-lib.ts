@@ -218,8 +218,12 @@ export async function bootPage(p: BootPorts, worldMs = 300_000): Promise<{ exit:
   }
   if (await p.inWorld()) return null;
   const hint = imported === 'disabled' ? '. AC_DW_FILES_DIR is unset: a profile without the game files sits on the first-run "Get the game files" screen forever (set AC_DW_FILES_DIR to the client dats, and AC_BROWSER_PROFILE_DIR so the import happens once)' : '';
-  return { exit: EXIT.SETUP, message: `the character did not enter the world within ${Math.round(worldMs / 1000)} s${hint}` };
+  return { exit: EXIT.SETUP, message: `${NO_WORLD} within ${Math.round(worldMs / 1000)} s${hint}` };
 }
+
+const NO_WORLD = 'the character did not enter the world';
+/** Whether a bootPage failure is the wait for the world running out, not a wrong build or a failed import. */
+export const neverInWorld = (message: string): boolean => message.startsWith(NO_WORLD);
 
 /**
  * The gate. Order: identity -> ping -> reset quests -> goto npc -> walk + use -> assert talk step done -> give item -> assert item ->
