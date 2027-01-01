@@ -14,7 +14,8 @@ const FOCI = 'Foci of Strife';
 const DRUDGE = 7; // Drudge Skulker
 const SPELL = 27; // Flame Bolt I
 // An empty mountain lifestone far from the towns: the drudge is the only creature, and nobody else is there for the smite.
-const SPOT = { cell: 0x4fc30025, x: 111, y: 96, z: 0.01 };
+// Well clear of the Life Stone at 111.3 96, which the client counts as blocking the bolt's line.
+const SPOT = { cell: 0x4fc30025, x: 100, y: 108, z: 0.01 };
 const FOCI_WCID = 15271;
 const WANT = /cannot cast this War Magic spell because you have no Foci of Strife or Infused War Magic augmentation/;
 const WHERE = /Buy a Foci of Strife from Aun Amanaualuan/;
@@ -101,6 +102,8 @@ export const i6: ReleaseCase = {
     await api(mage, `combatMode('magic')`);
     await mage.sleep(3000);
     const first = await cast(mage, 'Drudge Skulker');
+    // The client may refuse to send a cast (no line of fire): then nothing here was tested.
+    ctx.require(found(first, /don't have all the components/i), `the first cast did not reach the server: ${tail(first)}`);
     const shown = await popups(mage);
     const text = shown[0]?.text ?? '';
     ctx.check('the popup says what is missing', WANT.test(text), text || `no popup; chat: ${tail(first)}`);
