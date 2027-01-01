@@ -239,7 +239,9 @@ describe('M-7 the 46 m, walked in stops', () => {
   });
 
   it('counts the farthest stop the mule held at, when the walk stepped back before the jump', () => {
-    expect(leashVerdict([...walk(39.4, 45.9, 43.6), then(48.2)]).verdict).toBe('pass');
+    // The stops of live job 20270101054305-f6af08, which the last-stop rule left unjudged.
+    const live = [...walk(39.4, 41.2, 41.2, 43.6, 43.6, 45.9, 43.6), then(48.2)];
+    expect(leashVerdict(live)).toEqual({ verdict: 'pass', why: 'held at 45.9 m, jumped by the stop at 48.2 m' });
   });
 
   it('does not judge a jump at the edge or a walk that stopped short', () => {
