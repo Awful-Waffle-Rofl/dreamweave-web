@@ -1,0 +1,75 @@
+/** Release check: the pure parts of the Thread helper (tools/playtest/release/thread.ts) and of the Speed claim helper (speed.ts). */
+import { describe, expect, it } from 'vitest';
+import { paidMarks } from '../tools/playtest/release/speed.ts';
+import {
+  ENTER_LINE, GEM_ANSWER, groupPortals, measurePortals, parseBankedNotes, parseEntries, parsePointAt, parseRuns, REENTER_LINE,
+  SHELTER_RETURN_LINE, type Obj,
+} from '../tools/playtest/release/thread.ts';
+
+const layer = (guid: number, x: number, y: number, z: number, wcid = 1002645): Obj => ({ guid, name: 'portal', wcid, cell: 0x01500101, x, y, z });
+
+describe('Thread helper parsers', () => {
+  it('reads the rows of @dd list, several to one chat line', () => {
+    const rows = parseRuns([
+      '(broadcast) 0x0A0000F1 marauders_lair owner=+Realmadmin roster=1 Active trash=0/40 (need 30) boss=alive\n0x0A0000F2 filos_doom owner=Relcheck Abcdefg roster=1 Cleared trash=1/2',
+    ]);
+    expect(rows).toEqual([
+      { instance: '0x0A0000F1', dungeon: 'marauders_lair', owner: '+Realmadmin', state: 'Active' },
+      { instance: '0x0A0000F2', dungeon: 'filos_doom', owner: 'Relcheck Abcdefg', state: 'Cleared' },
+    ]);
+    expect(parseRuns(['No live runs.'])).toEqual([]);
+  });
+
+  it('reads a gem\'s entries, and gives null without them', () => {
+    expect(parseEntries('Dungeon: Any\nEntries: 2 of 3\nBound.')).toEqual({ have: 2, of: 3 });
+    expect(parseEntries('Dungeon: Any')).toBeNull();
+  });
+
+  it('reads the point @dd encounter place answers with', () => {
+    expect(parsePointAt('Queued defense (defense) at 0x0150019A (30, -40.5, -6), 22.1 m from you.')).toEqual({ cell: 0x0150019a, x: 30, y: -40.5, z: -6 });
+    expect(parsePointAt('No point fits defense (3 candidate(s): none).')).toBeNull();
+  });
+
+  it('takes the newest Promissory Note balance', () => {
+    expect(parseBankedNotes(['Promissory Notes: 1', 'Pyreals: 0 | Promissory Notes: 1,204 | Marks: 0'])).toBe(1204);
+    expect(parseBankedNotes(['Pyreals: 5'])).toBeNull();
+  });
+
+  it('matches the lines a gem use answers with', () => {
+    const first = 'The Thread Gem opens a way into Marauder\'s Lair. It will bring you back 3 more time(s) while the dungeon stands.';
+    const again = 'You step back into Marauder\'s Lair. Entries left: 2.';
+    const shelter = 'You step back into the Thread. You left it for the World Event, so this return costs you nothing.';
+    for (const line of [first, again, shelter, 'Threads are not enabled on this server.']) expect(line).toMatch(GEM_ANSWER);
+    expect(ENTER_LINE.exec(first)?.[2]).toBe('3');
+    expect(REENTER_LINE.exec(again)?.[2]).toBe('2');
+    expect(REENTER_LINE.test(shelter)).toBe(false);
+    expect(SHELTER_RETURN_LINE.test(shelter)).toBe(true);
+    expect(SHELTER_RETURN_LINE.test(again)).toBe(false);
+  });
+
+  it('reads the marks Odda Cray says he pays', () => {
+    const lines = ['Pace-Master Odda Cray tells you, "Under 8:00. That is a mark, and marks are paid. Take these."', 'Under 7:00. That is a mark, and marks are paid.', '%pgs1 buys you a hearing. Under 8:00 buys nothing.'];
+    expect(paidMarks(lines)).toEqual(['8:00', '7:00']);
+  });
+});
+
+describe('Pillar portal measurement', () => {
+  const two = [layer(1, 10, 10, -4.5), layer(2, 10.4, 10.2, -4.5, 1002644), layer(3, 30, 10, -4.5), layer(4, 31, 10, -4.5), { ...layer(5, 10, 10, -4.5), wcid: 1003601 }];
+
+  it('groups the layers into portals and takes the floor under them', () => {
+    expect(groupPortals(two)).toEqual([
+      { cell: 0x01500101, x: 10.2, y: 10.1, floorZ: -6, layers: 2 },
+      { cell: 0x01500101, x: 30.5, y: 10, floorZ: -6, layers: 2 },
+    ]);
+  });
+
+  it('keeps a portal on the next floor apart from one above it', () => {
+    expect(groupPortals([layer(1, 10, 10, -4.5), layer(2, 10, 10, 1.5)]).map((p) => p.floorZ)).toEqual([-6, 0]);
+  });
+
+  it('measures height against the pillar and the distance to the nearest exit', () => {
+    const rows = measurePortals({ x: 10, y: 0, z: -6 }, groupPortals(two), [{ x: 10.2, y: 13.1, z: -6 }, { x: 90, y: 90, z: -6 }]);
+    expect(rows.map((r) => [r.dz, r.fromExit])).toEqual([[0, 3], [0, 20.5]]);
+    expect(measurePortals({ x: 10, y: 0, z: 0 }, groupPortals(two), []).map((r) => [r.dz, r.fromExit])).toEqual([[-6, null], [-6, null]]);
+  });
+});

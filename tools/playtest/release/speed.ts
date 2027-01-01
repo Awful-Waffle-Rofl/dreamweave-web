@@ -1,0 +1,69 @@
+/**
+ * Release check: Proving Grounds (Speed) claims, for P-1 and P-2. The recorded best time is set by staff (the plan's note), so the three
+ * payments are proven without playing the course. Content/placements/proving_grounds_speed_surface.sql places the portal and Odda Cray.
+ */
+import { appraiseText } from './event.ts';
+import type { CaseContext, ReleaseClient } from './lib.ts';
+import { recall, summon, teleloc, walkTo, type Spot } from './cases/common.ts';
+
+export const ODDA = 'Pace-Master Odda Cray';
+export const PORTAL = 'Proving Grounds (Speed)';
+export const BY_ODDA: Spot = { cell: 0x01f5015d, x: 96.6, y: -86.35, z: -30 };
+const NOTE = 20630;
+
+export interface Season { id: number; name: string; marks: [string, string, string]; timeCenti: number }
+
+/** The marks Odda Cray named as paid, in the order said ("Under 8:00. That is a mark ..."). */
+export function paidMarks(lines: readonly string[]): string[] {
+  return lines.map((l) => /Under (\d+:\d\d)\. That is a mark, and marks are paid/.exec(l)?.[1]).filter((m): m is string => !!m);
+}
+
+export async function activeSeason(staff: ReleaseClient): Promise<string> {
+  const lines = await staff.send('@speedseason', { until: /Next scheduled season/, timeoutMs: 8000 });
+  return lines.join('\n');
+}
+
+const talk = async (ctx: CaseContext, plain: ReleaseClient): Promise<string[]> => {
+  const since = await plain.mark();
+  await walkTo(ctx, plain, ODDA);
+  await plain.agent.use(ODDA);
+  await ctx.sleep(6000);
+  await plain.dismissPopups();
+  return plain.linesSince(since);
+};
+
+/** Staff and the plain character to Odda Cray; the season is shown, the claim paid once per mark, and the portal starts the clock. */
+export async function claimRun(ctx: CaseContext, season: Season): Promise<void> {
+  const { staff, plain } = ctx;
+  await recall(ctx, staff, '/mp', 0x01f5);
+  await teleloc(ctx, staff, BY_ODDA);
+  await summon(ctx, staff, plain);
+  await plain.dismissPopups();
+
+  const shown = await activeSeason(staff);
+  const active = /Active season: id (\d+) - (.+)/.exec(shown);
+  ctx.check(`@speedseason shows id ${season.id}, ${season.name}`, Number(active?.[1]) === season.id && active?.[2]?.trim() === season.name, active?.[0] ?? shown.slice(0, 300));
+
+  ctx.require((await appraiseText(staff, plain.name)) !== '', `the staff could not appraise ${plain.name}`);
+  await staff.send(`@setproperty PropertyInt.SpeedChallengeSeasonId ${season.id}`, { timeoutMs: 3000, quietMs: 500 });
+  await staff.send(`@setproperty PropertyInt64.BestSpeedRunCenti ${season.timeCenti}`, { timeoutMs: 3000, quietMs: 500 });
+
+  const had = await plain.count(NOTE);
+  const first = await talk(ctx, plain);
+  const paid = paidMarks(first);
+  const after = await plain.count(NOTE);
+  ctx.check(`he pays under ${season.marks.join(', ')} once each`, paid.join(',') === season.marks.join(',') && after > had,
+    `paid marks said: ${paid.join(', ') || 'none'}; Trade Notes ${had} -> ${after}; ${first.filter((l) => /Odda|mark|pay|ledger|Under|Nothing/i.test(l)).slice(0, 8).join(' | ').slice(0, 600)}`);
+  const again = await talk(ctx, plain);
+  const more = await plain.count(NOTE);
+  ctx.check('then he stops paying', paidMarks(again).length === 0 && more === after, `second visit: ${paidMarks(again).length} payments, Trade Notes ${after} -> ${more}; ${again.filter((l) => /Odda|says|tells/i.test(l)).slice(-2).join(' | ').slice(0, 300)}`);
+
+  const since = await plain.mark();
+  await walkTo(ctx, plain, PORTAL);
+  await plain.agent.use(PORTAL);
+  const begun = await plain.waitLine(/Your time starts now\./, since, 25_000);
+  ctx.check('the portal starts the clock: "Your time starts now."', begun.line !== null, begun.line ?? `not said: ${begun.lines.slice(-5).join(' | ') || 'no line'}`);
+  ctx.person(`run the ${season.name} course from the portal to the claim: "Objective complete! Your time: ...", the run on "/top speed", and the run counting toward the marks`);
+  await ctx.sleep(4000);
+  await plain.send('/mp', { timeoutMs: 3000, quietMs: 500 });
+}

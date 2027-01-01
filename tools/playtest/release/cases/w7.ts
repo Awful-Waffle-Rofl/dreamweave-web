@@ -1,0 +1,49 @@
+/** W-7: leaving a Thread on the World Event's teaser line costs no entry (ACE #2906). The control: the same walk out without an event does cost one. */
+import { FIELD, Listener, protect, stopAfter, stopEvent } from '../event.ts';
+import type { CaseContext, ReleaseCase } from '../lib.ts';
+import { endAfter, enter, ensureThreads, entries, giveGem, leave, REENTER_LINE, runOf, SHELTER_RETURN_LINE } from '../thread.ts';
+import { summon, teleloc } from './common.ts';
+
+const SAFE = /\[World Event\] A World Event is starting( at .+?)?\. Your Thread is safe: go and join in\./;
+
+export const w7: ReleaseCase = {
+  id: 'W-7',
+  title: 'Leaving a Thread at the first warning costs no entry',
+  needs: { clients: ['staff', { role: 'plain', level: 150 }] },
+  timeLimitS: 420,
+  async run(ctx: CaseContext) {
+    const { staff, plain } = ctx;
+    await ensureThreads(ctx);
+    await teleloc(ctx, staff, FIELD);
+    await summon(ctx, staff, plain);
+    await protect(ctx, plain);
+    endAfter(ctx, [plain]);
+
+    const gem = await giveGem(ctx, plain, { level: 185, tier: 1, mods: 0 });
+    await enter(ctx, plain, gem);
+    const opened = await entries(plain, gem);
+    await leave(ctx, plain);
+    const control = await enter(ctx, plain, gem);
+    const afterControl = await entries(plain, gem);
+    ctx.check('control: without an event, coming back costs an entry', REENTER_LINE.test(control.line) && afterControl === opened - 1, `entries ${opened} -> ${afterControl}; "${control.line}"`);
+
+    const instance = (await runOf(staff, plain.name))?.instance;
+    ctx.require(instance, `@dd list shows no run for ${plain.name}`);
+    const listener = await Listener.start([plain]);
+    stopAfter(ctx);
+    const since = await plain.mark();
+    const started = await staff.send('@worldevent start random --here --teaser 60', { timeoutMs: 8000, quietMs: 1500 });
+    const warned = await plain.waitLine(SAFE, since, 20_000);
+    await listener.poll();
+    ctx.check('the "Your Thread is safe" line', warned.line !== null, warned.line ?? `not heard; staff heard: ${started.slice(-4).join(' | ')}; plain: ${listener.tail()}`);
+    ctx.require(warned.line, 'no shelter line, so leaving cannot be tested at the first warning');
+    await leave(ctx, plain);
+    await summon(ctx, staff, plain);
+    const back = await enter(ctx, plain, gem);
+    const after = await entries(plain, gem);
+    const run = await runOf(staff, plain.name);
+    ctx.check('P is back in the same Thread', run?.instance === instance, `run ${instance} before, ${run?.instance ?? 'none'} after`);
+    ctx.check('the gem has the same entries left', after === afterControl && SHELTER_RETURN_LINE.test(back.line), `entries ${afterControl} -> ${after}; "${back.line}"`);
+    await stopEvent(staff);
+  },
+};
