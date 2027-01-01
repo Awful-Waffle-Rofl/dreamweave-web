@@ -15,6 +15,7 @@ export const i8: ReleaseCase = M.watched({
     await M.create(ctx, c, 192, 2);
     const hits = await M.collectHits(c, mark, 2, 40_000);
     const lines = (await c.linesSince(mark)).filter((l) => M.parseHit(l.replace(/^\([a-z]+\) /, '')) !== null);
+    ctx.require(hits.length >= 2, `the mule wrote too few hit lines to judge: ${M.hitText(hits)}`);
     ctx.check('a hit line with its damage type', hits.some((h) => h.type !== null), lines.slice(0, 3).join(' | ') || 'no hit line');
     ctx.check('every hit line names a type', hits.length > 0 && hits.every((h) => h.type !== null), M.hitText(hits));
   },

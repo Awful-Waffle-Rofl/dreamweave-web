@@ -35,15 +35,14 @@ export const i5: ReleaseCase = M.watched({
     ctx.restore('clear the arena', (r) => M.say(r.staff, '@smite all', 600));
     await M.say(staff, '@smite all', 600);
     // A private server's staff has about 30 health and stands beside the boss. The plain character must stay mortal: an immortal resists.
-    ctx.restore('staff mortal again', (r) => M.say(r.staff, '@neversaydie off', 600));
-    await M.say(staff, '@neversaydie on', 600);
+    await M.immortal(ctx);
     await bring(ctx, staff, plain);
     const target = await M.me(plain);
 
     const held = new Map<number, number>();
     for (const { wcid } of RARES) {
       const item = await M.ci(ctx, staff, wcid, true);
-      await M.appraise(staff, item);
+      await M.aim(staff, item);
       await M.say(staff, '@setproperty PropertyInt.Attuned 0', 600);
       const gave = await staff.evaluate<string>(`window.__acAgent.give(${item}, ${target.guid}, 1).then((r) => r.message)`);
       const got = await plain.waitFor(async () => (await plain.inventory()).find((i) => i.wcid === wcid)?.guid, 6000);
@@ -59,7 +58,7 @@ export const i5: ReleaseCase = M.watched({
 
     boss = (await M.create(ctx, staff, BAELZHARON))[0]!.guid;
     // Tolerance NoAttack: only the cast asked for below reaches the plain character.
-    await M.appraise(staff, boss);
+    await M.aim(staff, boss);
     await M.say(staff, '@setproperty PropertyInt.Tolerance 1', 600);
     await M.appraise(staff, target.guid);
 
@@ -92,7 +91,7 @@ export const i5: ReleaseCase = M.watched({
     let gone = false;
     const mark = await plain.mark();
     for (let i = 0; i < 4 && !gone; i++) {
-      await M.appraise(staff, boss);
+      await M.aim(staff, boss);
       await M.say(staff, `@monsterspell ${NULLIFY} ${target.guid.toString(16)}`, 300);
       gone = (await plain.waitFor(async () => !(await buffs(plain)).some(isStrength), 4000)) !== null;
     }
@@ -105,10 +104,12 @@ export const i5: ReleaseCase = M.watched({
     ctx.require((await plain.self()).dead === false && !(await plain.linesSince(mark)).some((l) => /You died|Vitae/.test(l)), 'the plain character died, so the buffs that went say nothing about the dispel');
     ctx.check('the ordinary buff is gone', !left.some(isStrength), `before: ${before}; ${dispel}`);
     const secondsLeft = (n: string): number => Number(new RegExp(`${n} (\\d+)s`).exec(before)?.[1] ?? 0);
-    const missing = named.filter((n) => !left.includes(n));
-    const lost = missing.filter((n) => secondsLeft(n) > elapsed + 2);
+    const { verdict, lost, ranOut } = M.buffOutcome(named, left, secondsLeft, elapsed);
     ctx.require(/dispels:/.test(dispel), `no dispel line: ${dispel || 'none'}`);
     ctx.check('the dispel names no rare buff', !named.some((n) => dispel.includes(n)) && !/Prodigal/.test(dispel), dispel);
-    ctx.check('the five rare buffs are still there', lost.length === 0 && bane, `after the dispel (${elapsed.toFixed(0)} s after the last reading): ${left.join(', ')}; Prodigal Acid Bane on the worn piece: ${bane ? 'yes' : 'no'}; ran out on their own: ${missing.map((n) => `${n} (had ${secondsLeft(n)} s)`).join(', ') || 'none'}; lost: ${lost.join(', ') || 'none'}`);
+    // Prodigal Acid Bane sits on the worn piece and a dispel selects only from the character's own spells, so it is not judged.
+    const evidence = `after the dispel (${elapsed.toFixed(0)} s after the last reading): ${left.join(', ')}; ran out before it could be checked: ${ranOut.map((n) => `${n} (had ${secondsLeft(n)} s)`).join(', ') || 'none'}; lost: ${lost.join(', ') || 'none'}; Acid Bane on the worn piece (cannot be taken by this dispel, not judged): ${bane ? 'yes' : 'no'}`;
+    if (verdict === 'skip') ctx.skip('the four rare buffs on the character are still there', evidence);
+    else ctx.check('the four rare buffs on the character are still there', verdict === 'pass', evidence);
   },
 });

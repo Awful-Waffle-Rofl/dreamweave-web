@@ -17,25 +17,41 @@ export const m7: ReleaseCase = M.watched({
     await M.prepare(ctx, { changesLook: true });
     await M.takeLook(ctx, c, TUMEROK, 200);
     const owner = (await c.self()).name;
-    ctx.restore('summons do not take your aim', (r) => M.say(r.staff, '/summonattackontarget off', 600));
-    await M.say(c, '/summonattackontarget on');
-    ctx.person('a mule that drops its target does not stand frozen in a cast pose');
+    await M.assistOn(ctx);
+    ctx.person('a mule that drops its target does not stand frozen in a cast pose; not staged with a mage look. To set it up: Beast Effigy of Sirrocco 14878, /mule role mage, let it cast at a monster, run 50 m off while it winds up a cast, watch its pose');
     ctx.person('walking away from a mule during a mule duel');
 
+    const named = async (guid: number, name: string): Promise<void> => ctx.require((await M.things(c)).some((t) => t.guid === guid && t.name === name), `the target did not take the name ${name}, so its other settings are not to be trusted`);
     const [far] = await M.create(ctx, c, M.TOUGH);
     await M.dress(c, far!.guid, { name: 'Leftbehind', resist: 0.02, harmless: true, still: true });
+    await named(far!.guid, 'Leftbehind');
     let mark = await c.mark();
     let mule = await M.summon(ctx, c);
     const engaged = await M.collectHits(c, mark, 2, 30_000);
     ctx.require(engaged.length >= 2, `the mule did not engage: ${M.hitText(engaged)}`);
     const start = await M.me(c);
+    const samples = async () => (await M.readSampler(c)).track.filter((s) => s.mule !== null).map((s) => ({ t: s.t, apart: M.groundDistance(s.mule!, s.me), mule: s.mule! }));
+    const jumpIn = (d: Array<{ apart: number; mule: M.Place }>): number => d.findIndex((s, i) => i > 0 && M.groundDistance(s.mule, d[i - 1]!.mule) > 20);
+
+    // First leg: inside the leash.
+    await M.startSampler(c, mule.guid);
+    mark = await c.mark();
+    await M.runTo(c, start.x, start.y + 38);
+    await c.sleep(5000);
+    const leg = await samples();
+    const out = M.groundDistance(start, await M.me(c));
+    ctx.require(out >= 33 && out <= 44, `the first leg ended ${out.toFixed(1)} m out`);
+    ctx.require(leg.length > 0, 'the mule was not seen on the first leg');
+    ctx.check('inside the leash it does not jump to you', jumpIn(leg) < 0, `you ran ${out.toFixed(1)} m and waited 5 s; mule up to ${Math.max(...leg.map((s) => s.apart)).toFixed(1)} m from you, no step over 20 m wanted; hit lines on the way: ${M.muleHits(await c.linesSince(mark), owner).length}`);
+
+    // Second leg: past 46 m.
     await M.startSampler(c, mule.guid);
     await M.runTo(c, start.x, start.y + 60);
     await c.sleep(8000);
-    const { track } = await M.readSampler(c);
-    const d = track.filter((s) => s.mule !== null).map((s) => ({ t: s.t, apart: M.groundDistance(s.mule!, s.me), mule: s.mule! }));
-    const jump = d.find((s, i) => i > 0 && M.groundDistance(s.mule, d[i - 1]!.mule) > 20);
-    const beforeJump = jump ? d[d.indexOf(jump) - 1]! : null;
+    const d = await samples();
+    const j = jumpIn(d);
+    const jump = j < 0 ? null : d[j]!;
+    const beforeJump = j < 0 ? null : d[j - 1]!;
     const monster = (await M.things(c)).find((t) => t.guid === far!.guid);
     const me = await M.me(c);
     const monsterAway = monster ? M.groundDistance(monster, me) : NaN;
@@ -43,15 +59,17 @@ export const m7: ReleaseCase = M.watched({
     const end = d.at(-1);
     const path = jump ? `mule ${beforeJump!.apart.toFixed(1)} m behind, jumped ${M.groundDistance(jump.mule, beforeJump!.mule).toFixed(1)} m, ${jump.apart.toFixed(1)} m from you at the next sample` : `no jump over 20 m; farthest ${Math.max(...d.map((s) => s.apart)).toFixed(1)} m`;
     ctx.check('left behind, it appears beside you', !!jump && end!.apart < 6, `${path}; ${end?.apart.toFixed(1)} m from you 8 s after the run; the monster is ${monsterAway.toFixed(1)} m from you`);
+    ctx.require(await M.findMule(c), 'no mule is out after the run, so no hit line would mean anything');
     mark = await c.mark();
     await c.sleep(8000);
-    const after = M.muleHits(await c.linesSince(mark), owner).filter((h) => h.target === 'Leftbehind');
-    if (monsterAway > 46) ctx.check('it drops the far target', after.length === 0, `Leftbehind is ${monsterAway.toFixed(1)} m from you; hits on it in the next 8 s: ${after.length}`);
+    const after = M.muleHits(await c.linesSince(mark), owner);
+    if (monsterAway > 46) ctx.check('it drops the far target', after.length === 0, `Leftbehind is ${monsterAway.toFixed(1)} m from you; in the next 8 s: ${M.hitText(after)}`);
     else ctx.skip('it drops the far target', `the monster followed you (${monsterAway.toFixed(1)} m away), so it is inside the leash again`);
 
     // A second monster beside the mule, and the first 60 m away: shoot the far one.
     const [near] = await M.create(ctx, c, M.TOUGH);
     await M.dress(c, near!.guid, { name: 'Closeby', harmless: true });
+    await named(near!.guid, 'Closeby');
     await M.say(c, `@addspell ${ARC}`);
     await M.runTo(c, start.x, start.y + 51); // still past the leash, inside an arc's reach
     const wand = await M.ci(ctx, c, 2472);

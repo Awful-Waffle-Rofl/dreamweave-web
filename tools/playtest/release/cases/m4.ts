@@ -18,7 +18,8 @@ async function hurt(ctx: CaseContext, c: ReleaseClient, wcid: number, mule: M.Wo
   const { seen } = await M.readSampler(c);
   const shots = seen.filter((s) => /arrow|quarrel|dart|bolt/i.test(s.name)).length;
   const min = Math.min(...readings);
-  return { ok: min < full!, evidence: `${mule.name} health ${full} -> lowest ${min} with 3 x ${crowd[0]!.name}${wcid === ARCHER ? `; ${shots} arrow object(s) seen` : ''}` };
+  // The arrow half needs an arrow: archers that stand beside the mule may only strike it.
+  return { ok: min < full! && (wcid !== ARCHER || shots > 0), evidence: `${mule.name} health ${full} -> lowest ${min} with 3 x ${crowd[0]!.name}${wcid === ARCHER ? `; ${shots} arrow object(s) seen` : ''}` };
 }
 
 export const m4: ReleaseCase = M.watched({
@@ -35,7 +36,7 @@ export const m4: ReleaseCase = M.watched({
         const mule = await M.summon(ctx, c);
         const r = await hurt(ctx, c, wcid, mule);
         if (r.ok) ctx.check(`${look.name}: health falls under ${kind}`, true, r.evidence);
-        else ctx.skip(`${look.name}: health falls under ${kind}`, `no fall seen in 30 s: ${r.evidence}`);
+        else ctx.skip(`${look.name}: health falls under ${kind}`, `not shown in 30 s (no fall, or no arrow seen): ${r.evidence}`);
         await M.sweep(c);
         await c.sleep(10_000);
       }

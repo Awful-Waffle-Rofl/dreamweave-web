@@ -52,7 +52,8 @@ export function parseHealth(appraisal: string): { cur: number; max: number } | {
   return pct ? { pct: Number(pct[1]) } : null;
 }
 
-export const healthValue = (h: ReturnType<typeof parseHealth>): number | null => (h === null ? null : 'cur' in h ? h.cur : h.pct);
+/** Health in points; a percent (a failed appraisal) is no reading, since the two cannot be compared. */
+export const healthValue = (h: ReturnType<typeof parseHealth>): number | null => (h !== null && 'cur' in h ? h.cur : null);
 
 export function parseStat(appraisal: string, label: string): number | null {
   const m = new RegExp(`^${label}: (\\d+)`, 'm').exec(appraisal);
@@ -91,6 +92,86 @@ export function bursts(seen: readonly Seen[], gapMs = 250): Array<{ t: number; n
     if (open) { open.count++; open.last = s.t; } else out.push({ t: s.t, last: s.t, name: s.name, count: 1 });
   }
   return out.map(({ t, name, count }) => ({ t, name, count }));
+}
+
+/** One entry of `@getenchantments` (Enchantment.GetInfo). `startTime` counts down from 0, one heartbeat at a time. */
+export interface Enchant { name: string; id: number; startTime: number | null }
+
+export function parseEnchantments(text: string): Enchant[] {
+  return text.split('Spell: ').slice(1).flatMap((chunk) => {
+    const head = /^(.+?) \((\d+)\)/.exec(chunk);
+    if (!head) return [];
+    const start = /StartTime: (-?\d+(?:\.\d+)?)/.exec(chunk);
+    return [{ name: head[1]!, id: Number(head[2]), startTime: start ? Number(start[1]) : null }];
+  });
+}
+
+export const enchantmentIds = (text: string): number[] => parseEnchantments(text).map((e) => e.id);
+
+/** A vulnerability by name: "Incantation of X Vulnerability Other", or the level 7 "... Gift". Imperil and Yield are not one. */
+export const isVulnerability = (e: Enchant): boolean => /Vulnerability|'s Gift/.test(e.name);
+
+/** A creature's heartbeat, which is the step `StartTime` moves in: a reading is that coarse. */
+export const HEARTBEAT_S = 5;
+
+/** One reading of a target's enchantments: when it was asked and when the answer arrived, on the page's clock (ms). */
+export interface DebuffReading { sentT: number; gotT: number; enchantments: Enchant[] }
+
+/** Was a Vulnerability on the target before the first mule hit? `before` and `after` are proven; anything else is `unknown`.
+ * Proof of before: an answer that shows it had arrived by the hit, or its StartTime puts the cast before the hit even at the
+ * latest. Proof of after: an answer asked after the hit line arrived shows none (while another reading shows that the command
+ * can show one), or StartTime puts the cast after the hit even at the earliest. */
+export function debuffOrder(firstHitT: number, readings: readonly DebuffReading[]): { order: 'before' | 'after' | 'unknown'; why: string } {
+  const seen = readings.flatMap((r) => r.enchantments.filter(isVulnerability).map((e) => ({ r, e })));
+  if (seen.length === 0) return { order: 'unknown', why: `no Vulnerability was read in ${readings.length} reading(s)` };
+  const ms = (x: number): number => Math.round(x - firstHitT);
+  const name = seen[0]!.e.name;
+  const early = seen.find(({ r, e }) => r.gotT - Math.max(0, -(e.startTime ?? 0) - HEARTBEAT_S) * 1000 <= firstHitT);
+  if (early) return { order: 'before', why: `${name}: read ${ms(early.r.gotT)} ms from the first hit line with StartTime ${early.e.startTime}` };
+  const none = readings.find((r) => r.sentT > firstHitT && !r.enchantments.some(isVulnerability));
+  if (none) return { order: 'after', why: `a reading asked ${ms(none.sentT)} ms after the first hit line showed no Vulnerability; ${name} showed later` };
+  const late = seen.find(({ r, e }) => e.startTime !== null && r.sentT - (-e.startTime + HEARTBEAT_S) * 1000 > firstHitT);
+  if (late) return { order: 'after', why: `${name}: StartTime ${late.e.startTime} read ${ms(late.r.sentT)} ms after the first hit line` };
+  return { order: 'unknown', why: `${name} was first read ${ms(seen[0]!.r.gotT)} ms after the first hit line with StartTime ${seen[0]!.e.startTime}, which does not say which came first` };
+}
+
+/** The stretches without a hit line from `startT` to `endT`: before the first, between two, after the last. */
+export function standstill(startT: number, hitTs: readonly number[], endT: number): { first: number; between: number; last: number; longest: number } {
+  const ts = hitTs.filter((t) => t >= startT && t <= endT).sort((a, b) => a - b);
+  if (ts.length === 0) return { first: endT - startT, between: 0, last: endT - startT, longest: endT - startT };
+  const first = ts[0]! - startT, last = endT - ts.at(-1)!;
+  const between = Math.max(0, ...ts.slice(1).map((t, i) => t - ts[i]!));
+  return { first, between, last, longest: Math.max(first, between, last) };
+}
+
+/** The items later than the last of your ring lines and not past `untilT`. `ringT` is null when there is no ring line. */
+export function afterRing<T extends { t: number }>(items: readonly T[], ringTs: readonly number[], untilT: number): { ringT: number | null; after: T[] } {
+  if (ringTs.length === 0) return { ringT: null, after: [] };
+  const ringT = Math.max(...ringTs);
+  return { ringT, after: items.filter((i) => i.t > ringT && i.t <= untilT) };
+}
+
+/** I-5 after the dispel: a missing buff with time to spare was taken (fail); one whose time was up cannot be judged (skip). */
+export function buffOutcome(named: readonly string[], left: readonly string[], secondsLeft: (name: string) => number, elapsedS: number): { verdict: 'pass' | 'fail' | 'skip'; lost: string[]; ranOut: string[] } {
+  const missing = named.filter((n) => !left.includes(n));
+  const lost = missing.filter((n) => secondsLeft(n) > elapsedS + 2);
+  const ranOut = missing.filter((n) => !lost.includes(n));
+  return { verdict: lost.length > 0 ? 'fail' : ranOut.length > 0 ? 'skip' : 'pass', lost, ranOut };
+}
+
+/** What to type to put a `/mule role` or `/mule element` choice back, from the "Now: ..." of its list. */
+export function choiceWord(list: string, kind: 'role' | 'element'): string {
+  const now = /Now: ([^.]+)\./.exec(list)?.[1]?.trim();
+  if (!now || now.startsWith('automatic')) return 'auto';
+  if (kind === 'role') return now.split(' ').at(-1)!;
+  return /\b(slash|pierce|bludgeon|fire|frost|cold|acid|lightning|electric|nether)\w*/i.exec(now)?.[0] ?? 'auto';
+}
+
+/** The element a war projectile's name gives, or null for something that is not one. */
+export function projectileElement(name: string): string | null {
+  // The names of the war projectile weenies (ace_world_prod, the weenie type of Flame Bolt 1499).
+  const of: Array<[RegExp, string]> = [[/^(Flame (Bolt|Blast|Burst|Bomb|Wave|Seeker|Grenade)|Spectral Flame)$/, 'fire'], [/^Frost (Bolt|Blast|Burst|Bomb|Wave)$/, 'cold'], [/^Acid (Stream|Bomb|Wave)$/, 'acid'], [/^Lightning (Bolt|Wave)$/, 'electric'], [/^(Shockwave|Shock Waves|Shock Bomb)$/, 'bludgeoning'], [/^Force (Bolt|Bomb|Wave|Ring)$/, 'piercing'], [/^(Whirling Blade|Blade (Bomb|Wave))$/, 'slashing']];
+  return of.find(([re]) => re.test(name))?.[1] ?? null;
 }
 
 // ---- live --------------------------------------------------------------------------------------------------------------------------
@@ -185,6 +266,35 @@ export async function remove(c: ReleaseClient, guid: number): Promise<void> {
   if (await here()) throw new Error(`could not delete #${(guid >>> 0).toString(16)}`);
 }
 
+/** Appraise, and stop when no reply came: `@setproperty` and `@getproperty` act on the last appraised object. */
+export async function aim(c: ReleaseClient, guid: number): Promise<string> {
+  const a = await appraise(c, guid);
+  if (!a.ok) throw new Error(`no appraisal reply for #${(guid >>> 0).toString(16)}: ${a.text}`);
+  return a.text;
+}
+
+/** A property of an object by `@getproperty`: '' when it is not set. */
+export async function property(c: ReleaseClient, guid: number, name: string): Promise<string> {
+  await aim(c, guid);
+  const mark = await c.mark();
+  await c.send(`@getproperty ${name}`, { timeoutMs: 1, quietMs: 1 });
+  const re = new RegExp(`\\(${(guid >>> 0).toString(16)}\\): ${name.replace('.', '\\.')} = (.*)$`, 'i');
+  let value: string | null = null;
+  await c.waitFor(async () => { value = (await c.linesSince(mark)).map((l) => re.exec(l)?.[1]).find((v) => v !== undefined) ?? null; return value !== null; }, 5000);
+  if (value === null) throw new Error(`no answer to @getproperty ${name}`);
+  return String(value).trim();
+}
+
+/** Delete a pack item (an effigy: using it does not consume it). True when it is gone. */
+export async function discard(c: ReleaseClient, guid: number): Promise<boolean> {
+  const held = async (): Promise<boolean> => (await c.inventory()).some((i) => i.guid === guid);
+  const selected = await c.evaluate<boolean>(`Promise.resolve(window.__acAgent.select(${guid >>> 0})).then((r) => !!(r && r.ok))`);
+  if (!selected || !(await appraise(c, guid)).ok) return false;
+  await c.send('@delete', { timeoutMs: 2000, quietMs: 300 });
+  await c.waitFor(async () => !(await held()), 5000);
+  return !(await held());
+}
+
 /** A pack item of `wcid`, made with `@ci` when none is held (`fresh`: always a new one). */
 export async function ci(ctx: CaseContext, c: ReleaseClient, wcid: number, fresh = false): Promise<number> {
   const held = new Set((await c.inventory()).filter((i) => i.wcid === wcid).map((i) => i.guid));
@@ -207,12 +317,15 @@ export async function setLook(ctx: CaseContext, c: ReleaseClient, wcid: number):
   const attune = await c.linesSince(mark);
   await remove(c, donor!.guid);
   const a = await appraise(c, effigy);
+  if (!/Attuned to/.test(a.text)) await discard(c, effigy);
   ctx.require(/Attuned to/.test(a.text), `the effigy did not attune to ${wcid} (${donor!.name}): ${[said, ...attune].join(' | ').slice(0, 300)}`);
   await c.send('@setproperty PropertyInt.Structure 50', { timeoutMs: 2500, quietMs: 400 });
   mark = await c.mark();
   await useItem(c, effigy);
   await c.sleep(2000);
-  return { donor: donor!.name, said: await c.linesSince(mark) };
+  const used = await c.linesSince(mark);
+  if (!(await discard(c, effigy))) ctx.log(`the effigy used for ${wcid} could not be deleted`);
+  return { donor: donor!.name, said: used };
 }
 
 /** Summon the fighting mule (`/mule`, outdoors away from the peaceful areas), waiting out the combat lockouts. */
@@ -260,16 +373,6 @@ export async function sweep(c: ReleaseClient): Promise<void> {
   await dismiss(c);
   await c.send('@smite all', { timeoutMs: 3000, quietMs: 600 });
   await c.sleep(1500);
-}
-
-/** Setup 3: summon (or keep) the mule, create `count` of `wcid`, give the mule's hit lines. The crowd is left alive for the caller. */
-export async function fight(ctx: CaseContext, c: ReleaseClient, wcid: number, count: number, o: { minHits?: number; ms?: number } = {}): Promise<{ hits: Hit[]; mule: WorldThing; crowd: WorldThing[] }> {
-  await damageFeed(c, true);
-  const mule = (await findMule(c)) ?? await summon(ctx, c);
-  const mark = await c.mark();
-  const crowd = await create(ctx, c, wcid, count);
-  const hits = await collectHits(c, mark, o.minHits ?? 2, o.ms ?? 30_000);
-  return { hits, mule, crowd };
 }
 
 /** New objects (projectiles, mostly) and the mule's and your places, sampled in the page every 100 ms. */
@@ -320,6 +423,7 @@ export async function stockLook(ctx: CaseContext, c: ReleaseClient): Promise<voi
   await useItem(c, effigy);
   await c.sleep(2000);
   await dismiss(c);
+  if (!(await discard(c, effigy))) ctx.log('the stock effigy could not be deleted');
 }
 
 export async function setMuleLevel(c: ReleaseClient, wcid: number, level: number): Promise<string> {
@@ -331,7 +435,51 @@ export async function muleLevel(c: ReleaseClient): Promise<number | null> {
   return parseStatus((await say(c, '/mule status', 1500)).split(/(?=Your )/))?.level ?? null;
 }
 
-/** Every mule case starts here: the empty spot, no mule out, the damage feed on; all of it undone afterwards, the look included. */
+type Who = 'staff' | 'plain';
+
+/** Each switch below reads what it was, registers putting that back, then sets what the case needs. */
+export async function summonDamageOn(ctx: CaseContext, who: Who = 'staff'): Promise<void> {
+  const c = ctx[who];
+  const was = /messages are (ON|OFF)/.exec(await say(c, '/summondamage', 800))?.[1];
+  ctx.require(was, '/summondamage gave no state');
+  ctx.restore(`summon damage messages ${was}`, (r) => damageFeed(r[who], was === 'ON'));
+  await damageFeed(c, true);
+}
+
+export async function assistOn(ctx: CaseContext): Promise<void> {
+  const was = /Pet assist is currently (on|off)/.exec(await say(ctx.staff, '/summonattackontarget', 800))?.[1];
+  ctx.require(was, '/summonattackontarget gave no state');
+  ctx.restore(`summon assist ${was}`, (r) => say(r.staff, `/summonattackontarget ${was}`, 600));
+  await say(ctx.staff, '/summonattackontarget on', 600);
+}
+
+/** The staff character immortal for the case. */
+export async function immortal(ctx: CaseContext): Promise<void> {
+  const was = (await property(ctx.staff, (await me(ctx.staff)).guid, 'PropertyBool.Invincible')) === 'True';
+  ctx.restore(`immortality ${was ? 'on' : 'off'}`, (r) => say(r.staff, `@neversaydie ${was ? 'on' : 'off'}`, 600));
+  await say(ctx.staff, '@neversaydie on', 600);
+}
+
+/** Read the current look's role and element, and give an undo: call it at the end of the section, while that look is still on.
+ * It also runs as a restore, for a case that stopped before it. */
+export async function keepChoice(ctx: CaseContext, c: ReleaseClient): Promise<() => Promise<void>> {
+  const roles = await say(c, '/mule role', 1200);
+  const elements = await say(c, '/mule element', 1200);
+  const look = /Your (.+?) mule /.exec(roles)?.[1];
+  ctx.require(look, `/mule role named no look: ${roles}`);
+  const role = choiceWord(roles, 'role'), element = choiceWord(elements, 'element');
+  let done = false;
+  const undo = async (on: ReleaseClient): Promise<void> => {
+    if (done || !(await say(on, '/mule role', 1200)).includes(`Your ${look} mule`)) return;
+    await say(on, `/mule role ${role}`);
+    await say(on, `/mule element ${element}`);
+    done = true;
+  };
+  ctx.restore(`${look} role ${role}, element ${element}`, (r) => undo(r.staff));
+  return () => undo(c);
+}
+
+/** Every mule case starts here: the empty spot, no mule out, the damage feed on; all of it put back afterwards, the look included. */
 export async function prepare(ctx: CaseContext, o: { changesLook?: boolean } = {}): Promise<void> {
   const staff = ctx.staff;
   await goToArena(ctx, staff);
@@ -339,10 +487,9 @@ export async function prepare(ctx: CaseContext, o: { changesLook?: boolean } = {
   await say(staff, '@smite all', 600);
   if (o.changesLook) ctx.restore('the stock mule look', (r) => stockLook(ctx, r.staff));
   // The monsters go for you as much as for the mule: immortal for the case (nothing about a mule depends on it).
-  await say(staff, '@neversaydie on', 600);
-  ctx.restore('mortal again', (r) => say(r.staff, '@neversaydie off', 600));
-  ctx.restore('clear the arena', async (r) => { await sweep(r.staff); await damageFeed(r.staff, false); });
-  await damageFeed(staff, true);
+  await immortal(ctx);
+  ctx.restore('clear the arena', (r) => sweep(r.staff));
+  await summonDamageOn(ctx);
 }
 
 /** A staff character that can cast war, life and creature spells: `@god` unless it already has such stats, undone afterwards. */
@@ -354,21 +501,37 @@ export async function ensureCaster(ctx: CaseContext): Promise<void> {
   await ctx.staff.sleep(2000);
 }
 
-/** The spell ids on a creature or item, from `@getenchantments` (Admin) on the last appraised object. */
+/** The spell ids on a creature or item, from `@getenchantments` (Admin) on the appraised object. */
 export async function enchantments(c: ReleaseClient, guid: number): Promise<number[]> {
-  await appraise(c, guid);
+  await aim(c, guid);
   return enchantmentIds(await say(c, '@getenchantments', 800));
 }
 
-export const enchantmentIds = (text: string): number[] => [...text.matchAll(/Spell: [^()]+?(?: \([^)]*\))?\s*\((\d+)\)/g)].map((m) => Number(m[1]));
+/** One reading of the enchantments of the object already aimed at. The server answers in order, so the `@getproperty` answer marks
+ * the end, and proves which object the reading was of: "no enchantment" writes nothing at all. */
+export async function readDebuffs(c: ReleaseClient, guid: number): Promise<DebuffReading> {
+  const mark = await c.mark();
+  const sentT = await c.evaluate<number>('performance.now()');
+  await c.send('@getenchantments', { timeoutMs: 1, quietMs: 1 });
+  await c.send('@getproperty PropertyBool.Invincible', { timeoutMs: 1, quietMs: 1 });
+  const end = new RegExp(`\\(${(guid >>> 0).toString(16)}\\): PropertyBool\\.Invincible`, 'i');
+  let lines: Line[] = [];
+  const done = await c.waitFor(async () => { lines = await timedLines(c, mark); return lines.some((l) => end.test(l.text)); }, 5000);
+  if (done === null) throw new Error('no end marker after @getenchantments');
+  const at = lines.findIndex((l) => end.test(l.text));
+  return { sentT, gotT: lines[at]!.t, enchantments: parseEnchantments(lines.slice(0, at).map((l) => l.text).join('\n')) };
+}
+
 
 /** Casting asks for spell components, which a test character does not carry: off for the case, on again afterwards. */
 export async function noComponents(ctx: CaseContext): Promise<void> {
+  const NAME = 'PropertyBool.SpellComponentsRequired';
   const set = async (c: ReleaseClient, value: boolean): Promise<void> => {
-    await appraise(c, (await me(c)).guid);
-    await say(c, `@setproperty PropertyBool.SpellComponentsRequired ${value}`, 600);
+    await aim(c, (await me(c)).guid);
+    await say(c, `@setproperty ${NAME} ${value}`, 600);
   };
-  ctx.restore('spell components required again', (r) => set(r.staff, true));
+  const was = (await property(ctx.staff, (await me(ctx.staff)).guid, NAME)) !== 'False';
+  ctx.restore(`spell components required: ${was}`, (r) => set(r.staff, was));
   await set(ctx.staff, false);
 }
 
@@ -393,11 +556,11 @@ export async function takeLook(ctx: CaseContext, c: ReleaseClient, wcid: number,
 export const TOUGH = 25871;
 
 export async function dress(c: ReleaseClient, guid: number, o: { name?: string; resist?: number; harmless?: boolean; still?: boolean }): Promise<void> {
-  await appraise(c, guid);
+  await aim(c, guid);
   if (o.harmless) { await say(c, '@setproperty PropertyFloat.DamageMod 0.01', 200); await say(c, '@setproperty PropertyInt.DamageRating -9900', 200); }
   if (o.still) await say(c, '@setproperty PropertyBool.AiImmobile true', 200);
   for (let tries = 0; o.name !== undefined && tries < 3; tries++) {
-    if (tries > 0) await appraise(c, guid);
+    if (tries > 0) await aim(c, guid);
     await say(c, `@setproperty PropertyString.Name ${o.name}`, 300);
     if ((await c.waitFor(async () => (await things(c)).some((t) => t.guid === guid && t.name === o.name), 3000)) !== null) break;
   }
@@ -409,15 +572,6 @@ export interface Line { t: number; text: string }
 /** Chat lines with the page's clock, so a hit can be set beside the cast that made it. */
 export const timedLines = (c: ReleaseClient, since: number): Promise<Line[]> =>
   c.evaluate<Line[]>(`window.__acAgent.events(${Number(since)}).filter((e) => e.type === 'chat').map((e) => ({ t: Math.round(e.t ?? e.at ?? 0), text: e.text }))`);
-
-/** Stand on an exact global point of the arena's landblock. */
-export async function standAt(c: ReleaseClient, x: number, y: number): Promise<void> {
-  const lx = x - ((ARENA.cell >>> 24) & 255) * 192, ly = y - ((ARENA.cell >>> 16) & 255) * 192;
-  const cell = (((ARENA.cell >>> 16) << 16) | (Math.floor(lx / 24) * 8 + Math.floor(ly / 24) + 1)) >>> 0;
-  await c.send(`@teleloc 0x${cell.toString(16)} ${lx.toFixed(2)} ${ly.toFixed(2)} ${ARENA.z}`, { timeoutMs: 3000, quietMs: 500 });
-  await c.waitFor(async () => { const m = await me(c); return Math.hypot(m.x - x, m.y - y) < 1; }, 8000);
-  await c.sleep(1500);
-}
 
 // ---- the server log ------------------------------------------------------------------------------------------------------------------
 

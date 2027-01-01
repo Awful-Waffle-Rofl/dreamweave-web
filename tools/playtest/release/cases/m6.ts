@@ -26,8 +26,8 @@ export const m6: ReleaseCase = M.watched({
   async run(ctx: CaseContext) {
     const c = ctx.staff;
     await M.prepare(ctx, { changesLook: true });
-    ctx.restore('role and element auto', async (r) => { await M.say(r.staff, '/mule role auto'); await M.say(r.staff, '/mule element auto'); });
     await M.takeLook(ctx, c, SIRROCCO, 200);
+    await M.keepChoice(ctx, c);
     await M.say(c, '/mule role mage');
     await M.say(c, '/mule element fire');
 
@@ -39,7 +39,8 @@ export const m6: ReleaseCase = M.watched({
     const alone = (await M.readSampler(c)).seen;
     const single = casts(alone);
     ctx.require(single.length >= 5, `only ${single.length} cast(s) seen in 35 s at one target`);
-    ctx.check('one target: bolts only', ringsOf(alone).length === 0, `${ringsOf(alone).length} ring(s) in ${single.length} casts: ${tallyNames(single)}`);
+    const ringShots = alone.filter((s) => s.wcid === RING_WCID).length;
+    ctx.check('one target: bolts only', ringShots === 0, `${ringShots} ring projectile(s) in ${single.length} casts: ${tallyNames(single)}`);
     await M.sweep(c);
     await c.sleep(10_000);
 
@@ -53,7 +54,8 @@ export const m6: ReleaseCase = M.watched({
     const mark = await c.mark();
     await c.sleep(60_000);
     const lines = await M.timedLines(c, mark);
-    const among = (await M.readSampler(c)).seen;
+    const sample = await M.readSampler(c);
+    const among = sample.seen;
     const group = casts(among);
     const rings = ringsOf(among);
     const owner = (await c.self()).name;
@@ -70,7 +72,18 @@ export const m6: ReleaseCase = M.watched({
     const npcName = npc!.name;
     const named = hits.filter((h) => h.target === npcName).length;
     if (npcBefore === null || npcAfter === null) ctx.skip('the peaceful NPC takes nothing', `${npcName} could not be appraised for health; hit lines naming it: ${named}`);
-    else ctx.check('the peaceful NPC takes nothing', npcAfter >= npcBefore && named === 0, `${npcName} health ${npcBefore} -> ${npcAfter}; hit lines naming it: ${named}`);
+    else {
+      // It only means something when a ring could have reached the NPC (MuleRing.ReachMeters, 3 m).
+      const npcPlace = (await M.things(c)).find((t) => t.guid === npc!.guid);
+      const reach = npcPlace ? rings.flatMap((r) => {
+        const at = sample.track.filter((s) => s.mule !== null).sort((a, b) => Math.abs(a.t - r.t) - Math.abs(b.t - r.t))[0];
+        return at ? [M.groundDistance(at.mule!, npcPlace)] : [];
+      }) : [];
+      const hurt = npcAfter < npcBefore || named > 0;
+      const evidence = `${npcName} health ${npcBefore} -> ${npcAfter}; hit lines naming it: ${named}; from the mule at the ring(s): ${reach.map((d) => d.toFixed(1)).join(', ') || 'not known'} m`;
+      if (!hurt && !reach.some((d) => d <= 3)) ctx.skip('the peaceful NPC takes nothing', `no ring was cast with it in reach: ${evidence}`);
+      else ctx.check('the peaceful NPC takes nothing', !hurt, evidence);
+    }
     await M.sweep(c);
     await c.sleep(10_000);
 

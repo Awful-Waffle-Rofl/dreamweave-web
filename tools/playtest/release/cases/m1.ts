@@ -15,9 +15,9 @@ export const m1: ReleaseCase = M.watched({
   async run(ctx: CaseContext) {
     const c = ctx.staff;
     await M.prepare(ctx, { changesLook: true });
-    ctx.restore('role and element auto', async (r) => { await M.say(r.staff, '/mule role auto'); await M.say(r.staff, '/mule element auto'); });
 
     await M.takeLook(ctx, c, TUMEROK, 100);
+    const tumerokChoice = await M.keepChoice(ctx, c);
     await M.say(c, '/mule role auto');
     await M.say(c, '/mule element auto');
     const roles = await M.say(c, '/mule role');
@@ -30,13 +30,19 @@ export const m1: ReleaseCase = M.watched({
     const status = await M.say(c, '/mule status', 1500);
     ctx.check('status shows the choice', status.includes('Role: mage. Element: fire.'), status);
 
+    const melee = (await M.things(c)).filter((t) => t.wielder === mage.guid && (t.itemType & 0x1) !== 0).map((t) => t.name);
+    ctx.check('the mage holds no melee weapon', melee.length === 0, `melee weapons wielded: ${melee.join(', ') || 'none'}`);
     await M.startSampler(c, mage.guid);
     let mark = await c.mark();
     await M.create(ctx, c, PROWLER, 4);
     const cast = await M.collectHits(c, mark, 4, 40_000);
     const { seen } = await M.readSampler(c);
-    const spells = [...new Set(M.bursts(seen).map((b) => b.name).filter((n) => !/Drudge|Corpse|Dagger|Club|Board|Spear|Axe|Stone/i.test(n)))];
-    ctx.check('the mage casts fire only', cast.length >= 4 && cast.every((h) => h.type === 'fire'), `${M.hitText(cast)}; projectiles seen: ${spells.join(', ') || 'none'}`);
+    const spells = [...new Set(seen.map((s) => s.name).filter((n) => M.projectileElement(n) !== null))];
+    const elements = [...new Set(spells.map((n) => M.projectileElement(n)))];
+    const evidence = `${M.hitText(cast)}; war projectiles seen: ${spells.join(', ') || 'none'}`;
+    ctx.require(cast.length >= 4, `the mage wrote too few hit lines to judge: ${evidence}`);
+    if (elements.length === 0) ctx.skip('the mage casts fire only', `no war projectile was seen: ${evidence}`);
+    else ctx.check('the mage casts fire only', elements.join() === 'fire' && cast.every((h) => h.type === 'fire'), evidence);
 
     const changed = await M.say(c, '/mule role fighter');
     ctx.check('a change with the mule out says it does not change', changed.includes('Your summoned mule does not change.'), changed);
@@ -48,20 +54,23 @@ export const m1: ReleaseCase = M.watched({
     mark = await c.mark();
     await M.create(ctx, c, PROWLER, 4);
     const swung = await M.collectHits(c, mark, 3, 40_000);
+    ctx.require(swung.length >= 3, `the fighter wrote too few hit lines to judge: ${M.hitText(swung)}`);
     ctx.check('the fighter fights with fire', swung.length >= 3 && swung.every((h) => h.type === 'fire'), M.hitText(swung));
     await M.sweep(c);
 
     const back = `${await M.say(c, '/mule role auto')} ${await M.say(c, '/mule element auto')}`;
     ctx.check('auto accepted', /automatic role/.test(back) && /automatic element/.test(back), back);
+    await tumerokChoice();
 
     await M.takeLook(ctx, c, THIEF);
+    const thiefChoice = await M.keepChoice(ctx, c);
     const thief = await M.say(c, '/mule role');
     ctx.check('Thief: missile fighter only', /can only be a missile fighter\./.test(thief), thief);
     const frost = await M.say(c, '/mule element frost');
     ctx.check('Thief: frost accepted', !/cannot use/.test(frost) && /(frost|cold)/.test(frost) && /from its next summon/.test(frost), frost);
     const fire = await M.say(c, '/mule element fire');
     ctx.check('Thief: fire refused with its list', /mule cannot use fire\. It can use: [a-z, ]+\./.test(fire), fire);
-    await M.say(c, '/mule element auto');
+    await thiefChoice();
 
     await M.takeLook(ctx, c, ZHARALIM);
     const zharalim = await M.say(c, '/mule role mage');

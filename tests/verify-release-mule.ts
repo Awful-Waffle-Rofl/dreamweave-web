@@ -1,6 +1,6 @@
 /** Release check: the pure part of the Fighting Mule helper (tools/playtest/release/mule.ts). No browser, no server. */
 import { describe, expect, it } from 'vitest';
-import { bursts, coordsOf, createdLines, globalPlace, groundDistance, healthValue, muleFaults, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
+import { afterRing, buffOutcome, bursts, choiceWord, coordsOf, createdLines, debuffOrder, enchantmentIds, isVulnerability, parseEnchantments, projectileElement, standstill, globalPlace, groundDistance, healthValue, muleFaults, muleHits, muleName, parseHealth, parseHit, parseStat, parseStatus, tally } from '../tools/playtest/release/mule.ts';
 
 describe('summon damage lines (ACE Pet.FormatDamageMessage)', () => {
   it('reads a typed, a critical, an untyped and a health line', () => {
@@ -34,7 +34,7 @@ describe('appraisal and status text', () => {
     expect(parseHealth('Drudge\nLevel 8\nStrength: 40\nHealth: 30/55 (54 %)\nStamina: 100/100')).toEqual({ cur: 30, max: 55 });
     expect(parseHealth('Health: 54 %')).toEqual({ pct: 54 });
     expect(parseHealth('Health: ???')).toBeNull();
-    expect(healthValue(parseHealth('Health: 54 %'))).toBe(54);
+    expect(healthValue(parseHealth('Health: 54 %'))).toBeNull();
     expect(healthValue(null)).toBeNull();
     expect(parseStat("Bob's Mule\nStrength: 235\nEndurance: 100", 'Strength')).toBe(235);
   });
@@ -97,5 +97,100 @@ describe('server log faults that name a mule', () => {
     expect(faults[0]).toContain('@create 185');
     expect(faults[0]).toContain('form 217, MeleeCaster');
     expect(muleFaults("2026-12-31 17:56:05,205 INFO : [MULE CASTS] Bob's Mule (form 217)")).toEqual([]);
+  });
+});
+
+/** Enchantment.GetInfo, as one chat message. */
+const info = (name: string, id: number, start: number): string => `Spell: ${name} (${id})\nTarget: Monstrous Mite\nLayer: 1\nSpellCategory: SlashVuln\nPower: 300\nStartTime: ${start}\nDuration: 240\nCasterGuid: 80000410\nStatModType: Float\n---------`;
+
+describe('@getenchantments text (ACE Enchantment.GetInfo)', () => {
+  const text = `${info("Swordsman's Gift", 2164, -5)} ${info('Incantation of Fire Vulnerability Other', 4481, 0)} ${info('Gossamer Flesh', 2074, -10)}`;
+
+  it('reads each entry with its id and start time', () => {
+    expect(enchantmentIds(text)).toEqual([2164, 4481, 2074]);
+    expect(parseEnchantments(text)[0]).toEqual({ name: "Swordsman's Gift", id: 2164, startTime: -5 });
+    expect(enchantmentIds('nothing here')).toEqual([]);
+  });
+
+  it('counts a Vulnerability, and neither Imperil nor a Yield', () => {
+    expect(parseEnchantments(text).filter(isVulnerability).map((e) => e.id)).toEqual([2164, 4481]);
+    expect(parseEnchantments(info('Magic Yield Other VI', 1, 0)).filter(isVulnerability)).toEqual([]);
+  });
+});
+
+describe('M-5 order: was the Vulnerability on before the first hit', () => {
+  const vuln = (startTime: number) => [{ name: "Swordsman's Gift", id: 2164, startTime }];
+  const reading = (sentT: number, startTime: number | null) => ({ sentT, gotT: sentT + 300, enchantments: startTime === null ? [] : vuln(startTime) });
+
+  it('does not call it proven when the debuff is first read after a hit with a start time that fits either order', () => {
+    // The hit at 10 s, the debuff first read 2 s later: it may have landed after the damage.
+    expect(debuffOrder(10_000, [reading(12_000, 0)]).order).toBe('unknown');
+    expect(debuffOrder(10_000, [reading(12_000, -5)]).order).toBe('unknown');
+  });
+
+  it('is before when an answer showing it came ahead of the hit, or its start time puts the cast ahead of it', () => {
+    expect(debuffOrder(10_000, [reading(8_000, 0)]).order).toBe('before');
+    expect(debuffOrder(10_000, [reading(12_000, -15)]).order).toBe('before');
+  });
+
+  it('is after when a reading asked after the hit shows none, or the start time cannot reach back to the hit', () => {
+    expect(debuffOrder(10_000, [reading(8_000, null), reading(11_000, null), reading(13_000, 0)]).order).toBe('after');
+    expect(debuffOrder(10_000, [reading(16_000, 0)]).order).toBe('after');
+  });
+
+  it('is unknown when none was ever read, whatever the readings say', () => {
+    expect(debuffOrder(10_000, [reading(11_000, null), reading(13_000, null)]).order).toBe('unknown');
+  });
+});
+
+describe('M-5 stretches without a hit line', () => {
+  it('counts the end of the window when the mule stops', () => {
+    const hits = [2000, 4000, 6000, 8000, 10_000, 12_000, 14_000, 16_000];
+    expect(standstill(0, hits, 26_000)).toEqual({ first: 2000, between: 2000, last: 10_000, longest: 10_000 });
+  });
+
+  it('counts the start, and the whole window when there is no hit', () => {
+    expect(standstill(0, [9000, 10_000], 11_000).longest).toBe(9000);
+    expect(standstill(1000, [], 8000).longest).toBe(7000);
+  });
+});
+
+describe('M-8 hits after the ring', () => {
+  const hits = [{ t: 2000 }, { t: 3000 }];
+
+  it('gives none when every hit came before the ring landed', () => {
+    expect(afterRing(hits, [3900, 4000], 9000)).toEqual({ ringT: 4000, after: [] });
+  });
+
+  it('gives those between the ring and the end of the hold', () => {
+    expect(afterRing([...hits, { t: 5000 }, { t: 9500 }], [4000], 9000).after).toEqual([{ t: 5000 }]);
+    expect(afterRing(hits, [], 9000)).toEqual({ ringT: null, after: [] });
+  });
+});
+
+describe('I-5 buffs after the dispel', () => {
+  const named = ['Surging Strength', 'Towering Defense'];
+  const seconds = (n: string): number => (n === 'Surging Strength' ? 3 : 12);
+
+  it('is a skip, not a pass, when a buff ran out before it could be read', () => {
+    expect(buffOutcome(named, ['Towering Defense'], seconds, 5)).toEqual({ verdict: 'skip', lost: [], ranOut: ['Surging Strength'] });
+  });
+
+  it('fails on a buff that went with time to spare, and passes when all are there', () => {
+    expect(buffOutcome(named, [], seconds, 5)).toMatchObject({ verdict: 'fail', lost: ['Towering Defense'] });
+    expect(buffOutcome(named, named, seconds, 5).verdict).toBe('pass');
+  });
+});
+
+describe('role, element and projectile names', () => {
+  it('turns the saved choice back into its command word', () => {
+    expect(choiceWord('Your X mule can be: mage. Now: automatic (melee hybrid). Set one with /mule role', 'role')).toBe('auto');
+    expect(choiceWord('Now: melee hybrid.', 'role')).toBe('hybrid');
+    expect(choiceWord('Now: fire.', 'element')).toBe('fire');
+    expect(choiceWord('Your X mule can only be a missile fighter.', 'role')).toBe('auto');
+  });
+
+  it('names the element of a war projectile and of nothing else', () => {
+    expect([projectileElement('Flame Bolt'), projectileElement('Frost Bolt'), projectileElement('Whirling Blade'), projectileElement('Drudge Dagger')]).toEqual(['fire', 'cold', 'slashing', null]);
   });
 });

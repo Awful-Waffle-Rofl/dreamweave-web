@@ -1,23 +1,12 @@
 /**
  * M-5: a hybrid opens with its Vulnerability, then its damage spell, then mixes swings and spells (ACE #2916, #2924). A debuff writes no
- * chat line, so the casts are read from what appears in the world (projectiles) and the debuff from `@getenchantments` (Admin), or the
- * client's debuff feed where the staff character is not one.
+ * chat line, so the casts are read from what appears in the world (projectiles) and the debuff from `@getenchantments` (Admin), asked
+ * over and over from before the first hit; the order is judged by M.debuffOrder and is blocked when the readings do not show it.
  */
-import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
+import type { CaseContext, ReleaseCase } from '../lib.ts';
 import * as M from '../mule.ts';
 
 const TUMEROK = 2485;
-
-let lastEnchantments = 'never asked';
-
-async function debuffs(c: ReleaseClient, guid: number): Promise<string[] | null> {
-  await M.appraise(c, guid);
-  const text = await M.say(c, '@getenchantments', 600);
-  lastEnchantments = text.slice(0, 200) || 'no answer';
-  const named = [...text.matchAll(/Spell: ([^()]*?(?:Vulnerability|Yield|Imperil|'s Gift|Gossamer Flesh)[^()]*?) \(/g)].map((m) => m[1]!);
-  if (named.length > 0 || /Spell: /.test(text)) return named;
-  return c.evaluate<string[] | null>(`(() => { const s = window.__ac && window.__ac.combatOverlay && window.__ac.combatOverlay.store; const d = s && s.map.get(${guid >>> 0}); return d && d.length ? d.map((x) => 'spell ' + x.spellId) : null; })()`);
-}
 
 export const m5: ReleaseCase = M.watched({
   id: 'M-5',
@@ -32,34 +21,34 @@ export const m5: ReleaseCase = M.watched({
     const [target] = await M.create(ctx, c, M.TOUGH);
     await M.dress(c, target!.guid, { resist: 0.3, harmless: true });
     const owner = (await c.self()).name;
+    await M.aim(c, target!.guid);
     const mark = await c.mark();
     const mule = await M.summon(ctx, c, 0);
+    const startT = await c.evaluate<number>('performance.now()');
     await M.startSampler(c, mule.guid);
     const mine = async (): Promise<M.Line[]> => (await M.timedLines(c, mark)).filter((l) => M.muleHits([l.text], owner).length > 0);
-    // Read the debuff over and over, counting the hit lines before each reading: a reading that shows none after a hit is the fault.
-    let hitsBefore = 0;
-    let found: string[] = [];
-    let missedAfterHit = 0;
-    await c.waitFor(async () => {
-      const hits = (await mine()).length;
-      const now = (await debuffs(c, target!.guid)) ?? [];
-      if (now.length === 0) { if (hits > 0) missedAfterHit = hits; return false; }
-      found = now;
-      hitsBefore = hits;
-      return true;
-    }, 30_000);
+    const readings: M.DebuffReading[] = [];
+    const until = Date.now() + 30_000;
+    while (Date.now() < until) {
+      readings.push(await M.readDebuffs(c, target!.guid));
+      if (readings.some((r) => r.enchantments.some(M.isVulnerability)) && (await mine()).length > 0) break;
+      await c.sleep(100);
+    }
     ctx.require((await c.waitFor(async () => (await mine()).length > 0, 20_000)) !== null, 'the mule wrote no hit line');
     await c.sleep(20_000);
-    const lines = await mine();
-    const gaps = lines.slice(1).map((l, i) => l.t - lines[i]!.t);
-    const longest = gaps.length > 0 ? Math.max(...gaps) : NaN;
+    const endT = await c.evaluate<number>('performance.now()');
+    const lines = (await mine()).filter((l) => l.t <= endT);
+    const gap = M.standstill(Math.min(startT, lines[0]!.t), lines.map((l) => l.t), endT);
     const { seen } = await M.readSampler(c);
     const summary = M.bursts(seen).slice(0, 12).map((b) => `${b.name} x${b.count}`).join(', ');
+    const firstLines = lines.slice(0, 4).map((l) => `${Math.round(l.t - startT)} ms: ${l.text}`).join(' | ');
+    const order = M.debuffOrder(lines[0]!.t, readings);
     ctx.person('after the Vulnerability, its strongest damage spell, then swings and spells mixed');
-    if (missedAfterHit > 0) ctx.check('a Vulnerability is on the target by the first damage', false, `${missedAfterHit} mule hit(s) were written and the target still had none; later: ${found.join(', ') || 'never'}`);
-    else if (found.length > 0 && hitsBefore <= 1) ctx.check('a Vulnerability is on the target by the first damage', true, `${found.join(', ')}, first read with ${hitsBefore} mule hit line(s) written, and no reading after a hit showed none`);
-    else ctx.skip('a Vulnerability is on the target by the first damage', found.length > 0 ? `${found.join(', ')} was first read after ${hitsBefore} hit lines, so the order is not known` : `no debuff was ever read; last @getenchantments answer: ${lastEnchantments}`);
-    ctx.check('it keeps fighting without standing still', lines.length >= 8 && longest <= 6000, `${lines.length} mule hits in about 30 s, longest gap ${longest} ms; projectiles: ${summary || 'none'}`);
+    const label = 'a Vulnerability is on the target by the first damage';
+    const evidence = `${order.why}; ${readings.length} reading(s); first hits from the summon: ${firstLines}`;
+    if (order.order === 'unknown') ctx.skip(label, evidence);
+    else ctx.check(label, order.order === 'before', evidence);
+    ctx.check('it keeps fighting without standing still', lines.length >= 8 && gap.longest <= 6000, `${lines.length} mule hits in ${Math.round((endT - startT) / 1000)} s; without a hit line: ${Math.round(gap.first)} ms after the summon, ${Math.round(gap.between)} ms between two, ${Math.round(gap.last)} ms at the end; projectiles: ${summary || 'none'}`);
     ctx.log(`M-5 lines: ${lines.slice(0, 12).map((l) => l.text).join(' | ')}`);
   },
 });

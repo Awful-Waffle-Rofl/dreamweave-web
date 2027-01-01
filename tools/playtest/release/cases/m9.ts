@@ -3,7 +3,7 @@
  * The pictures are taken by a second character, so no body stands between the camera and the mule: the owner stands still and the
  * photographer stands 3.5 m from the mule on each of the four sides with the camera turned a little past it.
  */
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CaseContext, ReleaseCase, ReleaseClient } from '../lib.ts';
 import * as M from '../mule.ts';
@@ -27,6 +27,7 @@ export const m9: ReleaseCase = M.watched({
     const { staff, plain } = ctx;
     await M.prepare(ctx, { changesLook: true });
     mkdirSync(PICTURE_DIR, { recursive: true });
+    const hidden: string[] = [];
     ctx.restore('the clock back', (r) => r.plain.evaluate('(() => { window.acDebug.freezeTimeOfDay(null); return 1; })()'));
     for (const look of LOOKS) {
       await M.takeLook(ctx, staff, look.wcid);
@@ -58,10 +59,19 @@ export const m9: ReleaseCase = M.watched({
           at = await screenPos(plain, mule.guid);
           if (at && at.x >= FREE.left && at.x <= FREE.right && at.y >= FREE.top && at.y <= FREE.bottom && Math.abs(at.x - 640) > 70) break;
         }
+        // The picture that is kept: taken 2 s after the framing one, so a whole frame has been drawn.
+        await plain.sleep(2000);
+        await plain.raw.screenshot(file);
+        const owner = await M.me(staff);
+        const ownerAt = await screenPos(plain, owner.guid);
+        if (at && ownerAt && M.groundDistance(owner, here) < M.groundDistance(seen!, here) && Math.abs(ownerAt.x - at.x) < 90) {
+          rmSync(file, { force: true });
+          hidden.push(`${look.name} ${side}`);
+        }
         ctx.log(`${look.name} ${side}: ${M.groundDistance(seen!, here).toFixed(1)} m from the mule, it is at ${at ? `${Math.round(at.x)},${Math.round(at.y)}` : 'an unknown place'} on the screen`);
       }
       await M.sweep(staff);
     }
-    ctx.person('shield on the arm, a blade in each hand: look at the m9-*.png pictures');
+    ctx.person(`shield on the arm, a blade in each hand: look at the m9-*.png pictures${hidden.length > 0 ? `; no picture where the owner stood in front: ${hidden.join(', ')}` : ''}`);
   },
 });

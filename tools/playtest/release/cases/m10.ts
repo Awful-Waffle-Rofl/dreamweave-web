@@ -20,8 +20,8 @@ export const m10: ReleaseCase = M.watched({
       try {
         await M.takeLook(ctx, c, look.wcid);
       } catch (e) {
-        if (!(e instanceof Blocked)) throw e;
-        ctx.log(`${look.name}: the effigy refused it (the plan allows this): ${e.message}`);
+        if (!(e instanceof Blocked) || !e.message.includes('did not attune')) throw e;
+        ctx.person(`${look.name}: the effigy refused it, so it was not tried (the plan allows this): ${e.message.slice(0, 200)}`);
         continue;
       }
       await M.summon(ctx, c);
