@@ -6,8 +6,9 @@ import { BLESSING, buy, found, GAUNTLET, openShop, prepare, QUIET_EVENT, said, t
 import { arm, attack, Listener, long, nearby, peace, stopEvent, waitState } from '../event.ts';
 import { Blocked, type CaseContext, type ReleaseCase } from '../lib.ts';
 
-const EVENT_LEFT = /can call another in (19h \d{1,2}m)/;
-const BLESSING_LEFT = /already received the Avatar's Blessing\. It can be called again in (.+?)\./;
+// A wait of 20 hours, read within two minutes of its start.
+const EVENT_LEFT = /can call another in (19h 5[89]m|20h 0m)/;
+const BLESSING_LEFT = /already received the Avatar's Blessing\. It can be called again in (19h 5[89]m|20h 0m)/;
 const CRATE_TAKEN = /already taken a crate from a Gauntlet run that began within 20 hours of this one\./;
 
 /** Buy a run, go in, land a hit in wave 1, end it, use the cache. Gives the claim's lines and what came into the pack. */
@@ -72,6 +73,8 @@ export const w8: ReleaseCase = {
       long('allegiance_avatar_event_daily_limit', 1),
       long('allegiance_gauntlet_price', 0), long('allegiance_gauntlet_price_per_account', 0), long('allegiance_gauntlet_min_avatar_level', 0),
       long('allegiance_gauntlet_cooldown_hours', 0), long('allegiance_gauntlet_min_contact_waves', 1), long('allegiance_gauntlet_staging_seconds', 30),
+      // A new Avatar holds no Favor, and the Blessing costs 250 plus 100 for each member online.
+      long('allegiance_avatar_blessing_price_base', 0), long('allegiance_avatar_blessing_price_per_member', 0),
     ]);
     const { monarch } = a;
     await arm(ctx, monarch, 2000);

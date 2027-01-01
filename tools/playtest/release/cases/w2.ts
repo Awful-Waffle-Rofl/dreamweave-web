@@ -33,7 +33,7 @@ export const w2: ReleaseCase = {
     ctx.check('the champion has been slain', !!slain && slain.name === BOSS, slain ? slain.line.text : `no "has been slain" line: ${listener.tail()}`);
     ctx.require(await waitState(ctx, 'Rewarding', 60_000), 'no reward stage after the champion died');
     const claim = await claimCache(ctx, listener, plain);
-    ctx.check('one Weave Cache, and it pays', claim.caches === 1 && claim.gained.length > 0, claimText(claim));
+    ctx.check('one Weave Cache, and it pays', claim.caches === 1 && claim.gained.some((item) => /Event Crate/.test(item)), claimText(claim));
     ctx.check('one champion only', !listener.event('champion') && !listener.event('final') && !listener.event('fallen'), 'no champion-rush line in the whole run');
   },
 };

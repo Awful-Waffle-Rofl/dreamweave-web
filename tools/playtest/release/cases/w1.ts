@@ -91,6 +91,6 @@ export const w1: ReleaseCase = {
 
     ctx.require(await waitState(ctx, 'Rewarding', 60_000), `no reward stage after the final champion: ${listener.tail()}`);
     const claim = await claimCache(ctx, listener, plain);
-    ctx.check('one Weave Cache at the end, and it pays', claim.caches === 1 && claim.gained.length > 0, claimText(claim));
+    ctx.check('one Weave Cache at the end, and it pays', claim.caches === 1 && claim.gained.some((item) => /Event Crate/.test(item)), claimText(claim));
   },
 };

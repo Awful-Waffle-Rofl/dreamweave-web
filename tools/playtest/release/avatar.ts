@@ -92,15 +92,16 @@ export async function openShop(ctx: CaseContext, monarch: ReleaseClient): Promis
 }
 
 /**
- * Buy one row of the open shop and give the lines that answer it. An event purchase adds nothing to the pack, so the page's buy
- * says "has not answered ... yet" (ok false) although the row was pressed: the server's own lines decide.
+ * Buy one row of the open shop and give the lines that answer it. The server's own line and its effect judge a purchase, never
+ * the page's return value: an event purchase adds nothing to the pack, so the page says "has not answered" or "was not bought"
+ * for a purchase the server took. Blocked only when the server said nothing known and the page did not press the row either.
  */
 export async function buy(ctx: CaseContext, listener: Listener, monarch: ReleaseClient, row: string, answer: RegExp = PURCHASE_ANSWER): Promise<Line[]> {
   await listener.poll();
   const from = listener.lines.length;
-  const pressed = await monarch.evaluate<{ ok: boolean; message: string }>(`window.__acAgent.buy(${JSON.stringify(row)})`);
-  if (!pressed.ok && !/has not answered about/.test(pressed.message)) throw new Blocked(`could not buy "${row}": ${pressed.message}`);
-  await listener.until(ctx, () => listener.find(answer, from, monarch.name), 20_000);
+  const pressed = await monarch.evaluate<{ ok: boolean; message: string }>(`(async () => await window.__acAgent.buy(${JSON.stringify(row)}))()`);
+  const hit = await listener.until(ctx, () => listener.find(answer, from, monarch.name), 20_000);
+  if (!hit && !pressed.ok) throw new Blocked(`could not buy "${row}": ${pressed.message}`);
   await ctx.sleep(2000);
   await listener.poll();
   return listener.lines.slice(from).filter((l) => l.who === monarch.name);
