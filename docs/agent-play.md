@@ -388,7 +388,9 @@ plain275). `realm.ts smoke [--realms N]` is the proof run. The command's exit co
 | plain275 | Capstone | Player | 275 |
 | mule | Packbearer | Player (mule) | 50 |
 
-For another character use `chars.ts`: `makeAccount`, `login(..., name)` and `raiseAndSummon` with a staff helper in the world.
+For another character use `chars.ts`: `makeAccount`, `login(..., name)` and `raiseAndSummon` with a staff helper in the world. A
+login with a new account name also creates a plain account, as on the local server (with `--characters none` the shard has no admin,
+and ACE makes the first new account one).
 
 **Settings** are prod's (`settings.json`, names and values only), seeded before the first boot so the release's migrations act on
 them, then `market_enabled`, `market_buy_orders_enabled`, `autotest_commands_enabled` on and `discord_relay_enabled` off.

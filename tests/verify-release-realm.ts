@@ -63,6 +63,8 @@ describe('Config.js', () => {
     expect([c.MySql.Authentication, c.MySql.Shard, c.MySql.World].map((d) => `${d.Port}/${d.Database}`)).toEqual(['22000/ace_auth_2', '22000/ace_shard_2', '22000/ace_world']);
     expect(c.Server.Network.Port).toBe(21000);
     expect(c.Server.AutoTestCommandsAllowed).toBe(true);
+    // A new plain character logs in with an account that does not exist yet.
+    expect(c.Server.Accounts.AllowAutoAccountCreation).toBe(true);
     expect(c.Offline).toMatchObject({ AutoUpdateWorldDatabase: false, AutoServerUpdateCheck: false, AutoApplyDatabaseUpdates: false, AutoApplyWorldCustomizations: false });
     expect(c.Market).toMatchObject({ Enabled: true, ListenUrl: 'http://127.0.0.1:23000', SharedKey: 'k' });
   });
