@@ -2,8 +2,10 @@
  * The pure rules of the release check's web client cases (tools/playtest/release/web.ts): material names, the Quest List's amounts and
  * order, and the order of its sections.
  */
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { amountValue, inSectionOrder, materialName, materialNameProblem, orderProblem, corpseNames, killTabProblem, orderByProblem, routeVerdict } from '../tools/playtest/release/web.ts';
+import { RESTORE_LIMIT_MS } from '../tools/playtest/release/lib.ts';
+import { amountValue, inSectionOrder, materialName, materialNameProblem, orderProblem, corpseNames, killTabProblem, orderByProblem, routeVerdict, LOADED, PAGE_RESTORE_MS, picturesDir, WORLD_FRAME } from '../tools/playtest/release/web.ts';
 
 describe('material names', () => {
   it('puts the material in front of a name without it', () => {
@@ -99,5 +101,48 @@ describe('Directions is judged by its route box, not by the button', () => {
   });
   it('passes a route', () => {
     expect(routeVerdict({ note: false, text: 'Walk to Shopkeeper Renald the Elder32 m', rows: 1 }).state).toBe('pass');
+  });
+});
+
+describe('where pictures go', () => {
+  it('is beside the report named by --out, so a fan group keeps its own', () => {
+    expect(picturesDir(['node', 'release-check.ts', '--cases', 'B-4', '--out', 'out/realm/fan/g2'], '/repo')).toBe(join(resolve('out/realm/fan/g2'), 'pictures'));
+  });
+  it('is the usual report folder without --out', () => {
+    expect(picturesDir(['node', 'release-check.ts'], '/repo')).toBe(join(resolve('/repo', 'verification', 'release-check'), 'pictures'));
+  });
+});
+
+describe('a loaded page', () => {
+  const inWorld = (extra: Record<string, unknown>) => ({ ...extra, __acAgent: { self: () => ({}), status: () => ({ screen: 'world' }) } });
+  const loaded = (window: unknown): boolean => new Function('window', `return ${LOADED}`)(window) as boolean;
+  it('is not the document the load left, which is in the world too', () => {
+    expect(loaded(inWorld({ __rcOld: true }))).toBe(false);
+    expect(loaded(inWorld({}))).toBe(true);
+    expect(loaded({})).toBe(false);
+  });
+  it('has longer to come back in a restore than a restore usually gets', () => {
+    expect(PAGE_RESTORE_MS).toBeGreaterThan(5000 + 180_000);
+    expect(PAGE_RESTORE_MS).toBeGreaterThan(RESTORE_LIMIT_MS);
+  });
+});
+
+describe('a drawn frame of the world', () => {
+  const page = (frames: number, over: Record<string, unknown> = {}) => {
+    const window = { __ac: { gameUI: { portalSpaceCovering: false, worldHiddenByPortalSpace: false, ...over }, frameStats: () => ({ frames }) } } as Record<string, any>;
+    return window;
+  };
+  const drawn = (window: unknown, hidden = false): boolean => new Function('window', 'document', `return ${WORLD_FRAME}`)(window, { visibilityState: hidden ? 'hidden' : 'visible' }) as boolean;
+  it('needs the frame count to move between two asks, with the world uncovered and the tab shown', () => {
+    const w = page(10);
+    expect(drawn(w)).toBe(false);
+    expect(drawn(w)).toBe(false);
+    w.__ac.frameStats = () => ({ frames: 11 });
+    expect(drawn(w)).toBe(true);
+    for (const [covered, hidden] of [[{ portalSpaceCovering: true }, false], [{ worldHiddenByPortalSpace: true }, false], [{}, true]] as const) {
+      const c = page(12, covered);
+      c.__rcFrames = 11;
+      expect(drawn(c, hidden)).toBe(false);
+    }
   });
 });

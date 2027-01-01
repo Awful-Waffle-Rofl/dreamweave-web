@@ -7,7 +7,7 @@ import { judgeLevelLimit } from '../tools/playtest/release/cases/q7.ts';
 import { checkRoute, type RouteStep } from '../tools/playtest/release/cases/route.ts';
 import {
   Blocked, caseStatus, exitCode, firstMatch, ReleaseClient, runCase, selectCases,
-  resolveSpecs, summaryMarkdown, buildReport, withNotRun, type CaseContext, type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase, type ResolvedSpec,
+  resetClient, resolveSpecs, RESTORE_LIMIT_MS, summaryMarkdown, buildReport, withNotRun, type CaseContext, type CaseResult, type ClientPort, type Clock, type Deadline, type Dialog, type ReleaseCase, type ResolvedSpec,
 } from '../tools/playtest/release/lib.ts';
 import { refuseBusyPort, slotVitePort } from '../tools/playtest/release/port.ts';
 import { prepareClients } from '../tools/playtest/release/prepare.ts';
@@ -349,5 +349,35 @@ describe('release check Q-6 known fault', () => {
     expect(await recorded(true, refused)).toEqual(['fail']);
     expect(await recorded(true, silent)).toEqual(['skip']);
     expect(await recorded(true, { steps: [step(26_000)], why: '', refused: false })).toEqual(['fail']);
+  });
+});
+
+describe('release check restores that load a page or log out', () => {
+  it('gives a restore its own time limit, else the usual one', async () => {
+    const limits: number[] = [];
+    const record: Deadline = (ms, fn) => { limits.push(ms); return fn(); };
+    await runCase(kase(async (ctx) => {
+      ctx.restore('long', async () => {}, 210_000);
+      ctx.restore('usual', async () => {});
+      ctx.check('start', true, 'x');
+    }), { provider, deadline: record, clock: fakeClock() });
+    const at210 = limits.indexOf(210_000);
+    expect(at210).toBeGreaterThan(0);
+    // Restores run last first: the usual one comes right before the long one.
+    expect(limits[at210 - 1]).toBe(RESTORE_LIMIT_MS);
+  });
+  it('does not reset a character the case logged out, and reports no problem for it', async () => {
+    const port = { ...fakePort('staff'), self: async () => { throw new Error('not in the world'); } };
+    port.evaluate = (async (js: string) => (js.includes('currentScreen') ? 'character-select' : undefined)) as ClientPort['evaluate'];
+    const client = new ReleaseClient(port, fakeClock());
+    await expect(resetClient(client)).rejects.toThrow('not in the world');
+    await client.logOut();
+    expect(port.gone).toBe(true);
+    expect(await resetClient(client)).toEqual([]);
+  });
+  it('says so when the logout never reaches character select', async () => {
+    const port = fakePort('staff');
+    port.evaluate = (async () => 'game') as ClientPort['evaluate'];
+    await expect(new ReleaseClient(port, fakeClock()).logOut()).rejects.toThrow('did not reach character select');
   });
 });
