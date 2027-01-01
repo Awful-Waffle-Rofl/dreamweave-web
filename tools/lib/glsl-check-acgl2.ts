@@ -6,6 +6,7 @@
 import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../../packages/acgl2/src/shaders/gradeInline.js';
 import { farProgramSources } from '../../packages/acgl2/src/shaders/far.js';
+import { rainProgramSources } from '../../packages/acgl2/src/shaders/rain.js';
 import { softProgramSources } from '../../packages/acgl2/src/shaders/softDepth.js';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
 
@@ -34,6 +35,8 @@ export function acgl2Programs(): GlslProgram[] {
     for (const s of grassProgramSources(GRASS_ALL_PROGRAMS, true)) out.push({ name: `acgl2/${v.id}/${s.name}+receive`, vertex: s.vertex, fragment: s.fragment });
     // far scenery (the Distant Trees box, on in High): its own ProgramSet, so a compile error would only show as no far trees
     for (const p of farProgramSources(v.params)) pushWithTwins(out, `acgl2/${v.id}/${p.name}`, p);
+    // falling rain drops (a trial, off by default): likewise its own ProgramSet, so a compile error would only show as the sheets staying
+    for (const p of rainProgramSources()) pushWithTwins(out, `acgl2/${v.id}/${p.name}`, p);
     // the soft glow variants (softGlow, Medium and High) with their grade twins and their VIVID twins (High: vividGrade + softGlow): each is compiled by the core only while the effect is on, and a link failure
     // in a vivid twin latches the vivid grade off for the whole context, so a compile error here would only show as a High frame without vivid
     const soft = softProgramSources([...programSources(v.params), ...swayProgramSources(v.params, { single: true, multi: v.params.multiDraw === true, fadeSingle: false, fadeMulti: false })]);
@@ -47,6 +50,6 @@ export function acgl2Programs(): GlslProgram[] {
 
 export const ACGL2_PROVIDER: GlslProgramProvider = {
   id: 'acgl2',
-  description: 'acgl2 raw GL core: land, landWater, landWater2, grass, mesh, punch, cell (+ gl_DrawID variants), particle with records on the card, full and narrow-device builds',
+  description: 'acgl2 raw GL core: land, landWater, landWater2, grass, mesh, punch, cell (+ gl_DrawID variants), particle with records on the card, rain drops, full and narrow-device builds',
   programs: acgl2Programs,
 };
