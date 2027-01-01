@@ -401,3 +401,13 @@ describe('G6: two tabs', () => {
     expect(loadClipsState(storage)).toEqual({ v: 1, patchOff: true, offered: ['k'], offeredNew: [] });
   });
 });
+
+describe('the store\'s change type', () => {
+  it('refuses a whole state (checked by tsc)', () => {
+    const storage = memory();
+    const whole: ClipsState = { v: 1, patchOff: true, offered: ['a'], offeredNew: [] };
+    // @ts-expect-error one change at a time
+    const save = (): void => saveClipsState(storage, whole);
+    expect(save).toBeTypeOf('function');
+  });
+});

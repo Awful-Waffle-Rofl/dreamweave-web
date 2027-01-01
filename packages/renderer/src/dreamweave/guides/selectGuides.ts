@@ -117,15 +117,25 @@ export function createSelectGuides(d: SelectGuidesDeps): SelectGuides {
   function video(): boolean {
     const wanted = !!d.clips && levels.best !== null && levels.best <= 1 && levels.allKnown && !cardHidden();
     // A video the player started stays after the download, until it ends.
-    if (block && !cardHidden() && (block.holding() || (wanted && levels.downloading))) return true;
+    // With nothing to show (no clip set, no Level 0 video) the normal card has the slot.
+    if (block && !cardHidden() && (block.holding() || (wanted && levels.downloading))) return !block.empty;
     if (block) dropBlock();
     if (!wanted || !levels.downloading) return false;
     block = createStartGuide({
       doc, source: d.source, clips: d.clips!, openAll: (link) => d.openAll?.(link),
       compact: true, onClose: () => { hideCard(); render(); d.focusList?.(); },
     });
-    block.onEnded = () => { if (!levels.downloading) { dropBlock(); render(); } };
-    el.replaceChildren(block.el);
+    const made = block;
+    made.onEnded = () => {
+      if (levels.downloading) return;
+      const held = made.el.contains(doc.activeElement);
+      dropBlock();
+      render();
+      if (held) d.focusList?.();
+    };
+    made.onEmpty = () => { key = ''; render(); };
+    key = '';
+    el.replaceChildren(made.el);
     return true;
   }
 

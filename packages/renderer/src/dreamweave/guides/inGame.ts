@@ -20,7 +20,7 @@ import {
 import { accountBestLevel, accountFromDoor } from './accountLevel.js';
 import { ClipEngine, type ClipEligibility, type Moment } from './clipEngine.js';
 import { loadClipSet, pageClipSet, type ClipFetch } from './clipSet.js';
-import { loadClipsState, saveClipsState } from './clipStore.js';
+import { loadClipsState, saveClipsState, CLIPS_STORE_KEY } from './clipStore.js';
 import { clipLength, type Clip, type ClipWindow, type GuideList } from './contract.js';
 import { GUIDES_COPY } from './copy.js';
 import type { GuideSource } from './guideList.js';
@@ -104,7 +104,15 @@ export class GuideHost {
       onClose: () => { this.engine.close(); this.pump(); },
       onHover: () => this.pump(),
     });
+    deps.doc.defaultView?.addEventListener('storage', this.onStorage);
   }
+
+  /** Another tab stored something: take it over (a strip for a clip it switched off goes at the pump). */
+  private readonly onStorage = (e: StorageEvent): void => {
+    if (e.key !== CLIPS_STORE_KEY && e.key !== null) return;
+    this.engine.adopt(loadClipsState(this.deps.storage));
+    this.pump();
+  };
 
   /** A new session of the same page: what was offered and "Right now" stay with it. */
   setGame(game: GuideGame): void {
@@ -258,7 +266,8 @@ export class GuideHost {
     closeReportIssueForm();
     closeWebPagePanel();
     this.panel = this.deps.game.openGuides(this.deps.doc, this.deps.doc.body, {
-      level: this.level(),
+      // The panel marks the guide for the character being played, not the account's best.
+      level: this.deps.game.characterLevel(),
       onClosed: () => { this.panel = null; this.pump(); },
     });
     this.pump();
@@ -306,6 +315,7 @@ export class GuideHost {
   }
 
   destroy(): void {
+    this.deps.doc.defaultView?.removeEventListener('storage', this.onStorage);
     this.leave();
   }
 
@@ -386,5 +396,5 @@ export function patchClipsEnabled(): boolean {
 
 export function setPatchClipsEnabled(on: boolean): void {
   if (host) { safely((h) => h.setPatchClips(on)); return; }
-  saveClipsState(browserStorage, { ...loadClipsState(browserStorage), patchOff: !on });
+  saveClipsState(browserStorage, { patchOff: !on });
 }

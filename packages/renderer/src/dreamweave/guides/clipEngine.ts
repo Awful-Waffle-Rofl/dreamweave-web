@@ -13,6 +13,8 @@ import { freshClipsState, type ClipsChange, type ClipsState } from './clipStore.
 
 /** How long a strip stays; the pointer over it stops the clock. */
 export const OFFER_MS = 15_000;
+/** An interrupted strip with less than this left does not come back. */
+export const MIN_RETURN_MS = 3_000;
 /** "Right now" lists this many. */
 export const MISSED_MAX = 3;
 
@@ -78,6 +80,11 @@ export class ClipEngine {
 
   constructor(init: ClipsState = freshClipsState(), private readonly persist?: (s: ClipsState, change: ClipsChange) => void) {
     this.state = { ...init, offered: [...init.offered], offeredNew: [...init.offeredNew] };
+  }
+
+  /** What is stored now (another tab wrote it) replaces what this page held. */
+  adopt(s: ClipsState): void {
+    this.state = { ...s, offered: [...s.offered], offeredNew: [...s.offeredNew] };
   }
 
   // -- read side -------------------------------------------------------------------------------------------
@@ -177,7 +184,9 @@ export class ClipEngine {
       else if (env.blocked || this.dead) {
         // It waits for the end of what blocks it, behind any newer moment.
         this.current = null;
-        this.waiting.push({ clip: cur.clip, seq: cur.seq, left: cur.left });
+        // With too little time left it would only blink on its way back: "Right now" has it.
+        if (cur.left < MIN_RETURN_MS) this.addMissed(cur.clip);
+        else this.waiting.push({ clip: cur.clip, seq: cur.seq, left: cur.left });
       }
     }
     this.waiting = this.waiting.filter((w) => this.eligibility(w.clip, env) !== 'no');

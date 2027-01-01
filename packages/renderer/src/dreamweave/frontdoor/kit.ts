@@ -73,6 +73,7 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 .dwfd-guide-poster,.dwfd-guide-video{display:block;width:100%;height:100%;object-fit:cover}
 .dwfd-guide-video{object-fit:contain;background:#000}
 .dwfd-guide-poster:not([src]){visibility:hidden}
+#${FRONT_DOOR_ROOT_ID} .dwfd-guide-close{position:absolute;top:8px;right:8px;width:36px;height:36px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:8px;border:1px solid var(--dw-border-strong);background:rgba(10,17,31,.88);color:var(--dw-text)}
 #${FRONT_DOOR_ROOT_ID} .dwfd-guide-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:68px;height:68px;padding:0;border-radius:50%;border:0;background:var(--dw-gold);color:var(--dw-on-gold);display:flex;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(0,0,0,.5)}
 .dwfd-guide-len{position:absolute;right:10px;bottom:10px;padding:3px 8px;border-radius:6px;background:rgba(10,17,31,.88);font-size:13px;font-weight:600}
 .dwfd-guide-foot{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:14px}

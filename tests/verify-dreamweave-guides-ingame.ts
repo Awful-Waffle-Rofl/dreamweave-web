@@ -3,7 +3,7 @@
  * host that joins them to the tips' events. The game's keyboard is stood in for by a bubble listener on the body (where
  * CameraController binds) and one on the document (main.ts's).
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CombatMode } from '@ac/shared';
 import { loadDomWindow } from './_harness/dom.js';
 import { createAutoPlayHud } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.js';
@@ -20,6 +20,7 @@ import { placeStrip, type StripRect } from '../packages/renderer/src/dreamweave/
 import { configureTips, notify, notifyLevel, resetTips, resetTipsHost, setTipsEnabled, showTipsNotice } from '../packages/renderer/src/dreamweave/tips/index.js';
 import { setTipsTargetModeProbe } from '../packages/renderer/src/dreamweave/tips/index.js';
 import { REPORT_FORM_ROOT_ID } from '../packages/renderer/src/dreamweave/reportissue/ReportIssueForm.js';
+import { setPatchClipsEnabled } from '../packages/renderer/src/dreamweave/guides/inGame.js';
 import { showWebPage } from '../packages/renderer/src/dreamweave/webpages/showWebPage.js';
 import { WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { TIPS_ROOT_ID } from '../packages/renderer/src/dreamweave/tips/view.js';
@@ -556,14 +557,14 @@ describe('review fixes in the game', () => {
 
   it('G3: an interrupted strip keeps the time it had left', async () => {
     const p = await up();
-    p.tick(OFFER_MS - 2000);
+    p.tick(OFFER_MS - 5000);
     p.game.stance = true;
     p.tick(250);
     expect(p.strip()).toBeNull();
     p.game.stance = false;
     p.tick(250);
     expect(p.strip()).not.toBeNull();
-    p.tick(2500);
+    p.tick(5500);
     expect(p.strip()).toBeNull();
   });
 
@@ -646,5 +647,74 @@ describe('review fixes in the game', () => {
     notify({ type: 'revived' });
     p.tick(250);
     expect(p.strip()).not.toBeNull();
+  });
+});
+
+describe('last fix round in the game', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('the panel opened from Help gets the character\'s own level', async () => {
+    for (const [account, own] of [[150, 5], [null, 12]] as const) {
+      if (account === null) clearAccountLevel(); else setAccountBestLevel(account);
+      const p = await page([], { level: own });
+      await p.enter();
+      p.help.click();
+      p.press(p.menuItem(HELP_COPY.guides));
+      expect(p.calls.guides).toEqual([own]);
+      resetGuidesHost();
+    }
+  });
+
+  it('with no host the option stores itself and nothing else', () => {
+    const held = new Map([[CLIPS_STORE_KEY, JSON.stringify({ v: 1, patchOff: false, offered: ['a'], offeredNew: ['b'] })]]);
+    vi.stubGlobal('localStorage', { getItem: (k: string) => held.get(k) ?? null, setItem: (k: string, v: string) => { held.set(k, v); } });
+    resetGuidesHost();
+    setPatchClipsEnabled(false);
+    expect(JSON.parse(held.get(CLIPS_STORE_KEY)!)).toEqual({ v: 1, patchOff: true, offered: ['a'], offeredNew: ['b'] });
+  });
+
+  it('a strip interrupted with under 3 s left goes to "Right now"', async () => {
+    const p = await page();
+    await p.enter();
+    notify({ type: 'vendorOpened' });
+    p.tick(OFFER_MS - 2500);
+    p.game.stance = true;
+    p.tick(250);
+    p.game.stance = false;
+    p.tick(250);
+    expect(p.strip()).toBeNull();
+    p.help.click();
+    expect(p.menuItems()[0]).toBe('Lead vendor');
+  });
+
+  it('takes over what another tab stored, closes a strip it switched off, and stops listening', async () => {
+    const p = await page([KT]);
+    await p.enter();
+    notify({ type: 'panel', key: 'map', show: true } as never);
+    expect(p.strip()).not.toBeNull();
+    const other = (key: string) => p.win.dispatchEvent(Object.assign(new p.win.Event('storage'), { key }));
+    p.storage.setItem(CLIPS_STORE_KEY, JSON.stringify({ v: 1, patchOff: true, offered: ['killtasks', 'z'], offeredNew: ['y'] }));
+    other('something-else');
+    expect(p.strip()).not.toBeNull();
+    other(CLIPS_STORE_KEY);
+    expect(p.strip()).toBeNull();
+    expect(p.host.engine.snapshot()).toEqual({ v: 1, patchOff: true, offered: ['killtasks', 'z'], offeredNew: ['y'] });
+    resetGuidesHost();
+    p.storage.setItem(CLIPS_STORE_KEY, JSON.stringify({ v: 1, patchOff: false, offered: [], offeredNew: [] }));
+    other(CLIPS_STORE_KEY);
+    expect(p.host.engine.isPatchOff).toBe(true);
+  });
+
+  it('"Whole guide" opens YouTube where the clip stands, read at the click', async () => {
+    const p = await page();
+    await p.enter();
+    notify({ type: 'vendorOpened' });
+    p.press(p.strip()!.querySelector('.dwg-watch')!);
+    const video = p.player()!.querySelector('video')!;
+    const link = p.player()!.querySelector('a')!;
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => 9.7 });
+    link.addEventListener('click', (e) => e.preventDefault());
+    link.click();
+    expect(link.getAttribute('href')).toBe('https://www.youtube.com/watch?v=hd1yMHUNMFU&t=683s');
   });
 });

@@ -20,6 +20,8 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
   let filesKind: FilesState['kind'] | null = null;
   let patchFiles: (f: FilesState) => void = () => undefined;
   let guide: StartGuide | null = null;
+  /** A mirror download is on screen: the block's own state. Otherwise it only stays for a video that is playing. */
+  let downloadingMega = false;
   const dropGuide = (): void => { guide?.dispose(); guide?.el.remove(); guide = null; };
   /** Put a state's DOM up. A started video that is being kept stays exactly where it is (moving it would stop it): what
    *  is around it goes, and the new state follows it. */
@@ -137,10 +139,11 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
       if (fromMega && startGuide && !guide) {
         guide = startGuide();
         // A video that ends after the download has: the block goes then.
-        guide.onEnded = () => { if (filesKind === 'ready') dropGuide(); };
+        guide.onEnded = () => { if (!downloadingMega) dropGuide(); };
         wrap.insertBefore(guide.el, sourceLine);
       }
-      else if (!fromMega) dropGuide();
+      else if (!fromMega && !guide?.holding()) dropGuide();
+      downloadingMega = fromMega;
       const onArchive = f.mirror === 'archive';
       sourceLine.hidden = !fromMega;
       const sourceText = f.probing ? C.probingArchive : onArchive ? C.sourceArchive : C.sourceMega;
@@ -207,9 +210,12 @@ export function createFilesPanel(doc: Document, files: FilesFlow, startGuide?: (
     el: filesHost,
     update(f) {
       if (f.kind !== filesKind) {
-        // A video the player started outlives the download; anything else of the block goes with the state.
-        if (f.kind === 'ready' && filesKind === 'downloading' && guide?.holding()) guide.el.dataset.afterReady = '1';
-        else dropGuide();
+        // A video the player started outlives the download, however it ends (ready, or back to choosing files), until
+        // it ends or is closed; anything else of the block goes with the state.
+        if (f.kind !== 'downloading') downloadingMega = false;
+        if (!guide?.holding()) dropGuide();
+        else if (f.kind === 'downloading') delete guide.el.dataset.afterReady;
+        else guide.el.dataset.afterReady = '1';
         filesKind = f.kind;
         patchFiles = f.kind === 'choose' ? buildChoose() : f.kind === 'downloading' ? buildDownloading() : buildReady();
       }

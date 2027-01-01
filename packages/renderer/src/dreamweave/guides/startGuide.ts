@@ -8,6 +8,7 @@ import { GUIDES_COPY as C } from './copy.js';
 import { createThumbs, type GuideSource } from './guideList.js';
 
 const VOLUME = 0.6;
+const CROSS = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 6l12 12M18 6L6 18"></path></svg>';
 
 export interface StartGuideDeps {
   doc: Document;
@@ -21,10 +22,13 @@ export interface StartGuideDeps {
 }
 export interface StartGuide {
   el: HTMLElement;
-  /** The player started the video and it has not ended. */
+  /** The player started the video and it has neither ended nor been closed. */
   holding(): boolean;
-  /** Called when a started video ends. */
+  /** Called when a started video ends, is closed or fails: the block is back to its small state. */
   onEnded?: () => void;
+  /** No clip set and no Level 0 video: there is nothing to show. `onEmpty` is called when that turns out. */
+  empty: boolean;
+  onEmpty?: () => void;
   dispose(): void;
 }
 
@@ -45,6 +49,14 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
   const el = doc.createElement('div');
   el.className = d.compact ? 'dwfd-guide dwfd-guide-compact' : 'dwfd-guide';
   el.hidden = true;
+
+  /** Stop, and release the source: a detached video element keeps playing. */
+  const release = (v: HTMLVideoElement): void => {
+    video = null;
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  };
 
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] => {
     const e = doc.createElement(tag);
@@ -68,12 +80,13 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
   };
 
   function show(clip: Clip | null, full: GuideVideo | null): void {
-    if (!clip && !full) return;
+    if (!clip && !full) { guide.empty = true; guide.onEmpty?.(); return; }
     const seconds = clip ? clip.seconds : full!.seconds;
     const frame = make('div', 'dwfd-guide-frame');
     const img = make('img', 'dwfd-guide-poster');
     img.alt = C.videoAlt;
     let play: HTMLElement;
+    const length = make('span', 'dwfd-guide-len', videoLength(seconds));
     if (clip) {
       img.src = `${CLIP_BASE}${clip.poster}`;
       const button = make('button', 'dwfd-guide-play');
@@ -86,7 +99,22 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
         v.poster = `${CLIP_BASE}${clip.poster}`;
         v.src = `${CLIP_BASE}${clip.file}`;
         v.volume = VOLUME;
-        v.addEventListener('ended', () => guide.onEnded?.());
+        /** Back to the poster: the video ended, or its close button. */
+        const stop = (): void => {
+          if (video !== v) return;
+          const held = el.contains(doc.activeElement);
+          release(v);
+          delete el.dataset.started;
+          frame.replaceChildren(img, play, length);
+          if (held) play.focus();
+          guide.onEnded?.();
+        };
+        v.addEventListener('ended', stop);
+        const close = make('button', 'dwfd-guide-close');
+        close.type = 'button';
+        close.setAttribute('aria-label', C.close);
+        close.innerHTML = CROSS;
+        close.addEventListener('click', stop);
         // A file that does not load leaves the way to YouTube, never a dead player.
         v.addEventListener('error', () => {
           if (video !== v) return;
@@ -97,7 +125,7 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
         });
         el.dataset.started = '1';
         video = v;
-        frame.replaceChildren(v);
+        frame.replaceChildren(v, close);
         v.focus();
         // The player's own click: sound is allowed. A refusal leaves the controls.
         void Promise.resolve(v.play()).catch(() => undefined);
@@ -108,7 +136,7 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
       play = youtube(full!.url, seconds);
     }
     if (clip) label(play, seconds);
-    frame.append(img, play, make('span', 'dwfd-guide-len', videoLength(seconds)));
+    frame.append(img, play, length);
     const all = make('button', 'dwfd-linkbtn dwfd-guide-all', C.allGuides);
     all.type = 'button';
     all.addEventListener('click', () => d.openAll(all));
@@ -119,7 +147,7 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
       const x = make('button', 'dwfs-guides-x');
       x.type = 'button';
       x.setAttribute('aria-label', C.hideGuides);
-      x.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 6l12 12M18 6L6 18"></path></svg>';
+      x.innerHTML = CROSS;
       x.addEventListener('click', () => d.onClose?.());
       const head = make('div', 'dwfd-guide-head');
       head.append(heading, x);
@@ -141,17 +169,12 @@ export function createStartGuide(d: StartGuideDeps): StartGuide {
 
   const guide: StartGuide = {
     el,
+    empty: false,
     holding: () => video !== null && !video.ended,
     dispose() {
       gone = true;
       thumbs.dispose();
-      if (video) {
-        // Stop, and release the source: a detached video element keeps playing.
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-        video = null;
-      }
+      if (video) release(video);
     },
   };
   return guide;

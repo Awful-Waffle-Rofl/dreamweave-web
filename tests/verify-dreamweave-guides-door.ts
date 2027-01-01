@@ -234,7 +234,7 @@ describe('the video beside a download', () => {
     expect(holder.querySelector('.dwfd-ready')).not.toBeNull();
   });
 
-  it('drops a video that was not started, one that had ended, and any video on an error', async () => {
+  it('drops a video that was not started, and one that had ended', async () => {
     const fresh = await panel();
     await fresh.update(downloading());
     await fresh.update({ kind: 'ready', persistWarning: false });
@@ -243,11 +243,6 @@ describe('the video beside a download', () => {
     Object.defineProperty(over.video, 'ended', { value: true });
     await over.update({ kind: 'ready', persistWarning: false });
     expect(over.block()).toBeNull();
-    const failed = await started();
-    await failed.update({ kind: 'choose', consent: true, error: 'x' });
-    expect(failed.block()).toBeNull();
-    expect(failed.pause).toHaveBeenCalled();
-    expect(failed.video.getAttribute('src')).toBeNull();
   });
 
   it('opens the Level 0 video in a new tab with no clip set, and is absent with neither', async () => {
@@ -598,5 +593,105 @@ describe('review fixes on the door', () => {
     expect(revoked).toHaveBeenCalledWith('blob:x');
     made.mockRestore();
     revoked.mockRestore();
+  });
+});
+
+describe('last fix round on the door', () => {
+  afterEach(() => { resetPageClipSet(); });
+  type Ev = { Event: typeof Event };
+  const fire = (node: Element, type: string) => node.dispatchEvent(new (node.ownerDocument.defaultView as unknown as Ev).Event(type));
+
+  /** The select view of a level 1 account, its download running. */
+  async function waiting(o: { clips?: ClipSet | null; list?: GuideList } = {}) {
+    const s = await select([1]);
+    s.view.dispose!();
+    const focusedList = () => (s.doc.activeElement as HTMLElement | null)?.className.includes('dwfs-card') ?? false;
+    const view = createSelectView({
+      doc: s.doc, play: () => undefined, cancelPlay: () => undefined, memory: { get: () => null, set: () => undefined }, win: null, now: () => NOW,
+      guides: { source: fakeSource(o.list ?? guideList()), clips: async () => (o.clips === undefined ? CLIPS : o.clips), openAll: () => undefined, openPatches: () => undefined },
+    });
+    s.doc.body.replaceChildren(view.el);
+    const update = async (files: FilesState) => { view.update({ ...s.state, files }); await ticks(); };
+    await update(downloading());
+    const block = () => view.el.querySelector<HTMLElement>('.dwfd-guide:not([hidden])');
+    const card = () => view.el.querySelector<HTMLElement>('.dwfs-next');
+    const playButton = () => block()!.querySelector<HTMLButtonElement>('button.dwfd-guide-play');
+    const play = () => { playButton()!.click(); return block()!.querySelector('video')!; };
+    const close = () => block()!.querySelector<HTMLButtonElement>('.dwfd-guide-close')!;
+    return { ...s, view, update, block, card, play, playButton, close, focusedList };
+  }
+
+  it('the video\'s own close button returns to the poster and does not hide the block', async () => {
+    const s = await waiting();
+    const video = s.play();
+    const close = s.close();
+    expect(close.getAttribute('aria-label')).toBe('Close');
+    expect(close.parentElement).toBe(video.parentElement);
+    close.focus();
+    close.click();
+    expect(video.getAttribute('src')).toBeNull();
+    expect(s.block()!.querySelector('video')).toBeNull();
+    expect(s.block()!.dataset.started).toBeUndefined();
+    expect(s.doc.activeElement).toBe(s.playButton());
+    expect(s.play()).not.toBe(video); // and it can be started again
+    await s.update({ kind: 'ready', persistWarning: false });
+    s.close().focus();
+    s.close().click();
+    expect(s.block()).toBeNull();
+    expect(s.card()).not.toBeNull();
+    expect(s.focusedList()).toBe(true);
+  });
+
+  it('a video that ends during the download returns to the poster too', async () => {
+    const s = await waiting();
+    const video = s.play();
+    fire(video, 'ended');
+    expect(video.getAttribute('src')).toBeNull();
+    expect(s.block()!.querySelector('video')).toBeNull();
+    expect(s.playButton()).not.toBeNull();
+  });
+
+  it('with nothing to show, the normal card has the slot', async () => {
+    const list = guideList({ levels: [guideVideo('l1', { levelMin: 1, levelMax: 10 })] });
+    const s = await waiting({ clips: null, list });
+    expect(s.block()).toBeNull();
+    expect(s.card()).not.toBeNull();
+    await s.update(downloading({ pct: 50 }));
+    expect(s.card()).not.toBeNull();
+    await s.update({ kind: 'ready', persistWarning: false });
+    expect(s.card()).not.toBeNull();
+  });
+
+  it('disposing the select view releases a playing video', async () => {
+    const s = await waiting();
+    const video = s.play();
+    s.view.dispose!();
+    expect(video.getAttribute('src')).toBeNull();
+  });
+
+  it('on Start a playing video outlives a failed download, until it ends or is closed', async () => {
+    for (const how of ['ended', 'close'] as const) {
+      const { doc } = await dom();
+      const p = createFilesPanel(doc, filesFlow(), () => createStartGuide({ doc, source: fakeSource(guideList()), clips: async () => CLIPS, openAll: () => undefined }));
+      doc.body.append(p.el);
+      p.update(downloading());
+      await ticks();
+      p.el.querySelector<HTMLButtonElement>('.dwfd-guide-play')!.click();
+      const video = p.el.querySelector('video')!;
+      p.update({ kind: 'choose', consent: true, error: 'The download failed.' });
+      expect(p.el.querySelector('video')).toBe(video);
+      expect(video.getAttribute('src')).not.toBeNull();
+      if (how === 'ended') fire(video, 'ended');
+      else p.el.querySelector<HTMLButtonElement>('.dwfd-guide-close')!.click();
+      expect(video.getAttribute('src')).toBeNull();
+      expect(p.el.querySelector('.dwfd-guide')).toBeNull();
+    }
+  });
+
+  it('the clip set is asked for again after a failed first load', async () => {
+    const fetch = vi.fn(async () => ({ ok: false, json: async () => null }));
+    expect(await pageClipSet(fetch)).toBeNull();
+    await pageClipSet(fetch);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

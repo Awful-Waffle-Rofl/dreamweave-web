@@ -15,8 +15,9 @@ const WIDTH = 420;
 const HEIGHT_GUESS = 318;
 
 /** The whole video on YouTube, at the clip's second. */
-export function wholeUrl(clip: Clip): string {
-  return `https://www.youtube.com/watch?v=${encodeURIComponent(clip.video)}&t=${Math.floor(clip.at)}s`;
+/** The full video where the clip stands: `played` seconds into the clip. */
+export function wholeUrl(clip: Clip, played = 0): string {
+  return `https://www.youtube.com/watch?v=${encodeURIComponent(clip.video)}&t=${Math.floor(clip.at) + Math.floor(played || 0)}s`;
 }
 
 /** The link's words: the guide's levels when known ("Whole guide: Level 1 to 10"). */
@@ -72,7 +73,10 @@ export function openClipPlayer(doc: Document, clip: Clip, o: { guideName?: strin
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   link.textContent = wholeLabel(clip, o.guideName ?? null);
-  link.addEventListener('click', () => { video?.pause(); link.blur(); });
+  // The address is set as it is pressed (a middle click too), from where the clip stands then.
+  const here = (): void => { link.href = wholeUrl(clip, video?.currentTime ?? 0); };
+  link.addEventListener('auxclick', here);
+  link.addEventListener('click', () => { here(); video?.pause(); link.blur(); });
   foot.append(time, link);
 
   let video: HTMLVideoElement | null = doc.createElement('video');

@@ -35,21 +35,24 @@ export function loadClipsState(storage: () => Storage | null): ClipsState {
   }
 }
 
+/** Exactly one of the keys: a whole state object is a type error. */
+type Change<K extends string, V> = { [P in K]: V } & { [P in Exclude<'v' | 'offered' | 'offeredNew' | 'patchOff' | 'resetNew', K>]?: never };
+
 /** One thing that happened, to be merged into what is stored: another tab may have written since this page read it. */
 export type ClipsChange =
-  | { offered: string }
-  | { offeredNew: string }
+  | Change<'offered', string>
+  | Change<'offeredNew', string>
   /** Only the option's own switch changes it. */
-  | { patchOff: boolean }
+  | Change<'patchOff', boolean>
   /** "Show new-player tips again", the only thing that empties a list. */
-  | { resetNew: true };
+  | Change<'resetNew', true>;
 
 export function saveClipsState(storage: () => Storage | null, change: ClipsChange): void {
   const state = loadClipsState(storage);
   const add = (list: string[], id: string): void => { if (!list.includes(id)) list.push(id); };
-  if ('offered' in change) add(state.offered, change.offered);
-  else if ('offeredNew' in change) add(state.offeredNew, change.offeredNew);
-  else if ('patchOff' in change) state.patchOff = change.patchOff;
+  if (change.offered !== undefined) add(state.offered, change.offered);
+  else if (change.offeredNew !== undefined) add(state.offeredNew, change.offeredNew);
+  else if (change.patchOff !== undefined) state.patchOff = change.patchOff;
   else state.offeredNew = [];
   try { storage()?.setItem(CLIPS_STORE_KEY, JSON.stringify(state)); } catch { /* storage blocked: kept for this page only */ }
 }
