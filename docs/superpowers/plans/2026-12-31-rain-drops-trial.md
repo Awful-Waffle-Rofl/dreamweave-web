@@ -31,7 +31,7 @@ the `sky1` GPU timer reads today's sheet in one arm and the drops in the other.
 1. Camera turns with time frozen: every drop still inside the box keeps its world position (Task 1).
 2. Far from the world origin (about 40,000 m out): drops stay put to under 1 cm, so the wrap is done in f64 on the CPU, not in the shader (Task 1).
 3. Rain that is fading in or out, or a day group with no rain: the drop count follows the sheet's own opacity, and 0 draws nothing (Task 2).
-4. Player indoors, weather switched off, a sealed dungeon, Map View: no drops, exactly where retail draws no front sheet (Task 2).
+4. Player indoors, weather switched off, a sealed dungeon: no drops, exactly where the front sheet does not draw (Task 2). Map View draws the front sheet today, so it draws the drops too.
 5. Context loss and restore, and the switch flipped off and on: no stale GL object is used, and the sheets show in between (Task 2).
 
 ---

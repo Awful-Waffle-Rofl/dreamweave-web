@@ -162,6 +162,13 @@ describe('release and restore', () => {
     expect(t.run(ON).drops).toEqual([6000]);
     expect(t.r.fake.log.slice(from).filter((c) => c.name === 'createVertexArray')).toHaveLength(1);
   });
+  it('context lost while the drops draw, switch off before the next frame: the sheets come back', () => {
+    const t = rainRig();
+    expect(seen(linked(t))).toEqual(REPLACED);
+    t.r.a.restoreContext();
+    expect(t.r.a.finishPrograms()).toBeNull();
+    expect(seen(t.run())).toEqual(RETAIL);
+  });
   it('dispose releases the drops', () => {
     const t = rainRig();
     linked(t);

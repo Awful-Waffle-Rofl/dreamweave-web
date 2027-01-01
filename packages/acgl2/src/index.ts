@@ -3330,7 +3330,7 @@ export class Acgl2 {
     if (this.particles === null) this.particleStore?.contextLost(); // with no manager yet, nothing else tells it
     this.horizon?.contextLost();
     this.far?.contextLost(); this.far = null; this.farProgs = null; if (this.farState !== 'failed') this.farState = 'none';
-    this.rain?.contextLost(); this.rain = null; this.rainProgs = null; this.rainReplacing = false; if (this.rainState !== 'failed') this.rainState = 'none';
+    this.rain?.contextLost(); this.rain = null; this.rainProgs = null; this.rainReplacing = false; if (this.rainState !== 'failed') this.rainState = 'none'; if (this.sky) this.sky.hideRainSheets = false; // no later frame clears it when the switch goes off before the first one
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
     this.grassProgs = null; this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecv = false; this.grassRecvBroken = false; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
