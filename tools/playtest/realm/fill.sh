@@ -14,7 +14,11 @@ final="$cache/pack/$hash"
 if [ -f "$final/pack.ok" ]; then echo "fill: pack $hash is already on $(hostname)"; exit 0; fi
 (cd "$here" && sha256sum --check --quiet SHA256SUMS)
 
-mkdir -p "$cache/pack"
+mkdir -p "$cache/pack" "$cache/locks"
+# One fill of a pack at a time; realm.ts takes the same lock before it removes a left-over .part.
+exec 9>"$cache/locks/fill-$hash.lock"
+flock 9
+if [ -f "$final/pack.ok" ]; then echo "fill: pack $hash is already on $(hostname)"; exit 0; fi
 part="$final.part"
 rm -rf "$part"
 mkdir -p "$part/mysql" "$part/syslib" "$part/debs" "$part/deb-root"
