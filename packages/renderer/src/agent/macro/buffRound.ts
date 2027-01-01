@@ -16,7 +16,10 @@ export const BUFF_LULL_MS = 5000;
 /** A round waiting for mana is left for a monster in range after this long (ms), and left whatever after BUFF_MANA_ROUND_MS. */
 export const BUFF_MANA_PATIENCE_MS = 5000;
 export const BUFF_MANA_ROUND_MS = 30_000;
-/** A round left for want of mana is taken up again after this long (ms), or as soon as the mana covers a due buff. */
+/**
+ * A round left for want of mana is taken up again after this long (ms) with a monster about (in Monster Range or on you);
+ * with none, as soon as the mana covers a due buff.
+ */
 export const BUFF_MANA_REST_MS = 60_000;
 /** How long (ms) a wield of the buff caster that landed nothing counts: it bars its own buffs, and two bar them all. */
 export const BUFF_BARREN_MS = 10 * 60_000;
@@ -75,9 +78,9 @@ export class BuffRound {
   underWay = false;
   /** The round recasts a buff with under REBUFF_S left (vtMacro.ts): no fight holds or cuts it, until it ends. */
   pressing = false;
-  /** Such a round was left for want of mana with a monster on you: no other before this (ms). */
-  private pressAfter = -Infinity;
-  get mayPress(): boolean { return this.now() >= this.pressAfter; }
+  /** A round was left for want of mana: with a monster about, no new one before this (ms). The mana does not lift it. */
+  private barredUntil = -Infinity;
+  get manaBarred(): boolean { return this.now() < this.barredUntil; }
   /** A wield for the round is in flight: what is worn is between the two, and nothing is judged from it. */
   private wieldingSince: number | null = null;
   /** The caster whose wield ended with no answer, and until when it may still land. */
@@ -118,7 +121,7 @@ export class BuffRound {
   newRun(): void {
     this.underWay = false;
     this.pressing = false;
-    this.pressAfter = -Infinity;
+    this.barredUntil = -Infinity;
     this.brokeAt = -Infinity;
     this.drySince = null;
     this.restUntil = -Infinity;
@@ -169,7 +172,7 @@ export class BuffRound {
     const waited = t - this.drySince;
     if (waited < BUFF_MANA_ROUND_MS && !(near && waited >= BUFF_MANA_PATIENCE_MS)) return false;
     this.drySince = null;
-    this.restUntil = t + BUFF_MANA_REST_MS;
+    this.restUntil = this.barredUntil = t + BUFF_MANA_REST_MS;
     return true;
   }
 
@@ -177,7 +180,7 @@ export class BuffRound {
   pressDry(): void {
     this.starve();
     this.drySince = null;
-    this.pressAfter = this.now() + BUFF_MANA_REST_MS;
+    this.barredUntil = this.now() + BUFF_MANA_REST_MS;
   }
 
   /** The mana is there for a due buff: the wields a want of it emptied are not counted, however the round was left. */

@@ -2203,8 +2203,11 @@ export class VtMacro {
       return Math.max(x.remaining ?? 0, this.familyRemaining(x.spell.category, 0) ?? 0, onItem ?? 0) < dueThreshold(REBUFF_S, x.spell.duration);
     };
     const late = assist ? open.filter(lapsing) : [];
+    // A round was left for want of mana and a monster is about, on you or not: no new one yet, whatever the mana covers.
+    const manaWait = assist && !this.round.underWay && this.round.manaBarred
+      && (this.monsterNear || this.foeOnYou(settings, this.monstersSeen()));
     // Those of them to be had now cannot wait (owner): mana for it, and the caster in hand or still to be brought out.
-    const paid = this.round.mayPress ? late.filter((x) => tryable.includes(x) && need(x) <= mana) : [];
+    const paid = manaWait ? [] : late.filter((x) => tryable.includes(x) && need(x) <= mana);
     // Under attack nothing else forgives a wield that a want of mana emptied: the planning look returns before leaveForMana.
     if (paid.length) this.round.fed();
     const urgent = paid.length > 0 && (this.casterInHand() || this.round.mayWield(paid.map((x) => x.spell.category)));
@@ -2274,13 +2277,20 @@ export class VtMacro {
         } };
       }
     }
-    const short = assist && (this.manaShort || this.round.pressing) ? tryable : [];
+    const short = assist ? tryable : [];
     const next = ctx.buffing ? short.find((x) => need(x) <= mana) ?? tryable[0] : undefined;
     if (assist) {
       // A pressing round with no mana for any more and a monster on you: left at once, no wand in hand waiting for it.
       if (next && this.round.pressing && need(next) > mana && this.foeOnYou(settings, this.monstersSeen())) {
         this.round.pressDry();
         this.buffHeld = 'mana';
+        return null;
+      }
+      // Nor is the caster brought out for a buff the mana does not cover (by what the spell is known to cost): the weapon
+      // stays in hand. One in hand already waits as before (leaveForMana).
+      if (next && (manaWait || (!this.casterInHand() && need(next) > mana))) {
+        this.buffHeld = 'mana';
+        this.round.ended();
         return null;
       }
       const dry = !!next && !!this.manaShort && need(next) > mana;

@@ -86,7 +86,7 @@ whatever the character is doing. Before, no buff was cast under attack; with mon
 | Idle: nothing in range, no corpse waiting (patrol walking included) | Those under 10 minutes left |
 
 - A buff with under 5 minutes left is "pressing" when it can be cast now: not resting after misses, the mana for it is there, and the wand is in
-  hand or may be brought out (the empty-wield bar below). The time left counts any level: a better level just learned while a lower one is
+  hand or may be brought out (the empty-wield and mana rests below). The time left counts any level: a better level just learned while a lower one is
   still up waits for a lull.
 - A round that has a pressing buff is not held and not cut by a monster, including one that began in a lull, and it does not wait for the 5 quiet
   seconds. It stays so until the round ends, and covers every buff with under 10 minutes left, so the wand comes out once. The fight resumes with
@@ -110,7 +110,7 @@ monster arrives. This matters most for a run with no named weapon, where a wand 
 - No version known, or only the version for casting on others: skipped.
 - Strongest level not reliable: the next level down (existing rule, 75% cast chance).
 - Components short: the best level the pack can pay for, else skipped. Status counts the buffs skipped for components.
-- Out of mana: wait for mana as the engine does now, without holding up a fight.
+- Out of mana: wait for mana with the weapon in hand, without holding up a fight (see "Failures").
 - Three casts in a row that do not take: that buff rests a minute (existing rule).
 - Untrained magic school: not used, because the server makes those casts fizzle. With Creature, Life and Item all untrained, buffing is off and Status says so.
 
@@ -269,8 +269,12 @@ Where this section and the text above differ, this section is what the code does
 - A buff that keeps not landing rests 1, then 5, then 15 minutes.
 - A buff the round's own wand grants is cast anyway, so it stays when the wand goes back.
 - The shield gets no armor buffs from auto-play: the wand takes it off.
-- Out of mana: a cheaper buff first; else the round is left after 5 seconds with a monster in range, 30 without. A pressing round with a monster on the character is left at once, and no round is pressing again for 60 seconds. Once the mana covers a
-  due buff, the wield that the want of mana emptied is no longer counted as empty.
+- Out of mana: what the mana covers is cast first. The wand is never brought out while it covers no due buff, by the spell's known cost: the weapon
+  stays in hand and the line says waiting for mana. With the wand already out, the round is left after 5 seconds with a monster in range, 30
+  without, and a pressing round with a monster on the character at once.
+- After a round was left for want of mana, none starts for 60 seconds while a monster is in Monster Range or on the character, attacking at that
+  moment or not, even if the mana covers a cheap buff meanwhile. With nothing in range one starts as soon as the mana covers a due buff. Once it
+  does, the wield that the want of mana emptied is no longer counted as empty.
 - No step of a round is waited on past 10 seconds. A wield the server answers late, up to 30 seconds, still has its weapon put back.
 - What is held when auto-play starts is what it fights with (owner). A wielded weapon whose skill is not yet read counts as usable; only one known to be
   untrained falls to the wand. Gear a round still owes counts as held at a restart, and the round's wand does not; a weapon the client only shows as
