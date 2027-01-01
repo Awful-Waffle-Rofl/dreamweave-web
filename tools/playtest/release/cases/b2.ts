@@ -11,7 +11,7 @@ const QUESTS: Array<[string, string, string[]]> = [
   ['Tesserae', 'readyAgain', ['QuestTracker:Tesserae:noble', 'QuestTracker:Tesserae:hareltah']],
   ['Acid Axe', 'onCooldown', ['AcidAxeTurnedIn']],
   ['Cow Tipping', 'onCooldown', ['CowTipWait']],
-  ['Gear Knight', 'complete', ['GearKnightConstructionCompletedTakahume']],
+  ['Gear Knight Construction', 'complete', ['GearKnightConstructionCompletedTakahume']],
 ];
 const LABELS: Record<string, string> = { progress: 'In progress', readyAgain: 'Ready again', onCooldown: 'On cooldown', complete: 'Complete', unavailable: 'Not available yet', notStarted: 'Not started' };
 
@@ -38,7 +38,7 @@ const PILLS = "[...document.querySelectorAll('#dw-quest-log .dwql-active .dwql-f
 
 const read = async (c: ReleaseClient): Promise<Section[]> => { await c.sleep(600); return (await c.evaluate<Section[] | null>(READ)) ?? []; };
 const brief = (s: Section[]): string => s.map((x) => `${x.label} ${x.count}${x.folded ? ' (folded)' : ''}`).join(', ');
-const find = (s: Section[], title: string): string => s.filter((x) => x.rows.some((r) => r.title.startsWith(title))).map((x) => x.id).join() || 'nowhere';
+const find = (s: Section[], title: string): string => s.filter((x) => x.rows.some((r) => r.title === title)).map((x) => x.id).join() || 'nowhere';
 
 async function openList(c: ReleaseClient): Promise<void> {
   if (await c.evaluate<boolean>("!!document.querySelector('#dw-quest-log')")) return;
