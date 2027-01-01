@@ -73,3 +73,5 @@ verification/geo-replay/
 
 # tools/rynthlink-live.ts output (report.json, screenshots)
 verification/rynthlink/
+# Release check output: screenshots and chat of a shared server (tools/playtest/release-check.ts)
+verification/release-check/
