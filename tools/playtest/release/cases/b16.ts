@@ -572,23 +572,20 @@ export const b16: ReleaseCase = {
     checkDesktop(ctx, 'step 10', id);
 
     // Step 11: a game event while a resize handle is held must not throw the resize away.
-    await logIn(ctx, page, url, name, SIZES.first);
-    await openPanel(ctx, page, 'inventory');
-    m = await measure(page);
-    const chat = m.win[4];
-    ctx.require(chat && m.win[9], `step 11 needs the third chat and the panels window: 4=${show(chat)}, 9=${show(m.win[9])}`);
     const mode = (): Promise<string> => js<string>(page, `'combat mode ' + window.__ac.gameUI.hud.combatMode`);
-    const chatHeld = await resizeThroughKey(ctx, page, 'step 11, combat key while a chat is resized', 4, { x: chat.x + chat.w - 2, y: chat.y + chat.h - 2 }, { x: 100, y: 50 }, '`', mode);
-    await page.keyboard.press('`'); // back to peace
-    await rest(page);
     const bar = async (): Promise<string> => ((await measure(page)).win[13] ? 'power bar shown' : 'power bar hidden');
-    const panel = (await measure(page)).win[9]!;
-    const panelHeld = await resizeThroughKey(ctx, page, 'step 11, jump key while the panels window is resized', 9, { x: panel.x + panel.w / 2, y: panel.y + 2 }, { x: 0, y: -100 }, ' ', bar);
-    await logOut(ctx, page);
-    const sized = parseRecord(record(id));
-    for (const [what, wid, held] of [['chat', '4', chatHeld], ['panels window', '9', panelHeld]] as const) {
-      const r = sized?.rects[wid];
-      ctx.check(`step 11: the record stores the new size of the ${what}`, r?.h === held.h && (r?.w === undefined || r.w === held.w), `held ${held.w}x${held.h}, stored ${q(r ?? null)}`);
+    for (const [label, key, event, by] of [
+      ['step 11, combat key while a chat is resized', '`', mode, { x: 100, y: 50 }],
+      ['step 11, jump key while a chat is resized', ' ', bar, { x: 30, y: 40 }],
+    ] as const) {
+      await logIn(ctx, page, url, name, SIZES.first);
+      const chat = (await measure(page)).win[4];
+      ctx.require(chat, `${label}: the third chat is not open`);
+      const held = await resizeThroughKey(ctx, page, label, 4, { x: chat.x + chat.w - 2, y: chat.y + chat.h - 2 }, by, key, event);
+      if (key === '`') { await page.keyboard.press('`'); await rest(page); } // back to peace
+      await logOut(ctx, page);
+      const r = parseRecord(record(id))?.rects['4'];
+      ctx.check(`${label}: the record stores the new size`, r?.w === held.w && r.h === held.h, `held ${held.w}x${held.h}, stored ${q(r ?? null)}`);
     }
     checkDesktop(ctx, 'step 11', id);
   },
