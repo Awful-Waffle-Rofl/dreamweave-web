@@ -13,7 +13,7 @@ const SLOT_LINE = /You gain an extra pack slot\. If you do not see it, log out a
 async function property(ctx: CaseContext, staff: ReleaseClient, of: ReleaseClient, name: string): Promise<string> {
   await appraiseClient(ctx, staff, of);
   const lines = await staff.send(`@getproperty PropertyInt.${name}`, { timeoutMs: 4000, quietMs: 700 });
-  return lines.at(-1) ?? 'no answer';
+  return lines.find((l) => l.includes(`${name} =`)) ?? lines.at(-1) ?? 'no answer';
 }
 const value = (line: string): number => Number(/(-?\d+)\s*$/.exec(line)?.[1] ?? NaN);
 

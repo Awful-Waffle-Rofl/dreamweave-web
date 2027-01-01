@@ -32,8 +32,9 @@ export const q3: ReleaseCase = {
 
     const talk = async (count: number): Promise<{ life: number; mansion: number; lines: string[] }> => {
       await appraiseClient(ctx, staff, plain);
-      const set = await staff.send(`@setproperty PropertyInt64.AccountQuestStampCount ${count}`, { timeoutMs: 4000, quietMs: 700 });
-      ctx.require(found(set, new RegExp(`AccountQuestStampCount.*${count}|${count}.*AccountQuestStampCount`, 'i')), `@setproperty did not set the count: ${tail(set)}`);
+      await staff.send(`@setproperty PropertyInt64.AccountQuestStampCount ${count}`, { timeoutMs: 4000, quietMs: 700 });
+      const read = await staff.send('@getproperty PropertyInt64.AccountQuestStampCount', { until: /AccountQuestStampCount =/i, timeoutMs: 6000 });
+      ctx.require(found(read, new RegExp(`AccountQuestStampCount = ${count}\\b`)), `the account stamp count was not set to ${count}: ${tail(read)}`);
       const said = await useThing(ctx, plain, WATARI);
       await plain.sleep(6000);
       return { life: await held(plain, LIFE_GEM), mansion: await held(plain, MANSION_GEM), lines: said.lines };
