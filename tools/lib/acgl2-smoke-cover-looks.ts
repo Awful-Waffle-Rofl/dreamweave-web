@@ -92,7 +92,7 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
   const random = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed >>> 24; };
   // layer 0 the soft edge's opacity, layer 1 the blend's (half); noisy: opaque or clear texel by texel
   const alpha = texture(TEX_UNIT_ALPHA, gl.TEXTURE_2D_ARRAY, () => {
-    const side = noisy ? 64 : 1, d = new Uint8Array(side * side * 2 * 4);
+    const side = noisy ? 1024 : 1, d = new Uint8Array(side * side * 2 * 4); // 2 cm a texel when noisy: enough edges for the walking control to meet some
     for (let i = 0; i < side * side * 2; i++) d[i * 4 + 3] = i < side * side ? 204 : noisy ? (random() < 128 ? 0 : 255) : 128;
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, side, side, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, d); nearest(gl.TEXTURE_2D_ARRAY);
   });
