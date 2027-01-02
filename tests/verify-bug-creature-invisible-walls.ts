@@ -79,6 +79,24 @@ describe('ServerObjectManager.getBlockersNear', () => {
     const b = m.getBlockersNear(d.worldX, d.worldZ, 100);
     expect(b.map((x) => +x.collisionRadius.toFixed(3))).toEqual([0.872]);
   });
+  it('getBlocker gives one object exactly as getBlockersNear would, and null for every one that leaves out', () => {
+    const m = som();
+    m.createObject(data(0x50000001, { objectDescFlags: P }));
+    const d = m.createObject(data(0x80000002, { objScale: 2 }))!;
+    const guids = [0x80000002, 0x50000009, 0x80000003, 0x80000004, 0x80000005];
+    m.createObject(data(0x50000009, { objectDescFlags: P, physicsState: 0x400408 }));
+    m.createObject(data(0x80000003, { physicsState: 0x408 | PhysicsState.Ethereal }));
+    m.createObject(data(0x80000004, { position: { landblock: 0xA9B40017, x: 108, y: 120, z: 12, rw: 1, rx: 0, ry: 0, rz: 0 } }));
+    m.createObject(data(0x80000005))!.outOfWorld = true;
+    for (const range of [5, 100]) {
+      const near = m.getBlockersNear(d.worldX, d.worldZ, range);
+      for (const g of guids) expect(m.getBlocker(g, d.worldX, d.worldZ, range), `${g.toString(16)} at ${range} m`).toEqual(near.find((b) => b.guid === g) ?? null);
+    }
+    expect(m.getBlocker(0x80000002, d.worldX, d.worldZ, 5)).not.toBeNull();
+    expect(m.getBlocker(0x80000004, d.worldX, d.worldZ, 5)).toBeNull();
+    expect(m.getBlocker(0x80000004, d.worldX, d.worldZ, 100)).not.toBeNull();
+    expect(m.getBlocker(0x80000099, d.worldX, d.worldZ, 100)).toBeNull();
+  });
 });
 
 const PORTAL = resolve(__dirname, '../dat/client_portal.dat');

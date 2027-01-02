@@ -4507,7 +4507,7 @@ async function main() {
   const airFlight = new AirFlight();
   const airObjects: AirObjects = {
     isCreature: (guid) => ((serverObjectManager?.getObject(guid)?.itemType ?? 0) & ItemType.Creature) !== 0,
-    blocker: (guid, x, z) => serverObjectManager?.getBlockersNear(x, z, CREATURE_OBSTACLE_RANGE).find((b) => b.guid === guid) ?? null,
+    blocker: (guid, x, z) => serverObjectManager?.getBlocker(guid, x, z, CREATURE_OBSTACLE_RANGE) ?? null,
     physics: objectPhysics,
   };
   const airEnvironment = (inDungeon = playerInDungeon, services: MovementServices = movementServices): AirEnvironment =>
