@@ -83,6 +83,11 @@ describe('the table of pictures', () => {
     expect(Object.keys(PLANT_PICTURES).sort()).toEqual([...names].sort());
   });
 
+  it('has six variants of the short tuft, by far the most common plant', () => {
+    expect(PLANT_PICTURES.short.count).toBe(6);
+    expect(PLANT_LAYERS).toBe(32);
+  });
+
   it('lays the layers out from 0, contiguous, without overlap, adding up to PLANT_LAYERS <= 32', () => {
     const ranges = Object.values(PLANT_PICTURES).map((p) => [p.first, p.count] as const).sort((a, b) => a[0] - b[0]);
     let next = 0;
@@ -167,18 +172,20 @@ describe('drawing the pictures', () => {
     }
   });
 
-  it('seeds each picture as the approved look did (its layer numbers there, not here), every variant its own', () => {
+  it('gives no two layers seeds the shape code can step from one to the other', () => {
+    // element i of a picture (a blade, a stone) is drawn from seed + i * 0x9e3779b1, so seeds a few such steps apart draw almost the same picture
     const r = rig();
     const all = r.finish().flatMap((s) => draws(s.calls));
-    // the first layer of each picture in the approved look's table (test look 18), which the seed was worked out from
-    const approvedFirst: Record<PlantPicture, number> = { short: 0, verge: 4, seed: 6, dry: 10, flower: 14, clover: 18, cloverHead: 19, broad: 21, fern: 23, twig: 25, brush: 28, gravel: 34 };
-    for (const [name, def] of Object.entries(PLANT_PICTURES)) {
-      for (let i = 0; i < def.count; i++) {
-        const want = Math.imul(approvedFirst[name as PlantPicture] + i + 7, 0x9e3779b1) >>> 0;
-        expect(all.find((d) => d.layer === def.first + i)!.seed, `${name} ${i}`).toBe(want);
+    const seeds = Array.from({ length: PLANT_LAYERS }, (_, layer) => all.find((d) => d.layer === layer)!.seed);
+    const near: string[] = [];
+    for (let a = 0; a < seeds.length; a++) {
+      for (let b = a + 1; b < seeds.length; b++) {
+        for (let k = -40; k <= 40; k++) {
+          if (((seeds[a]! + Math.imul(k, 0x9e3779b1)) >>> 0) === seeds[b]) near.push(`layers ${a} and ${b}: ${k} steps`);
+        }
       }
     }
-    expect(new Set(all.map((d) => d.seed)).size).toBe(PLANT_LAYERS);
+    expect(near).toEqual([]);
   });
 
   it('writes the coverage into alpha even while the executor is holding the alpha channel', () => {

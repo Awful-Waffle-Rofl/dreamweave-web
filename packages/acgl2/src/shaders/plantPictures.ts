@@ -30,25 +30,23 @@ export interface PlantPictureDef {
   head: number;
   /** Blades: count, half width as a share of the card, shortest blade as a share of the tallest, lean. */
   blades: readonly [number, number, number, number];
-  /** What the variants' random numbers are worked out from. The numbers of the approved look (its own layer numbers), so the shapes are the ones it showed. */
-  seed: number;
 }
 
 const NO_BLADES = [0, 0, 0, 0] as const;
 
 export const PLANT_PICTURES: Readonly<Record<PlantPicture, PlantPictureDef>> = {
-  short: { first: 0, count: 4, kind: 0, aspect: 0.95, head: 0, blades: [6, 0.035, 0.5, 0.5], seed: 0 },
-  verge: { first: 4, count: 2, kind: 0, aspect: 0.95, head: 0, blades: [7, 0.03, 0.5, 0.7], seed: 4 },
-  dry: { first: 6, count: 2, kind: 0, aspect: 1, head: 0, blades: [7, 0.02, 0.45, 0.85], seed: 10 },
-  seed: { first: 8, count: 2, kind: 0, aspect: 1.6, head: 1, blades: [6, 0.016, 0.6, 0.55], seed: 6 },
-  flower: { first: 10, count: 4, kind: 1, aspect: 1, head: 0, blades: [4, 0.03, 0.5, 0.5], seed: 14 },
-  clover: { first: 14, count: 1, kind: 2, aspect: 0.41, head: 0, blades: NO_BLADES, seed: 18 },
-  cloverHead: { first: 15, count: 2, kind: 2, aspect: 0.41, head: 1, blades: NO_BLADES, seed: 19 },
-  broad: { first: 17, count: 2, kind: 3, aspect: 0.72, head: 0, blades: NO_BLADES, seed: 21 },
-  fern: { first: 19, count: 2, kind: 4, aspect: 0.53, head: 0, blades: NO_BLADES, seed: 23 },
-  twig: { first: 21, count: 2, kind: 5, aspect: 0.75, head: 0, blades: NO_BLADES, seed: 25 },
-  brush: { first: 23, count: 3, kind: 5, aspect: 0.56, head: 2, blades: NO_BLADES, seed: 28 },
-  gravel: { first: 26, count: 4, kind: 5, aspect: 1, head: 4, blades: NO_BLADES, seed: 34 },
+  short: { first: 0, count: 6, kind: 0, aspect: 0.95, head: 0, blades: [6, 0.035, 0.5, 0.5] }, // six: by far the most common plant
+  verge: { first: 6, count: 2, kind: 0, aspect: 0.95, head: 0, blades: [7, 0.03, 0.5, 0.7] },
+  dry: { first: 8, count: 2, kind: 0, aspect: 1, head: 0, blades: [7, 0.02, 0.45, 0.85] },
+  seed: { first: 10, count: 2, kind: 0, aspect: 1.6, head: 1, blades: [6, 0.016, 0.6, 0.55] },
+  flower: { first: 12, count: 4, kind: 1, aspect: 1, head: 0, blades: [4, 0.03, 0.5, 0.5] },
+  clover: { first: 16, count: 1, kind: 2, aspect: 0.41, head: 0, blades: NO_BLADES },
+  cloverHead: { first: 17, count: 2, kind: 2, aspect: 0.41, head: 1, blades: NO_BLADES },
+  broad: { first: 19, count: 2, kind: 3, aspect: 0.72, head: 0, blades: NO_BLADES },
+  fern: { first: 21, count: 2, kind: 4, aspect: 0.53, head: 0, blades: NO_BLADES },
+  twig: { first: 23, count: 2, kind: 5, aspect: 0.75, head: 0, blades: NO_BLADES },
+  brush: { first: 25, count: 3, kind: 5, aspect: 0.56, head: 2, blades: NO_BLADES },
+  gravel: { first: 28, count: 4, kind: 5, aspect: 1, head: 4, blades: NO_BLADES },
 };
 
 export const PLANT_LAYERS: number = Object.values(PLANT_PICTURES).reduce((n, p) => n + p.count, 0);

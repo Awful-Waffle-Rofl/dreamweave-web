@@ -10,6 +10,7 @@ import type { GlStateCache } from '../gl/GlStateCache.js';
 import { uniformOf } from '../gl/Locations.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import { PLANT_PICTURE_UNIT } from '../gl/Units.js';
+import { grassHash } from '../shaders/grass.js';
 import { PLANT_LAYERS, PLANT_PICTURES, PLANT_SIZE } from '../shaders/plantPictures.js';
 
 /** Pictures drawn by one `step`. */
@@ -19,11 +20,23 @@ const LEVELS = Math.log2(PLANT_SIZE) + 1;
 /** The flat gravel is seen at a low angle. */
 const ANISOTROPY = 4;
 
+/**
+ * Layers whose own number drew badly, with the number they take instead: layer 4 (a short tuft with every blade on one half of the card) and layer 30 (gravel that
+ * was nearly all specks and read as a ring from far away). Looked at, not computed: after a change to the shapes or the table, look at the pictures again.
+ */
+const RESEEDED: Readonly<Record<number, number>> = { 4: 105, 30: 631 };
+
+/**
+ * A layer's seed is its number (from 1: the hash of 0 is 0) put through the hash. The shape code draws element i of a picture from seed + i * 0x9e3779b1, so seeds
+ * that are multiples of that constant apart would draw variants sharing almost every blade or stone.
+ */
+const seedOf = (layer: number): number => grassHash(RESEEDED[layer] ?? layer + 1);
+
 /** What the bake shader is told for each layer of the array. */
 const LAYERS = (() => {
   const out: Array<{ kind: number; aspect: number; head: number; blades: readonly [number, number, number, number]; seed: number }> = [];
   for (const p of Object.values(PLANT_PICTURES)) {
-    for (let i = 0; i < p.count; i++) out[p.first + i] = { kind: p.kind, aspect: p.aspect, head: p.head, blades: p.blades, seed: Math.imul(p.seed + i + 7, 0x9e3779b1) >>> 0 };
+    for (let i = 0; i < p.count; i++) out[p.first + i] = { kind: p.kind, aspect: p.aspect, head: p.head, blades: p.blades, seed: seedOf(p.first + i) };
   }
   return out;
 })();
