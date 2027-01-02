@@ -95,7 +95,7 @@ export function blocksLocalPlayer(obj: { physicsState: number; objectDescFlags: 
 
 /**
  * Whether an object can move: a creature or player, or anything the server has not stuck where it is (a lifestone, a
- * chest and a door are stuck). A jump that starts inside one treats it as a wall (world/AirborneBody.standingIn).
+ * chest and a door are stuck). A jump that starts beside one treats it as a wall (world/AirborneBody.standingIn).
  */
 export function canObjectMove(obj: { itemType: number; objectDescFlags: number } | undefined): boolean {
   if (!obj) return false;

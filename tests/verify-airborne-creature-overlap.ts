@@ -1,15 +1,15 @@
 /**
- * A jump that starts against a creature (world/AirborneBody.standingIn). Retail's sweep refuses every step that ends
- * overlapping a sphere, so a body that starts one inside a creature, or a hair inside its reach as the ground movement
- * leaves it, does nothing. Here such an object is an upright wall: up and down free, away and along free, only the
- * part of a step that would go deeper taken out.
+ * A jump that starts beside a creature (world/AirborneBody.standingIn). Retail's sweep refuses every step that ends
+ * overlapping a sphere, so a body that jumps against a creature does nothing. Here every moving object within a body
+ * radius of touching the body is an upright wall for the jump: up and down free, away and along free, only the part of
+ * a step that would come closer than touching it taken out.
  *
  * The shapes are the Setups' own, copied from the portal dat. The last block walks the body in over the dat shapes
  * through the frame loop's offline copy (tests/_harness/liveFrames.ts).
  */
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
+import { ItemType, makePlane, ObjectDescriptionFlag, PhysicsState, type PhysicsPolygon } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { AIR_STEP_S, AirFlight, plannedFlight, type AirEnvironment, type AirPose } from '../packages/renderer/src/player/AirborneFrame.js';
 import { stepPlayerMovement, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
@@ -39,6 +39,8 @@ const SHAPES = {
   large: { setup: 0x02000e6c, scale: 1, reach: 2 + R, model: model({ spheres: [ball(2.009999990463257, 2)] }) },
   // 0x020011AA (a cylinder, off the object's own origin).
   cylinder: { setup: 0x020011aa, scale: 1, reach: 0.5 + R, model: model({ cylSpheres: [{ origin: { x: -0.06521009653806686, y: -0.25538399815559387, z: 0 }, radius: 0.5, height: 2.368000030517578 }] }) },
+  // 0x0200047B, the boss rabbits' (one small sphere, five times its size).
+  rabbit: { setup: 0x0200047b, scale: 5, reach: 1.125 + R, model: model({ spheres: [ball(0.22499999403953552, 0.22499999403953552)] }) },
   // 0x02001786, a crystal (one 0.1 m sphere on the floor).
   small: { setup: 0x02001786, scale: 1, reach: 0.1 + R, model: model({ spheres: [{ origin: { x: 0, y: 0.1599999964237213, z: 0.004999999888241291 }, radius: 0.10000000149011612 }] }) },
   // 0x020002EE, the lifestone.
@@ -52,16 +54,28 @@ const axis = (shape: Shape): { x: number; z: number } => {
   return { x: o.x * SHAPES[shape].scale, z: o.y * SHAPES[shape].scale };
 };
 
-/** A server object at (x, z) from the middle of the world, feet on the ground. */
-interface Thing { shape: Shape; x: number; z: number; moves?: boolean }
+/** A server object at (x, z) from the middle of the world, feet on the ground or at height `y`. */
+interface Thing { shape: Shape; x: number; z: number; y?: number; moves?: boolean }
 
 const physics = (setup: number): ObjectPhysicsModel | null => Object.values(SHAPES).find((s) => s.setup === setup)?.model ?? null;
 
+/** An upright wall across z = `at`, facing the middle of the world (AC axes, z up). */
+function wallAcross(at: number): PhysicsPolygon {
+  const corners = [[-20, -1], [20, -1], [20, 20], [-20, 20]].map(([x, z]) => ({ x, y: at, z }));
+  const vertices = at > 0 ? corners : corners.reverse();
+  return { vertices, plane: makePlane(vertices), numPts: 4 };
+}
+
 /** Flat ground at height 0 with `things()` standing on it, as main.ts builds the air environment. */
-function world(things: () => Thing[]): AirEnvironment {
+function world(things: () => Thing[], walls: PhysicsPolygon[] = []): AirEnvironment {
   const collider = new DungeonCollision();
+  walls.forEach((w, i) => collider.addGfxObjCollision(`st:${i}:0:p0`, {
+    physicsBSP: { rootNode: { type: 'LEAF', solid: 0, sphere: { origin: { x: 0, y: 0, z: 0 }, radius: 100 }, inPolys: [0] } },
+    physicsPolygons: new Map([[0, { vertexIndices: [0, 1, 2, 3] }]]),
+    vertexArray: { vertices: new Map(w.vertices.map((origin, k) => [k, { origin }])) },
+  } as never, { x: O, y: O, z: 0 }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0));
   const blockers = (): CreatureBlocker[] => things().map((t, i) => ({
-    guid: i + 1, worldX: O + t.x, worldY: 0, worldZ: O + t.z, collisionRadius: 0.5, setupId: SHAPES[t.shape].setup,
+    guid: i + 1, worldX: O + t.x, worldY: t.y ?? 0, worldZ: O + t.z, collisionRadius: 0.5, setupId: SHAPES[t.shape].setup,
     quat: { w: 1, x: 0, y: 0, z: 0 }, scale: SHAPES[t.shape].scale, physicsState: 0x408,
   }));
   const moves = (guid: number): boolean => things()[guid - 1]?.moves !== false;
@@ -294,7 +308,7 @@ describe('a run into a creature from just short of touching', () => {
           flown.push(swept(env, from, v, 30, undefined, round));
           for (const got of flown) {
             expect(got.rise, `${speed} m/s from ${d.toFixed(2)}`).toBeGreaterThan(FULL);
-            expect(got.nearest, `${speed} m/s from ${d.toFixed(2)} no deeper`).toBeGreaterThan(d - 0.01);
+            expect(got.nearest, `${speed} m/s from ${d.toFixed(2)} up to touching it`).toBeGreaterThan(SHAPES[shape].reach - 0.01);
           }
         }
         expect(refused, `${speed} m/s`).toBeGreaterThan(2);
@@ -310,7 +324,7 @@ describe('a run into a creature from just short of touching', () => {
         for (const around of [{ x: 0, z: 0.7 }, { x: 0, z: -0.7 }]) {
           const got = fly(env, { x: -from, z: 0 }, { vx: speed, vz: 0 }, 30, undefined, around);
           expect(got.rise, `${how} ${speed} m/s from ${from}`).toBeGreaterThan(FULL);
-          expect(got.nearest, `${how} ${speed} m/s from ${from} no deeper`).toBeGreaterThan(Math.hypot(from, 0.7) - 0.01);
+          expect(got.nearest, `${how} ${speed} m/s from ${from} up to touching it`).toBeGreaterThan(SHAPES.mumiyah.reach - 0.01);
         }
       }
     }
@@ -349,6 +363,120 @@ describe('several creatures around the body', () => {
       });
     }
   }
+});
+
+describe('creatures on every side, touching the body or close to it', () => {
+  /** `n` of `shape` round the body, the first `first` m short of touching it and the others `rest`. */
+  const ring = (shape: Shape, n: number, first: number, rest: number): Thing[] => Array.from({ length: n }, (_, i) => {
+    // Two of them stand a little off opposite, as the live pair did.
+    const a = (2 * Math.PI * i) / n + (n === 2 && i === 1 ? 0.25 : 0), d = SHAPES[shape].reach + (i ? rest : first);
+    return { shape, x: d * Math.cos(a) - axis(shape).x, z: d * Math.sin(a) - axis(shape).z };
+  });
+  for (const shape of ['mumiyah', 'drudge', 'cylinder', 'large', 'rabbit'] as const) {
+    it(`a jump rises as it does in the open, standing and running, at every heading (${shape})`, () => {
+      const low: string[] = [], deeper: string[] = [];
+      for (const n of [2, 3, 4]) {
+        for (const [first, rest] of [[-0.002, -0.002], [-0.002, 0.04], [0.05, 0.3], [0.3, 0.3]]) {
+          const things = ring(shape, n, first, rest), env = world(() => things);
+          for (const up of [4.75, 10.957581]) {
+            for (let deg = 0; deg < 360; deg += 15) {
+              for (const speed of deg ? [3, 8, 15] : [0, 3, 8, 15]) {
+                const a = (deg * Math.PI) / 180, v = { vx: speed * Math.cos(a), vz: speed * Math.sin(a), up };
+                const at = `${n}, ${first} / ${rest} m off, ${deg} deg, ${speed} m/s, up ${up.toFixed(1)}`;
+                const near = things.map(() => Infinity);
+                let rise = 0;
+                const flight = new AirFlight();
+                let p: AirPose = { x: O, z: O, feetY: 0, vx: v.vx, vy: up, vz: v.vz, cell: 0 };
+                flight.takeOff(p, UP, env);
+                for (let f = 0; f < 90; f++) {
+                  const r = flight.step(p, AIR_STEP_S, env);
+                  p = { ...p, x: r.x, z: r.z, feetY: r.feetY, vx: r.vx, vy: r.vy, vz: r.vz };
+                  rise = Math.max(rise, r.feetY);
+                  // Where it lands, not where its run carries it after that.
+                  const q = r.touchdown ?? r;
+                  things.forEach((t, i) => { near[i] = Math.min(near[i], Math.hypot(q.x - O - t.x - axis(shape).x, q.z - O - t.z - axis(shape).z)); });
+                  if (r.touchdown) break;
+                }
+                if (!(rise > (0.9 * up * up) / 19.6)) low.push(`${at}: ${rise.toFixed(2)}`);
+                // The low jump stays below every one of their tops: it never comes closer than touching, or than it began.
+                if (up < 5 && near.some((d, i) => d < SHAPES[shape].reach + Math.min(0, i ? rest : first) - 0.01)) deeper.push(at);
+              }
+            }
+          }
+        }
+      }
+      expect({ low: low.length, first: low.slice(0, 5) }).toEqual({ low: 0, first: [] });
+      expect({ deeper: deeper.length, first: deeper.slice(0, 5) }).toEqual({ deeper: 0, first: [] });
+    }, 30_000);
+  }
+
+  it('a run between two of them goes on to where it touches both', () => {
+    const env = world(() => [{ shape: 'mumiyah', x: 0.9, z: 0.75 }, { shape: 'mumiyah', x: 0.9, z: -0.75 }]);
+    const both = 0.9 - Math.sqrt(SHAPES.mumiyah.reach ** 2 - 0.75 ** 2);
+    for (const vz of [0.5, -3]) {
+      const got = jump(env, { x: 0, z: 0 }, { vx: 8, vz }, 30);
+      expect(got.rise).toBeGreaterThan(FULL);
+      expect(Math.hypot(got.x - both, got.z), `${vz}`).toBeLessThan(0.02);
+    }
+  });
+
+  it('one is a wall only until the feet are above it: a high jump goes over', () => {
+    for (const shape of ['drudge', 'mumiyah', 'rabbit'] as const) {
+      const d = SHAPES[shape].reach - 0.002, v = { vx: 8, vz: 0, up: 10.957581 };
+      expect(jump(world(() => [{ shape, x: d, z: 0 }]), { x: 0, z: 0 }, v, 30).x, shape).toBeGreaterThan(2 * d + 5);
+      expect(jump(world(() => [{ shape, x: d, z: 0 }]), { x: 0, z: 0 }, { ...v, up: 4.75 }, 30).x, `${shape}, low`).toBeLessThan(0.05);
+    }
+  });
+
+  it('one left behind has no part in what the flight meets later', () => {
+    const met: Thing = { shape: 'drudge', x: 3, z: 0.8 }, behind: Thing = { shape: 'mumiyah', x: -(SHAPES.mumiyah.reach - 0.002), z: 0 };
+    const alone = jump(world(() => [met]), { x: 0, z: 0 }, { vx: 9, vz: 0 }, 30);
+    expect(jump(world(() => [met, behind]), { x: 0, z: 0 }, { vx: 9, vz: 0 }, 30)).toEqual(alone);
+    // It did meet it, and flew on.
+    expect(alone.z).toBeLessThan(-1);
+    expect(alone.x).toBeGreaterThan(6);
+  });
+
+  it('one overhead is no wall: it stops the rise, whether or not another stands beside the body', () => {
+    const beside: Thing = { shape: 'mumiyah', x: -(SHAPES.mumiyah.reach - 0.002), z: 0 };
+    for (const shape of ['drudge', 'cylinder', 'large'] as const) {
+      // Right over the body, and on a ledge ahead, its feet just above the head.
+      for (const [over, vx] of [[{ shape, x: 0.2, z: 0, y: 2.4 }, 0], [{ shape, x: SHAPES[shape].reach * 0.8, z: 0, y: 2 }, 3]] as const) {
+        const fixed = jump(world(() => [{ ...over, moves: false }]), { x: 0, z: 0 }, { vx, vz: 0 }, 30);
+        expect(fixed.rise, shape).toBeLessThan(0.9);
+        expect(jump(world(() => [over]), { x: 0, z: 0 }, { vx, vz: 0 }, 30), shape).toEqual(fixed);
+        expect(jump(world(() => [over, beside]), { x: 0, z: 0 }, { vx, vz: 0 }, 30).rise, `${shape}, one beside`).toBeCloseTo(fixed.rise, 2);
+      }
+    }
+  });
+
+  it('a chain of jumps along a corridor does not get past the one in it', () => {
+    const env = world(() => [{ shape: 'mumiyah', x: 0, z: 0 }], [wallAcross(1.2), wallAcross(-1.2)]);
+    const flight = new AirFlight();
+    let x = O - 1.254, z = O - 0.396;
+    // Each jump with its landing's coast, as the frame loop runs it. A rule that flew a refused step again and kept the
+    // velocity got past with these.
+    for (const [vx, up, vz] of [[7.874, 4.704, 0.663], [9.485, 4.428, 1.008], [8.203, 3.301, -3.853], [5.945, 4.302, 3.63], [3.047, 2.046, -8.183], [8.233, 3.897, -5.503]]) {
+      let p: AirPose = { x, z, feetY: 0, vx, vy: up, vz, cell: 0 };
+      flight.takeOff(p, UP, env);
+      let coast: { x: number; z: number } | null = null;
+      for (let f = 0; f < 150; f++) {
+        const r = flight.step(p, AIR_STEP_S, env);
+        p = { ...p, x: r.x, z: r.z, feetY: r.feetY, vx: r.vx, vy: r.vy, vz: r.vz };
+        if (r.touchdown) { coast = r.groundVelocity; break; }
+      }
+      ({ x, z } = p);
+      for (let f = 0; f < 45; f++) {
+        const s = stepPlayerMovement(
+          { x, z, floorY: 0, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null, groundVelocity: coast },
+          0, 0, AIR_STEP_S, env.services,
+        );
+        ({ x, z } = s);
+        if (s.groundVelocity !== undefined) coast = s.groundVelocity;
+      }
+      expect(x - O, `after the jump at ${vx}, ${vz}`).toBeLessThan(0);
+    }
+  });
 });
 
 describe('a creature that moves into the body in mid-air', () => {
@@ -604,4 +732,26 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('walked into with the grounded st
       }
     }, 30_000);
   }
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.portal))('between two boss rabbits, as the live jumps that rose 0.18 m', () => {
+  it('a jump rises at every heading', () => {
+    // Forward held against the west one, the east one 1.7 m away (and a little further); the trace's launch speed up.
+    const at = { x: 30, y: 30, z: 10 }, up = 5.56;
+    const rabbit = (east: number) => ({ setup: 0x0200047b, scale: 5, state: 0x408, creature: true, x: at.x + east, y: at.y, z: 10.005 });
+    const open = { col: new DungeonCollision(), stepDown: 1.5 } as never;
+    const low: string[] = [];
+    for (const east of [1.66, 1.7, 1.95]) {
+      for (let deg = 0; deg < 360; deg += 15) {
+        for (const speed of [0, 4, 14.85]) {
+          const a = (deg * Math.PI) / 180;
+          const r = liveFramesOver(open, 0, at, {
+            objects: [rabbit(-1.6), rabbit(east)], ground: 10, jump: { vx: speed * Math.cos(a), vy: speed * Math.sin(a), up }, dt: 1 / 60,
+          });
+          if (!(r.peak - at.z > (0.9 * up ** 2) / 19.6)) low.push(`${east} m, ${deg} deg, ${speed} m/s: ${(r.peak - at.z).toFixed(2)}`);
+        }
+      }
+    }
+    expect(low).toEqual([]);
+  }, 30_000);
 });
