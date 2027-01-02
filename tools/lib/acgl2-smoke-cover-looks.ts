@@ -87,18 +87,18 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
   const cells = texture(TEX_UNIT_CELLS, gl.TEXTURE_2D, () => {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, CELL_BLOCKS_PER_ROW * CELL_TEXELS_PER_BLOCK, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, cellData); nearest(gl.TEXTURE_2D);
   });
-  // deterministic noise
-  let seed = 0x2545f491;
-  const random = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed >>> 24; };
+  // deterministic noise, each texture's its own: one's size must not change the other's texels
+  const noise = (start: number): (() => number) => { let seed = start; return (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed >>> 24; }; };
   // layer 0 the soft edge's opacity, layer 1 the blend's (half); noisy: opaque or clear texel by texel
   const alpha = texture(TEX_UNIT_ALPHA, gl.TEXTURE_2D_ARRAY, () => {
-    const side = noisy ? 1024 : 1, d = new Uint8Array(side * side * 2 * 4); // 2 cm a texel when noisy: enough edges for the walking control to meet some
+    // about 1 cm a texel when noisy: a decision taken from a flickering position has to meet edges within 200 steps
+    const side = noisy ? 2048 : 1, d = new Uint8Array(side * side * 2 * 4), random = noise(0x2545f491);
     for (let i = 0; i < side * side * 2; i++) d[i * 4 + 3] = i < side * side ? 204 : noisy ? (random() < 128 ? 0 : 255) : 128;
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, side, side, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, d); nearest(gl.TEXTURE_2D_ARRAY);
   });
   // layer 0 the ground, layer 1 the road: light stones with a dark quarter, so the road step has a joint to find; noisy: grey noise, so that some of the eight places are nearly as dark as others
   const terr = texture(TEX_UNIT_TERRAIN, gl.TEXTURE_2D_ARRAY, () => {
-    const side = noisy ? 64 : 16, d = new Uint8Array(side * side * 2 * 4);
+    const side = noisy ? 256 : 16, d = new Uint8Array(side * side * 2 * 4), random = noise(0x6c8e9cf5);
     for (let i = 0; i < side * side * 2; i++) {
       const road = i >= side * side, dark = road && (i % side) < 4, n = 60 + (random() >> 1);
       d.set(noisy ? [n, n, n, 255] : road ? (dark ? [40, 36, 30, 255] : [170, 160, 140, 255]) : [130, 112, 92, 255], i * 4);
