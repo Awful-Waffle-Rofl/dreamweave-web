@@ -187,7 +187,7 @@ describe('the drawn ground is read with today\'s own text', () => {
   it('whatever the capture decides it reads at the place worked out from the lattice\'s own numbers (acgl2-smoke-cover-looks.ts walks the camera over it)', () => {
     const v = coverPlaceSource(false).vertex, main = v.slice(v.lastIndexOf('void main()'));
     expect(main).toContain('vec2 at = ((vec2(wt) + jit) * spacing + mv) / 24.0;');
-    for (const read of ['ivec2 cc = clamp(ivec2(floor(at)) - u_gW.xy', 'float road = mix(mix(vSW.z, vSE.z, sf.x)', 'drawnGround(cell.z, cell.w, sf, ', 'vec2 q = sf + o / 24.0;', 'vec4 vNear = sf.y < 0.5']) expect(count(main, read), read).toBe(1);
+    for (const read of ['ivec2 cc = clamp(ivec2(floor(at)) - u_gW.xy', 'float road = mix(mix(vSW.z, vSE.z, sf.x)', 'drawnGround(cell.z, cell.w, sf, ', 'grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, sf)', 'vec2 q = sf + o / 24.0;', 'vec4 vNear = sf.y < 0.5']) expect(count(main, read), read).toBe(1);
   });
 
   it('a window with a block that is not loaded holds no more ground of the cover\'s own than its blocks do: a missing vertex is of no type', () => {
