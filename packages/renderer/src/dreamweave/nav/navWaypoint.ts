@@ -9,6 +9,7 @@
  */
 import { KILL_TASK_NAV_INDICATOR, NavStepFlag, type NavStep } from './navWire.js';
 import type { NavState } from './navStore.js';
+import { bendHeight, bendRevision, metresBeyond, passedBends } from './navBends.js';
 
 export interface NavWaypoint {
   /** The step the marker belongs to. */
@@ -27,6 +28,8 @@ export interface NavWaypoint {
    * map, so its waypoint shows from outside like an outdoor one. Decide "does it show from out here" by this, never by `indoor`.
    */
   readonly dungeon: boolean;
+  /** Metres still to walk from the marker to the step's own place, along the walk's bends; 0 with the marker at the place. */
+  readonly beyond: number;
 }
 
 /** The marker colour on the beam, ring, radar and map (a light gray, never one of the pin colours). */
@@ -55,22 +58,36 @@ export function currentStep(state: NavState): NavStep | null {
 }
 
 let memoState: NavState | null = null;
+let memoRevision = 0;
 let memoOut: NavWaypoint | null = null;
 
 /**
- * The next waypoint, or null (no route, a NoWaypoint step). Cached on the identity of `state`, so a per-frame caller allocates
- * nothing while it does not change. Realm filtering is separate (waypointInRealm), so the cache holds across it.
+ * The next waypoint, or null (no route, a NoWaypoint step): the next bend of the walk while one is still ahead (navBends.ts), else
+ * the step's own place. Cached on the identity of `state` and on how far the walk's bends have moved on, so a per-frame caller
+ * allocates nothing while neither changes. Realm filtering is separate (waypointInRealm), so the cache holds across it.
  */
 export function nextWaypoint(state: NavState): NavWaypoint | null {
-  if (state === memoState) return memoOut;
+  const revision = bendRevision(state);
+  if (state === memoState && revision === memoRevision) return memoOut;
   memoState = state;
+  memoRevision = revision;
   memoOut = build(state);
   return memoOut;
 }
 
 function build(state: NavState): NavWaypoint | null {
   if (state.kind !== 'route') return null;
-  return waypointAt(state.steps, state.current);
+  const place = waypointAt(state.steps, state.current);
+  if (!place) return null;
+  const vias = place.step.vias;
+  const passed = passedBends(state);
+  const via = vias?.[passed];
+  if (!via) return place;
+  // A bend is outdoors by the contract, wherever the step's place is. It has no height: bendHeight finds one.
+  return {
+    step: place.step, index: place.index, total: place.total, cell: via.cell, x: via.x, y: via.y, z: bendHeight(state) ?? place.step.z,
+    indoor: false, dungeon: false, beyond: metresBeyond(place.step, passed),
+  };
 }
 
 function waypointAt(steps: readonly NavStep[], index: number): NavWaypoint | null {
@@ -80,10 +97,11 @@ function waypointAt(steps: readonly NavStep[], index: number): NavWaypoint | nul
     step, index, total: steps.length, cell: step.cell, x: step.x, y: step.y, z: step.z,
     indoor: isIndoorCell(step.cell) || (step.flags & NavStepFlag.Indoor) !== 0,
     dungeon: (step.flags & NavStepFlag.Indoor) !== 0,
+    beyond: 0,
   };
 }
 
-/** Where the held route ends, or null: no route, or an end in another realm than the current step's (its place means nothing from here). Not cached. */
+/** Where the held route ends (its place, never a bend), or null: no route, or an end in another realm than the current step's (its place means nothing from here). Not cached. */
 export function routeEnd(state: NavState): NavWaypoint | null {
   const here = currentStep(state);
   if (state.kind !== 'route' || !here) return null;

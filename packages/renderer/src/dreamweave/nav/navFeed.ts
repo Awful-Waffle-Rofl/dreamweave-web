@@ -20,7 +20,9 @@ import {
   NOTE_TARGET_GONE, initialWatchState, positionMatters, watchDeadline, watchStep,
   type WatchInput, type WatchPin, type WatchPos, type WatchRequest, type WatchResult, type WatchState,
 } from './navWatch.js';
-import type { NavStore } from './navStore.js';
+import type { NavState, NavStore } from './navStore.js';
+import { trackBends } from './navBends.js';
+import { LANDBLOCK_M } from './navFollow.js';
 
 export interface NavFeedDeps {
   store: NavStore;
@@ -35,6 +37,8 @@ export interface NavFeedDeps {
   every?: (fn: () => void, ms: number) => () => void;
   /** Writes where the player is into `out`; false while the player is not in the world (portal space, a teleport in flight). */
   sample?: (out: WatchPos) => boolean;
+  /** The outdoor ground height at a world point, or null while not loaded: the height of a walk's bend (navBends.ts). */
+  groundAt?: (x: number, y: number) => number | null;
   /** The trip pin of an indicator: null when it is not there, undefined when not known yet. */
   pinFor?: (indicator: number) => WatchPin | null | undefined;
   /** Shows a line in chat: only for a notice no panel row is left to carry. */
@@ -211,13 +215,26 @@ export class NavFeed {
     return true;
   }
 
+  /**
+   * Moves the current leg's bends on from the sampled place (navBends.ts): only what is drawn, never an input to the watch. Only
+   * from an outdoor cell: a dungeon's coordinates mean nothing on the map. True when the marker or the map legs changed.
+   */
+  private followBends(route: NavState): boolean {
+    const me = this.me;
+    if (!this.meKnown || (me.cell & 0xffff) >= 0x100) return false;
+    return trackBends(route, ((me.cell >>> 24) & 0xff) * LANDBLOCK_M + me.x, ((me.cell >>> 16) & 0xff) * LANDBLOCK_M + me.y, me.z, this.deps.groundAt);
+  }
+
   private judgePosition(): void {
     if (!positionMatters(this.watch, this.me)) return;
     this.dispatch({ type: 'position', at: { ...this.me }, now: this.now() });
   }
 
   private readonly poll = (): void => {
-    if (this.look()) this.judgePosition();
+    if (this.look()) {
+      if (this.followBends(this.deps.store.state)) this.deps.store.touch();
+      this.judgePosition();
+    }
     const at = watchDeadline(this.watch);
     if (at !== null && this.now() >= at) this.dispatch({ type: 'tick', now: this.now() });
   };
@@ -243,6 +260,7 @@ export class NavFeed {
     if (!r.state.trip && this.cancelPoll) { this.cancelPoll(); this.cancelPoll = null; }
     // Publish only what the watch changed: a note that expired out of the store must not come back.
     if (r.state.route === was) return;
+    this.followBends(r.state.route); // before it is published, so its readers see the right bend at once
     const held = this.deps.store.state;
     this.deps.store.take(r.state.route);
     if (this.deps.store.state === held) return;

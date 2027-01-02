@@ -68,6 +68,11 @@ export class NavStore {
     this.set(next);
   }
 
+  /** What is drawn from the held route changed while the state did not (the walk's next bend, navBends.ts): readers redraw. */
+  touch(): void {
+    this.set(this.held);
+  }
+
   /** The session ended: drop everything. A no-op (no bump) when already empty. */
   clear(): void {
     if (this.held.kind === 'none') return;
