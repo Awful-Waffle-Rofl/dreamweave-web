@@ -9,8 +9,8 @@
  * same jump end differently at 30, 60 and 144 Hz. A step is flown at the START of its interval and the body travels
  * from the last position to the new one over it, so there is no lag and every reader sees a smooth path; a body in the
  * air cannot be steered, so flying it early changes nothing. What the step ended on (a landing, a hit's response) takes
- * effect when the travelled time reaches it. A caller that moves the body or rewrites its velocity discards the step
- * and starts a new interval from there.
+ * effect when the travelled time reaches it. A caller that moves the body sideways has the rest of the interval flown
+ * again from there; one that rewrites its height or velocity starts a new flight.
  *
  * Nothing else may move an airborne body, and no sideways slide, floor search or vertical step runs for it. A server MoveTo does nothing off the ground (MoveToManager::UseTime
  * @ 0052a780), and stepMoveToMotion, which carries the sticky step, leaves an airborne body where it is.
@@ -130,9 +130,11 @@ const TIME_EPS = 1e-9;
 /** One interval of a flight: the body at its start, the step flown from there and how far along it the body is. */
 interface Leg {
   from: AirBody;
+  /** The interval's length, s: a step's, or what was left of it where something moved the body sideways. */
+  length: number;
   /** Null until the time in the air reaches this interval. */
   step: AirStep | null;
-  /** The interval's length, s: a step, or less when a touchdown ends it. */
+  /** The part of it the body travels, s: all of it, or less when a touchdown ends it. */
   span: number;
   /** The part of it travelled, s. */
   t: number;
@@ -199,8 +201,8 @@ export class AirFlight {
     let left = dt;
     while (left > TIME_EPS) {
       if (!leg.step) {
-        leg.step = stepAirborneBody(leg.from, AIR_STEP_S, airWorld(env));
-        leg.span = AIR_STEP_S - leg.step.unusedSeconds;
+        leg.step = stepAirborneBody(leg.from, leg.length, airWorld(env));
+        leg.span = leg.length - leg.step.unusedSeconds;
       }
       const ahead = leg.span - leg.t;
       if (left < ahead - TIME_EPS) {
@@ -224,9 +226,9 @@ export class AirFlight {
     return out;
   }
 
-  private start(from: AirBody): Leg {
+  private start(from: AirBody, length = AIR_STEP_S): Leg {
     this.at = { x: from.x, z: from.z, feetY: from.y, vx: from.vx, vy: from.vy, vz: from.vz };
-    return this.leg = { from, step: null, span: AIR_STEP_S, t: 0 };
+    return this.leg = { from, length, step: null, span: length, t: 0 };
   }
 
   private touchDown(out: AirResult, r: AirStep, left: number, airSeconds: number, env: AirEnvironment): AirResult {
@@ -285,7 +287,9 @@ export class AirFlight {
     if (this.leg && a && Math.abs(a.feetY - pose.feetY) < SAME && Math.abs(a.vx - pose.vx) < SAME
       && Math.abs(a.vy - pose.vy) < SAME && Math.abs(a.vz - pose.vz) < SAME) {
       if (Math.abs(a.x - pose.x) < SAME && Math.abs(a.z - pose.z) < SAME) return this.leg;
-      return this.start({ ...midway(this.leg), x: pose.x, z: pose.z });
+      // It keeps the interval's clock: a body nudged every frame would otherwise begin a new one each time and never
+      // reach the end of any, where a landing and a hit's response take effect.
+      return this.start({ ...midway(this.leg), x: pose.x, z: pose.z }, this.leg.length - this.leg.t);
     }
     this.held = null;
     const n = env.services.slide?.slidingNormal;

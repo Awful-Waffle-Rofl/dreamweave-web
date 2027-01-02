@@ -264,6 +264,64 @@ describe('AirFlight', () => {
     expect(held.x - O).toBeLessThan(0.53);
   });
 
+  it('a body nudged sideways every frame lands when it would have without', () => {
+    const fallTime = (nudge: number): { t: number; hit: number } => {
+      const env = outdoors(collider());
+      const flight = new AirFlight();
+      let p = pose(0, 0, 0, 3, 5, 0);
+      flight.takeOff(p, { x: 0, y: 1, z: 0 }, env);
+      let t = 0, hit = 0;
+      for (let f = 0; f < 144 * 4; f++) {
+        const r = flight.step(p, 1 / 144, env);
+        t += r.airSeconds;
+        if (r.touchdown) { hit = r.touchdown.impactVy; return { t, hit }; }
+        p = { ...next(p, r), x: r.x + nudge };
+      }
+      return { t: Infinity, hit };
+    };
+    const free = fallTime(0), nudged = fallTime(1e-4);
+    expect(free.t).toBeCloseTo(2 * 5 / 9.8, 1);
+    expect(Math.abs(nudged.t - free.t)).toBeLessThan(0.05);
+    expect(nudged.hit).toBeCloseTo(free.hit, 0);
+  });
+
+  it('a creature\'s sphere is no landing, an object\'s is', () => {
+    const drop = (creature: boolean) => {
+      const col = collider();
+      col.addSphereObstacle('creature:7:sph0' as never, O, 1, O, 1);
+      const env = { ...outdoors(col), objects: { isCreature: (g: number) => creature && g === 7, blocker: () => null, physics: () => null } };
+      const flight = new AirFlight();
+      fly(flight, env, pose(0.3, 0, 3, 0, 0, 0));
+      return flight.held!.support;
+    };
+    expect(drop(false)).toEqual({ kind: 'object', key: 'creature:7:sph0' });
+    // Dropped on a creature the body never lands on it: it hangs there, stopped, as retail's does after three steps.
+    expect(drop(true)).toEqual({ kind: 'wedged' });
+  });
+
+  it('a wall met in the air is the player\'s sliding normal from then on, and open air clears it', () => {
+    const wall = quad([[1, -9, -60], [1, 9, -60], [1, 9, 9], [1, -9, 9]], [-1, 0, 0]);
+    const env = outdoors(collider(wall), level(-50));
+    const slide = env.services.slide!;
+    slide.slidingNormal = { x: 0, z: 1 };
+    const flight = new AirFlight();
+    let p = pose(0, 0, 0, 2, 0, 0);
+    p = next(p, flight.step(p, AIR_STEP_S, env));
+    expect(slide.slidingNormal).toBeNull();
+    let met: { x: number; z: number } | null = null;
+    for (let i = 0; i < 20 && !met; i++) { p = next(p, flight.step(p, AIR_STEP_S, env)); met = slide.slidingNormal; }
+    expect(met!.x).toBeCloseTo(-1, 6);
+    expect(met!.z).toBeCloseTo(0, 6);
+  });
+
+  it('a landing leaves no step up pending from before the flight', () => {
+    const col = collider();
+    col.lastStepUp = 0.4;
+    const { last } = fly(new AirFlight(), outdoors(col), pose(0, 0, 1, 0, 0, 0));
+    expect(last.touchdown).not.toBeNull();
+    expect(col.lastStepUp).toBe(0);
+  });
+
   it('holds a body whose landscape is not loaded', () => {
     const env = outdoors(collider(), () => null);
     const start = pose(0, 0, 3, 1, 1, 1);
@@ -409,6 +467,29 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('t
       // Never in the air again, and still up on the stone at the end.
       for (const h of heights) expect(h, name).toBeGreaterThan(r.touch!.z - 0.5);
       expect(r.z, name).toBeGreaterThan(r.touch!.z - 0.5);
+    }
+  });
+
+  it('a walk across the lifestone goes over its top, off its side and down to the ground', async () => {
+    const c = cases.get('stone-drop-0')!;
+    const centre = c.jump.objects![0], stoneWorld = await replayWorld(c.jump.cell);
+    const top = c.run().z, { terrain } = stoneWorld.nav.services();
+    for (const [vx, vy] of [[3, 0], [-3, 0], [0, 3], [0, -3]]) {
+      let over = 0, landedOnce = false, last = Infinity;
+      const r = c.run({ walk: { vx, vy }, onFrame: (f) => {
+        const out = Math.hypot(f.x - centre.x, f.y - centre.y);
+        if (f.onGround && !landedOnce) landedOnce = true;
+        if (!landedOnce) return;
+        // Over the middle it stands on the stone; from there it never comes up again.
+        if (out < 0.2 && f.onGround) { over++; expect(f.z).toBeGreaterThan(top - 0.3); }
+        expect(f.z).toBeLessThan(last + 0.3);
+        last = f.z;
+      } });
+      expect(over, `${vx},${vy}`).toBeGreaterThan(2);
+      expect(Math.hypot(r.x - centre.x, r.y - centre.y), `${vx},${vy}`).toBeGreaterThan(2);
+      const ground = terrain.getHeightAt(stoneWorld.bx + r.x, stoneWorld.by + r.y)!;
+      expect(Math.abs(r.z - ground), `${vx},${vy}`).toBeLessThan(0.1);
+      expect(top - ground, `${vx},${vy}`).toBeGreaterThan(1);
     }
   });
 
