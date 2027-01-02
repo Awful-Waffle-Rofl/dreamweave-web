@@ -1123,3 +1123,83 @@ describe('a refresh does not take a good route away', () => {
     expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: CLIENT_NO_ANSWER });
   });
 });
+
+describe('a dungeon under ordinary land: its exit leads outdoors in the same landblock', () => {
+  // Temple Exit (weenie 88227) goes from cell 0x8954041D to cell 0x8954003B.
+  const findX = indoor(0x8954, 40, 40, -12, 0x03b7);
+  const inside = indoor(0x8954, 60, 40, -12, 0x041d);
+  const out = indoor(0x8954, 100, 100, 20, 0x003b);
+
+  it.each([['on foot', false], ['on Auto Play', true]])('the exit on the final walk asks for a new route %s', (_, autoPlay) => {
+    const s = held([walk(findX)], { autoPlay });
+    s.position(inside);
+    teleport(s, out);
+    expect([asked(s), s.route.kind]).toEqual([1, 'pending']);
+    expect(s.last.reason).toBe('teleport');
+  });
+
+  it('a hop to another room of that dungeon keeps the route', () => {
+    for (const autoPlay of [false, true]) {
+      const s = held([walk(findX)], { autoPlay });
+      s.position(inside);
+      teleport(s, indoor(0x8954, 100, 100, -12, 0x0416));
+      expect([autoPlay, asked(s), s.route.kind]).toEqual([autoPlay, 0, 'route']);
+    }
+  });
+
+  it('a jump into the dungeon is not landed by the outdoor cell of its landblock', () => {
+    const drop = indoor(0x8954, 100, 100, -12, 0x0416);
+    const route = (): NavStep[] => [jump(portalAt, drop), walk(findX)];
+    const planned = held(route());
+    teleport(planned, drop);
+    expect([planned.current, asked(planned)]).toEqual([1, 0]);
+    const off = held(route());
+    teleport(off, { ...drop, cell: out.cell });
+    expect([asked(off), off.route.kind]).toEqual([1, 'pending']);
+    expect(off.last.reason).toBe('teleport');
+  });
+
+  it('the land over the target is not arrival', () => {
+    const s = held([walk(findX)]);
+    s.position({ ...findX, cell: out.cell });
+    expect(s.route.kind).toBe('route');
+    s.position(findX);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('a pin that vanishes while the player is on the land over the target keeps the route', () => {
+    // 20 m off: too far to arrive on foot, near enough for a vanished pin to count as reached.
+    const near = { ...findX, x: findX.x + 20 };
+    const over = held([walk(findX)], { pin: pinAt(findX) });
+    over.position({ ...near, cell: out.cell });
+    over.pin(null);
+    expect(over.route.kind).toBe('route');
+    const below = held([walk(findX)], { pin: pinAt(findX) });
+    below.position(near);
+    below.pin(null);
+    expect(below.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('a jump whose landing names an outdoor cell is landed anywhere in that landblock', () => {
+    const drop = indoor(0x8954, 100, 100, -12, 0x003b);
+    for (const cell of [0x003b, 0x0416]) {
+      const s = held([step(NavStepKind.Portal, portalAt, drop, NavStepFlag.ToIndoor), walk(findX)]);
+      teleport(s, { ...drop, cell: ((0x8954 << 16) | cell) >>> 0 });
+      expect([cell, s.current, asked(s)]).toEqual([cell, 1, 0]);
+    }
+  });
+
+  it('a dungeon place that names an outdoor cell needs only its landblock', () => {
+    const place = indoor(0x8954, 40, 40, -12, 0x003b);
+    const route = (): NavStep[] => [step(NavStepKind.Walk, place, null, NavStepFlag.Indoor)];
+    for (const cell of [0x0001, 0x0416]) {
+      const hop = held(route());
+      hop.position(inside);
+      teleport(hop, indoor(0x8954, 100, 100, -12, cell));
+      expect([cell, asked(hop), hop.route.kind]).toEqual([cell, 0, 'route']);
+      const there = held(route());
+      there.position(indoor(0x8954, 40, 40, -12, cell));
+      expect([cell, there.route.kind]).toEqual([cell, 'cleared']);
+    }
+  });
+});
