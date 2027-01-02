@@ -104,7 +104,7 @@ export function flyJump(w: ReplayWorld, jump: JumpStart, dt: number): JumpFlight
     let body: AirBody = {
       x: w.bx + jump.x, y: jump.z - w.restFloat, z: w.by + jump.y,
       vx: jump.vx, vy: jump.vz, vz: jump.vy,
-      contact: null, slide: { slidingNormal: null }, stationary: 0,
+      contact: null, slide: { slidingNormal: null }, stationary: 0, blocked: 0,
       cell: Number(jump.cell),
     };
     const sample = (t: number): JumpSample => ({ t, x: body.x - w.bx, y: body.z - w.by, z: body.y + w.restFloat });

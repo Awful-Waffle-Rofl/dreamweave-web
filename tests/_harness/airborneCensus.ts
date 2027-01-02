@@ -2,7 +2,7 @@
  * Launch census for the airborne sweep: spots found by WALKING the ground path the game uses (so a body rests where the
  * game would leave it), then standing and running jumps from each, watched for their first 0.2 s.
  */
-import { stepAirborneBody, type AirBody } from '../../packages/renderer/src/world/AirborneBody.js';
+import { stepAirborneBody, takeOffBody, type AirBody } from '../../packages/renderer/src/world/AirborneBody.js';
 import type { SlideState } from '../../packages/renderer/src/player/OutdoorMovement.js';
 import { crossedAt, type JumpSample, type ReplayWorld } from './airborneReplay.js';
 
@@ -90,29 +90,48 @@ export function launches(spot: Spot): { jump: string; v: [number, number, number
   })));
 }
 
-/**
- * A take-off from `spot` as the game hands it over: the floor it stands on as the contact plane (`floor`, its normal in
- * AC axes), and the sliding normal the walk ended with.
- */
-function takeOff(w: ReplayWorld, spot: Spot, [vx, vy, vz]: readonly number[], floor: readonly number[] = [0, 0, 1]): AirBody {
+export function takeOff(w: ReplayWorld, spot: Spot, [vx, vy, vz]: readonly number[], floor: readonly number[] = [0, 0, 1]): AirBody {
   const col = w.air.collider;
-  const { radius, heights } = col.bodySphereLayout;
+  const layout = col.bodySphereLayout;
   const x = w.bx + spot.x, z = w.by + spot.y;
-  // The plane rests under the foot sphere.
   const [nx, ny, nz] = floor;
-  const d = radius - (nx * x + ny * z + nz * (spot.z + w.restFloat + heights[0]));
-  return {
-    x, y: spot.z, z, vx, vy: vz, vz: vy,
-    contact: { x: nx, y: nz, z: ny, d },
-    slide: { slidingNormal: spot.slide ? { x: spot.slide.x, z: spot.slide.y } : null }, stationary: 0,
-    cell: col.findCellContaining(x, z, spot.z + heights[0]),
-  };
+  return takeOffBody(
+    { x, y: spot.z, z }, { x: vx, y: vz, z: vy }, { x: nx, y: nz, z: ny },
+    { slidingNormal: spot.slide ? { x: spot.slide.x, z: spot.slide.y } : null },
+    col.findCellContaining(x, z, spot.z + layout.heights[0]), layout,
+  );
 }
 
-/** Where the function moves a take-off from `spot` before it flies (block-local AC, retail height). */
-export function clearedStart(w: ReplayWorld, spot: Spot): { x: number; y: number; z: number } {
-  const { body } = stepAirborneBody(takeOff(w, spot, [0, 0, 0]), DT, w.air);
-  return { x: body.x - w.bx, y: body.z - w.by, z: body.y + w.restFloat };
+/**
+ * The game's ground path walking from `from` (block-local AC, feet) along `dir` at 4 m/s until it has gone nowhere for
+ * ten frames, or for a second: where it stands and the sliding normal it holds.
+ */
+export function walkIn(
+  w: ReplayWorld, from: { x: number; y: number; z: number }, dir: { x: number; y: number },
+): { x: number; y: number; z: number; slide: { x: number; y: number } | null } {
+  const slide: { slidingNormal: { x: number; z: number } | null } = { slidingNormal: null };
+  let p = { x: w.bx + from.x, y: w.by + from.y, z: from.z };
+  const dt = 1 / 60;
+  for (let frames = 0, blocked = 0; frames < 60 && blocked < 10; frames++) {
+    const q = w.nav.stepBody(p, dir.x * 4 * dt, dir.y * 4 * dt, dt, slide);
+    blocked = Math.hypot(q.x - p.x, q.y - p.y) < 0.2 * 4 * dt ? blocked + 1 : 0;
+    p = q;
+  }
+  const n = slide.slidingNormal;
+  return { x: p.x - w.bx, y: p.y - w.by, z: p.z, slide: n ? { x: n.x, y: n.z } : null };
+}
+
+/** How high a take-off gets above where it left, over one second at 30 Hz. */
+export function rise(w: ReplayWorld, spot: Spot, v: readonly number[], floor: readonly number[]): number {
+  let body = takeOff(w, spot, v, floor);
+  let top = 0;
+  for (let i = 0; i < 30; i++) {
+    const s = stepAirborneBody(body, 1 / 30, w.air);
+    body = s.body;
+    top = Math.max(top, body.y - spot.z);
+    if (s.landed || s.slope) break;
+  }
+  return top;
 }
 
 /**

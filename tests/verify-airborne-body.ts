@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { makePlane, type PhysicsPolygon } from '@ac/shared';
-import { stepAirborneBody, type AirBody, type AirStep, type AirWorld } from '../packages/renderer/src/world/AirborneBody.js';
+import { clearOfFaces, stepAirborneBody, takeOffBody, type AirBody, type AirStep, type AirWorld } from '../packages/renderer/src/world/AirborneBody.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 
 type V = [number, number, number];
@@ -49,7 +49,7 @@ const world = (col: DungeonCollision, more: Partial<AirWorld> = {}): AirWorld =>
 function body(x: number, y: number, height: number, vx: number, vy: number, up: number, more: Partial<AirBody> = {}): AirBody {
   return {
     x: O + x, y: height, z: O + y, vx, vy: up, vz: vy,
-    contact: null, slide: { slidingNormal: null }, stationary: 0, cell: 0, ...more,
+    contact: null, slide: { slidingNormal: null }, stationary: 0, blocked: 0, cell: 0, ...more,
   };
 }
 
@@ -310,12 +310,109 @@ describe('stepAirborneBody', () => {
     expect(s.body.y).toBeGreaterThan(0.15);
   });
 
+  /** A level ledge facing up at `height`, from `x` on. */
+  const ledge = (x: number, height: number): PhysicsPolygon =>
+    quad([[x, -9, height], [1.5, -9, height], [1.5, 9, height], [x, 9, height]], [0, 0, 1]);
+  const cleared = (...polys: PhysicsPolygon[]): { x: number; y: number; z: number } =>
+    clearOfFaces(takeOff(0), world(collider(...polys)));
+
   // Breaks when the walkable branch of deepestOverlap takes the shortest way out: the body is pushed off the tread.
-  it('lifts a take-off left against a tread straight up onto its plane', () => {
-    const tread = quad([[0.3, -9, 0.2], [1.5, -9, 0.2], [1.5, 9, 0.2], [0.3, 9, 0.2]], [0, 0, 1]);
-    const s = stepAirborneBody(takeOff(5), 1 / HZ, world(collider(floor(), tread)));
+  it('lifts a foot sphere left in a tread straight up onto its plane', () => {
+    const p = cleared(ledge(0.3, 0.2));
+    expect(p.x).toBeCloseTo(O, 6);
+    expect(p.y).toBeGreaterThan(0.19);
+  });
+
+  // Breaks when the plane's distance alone moves the body: it is lifted the whole 0.46 m onto a ledge it only nears.
+  it('moves no body onto a ledge it does not overlap', () => {
+    expect(cleared(ledge(0.48, 0.46))).toEqual({ x: O, y: 0, z: O });
+  });
+
+  // Breaks when the head sphere takes the foot's straight-up lift: the body pops 0.45 m onto the ledge.
+  it('pushes a head sphere left in a ledge out sideways', () => {
+    const p = cleared(ledge(0.47, 1.32));
+    expect(p.y).toBeCloseTo(0, 6);
+    expect(p.x - O).toBeLessThan(-0.005);
+    expect(p.x - O).toBeGreaterThan(-0.03);
+  });
+
+  // Breaks when every take-off is moved out of its faces, not only one whose first step gets nowhere.
+  it('does not move a take-off whose first step goes', () => {
+    const s = stepAirborneBody(takeOff(5), 1 / HZ, world(collider(floor(), ledge(0.3, 0.2))));
+    expect(s.body.y).toBeLessThan(0.2);
+  });
+
+  // Breaks without pressedWall: the run goes on into the wall the ground path stopped short of.
+  it('gives a take-off pressed against a wall it runs into that wall as its sliding normal', () => {
+    const wall = quad([[0.54, -9, -1], [0.54, 9, -1], [0.54, 9, 4], [0.54, -9, 4]], [-1, 0, 0]);
+    const s = stepAirborneBody({ ...takeOff(4.5), vx: 8 }, 1 / HZ, world(collider(floor(), wall)));
     expect(s.body.x).toBeCloseTo(O, 6);
-    expect(s.body.y).toBeGreaterThan(0.35);
+    expect(s.body.y).toBeGreaterThan(0.1);
+  });
+
+  const LAYOUT = { radius: 0.48, heights: [0.475, 1.35] };
+  const STILL = { slidingNormal: null };
+
+  // Breaks when either sign of CSphere::step_sphere_down's walk_interp is turned: the contact is lost on the way down.
+  it('keeps its contact stepping down the flank of a sphere', () => {
+    const col = collider();
+    col.addSphereObstacle('st:1:1:s0', O, 1, O, 2);
+    const steps = fly(world(col), body(2.1, 0, 4, 0, 0, 0), () => false, 60);
+    const first = steps.findIndex((s) => s.body.contact !== null);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(steps.slice(first, first + 4).map((s) => s.body.contact !== null)).toEqual([true, true, true, true]);
+  });
+
+  // Breaks when CCylSphere::step_sphere_down's sign is turned: the step across the top finds nothing.
+  it('keeps its contact over a step across the top of a cylinder', () => {
+    const col = collider();
+    col.addCylinderObstacle('st:1:2:c0', O, O, 1, 0, 1.2);
+    const start = takeOffBody({ x: O, y: 1.2, z: O }, { x: 3, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, STILL, 0, LAYOUT);
+    const s = stepAirborneBody(start, 1 / HZ, world(col));
+    expect(s.body.contact).not.toBeNull();
+    expect(s.landed?.support).toEqual({ kind: 'object', key: 'st:1:2:c0' });
+  });
+
+  // Breaks without planeLift: a body sunk under the plane it slides on stays sunk.
+  it('lifts a body sunk under the steep plane it slides on back onto it', () => {
+    const n = { x: 0.8, y: 0.6, z: 0 };
+    const start = takeOffBody({ x: O, y: 5, z: O }, { x: 0, y: 0, z: 3 }, n, STILL, 0, LAYOUT);
+    const sunk = { ...start, contact: { ...start.contact!, d: start.contact!.d - 0.05 } };
+    const s = stepAirborneBody(sunk, 1 / HZ, world(collider()));
+    const centre = { x: s.body.x, y: s.body.y + 0.48, z: s.body.z };
+    expect(n.x * centre.x + n.y * centre.y + n.z * centre.z + sunk.contact!.d).toBeCloseTo(0.48, 3);
+  });
+
+  // Breaks when a failed landing ignores the face the body was on: it bounces off the wall instead of stopping.
+  it('stops a body leaving a steep face whose first step ends on a wall with no walkable under it', () => {
+    const wall = quad([[0.54, -9, -1], [0.54, 9, -1], [0.54, 9, 4], [0.54, -9, 4]], [-1, 0, 0]);
+    const w = world(collider(wall));
+    // Too steep to stand on, so this is no take-off.
+    const off = takeOffBody({ x: O, y: 0, z: O }, { x: 9, y: 4.5, z: 0 }, { x: 0.8, y: 0.6, z: 0 }, STILL, 0, LAYOUT);
+    const s = stepAirborneBody(off, 1 / HZ, w);
+    expect([s.body.vx, s.body.vy, s.body.vz]).toEqual([0, 0, 0]);
+    // The face it left is not taken up again, and the wall gives no sliding normal.
+    expect(s.body.contact).toBeNull();
+    expect(s.body.slide.slidingNormal).toBeNull();
+    // The same flight with no face left behind bounces off.
+    expect(stepAirborneBody({ ...off, contact: null }, 1 / HZ, w).body.vx).toBeLessThan(0);
+  });
+
+  // Breaks when a point no cell holds is taken as outdoors.
+  it('keeps its room past a corner that reaches no land', () => {
+    const west = quad([[-5, -5, 0], [5, -5, 0], [5, 5, 0], [-5, 5, 0]], [0, 0, 1]);
+    const vertices = new Map([...west.vertices, { x: 0, y: 0, z: 5 }].map((v, i) => [i, { origin: v }]));
+    const col = new DungeonCollision();
+    col.addCell(0x00000100, {
+      physicsBSP: { rootNode: { type: 'LEAF', solid: 0, sphere: { origin: { x: 0, y: 0, z: 0 }, radius: 100 }, inPolys: [0] } },
+      physicsPolygons: new Map([[0, { vertexIndices: [0, 1, 2, 3] }]]),
+      vertexArray: { vertices },
+      // The room holds x <= 0 only.
+      cellBSP: { rootNode: { splittingPlane: { normal: { x: -1, y: 0, z: 0 }, distance: 0 } } },
+    } as never, { origin: { x: O, y: O, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } } as never, [], []);
+    const s = stepAirborneBody(body(-0.1, 0, 2, 6, 0, 0, { cell: 0x00000100 }), 1 / HZ, world(col));
+    expect(s.body.x).toBeGreaterThan(O);
+    expect(s.body.cell).toBe(0x00000100);
   });
 
   // Breaks when clearStart runs without a contact: a body in flight would be moved.
