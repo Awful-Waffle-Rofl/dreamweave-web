@@ -78,7 +78,7 @@ describe('nav vias: the parser', () => {
   });
   it('takes 64 vias', () => {
     const many = Array.from({ length: 64 }, (_, i) => at(0, 100 + i));
-    expect(parse([entryBody(walk(), viaBlock(many))])[0]!.vias).toHaveLength(64);
+    expect(parse([entryBody(walk(), viaBlock(many))])[0]!.vias).toEqual(many.map(({ cell, x, y }) => ({ cell, x, y })));
   });
   const good = { cell: 0xa9b4001c, x: 1, y: 2 };
   const bad: Array<[string, number[]]> = [
