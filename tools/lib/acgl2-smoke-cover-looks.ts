@@ -61,6 +61,9 @@ const PICTURES_OF: Readonly<Record<number, readonly PlantPicture[]>> = {
 /** Metres, the building cell's square relative to the camera (the cell north east of it). */
 const HOUSE = [0, 24] as const;
 
+/** One capture's records (COVER_POINT_BYTES each), camera relative. */
+export interface Records { f: Float32Array; u: Uint32Array; fail: string | null }
+
 /**
  * The small scene of the planting cases: one block of land every cell of which is the same ground, read through hand made land textures (`noisy`: every texel its own, for the walking cases). `capture` runs GrassPass over it and returns the records, camera
  * relative (the camera 20 m over the ground). The contact sheet of a review draws them too.
@@ -114,7 +117,6 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
     a.invalidateGlState();
   };
 
-  interface Records { f: Float32Array; u: Uint32Array; fail: string | null }
   /** The land of one ground and a GrassPass over it; `shoot` captures from a camera and reads the records back, camera relative. `mutate`: a control's change of the capture's vertex text. */
   const prepare = (g: CoverGround, house: boolean, heightM: number, radiusM: number, mutate?: (vertex: string) => string): { fail: string | null; shoot: (from: number[]) => Records; dispose: () => void } => {
     // the cells' packed layers (world-geom packCellLayers): t0 = (type and flags, overlays, overlay 3 | road layer + 1, base layer + 1), t1 = (alphas, alpha 3 | road alpha, ..)
