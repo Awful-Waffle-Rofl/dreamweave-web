@@ -29,7 +29,7 @@ import { GRASS_CELL_M, GRASS_ROAD_CUTOFF, GRASS_WIN_CELLS } from '../grass/contr
 import { GLSL_COVER_HEIGHT, GLSL_COVER_PLANT, coverMixedSource, coverRuleSource, GLSL_COVER_NOISE_AT } from './coverPlants.js';
 import { GLSL_DRAWN_GROUND, GLSL_GRASS_BILINEAR } from './grassGround.js';
 import { COMP, GLSL_GRASS_HASH, GRASS_FADE_SOLID, GRASS_ROOT_SINK, GRASS_U, f, grassSlot, grassSlot2 } from './grass.js';
-import { PLANT_SHARE_SCALE, PLANT_SIZE } from './plantPictures.js';
+import { PLANT_PICTURES, PLANT_SHARE_SCALE, PLANT_SIZE } from './plantPictures.js';
 import type { ProgramSource } from './index.js';
 
 /** The varyings `grassPlace` captures, interleaved in this order: one vec4 or uvec4 each. */
@@ -68,12 +68,14 @@ ${grassCoverPlace()}  // Cells that can show only today's grass leave here by to
   if (!mixed && (road > ${f(GRASS_ROAD_CUTOFF)} || dist >= grassEndDist(rnd, max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)), farD, radius, band))) { emitNothing(); return; }
 ${GLSL_CARD_ROOT}${GLSL_CARD_NEAR}  // What the land draws here, and today's density. The road cutoff holds for green plants only, never for gravel and stones.
   float ty = vNear.w, ro = 0.0, layer = -1.0, keep = 0.0;
-  if (mixed) {
+  // Every cell that is not one type all over asks what the land draws at the point: a green corner next door must not plant green things on dirt, marsh or snow. A blend without road, rock or sand costs
+  // the same cell read as today's density, which it replaces.
+  bool plain = vSW.w == vSE.w && vSW.w == vNW.w && vSW.w == vNE.w && vSW.z + vSE.z + vNW.z + vNE.z == 0.0;
+  if (mixed || !plain) {
     vec2 dc;
     drawnGround(cell.z, cell.w, fr, u01(gHash(h0 ^ 0x2f6b1c9du)), vNear.w, ty, layer, ro, dc);
-    bool plain = vSW.w == vSE.w && vSW.w == vNW.w && vSW.w == vNE.w && vSW.z + vSE.z + vNW.z + vNE.z == 0.0;
     if (road <= ${f(GRASS_ROAD_CUTOFF)}) keep = plain ? vSW.y : dc.x >= 0.0 ? dc.x * grassCoverGate(dc.y) : ${GLSL_GRASS_BILINEAR};
-  } else keep = grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr);
+  } else keep = vSW.y;
   float a = u01(gHash(h0 ^ 0x1f83d9abu)), b = u01(gHash(h0 ^ 0x5be0cd19u)), c = u01(gHash(h0 ^ 0x9b05688cu));
   float rule = coverRule(ty, ro, rnd, keep, a);
   if (rule < 0.5) { emitNothing(); return; }
@@ -97,10 +99,11 @@ ${GLSL_CARD_ROOT}${GLSL_CARD_NEAR}  // What the land draws here, and today's den
       float l = dot(textureLod(u_terr, vec3(vec2(q.x, 1.0 - q.y) * k, layer), 1.0).rgb, vec3(0.34));
       if (l < best) { best = l; shove = o; }
     }
+    shove = (clamp(fr + shove / ${f(GRASS_CELL_M)}, 0.0, 1.0) - fr) * ${f(GRASS_CELL_M)}; // never past the cell's edge: height and slope are this cell's
     relCam += shove;
     vec2 to = clamp(wl + shove, vec2(0.0), vec2(${f(GRASS_CELL_M * GRASS_WIN_CELLS - 0.001)})); // the step may cross into a house's cell: nothing there either
     if (g_cell[int(to.x / ${f(GRASS_CELL_M)}) + int(to.y / ${f(GRASS_CELL_M)}) * ${GRASS_WIN_CELLS}].y > 0.5) { emitNothing(); return; }
-    fr = clamp(fr + shove / ${f(GRASS_CELL_M)}, 0.0, 1.0);
+    fr += shove / ${f(GRASS_CELL_M)};
     gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
   }
 ${GLSL_CARD_SLOPE}${GLSL_CARD_HEIGHT}${GLSL_CARD_WIDTH}  bool tuft = kind == K_TUFT;
@@ -257,6 +260,8 @@ ${GLSL_CARD_CORNER}    float farM = ${COVER_FAR};
     }
 ${GLSL_CARD_ACROSS}    vec2 horiz = relCam + right * ((uu - 0.5) * W) + unpackHalf2x16(a_p1.y) * (vv * H); // the clump's lean, per metre of height
     pos = vec3(horiz.x, a_p0.y - ${f(GRASS_ROOT_SINK)} + vv * H, horiz.y);
+    // Every plant but today's tuft stands along the ground's slope, as in the approved look (a fern is a metre wide). Today's tuft keeps the card program's flat base.
+    if (kind != ${K.blades}u || layer0 != ${f(PLANT_PICTURES.short.first)}) pos.y += dot(unpackHalf2x16(a_p1.z), right * ((uu - 0.5) * W));
     vec3 still = pos;
 ${GLSL_CARD_SWAY}    pos = mix(still, pos, kind == ${K.twig}u || kind == ${K.brush}u ? 0.25 : 1.0); // dry wood barely moves
     uint v_seed;

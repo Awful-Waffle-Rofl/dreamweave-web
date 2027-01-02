@@ -17,13 +17,13 @@ import {
   type GrassStyleDef, type GrassTerrainSource,
 } from '../packages/acgl2/src/grass/contract.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
-import { GLSL_COVER_NARROW, COVER_ATTRIBS, COVER_FEEDBACK, COVER_POINT_BYTES, coverPlaceSource } from '../packages/acgl2/src/shaders/groundCover.js';
+import { GLSL_COVER_NARROW, COVER_ATTRIBS, COVER_FEEDBACK, COVER_KIND, COVER_POINT_BYTES, coverDrawSource, coverPlaceSource } from '../packages/acgl2/src/shaders/groundCover.js';
 import {
   GLSL_CARD_CORNER, GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE, GLSL_CARD_NEAR, GLSL_CARD_ROOT, GLSL_CARD_SEED, GLSL_CARD_SLOPE, GLSL_CARD_SWAY, GLSL_CARD_YAW, GRASS_S, grassCardColour,
   grassCardLight, grassCardPlant, grassCardVertex, grassCoverPlace,
 } from '../packages/acgl2/src/shaders/grassStyles.js';
 import { grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
-import { PLANT_LAYERS } from '../packages/acgl2/src/shaders/plantPictures.js';
+import { PLANT_LAYERS, PLANT_PICTURES } from '../packages/acgl2/src/shaders/plantPictures.js';
 import { createGrassRecord } from '@ac/world-geom/records/grass.js';
 import { GrassHost } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -271,6 +271,12 @@ describe('look 9, ground cover', () => {
     }
     expect(count(GLSL_CARD_CORNER, GLSL_CARD_YAW)).toBe(1);
     expect(count(draw, GLSL_CARD_YAW)).toBe(2); // the cards' corners and the solids
+  });
+
+  it('tilts the base of every card but today\'s tuft along the ground\'s slope (the corners are read back by acgl2-smoke-cover-looks.ts)', () => {
+    const v = coverDrawSource().vertex, line = `if (kind != ${COVER_KIND.blades}u || layer0 != ${PLANT_PICTURES.short.first}.0) pos.y += dot(unpackHalf2x16(a_p1.z), right * ((uu - 0.5) * W));`;
+    expect(v.split(line).length - 1).toBe(1);
+    expect(v.indexOf('vec3 still = pos;')).toBeGreaterThan(v.indexOf(line));
   });
 
   it('narrows a far card from 0.75 to 1.25 times the far distance', () => {

@@ -70,9 +70,12 @@ export function coverExtraGround(data: ArrayLike<number>, grounds: Readonly<{ ro
 /** A picture's first layer and variant count, as the table hands them to the draw. */
 const pic = (name: PlantPicture): string => `vec2(${f(PLANT_PICTURES[name].first)}, ${f(PLANT_PICTURES[name].count)})`;
 
-/** Where a point stands in the noise of the drifts: metres, from the window's origin cell (`origin`, u_gW.xy) and the point in the window (`wl`). */
+/**
+ * Where a point stands in the noise of the drifts: metres, from the window's origin cell (`origin`, u_gW.xy) and the point in the window (`wl`). Counted from cell 1024 so that the numbers stay small
+ * for float precision; no modulo, so no drift is cut anywhere. The approved look read the noise of cells 1024 to 2047 at the same places.
+ */
 export const GLSL_COVER_NOISE_AT = `vec2 coverNoiseAt(vec2 origin, vec2 wl) {
-  return origin * 24.0 + wl;
+  return (origin - 1024.0) * 24.0 + wl;
 }
 `;
 

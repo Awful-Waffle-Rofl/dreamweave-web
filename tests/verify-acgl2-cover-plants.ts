@@ -168,6 +168,19 @@ describe('the drawn ground is read with today\'s own text', () => {
     const call = /grassGroundBlend\(float\(h & 31u\)[^;]*;/.exec(GLSL_GRASS_GROUND)![0];
     expect(count(GLSL_DRAWN_GROUND, call)).toBe(1);
   });
+  it('the capture reads the drawn ground in every cell that is not one type all over, not only where a new ground or a road shows', () => {
+    const v = coverPlaceSource(false).vertex;
+    expect(count(v, 'if (mixed || !plain) {')).toBe(1);
+    expect(count(v, 'keep = grassGroundKeep(')).toBe(0);
+  });
+
+  it('the move of a road point is cut back to its own cell before it is applied, and the building cell is asked after it', () => {
+    const v = coverPlaceSource(false).vertex, cut = v.indexOf('shove = (clamp(fr + shove'), moved = v.indexOf('relCam += shove'), house = v.indexOf('].y > 0.5) { emitNothing(); return; }', moved);
+    expect(cut).toBeGreaterThan(0);
+    expect(moved).toBeGreaterThan(cut);
+    expect(house).toBeGreaterThan(moved);
+  });
+
   it('the capture reads it once a point, and the kinds of the table are COVER_KIND\'s', () => {
     const v = coverPlaceSource(false).vertex;
     expect(count(v, 'drawnGround(cell.z')).toBe(1);
