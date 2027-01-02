@@ -15,7 +15,7 @@
  */
 
 import type { LeapAdvance } from './leapAdvance.js';
-import { dropDamage, jumpOptions, type JumpKit, type JumpSpec } from './jumpPlan.js';
+import { dropDamage, jumpOptions, LEAP_FAN_DEG, LEAP_POWERS, type JumpKit, type JumpSpec } from './jumpPlan.js';
 
 export interface NavPoint { x: number; y: number; z: number }
 export type NavProbe = (from: NavPoint, to: { x: number; y: number }) => NavPoint | null;
@@ -190,6 +190,10 @@ export class PathSearch {
   private readonly closed = new Set<number>();
   private readonly jumps: JumpSearch | null;
   private flights = 0;
+  /** The flights of the aimed leaps, on a budget of their own: they never take the grid's. */
+  private aimedFlights = 0;
+  /** The directions still to be jumped from the node last expanded: one a turn, so that a step's budget holds (a node's flights together take up to a second). */
+  private ways: { k: number; p: NavPoint; aimed: Array<[number, number]>; stuck: Array<[number, number]> } | null = null;
   private boxed = false;
   private expanded = 0;
   private bestKey: number;
@@ -265,8 +269,14 @@ export class PathSearch {
   step(budgetMs = 8, now: () => number = () => performance.now()): PlanResult | null {
     if (this.done) return this.done;
     const t0 = now();
-    while (this.open.size) {
+    while (this.open.size || this.ways) {
       if (now() - t0 > budgetMs) return null;
+      if (this.ways) {
+        this.tryNextWay();
+        if (!this.onward) continue;
+        const path: NavStep[] = [...this.smooth(this.trace(this.onward.k)), { ...this.onward.jump.to, jump: this.onward.jump }];
+        return (this.done = { status: 'found', path, expanded: this.expanded, jumps: path.filter((q) => q.jump).length });
+      }
       const k = this.open.pop();
       if (this.closed.has(k)) continue;
       this.closed.add(k);
@@ -290,10 +300,6 @@ export class PathSearch {
         this.relax(k, this.key(ni, nj, this.band(got.z)), { x: target.x, y: target.y, z: got.z }, Math.hypot(di, dj) * this.spacing);
       }
       if (this.jumps && stuck.length) this.tryJumps(k, p, stuck);
-      if (this.onward) {
-        const path: NavStep[] = [...this.smooth(this.trace(this.onward.k)), { ...this.onward.jump.to, jump: this.onward.jump }];
-        return (this.done = { status: 'found', path, expanded: this.expanded, jumps: path.filter((q) => q.jump).length });
-      }
     }
     // The open set ran dry inside the box, within the node budget and (with jumps) the flight budget: closed in.
     const exhausted = !this.open.size && this.expanded <= this.maxNodes && !this.boxed && (!this.jumps || this.flights < (this.jumps.maxFlights ?? 1500));
@@ -329,47 +335,70 @@ export class PathSearch {
   private onward: { k: number; jump: JumpSpec } | null = null;
 
   private tryJumps(k: number, p: NavPoint, stuck: Array<[number, number]>): void {
+    if (this.jumps!.skipFrom?.().some((q) => Math.hypot(q.x - p.x, q.y - p.y) < SKIP_TAKEOFF_M && Math.abs(q.z - p.z) < 0.5)) return;
+    this.ways = { k, p, aimed: this.aimedLeaps(p, stuck), stuck };
+  }
+
+  /** The jumps along one direction of `ways`: the aimed ones first. */
+  private tryNextWay(): void {
+    const { k, p, aimed, stuck } = this.ways!;
     const js = this.jumps!;
     const max = js.maxFlights ?? 1500;
-    if (js.skipFrom?.().some((q) => Math.hypot(q.x - p.x, q.y - p.y) < SKIP_TAKEOFF_M && Math.abs(q.z - p.z) < 0.5)) return;
-    for (const [di, dj] of stuck) {
-      if (this.flights >= max) return;
-      const n = Math.hypot(di, dj);
-      const u = { x: di / n, y: dj / n };
-      // Open air that way: a 1.2 m move at knee or head height above the floor goes through.
-      const open = [0.8, 1.6].some((h) => {
-        const to = js.kit.airStep({ x: p.x, y: p.y, z: p.z + h }, u.x * 1.2, u.y * 1.2);
-        return Math.hypot(to.x - p.x, to.y - p.y) > 0.9;
-      });
-      if (!open) continue;
-      let flights = 0;
-      const kit: typeof js.kit = { ...js.kit, launch: (power, walk) => { flights++; return js.kit.launch(power, walk); } };
-      const avoid = js.avoid?.() ?? [];
-      const advance = js.advance;
-      const accept = avoid.length ? { accept: (to: NavPoint, via: NavPoint) => !flightCrossesDisk(via, to, avoid) } : {};
-      if (advance) {
-        const [last] = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 1, passes: (rest: NavPoint) => advance(p, rest) !== null, ...accept });
-        if (last) {
-          this.flights += flights;
-          this.onward = { k, jump: { ...last, onward: true } };
-          return;
-        }
-        if (!js.hops) { this.flights += flights; continue; }
-      }
-      // A hop is onto a stepping stone, never down into the gap: the search with hops found a way through the floor below
-      // (a 6 m drop) before the step-aside tries could find the single jump across.
-      const low = advance ? Math.min(p.z, this.goal.z ?? p.z) - HOP_SINK_M : -Infinity;
-      const hop = advance ? { accept: (to: NavPoint, via: NavPoint) => to.z >= low && !flightCrossesDisk(via, to, avoid) } : accept;
-      const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 2, ...hop });
-      this.flights += flights;
-      for (const o of options) {
-        const ni = Math.round((o.to.x - this.start.x) / this.spacing), nj = Math.round((o.to.y - this.start.y) / this.spacing);
-        if (ni < this.minI || ni > this.maxI || nj < this.minJ || nj > this.maxJ) { this.boxed = true; continue; }
-        const nk = this.key(ni, nj, this.band(o.to.z));
-        if (nk === k) continue;
-        this.relax(k, nk, o.to, Math.hypot(o.to.x - p.x, o.to.y - p.y) + (js.penalty ?? 8), o);
-      }
+    const isAimed = aimed.length > 0;
+    const way = (isAimed ? aimed : stuck).shift();
+    if (!way || (!isAimed && this.flights >= max)) { this.ways = null; return; }
+    if (isAimed && this.aimedFlights >= max) return;
+    const [di, dj] = way;
+    const n = Math.hypot(di, dj);
+    const u = { x: di / n, y: dj / n };
+    // Open air that way: a 1.2 m move at knee or head height above the floor goes through.
+    const open = [0.8, 1.6].some((h) => {
+      const to = js.kit.airStep({ x: p.x, y: p.y, z: p.z + h }, u.x * 1.2, u.y * 1.2);
+      return Math.hypot(to.x - p.x, to.y - p.y) > 0.9;
+    });
+    if (!open) return;
+    let flights = 0;
+    const kit: typeof js.kit = { ...js.kit, launch: (power, walk) => { flights++; return js.kit.launch(power, walk); } };
+    const avoid = js.avoid?.() ?? [];
+    const advance = js.advance;
+    const accept = avoid.length ? { accept: (to: NavPoint, via: NavPoint) => !flightCrossesDisk(via, to, avoid) } : {};
+    if (advance) {
+      const [last] = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 1, passes: (rest: NavPoint) => advance(p, rest) !== null, ...(isAimed ? { powers: LEAP_POWERS } : {}), ...accept });
+      if (last) this.onward = { k, jump: { ...last, onward: true } };
+      if (isAimed) { this.aimedFlights += flights; return; }
+      if (last || !js.hops) { this.flights += flights; return; }
     }
+    // A hop is onto a stepping stone, never down into the gap: the search with hops found a way through the floor below
+    // (a 6 m drop) before the step-aside tries could find the single jump across.
+    const low = advance ? Math.min(p.z, this.goal.z ?? p.z) - HOP_SINK_M : -Infinity;
+    const hop = advance ? { accept: (to: NavPoint, via: NavPoint) => to.z >= low && !flightCrossesDisk(via, to, avoid) } : accept;
+    const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 2, ...hop });
+    this.flights += flights;
+    for (const o of options) {
+      const ni = Math.round((o.to.x - this.start.x) / this.spacing), nj = Math.round((o.to.y - this.start.y) / this.spacing);
+      if (ni < this.minI || ni > this.maxI || nj < this.minJ || nj > this.maxJ) { this.boxed = true; continue; }
+      const nk = this.key(ni, nj, this.band(o.to.z));
+      if (nk === k) continue;
+      this.relax(k, nk, o.to, Math.hypot(o.to.x - p.x, o.to.y - p.y) + (js.penalty ?? 8), o);
+    }
+  }
+
+  /**
+   * The ways a leap's jump is aimed from a point at its near lip: at the leap's own point past the far lip, and a few
+   * degrees either side. The grid's eight directions are 45 degrees apart, and a body that meets the side of a far
+   * doorway a few degrees off loses that speed into the wall (handle_all_collisions @ 00514780) and comes down in the gap.
+   */
+  private aimedLeaps(p: NavPoint, stuck: ReadonlyArray<[number, number]>): Array<[number, number]> {
+    const aim = this.jumps?.advance?.aim;
+    if (!aim) return [];
+    const dx = aim.x - p.x, dy = aim.y - p.y, d = Math.hypot(dx, dy);
+    if (d < 1 || d > aim.within) return [];
+    // Only where the floor ends that way: from a point farther back, the one nearer the lip is tried.
+    if (!stuck.some(([i, j]) => (i * dx + j * dy) / (Math.hypot(i, j) * d) > Math.cos(Math.PI / 8))) return [];
+    return LEAP_FAN_DEG.map((deg) => {
+      const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+      return [(dx * c - dy * s) / d, (dx * s + dy * c) / d];
+    });
   }
 
   /** Whether the way to node `k` has a jump on it. */

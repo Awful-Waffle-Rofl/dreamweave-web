@@ -162,6 +162,57 @@ describe('a jump search under the rule', () => {
   });
 });
 
+describe('a leap is aimed at its own point', () => {
+  // A far side 1.2 m wide, off every line the grid's eight directions draw from the near floor.
+  const rects: Rect[] = [NEAR, [5, 14, 2.1, 3.3]];
+  const route: LeapRoutePoint[] = [{ x: 6.5, y: 2.7, z: 0, leap: 5 }, { x: 13, y: 2.7, z: 0 }];
+  const rule = makeLeapAdvance(probeOf(rects), route, null);
+  const search = (advance: ReturnType<typeof makeLeapAdvance>) => {
+    const s = new PathSearch(probeOf(rects), FROM, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit: kitOf(rects), maxDamage: MAX_DAMAGE, advance } });
+    let r; do r = s.step(1e9); while (!r);
+    return r;
+  };
+
+  it('finds the jump between the grid\'s directions, and finds none when the leap gives nothing to aim at', () => {
+    const r = search(rule);
+    expect(r.status).toBe('found');
+    if (r.status !== 'found') return;
+    const { jump } = r.path[r.path.length - 1];
+    expect(jump!.onward).toBe(true);
+    expect(rule(jump!.from, jump!.to)).not.toBeNull();
+    const plain = Object.assign((a: NavPoint, b: NavPoint) => rule(a, b), { key: 'no aim' });
+    expect(search(plain).status).toBe('none');
+  });
+
+  it('a step of the search flies one direction, not a whole node\'s', () => {
+    let flights = 0;
+    const kit = kitOf(rects);
+    const counted: JumpKit = { ...kit, launch: (p, w) => { flights++; return kit.launch(p, w); } };
+    const s = new PathSearch(probeOf(rects), FROM, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit: counted, maxDamage: MAX_DAMAGE, advance: Object.assign((): number | null => null, { key: 'never', aim: rule.aim }) } });
+    let most = 0;
+    for (let i = 0; i < 5000; i++) {
+      const before = flights;
+      let asked = 0;
+      if (s.step(0.5, () => (asked++ < 2 ? 0 : 1))) break; // one turn of the search
+      most = Math.max(most, flights - before);
+    }
+    expect(flights).toBeGreaterThan(200);
+    expect(most).toBeLessThanOrEqual(26); // 13 charges, walking and running
+  });
+
+  it('at the take-off the jump keeps the way it was planned when a wall turned it on the way', () => {
+    // Past x = 2 the body slides along a wall: no more y. The line to where it came down leaves y too low.
+    const turned: JumpKit = { ...kitOf([[-10, 30, -5, 5]]), airStep: (from, dx, dy) => ({ x: from.x + dx, y: from.x + dx > 2 ? from.y : from.y + dy }) };
+    const passes = (rest: NavPoint): boolean => rest.y > 1.1;
+    const dir = { x: Math.cos(Math.PI / 6), y: Math.sin(Math.PI / 6) };
+    const [o] = jumpOptions(turned, FROM, dir, { maxDamage: MAX_DAMAGE, max: 1, passes });
+    const taken = takeoffJump(turned, FROM, { ...o, onward: true }, MAX_DAMAGE, passes);
+    expect(taken).not.toBeNull();
+    expect(taken!.power).toBe(o.power);
+    expect(taken!.dir.y).toBeCloseTo(0.5, 6);
+  });
+});
+
 describe('the search that may hop on the way', () => {
   // A stepping stone in a 7.5 m gap, and a jumper whose 4.4 m reaches it but never straight across.
   const rects: Rect[] = [NEAR, [2.5, 5, -2, 2], [7.5, 20, -2, 2]];
