@@ -41,6 +41,7 @@ import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
 import { missileReachBound } from '../dreamweave/perf/missileReach.js';
 import { MissileTargets } from '../dreamweave/perf/missileTargets.js';
+import { isSpent, missileStillShows, SpentMissiles } from '../dreamweave/world/spentMissiles.js';
 import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S } from '../dreamweave/perf/animLod.js';
 import { objectFloodCell } from '../dreamweave/perf/dungeonCellFlood.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
@@ -671,7 +672,9 @@ export const PHYSICS_NODRAW_MASK = PhysicsState.NoDraw;
 /** Why an object left the table (the removal journal, ServerObjectManager.onBulkRemoval). */
 export type ObjectRemovalReason =
   | 'server' | 'recreate' | 'maint' | 'clear'
-  | 'own-inventory' | 'pickup' | 'wield';
+  | 'own-inventory' | 'pickup' | 'wield'
+  /** A spent projectile we dropped ahead of the server's delete (dreamweave/world/spentMissiles.ts): not journalled. */
+  | 'spent';
 /** Removals in one maintenance pass at or above this are reported. */
 export const BULK_REMOVAL_REPORT = 5;
 
@@ -843,7 +846,7 @@ export class ServerObjectManager {
    * A motion table, when there is one, replaces it. Missiles included:
    * frost / lightning / force bolts, whirling blades, house signs, flags.
    */
-  private defaultAnims = new Map<number, { player: AnimationPlayer }>();
+  private defaultAnims = new Map<number, { player: AnimationPlayer; hooked?: boolean }>();
   /**
    * STREAM.cold-creature-never-animates — the latest interpreted motion state
    * (CreateObject Movement blob or MovementEvent) of an object that has no
@@ -1087,6 +1090,12 @@ export class ServerObjectManager {
    * collision with the world and creatures. AC world axes.
    */
   private projectiles = new Map<number, MissileBody>();
+  /** dreamweave/world/spentMissiles.ts: drop a hit projectile that has nothing left to show, ahead of the server's delete. */
+  spentMissiles = false;
+  /** …the guids dropped and the ones being watched. */
+  readonly droppedMissiles = new SpentMissiles(isSequenceNewer);
+  /** …wired by main.ts: no script, emitter or queued message of `obj` has anything left. Null: nothing is ever dropped. */
+  missileEffectsDone: ((obj: ServerObject, turning: boolean) => boolean) | null = null;
   /**
    * The world a missile collides with (terrain, building/static/cell BSPs,
    * scenery CylSpheres/Spheres), wired by main.ts — AC world axes. Creatures
@@ -1524,6 +1533,7 @@ export class ServerObjectManager {
       }
       this.deleteObject(data.guid, 'recreate');
     }
+    this.droppedMissiles.forget(data.guid);
 
     const obj: ServerObject = {
       guid: data.guid,
@@ -2100,6 +2110,7 @@ export class ServerObjectManager {
   private forceDelete(guid: number, reason: ObjectRemovalReason): void {
     this.dyingObjects.delete(guid);
     this.projectiles.delete(guid);
+    this.droppedMissiles.untrack(guid);
     this.destructionQueue.delete(guid);
     const obj = this.objects.get(guid);
     if (!obj) return;
@@ -2119,7 +2130,7 @@ export class ServerObjectManager {
     this.records.remove(guid);
     obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
-    this.removals.push({ guid, reason });
+    if (reason !== 'spent') this.removals.push({ guid, reason }); // a routine drop, many a second in a big fight: no bulk-removal report
     this.unparentChildren(guid);
   }
 
@@ -3384,6 +3395,7 @@ export class ServerObjectManager {
     this.maintReleased.clear();
     this.dyingObjects.clear();
     this.projectiles.clear();
+    this.droppedMissiles.clear();
     this.destructionQueue.clear();
     for (const guid of [...this.objects.keys()]) {
       this.forceDelete(guid, 'clear');
@@ -4384,7 +4396,7 @@ export class ServerObjectManager {
     player.play(anim, 0, -1, 30, 1.0, true);
     const guid = obj.guid;
     player.onHook((hook) => this.runObjectHook(guid, hook));
-    this.defaultAnims.set(guid, { player });
+    this.defaultAnims.set(guid, { player, hooked: anim.partFrames.some((f) => f.hooks.length > 0) });
     return true;
   }
 
@@ -4443,12 +4455,15 @@ export class ServerObjectManager {
     const toRemove: number[] = [];
     this.missileTargetsShared = true; // the missiles of this frame share one list of what they can hit (missileTargetsNow)
     this.missileTargetsFresh = false;
+    const spent = this.droppedMissiles;
+    spent.frame(this.animationTime);
     for (const [guid, body] of this.projectiles) {
       const obj = this.objects.get(guid);
       if (!obj?.record?.geometry) {
         toRemove.push(guid);
         continue;
       }
+      if (this.spentMissiles && spent.ready(guid, isSpent(obj.physicsState, body.vel)) && this.missileQuiet(obj, body)) spent.due.push(guid);
       if (gateMe && this.beyondActivityRange(obj, body, gateMe)) {
         body.carry = 0; // set_active @ 0050fc40 re-stamps update_time: no time is owed on return
         continue;
@@ -4465,6 +4480,22 @@ export class ServerObjectManager {
     this.missileTargetsShared = this.missileTargetsFresh = false;
     this.missileTargets.clear();
     for (const guid of toRemove) this.projectiles.delete(guid);
+    if (spent.due.length === 0) return;
+    for (const guid of spent.due) {
+      const obj = this.objects.get(guid);
+      if (!obj) continue;
+      spent.remember(guid, obj.instanceSequence);
+      this.deleteObject(guid, 'spent');
+    }
+    spent.due.length = 0;
+  }
+
+  /** Nothing of a spent projectile can still be seen or heard. An animated one stays: its frames may carry sounds. */
+  private missileQuiet(obj: ServerObject, body: MissileBody): boolean {
+    const done = this.missileEffectsDone;
+    if (done === null || this.animatedObjects.has(obj.guid) || this.defaultAnims.get(obj.guid)?.hooked === true || missileStillShows(obj)) return false;
+    const w = body.omega;
+    return done(obj, w.x !== 0 || w.y !== 0 || w.z !== 0);
   }
 
   /** Copy a missile body (AC axes) onto its ServerObject + mesh (THREE axes). */

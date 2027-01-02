@@ -232,6 +232,16 @@ export class ParticleEmitterSim {
     return this.stopped && (this.parentGone ? this.particles.length : this.numParticles) === 0;
   }
 
+  /**
+   * Whether a particle can still come while the parent frame stays where it is: a per-second emitter until it stops, a per-metre one only while it has
+   * yet to answer a move already made.
+   */
+  canEmitAtRest(): boolean {
+    if (this.stopped) return false;
+    if (this.info.emitterType !== EmitterType.BirthratePerMeter || !this.frameValid) return true;
+    return this.shouldEmitParticle();
+  }
+
   /** The emitter origin (AC axes) = parent frame o hook offset, in the parent's current cell. */
   emitterOriginInto(out: ParticleVec3): ParticleVec3 {
     const off = this.parentOffset!;
