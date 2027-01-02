@@ -452,7 +452,7 @@ describe('the styled shader text', () => {
     }
   });
   it('the u_gS slot layout is pinned (the pass writes these slots, the shaders read them: GRASS_S is the one definition)', () => {
-    expect(GRASS_S).toEqual({ alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3, curve: 4, tipFade: 5, heightVar: 6, jitter: 7, patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11, k0: 12, k1: 13, k2: 14, k3: 15, coverFar: 15, varyHeight: 8, varyPeriod: 9, varyShift: 10, varyPull: 11 });
+    expect(GRASS_S).toEqual({ alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3, curve: 4, tipFade: 5, heightVar: 6, jitter: 7, patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11, k0: 12, k1: 13, k2: 14, k3: 15, coverFar: 15, coverExtra: 14, varyHeight: 8, varyPeriod: 9, varyShift: 10, varyPull: 11 });
   });
 });
 

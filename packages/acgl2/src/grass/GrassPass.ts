@@ -36,6 +36,7 @@ import { GRASS_S, GRASS_W, grassBladeVerts, grassCardVerts, grassShellVerts } fr
 import { writeAnchorRel } from '../anchorRel.js';
 import { uniformOf } from '../gl/Locations.js';
 import { PLANT_PICTURE_UNIT } from '../gl/Units.js';
+import { coverExtraGround } from '../shaders/coverPlants.js';
 import { CoverCapture } from './CoverCapture.js';
 import { PlantPictures } from './PlantPictures.js';
 
@@ -134,6 +135,8 @@ export class GrassPass {
   private edge: 'none' | 'a2c' | 'dither' = 'none';
   private soft = false;
   private dirty = true;
+  /** The window holds road, bare rock or sand: ground cover then reads the drawn ground for the cells that do (shaders/coverPlants.ts). */
+  private extraGround = false;
   private vao: WebGLVertexArrayObject | null = null;
   private ubo: WebGLBuffer | null = null;
   /** The pipelines by program (index) and alpha-to-coverage (0 = off, 1 = on), rebuilt only when that program's handle changes. */
@@ -198,8 +201,8 @@ export class GrassPass {
     s[GRASS_S.curve] = d.curve; s[GRASS_S.tipFade] = clamp01(d.tipFade); s[GRASS_S.heightVar] = d.heightVar; s[GRASS_S.jitter] = d.colorJitter;
     s[GRASS_S.patchPeriod] = d.patchPeriodM; s[GRASS_S.patchLow] = d.patchLow; s[GRASS_S.patchHigh] = d.patchHigh;
     if (d.program === 'grassCard' || d.program === 'grassCover') {
-      if (d.program === 'grassCover') s[GRASS_S.coverFar] = d.coverFarM;
       s[GRASS_S.k0] = d.cardQuads; s[GRASS_S.k1] = d.cardWidthM; s[GRASS_S.k2] = d.cardBlades;
+      if (d.program === 'grassCover') { s[GRASS_S.coverFar] = d.coverFarM; s[GRASS_S.coverExtra] = this.extraGround ? 1 : 0; } // over cardBlades, which only the card fragment reads
       s[GRASS_S.varyHeight] = d.varyHeight; s[GRASS_S.varyPeriod] = d.varyPeriodM; s[GRASS_S.varyShift] = d.varyShiftM; s[GRASS_S.varyPull] = d.varyPull; // over the patch slots, which the card program does not read
     }
     else if (d.program === 'grassShell') { s[GRASS_S.k0] = d.shells; s[GRASS_S.k1] = d.shellStepM; s[GRASS_S.k2] = d.strandM; }
@@ -222,7 +225,7 @@ export class GrassPass {
     const cx = Math.floor(ctr[0] / GRASS_CELL_M) | 0, cz = Math.floor(ctr[2] / GRASS_CELL_M) | 0; // int32: the window centre cell is a whole number everywhere it travels (no double field, no boxed argument)
     const h = anchored ? GRASS_WIN_HYST_CELLS : 0;
     if (!this.wSet || Math.abs(cx - this.wcx) > h || Math.abs(cz - this.wcz) > h) { this.wcx = cx; this.wcz = cz; this.wSet = true; }
-    if (field.updateCell(this.wcx, this.wcz, src)) this.dirty = true; // cells, not the camera's doubles: see GrassField.updateCell
+    if (field.updateCell(this.wcx, this.wcz, src)) { this.dirty = true; this.extraGround = coverExtraGround(field.data); } // cells, not the camera's doubles: see GrassField.updateCell
     const time = Number.isFinite(input.timeSec) ? input.timeSec : 0;
     const styled = input.style !== undefined;
     const def = styled ? grassStyleDef(input.style) : GRASS_STYLES[0]!;

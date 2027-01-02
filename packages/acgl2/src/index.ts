@@ -2557,7 +2557,7 @@ export class Acgl2 {
 
   /**
    * The textures the grass programs read the drawn ground from (shaders/grassGround.ts): the land's alpha-map array and per-cell layer texture, on the units the `land` program uses. They are bound
-   * since the world list ran; this binds them again through the state cache (a no-op when nothing moved them) so the grass never depends on what drew in between. The block-offset texture
+   * since the world list ran; this binds them and the terrain-texture array again through the state cache (a no-op when nothing moved them) so the grass never depends on what drew in between. The block-offset texture
    * (TEX_UNIT_BLOCKS) is `ubos.bind()`'s. Allocates nothing.
    */
   private bindGroundTextures(): void {
@@ -2565,6 +2565,7 @@ export class Acgl2 {
     if (!w || !w.cellTex || !arrays) return;
     this.cache.bindTextureArray(TEX_UNIT_ALPHA, arrays.alpha.texture(0));
     this.cache.bindTexture2D(TEX_UNIT_CELLS, w.cellTex.texture);
+    this.cache.bindTextureArray(TEX_UNIT_TERRAIN, arrays.terr.texture(0)); // ground cover: the road's joints, the rock's tone and its stones
   }
 
   /** The grass has failed (a link failure, or a throw): it is off for good (until a context restore), the world is not touched. Nothing here may throw. */

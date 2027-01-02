@@ -13,13 +13,14 @@ import { CoverCapture } from '../packages/acgl2/src/grass/CoverCapture.js';
 import { GrassPass } from '../packages/acgl2/src/grass/GrassPass.js';
 import { PLANT_BAKE_PER_FRAME } from '../packages/acgl2/src/grass/PlantPictures.js';
 import {
-  GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_PROGRAM_BITS, GRASS_PROGRAM_ORDER, GRASS_STYLES, grassInputForStyle, grassProgramsOfMask, type GrassFieldApi, type GrassInput,
+  GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_PROGRAM_BITS, GRASS_PROGRAM_ORDER, GRASS_STYLES, GRASS_VTX_VEC4, grassInputForStyle, grassProgramsOfMask, type GrassFieldApi, type GrassInput,
   type GrassStyleDef, type GrassTerrainSource,
 } from '../packages/acgl2/src/grass/contract.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { GLSL_COVER_NARROW, COVER_ATTRIBS, COVER_FEEDBACK, COVER_POINT_BYTES, coverPlaceSource } from '../packages/acgl2/src/shaders/groundCover.js';
 import {
-  GLSL_CARD_CORNER, GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE, GLSL_CARD_SEED, GLSL_CARD_SWAY, GRASS_S, grassCardColour, grassCardLight, grassCardPlant, grassCardVertex,
+  GLSL_CARD_CORNER, GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE, GLSL_CARD_NEAR, GLSL_CARD_ROOT, GLSL_CARD_SEED, GLSL_CARD_SLOPE, GLSL_CARD_SWAY, GLSL_CARD_YAW, GRASS_S, grassCardColour,
+  grassCardLight, grassCardPlant, grassCardVertex, grassCoverPlace,
 } from '../packages/acgl2/src/shaders/grassStyles.js';
 import { grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { PLANT_LAYERS } from '../packages/acgl2/src/shaders/plantPictures.js';
@@ -34,21 +35,27 @@ import { glslFunction } from './_harness/glslEval.ts';
 const count = (text: string, part: string): number => text.split(part).length - 1;
 
 describe('the plant the capture works out is the card program\'s own text', () => {
-  it('the placement takes the lattice index as its one parameter', () => {
-    const card = grassCardPlant('gl_InstanceID'), capture = grassCardPlant('gl_VertexID');
+  it('the placement takes the lattice index as its one parameter; the capture\'s is the same up to the window read, but for the second thinning number', () => {
+    const card = grassCardPlant('gl_InstanceID'), asVertex = grassCardPlant('gl_VertexID'), capture = grassCoverPlace();
     expect(count(card, 'gl_InstanceID')).toBe(2);
-    expect(capture).toBe(card.split('gl_InstanceID').join('gl_VertexID'));
+    expect(asVertex).toBe(card.split('gl_InstanceID').join('gl_VertexID'));
     // it is the whole placement, from the hash to the ground under the point
     for (const part of ['uint h0 = gHash2(wt);', 'rel += varyPoint(', 'grassGroundKeep(', 'float grow = grassGrow(dist, endD, band);', 'vec3 nrm = ', 'vec4 vNear = ']) expect(count(card, part), part).toBe(1);
+    // take the capture's two additions out and swap its gate back: what is left is the card's text up to the road weight
+    const added = /  float rr = u01\(gHash\(h0 \^ 0x6d2b79f5u\)\);\n  bool extra = [^\n]*\n/;
+    expect(added.test(capture)).toBe(true);
+    const plain = capture.replace(added, '').replace('(extra ? min(rnd, rr) : rnd)', 'rnd');
+    expect(plain.length).toBeGreaterThan(1500);
+    expect(asVertex.startsWith(plain)).toBe(true);
   });
 
   for (const receive of [false, true]) {
     it(`placement, height, lean, light and colour are in both programs (receiver ${receive ? 'on' : 'off'})`, () => {
       const card = grassCardVertex(receive), capture = coverPlaceSource(receive).vertex;
       expect(count(card, grassCardPlant('gl_InstanceID'))).toBe(1);
-      expect(count(capture, grassCardPlant('gl_VertexID'))).toBe(1);
+      expect(count(capture, grassCoverPlace())).toBe(1);
       expect(capture).not.toContain('gl_InstanceID');
-      for (const part of [GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE]) {
+      for (const part of [GLSL_CARD_ROOT, GLSL_CARD_SLOPE, GLSL_CARD_NEAR, GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE]) {
         expect(part.length).toBeGreaterThan(20);
         expect(count(card, part), part).toBe(1);
         expect(count(capture, part), part).toBe(1);
@@ -257,11 +264,13 @@ describe('look 9, ground cover', () => {
 
   it('walks a card\'s corners, turns, sways and seeds it with the card program\'s own text', () => {
     const card = grassCardVertex(false), draw = grassProgramSources(['grassCover'])[1]!.vertex;
-    for (const part of [GLSL_CARD_CORNER, GLSL_CARD_SWAY, GLSL_CARD_SEED]) {
+    for (const [part, times] of [[GLSL_CARD_CORNER, 1], [GLSL_CARD_SWAY, 1], [GLSL_CARD_SEED, 3]] as const) { // the seed: cards, stones and gravel
       expect(part.length).toBeGreaterThan(20);
       expect(count(card, part), part).toBe(1);
-      expect(count(draw, part), part).toBe(1);
+      expect(count(draw, part), part).toBe(times);
     }
+    expect(count(GLSL_CARD_CORNER, GLSL_CARD_YAW)).toBe(1);
+    expect(count(draw, GLSL_CARD_YAW)).toBe(2); // the cards' corners and the solids
   });
 
   it('narrows a far card from 0.75 to 1.25 times the far distance', () => {
@@ -295,6 +304,8 @@ function passRig() {
   const field: GrassFieldApi = { data: new Float32Array(GRASS_BLOCK_FLOATS), originVx: 5, originVz: 7, rebuilds: 0, update: () => true, updateCell: () => true };
   const executor = { applyPipeline: (p: { program: { handle: WebGLProgram } }) => { cache.useProgram(p.program.handle); } } as never;
   const pass = new GrassPass({ gl: fake.gl, cache, executor, field, program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame() {} });
+  /** Every window vertex of one terrain type and road flag, as the next repack finds it. */
+  const vertices = (type: number, road: number): void => { for (let v = 0; v < GRASS_VTX_VEC4; v++) { field.data[v * 4 + 2] = road; field.data[v * 4 + 3] = type; } };
   const handle = (name: string): unknown => set.programs.get(name as never)!.handle;
   const run = (style: number): { instances: number; draws: number; from: number } => {
     const from = fake.log.length;
@@ -306,7 +317,7 @@ function passRig() {
   /** The program current at call `at` of the log. */
   const programAt = (at: number): unknown => fake.log.slice(0, at).filter((c) => c.name === 'useProgram').at(-1)?.args[0] ?? null;
   const indexes = (name: string, from: number): number[] => fake.log.flatMap((c, i) => (i >= from && c.name === name ? [i] : []));
-  return { fake, cache, pass, run, handle, programAt, indexes };
+  return { fake, cache, pass, run, handle, programAt, indexes, vertices };
 }
 
 describe('GrassPass drawing ground cover', () => {
@@ -349,6 +360,24 @@ describe('GrassPass drawing ground cover', () => {
     const vecs = r.fake.log.slice(out.from, instanced[0]!).filter((c) => c.name === 'uniform4fv' && (c.args[0] as { name?: string } | null)?.name === 'u_gS' && (c.args[0] as { program: unknown }).program === r.handle('grassCover'));
     expect(vecs).toHaveLength(1);
     expect((vecs[0]!.args[1] as Float32Array)[GRASS_S.coverFar]).toBe(26);
+  });
+
+  it('tells the capture whether the window holds road, bare rock or sand, worked out when the window is packed', () => {
+    const r = passRig();
+    for (let i = 0; i < BAKE_STAGES; i++) r.run(COVER);
+    const told = (from: number): number => {
+      const calls = r.fake.log.slice(from).filter((c) => c.name === 'uniform4fv' && (c.args[0] as { name?: string; program: unknown } | null)?.name === 'u_gS' && (c.args[0] as { program: unknown }).program === r.handle('grassPlace'));
+      expect(calls).toHaveLength(1);
+      return (calls[0]!.args[1] as Float32Array)[GRASS_S.coverExtra]!;
+    };
+    r.vertices(1, 0);
+    expect(told(r.run(COVER).from)).toBe(0); // grass alone: today's gates, nothing more read
+    r.vertices(1, 1);
+    expect(told(r.run(COVER).from)).toBe(1); // a road
+    r.vertices(13, 0);
+    expect(told(r.run(COVER).from)).toBe(1); // bare rock
+    r.vertices(15, 0);
+    expect(told(r.run(COVER).from)).toBe(0); // snow gains nothing
   });
 
   it('look 8 still draws with the card program and no capture, and no picture is drawn for it', () => {
