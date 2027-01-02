@@ -166,6 +166,10 @@ ${CELL_READ}  dc = ${BLEND_CALL};
 
 /** The vertex densities' bilinear mix, the fallback of a cell with no layers. */
 export const GLSL_GRASS_BILINEAR = `mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.x), fr.y)`;
+/** A cell of one terrain type all over and no road: its density is the vertex density. */
+export const GLSL_GRASS_PLAIN = `vSW.w == vSE.w && vSW.w == vNW.w && vSW.w == vNE.w && vSW.z + vSE.z + vNW.z + vNE.z == 0.0`;
+/** The density of a blend cell from the land composite's (density, cover) in `g`. */
+export const grassGatedDensity = (g: string): string => `${g}.x * grassCoverGate(${g}.y)`;
 
 /**
  * `grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr)`: the probability scale of a blade at the fraction `fr` of the window cell whose corner vertices are vSW.. (g_vtx: x height, y density, z road, w type) and
@@ -173,11 +177,11 @@ export const GLSL_GRASS_BILINEAR = `mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.
  * (cell.z 0) or no layers keeps the old bilinear vertex density.
  */
 const KEEP = `float grassGroundKeep(vec4 vSW, vec4 vSE, vec4 vNW, vec4 vNE, vec4 cell, vec2 fr) {
-  bool plain = vSW.w == vSE.w && vSW.w == vNW.w && vSW.w == vNE.w && vSW.z + vSE.z + vNW.z + vNE.z == 0.0;
+  bool plain = ${GLSL_GRASS_PLAIN};
   if (plain) return vSW.y;
   if (cell.z > 0.5) {
     vec2 g = grassGround(cell.z, cell.w, fr);
-    if (g.x >= 0.0) return g.x * grassCoverGate(g.y);
+    if (g.x >= 0.0) return ${grassGatedDensity('g')};
   }
   return ${GLSL_GRASS_BILINEAR};
 }

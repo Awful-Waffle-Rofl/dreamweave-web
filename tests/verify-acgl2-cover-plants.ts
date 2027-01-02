@@ -5,8 +5,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GRASS_VTX_VEC4 } from '../packages/acgl2/src/grass/contract.js';
+import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
 import {
-  COVER_GROUNDS, COVER_MAX_HEIGHT_M, COVER_TYPES, GLSL_COVER_HEIGHT, GLSL_COVER_NOISE_AT, coverExtraGround, coverMixedSource, coverRuleSource,
+  COVER_GROUNDS, COVER_MAX_HEIGHT_M, COVER_TYPES, GLSL_COVER_HEIGHT, GLSL_COVER_NOISE_AT, coverExtraGround, coverMixedSource, coverNothing, coverRuleSource,
 } from '../packages/acgl2/src/shaders/coverPlants.js';
 import { GLSL_DRAWN_GROUND, GLSL_GRASS_GROUND } from '../packages/acgl2/src/shaders/grassGround.js';
 import { COVER_KIND, coverPlaceSource } from '../packages/acgl2/src/shaders/groundCover.js';
@@ -150,7 +151,8 @@ describe('the drifts stand where the approved look had them, with no seam', () =
     }
   });
   it('the capture reads the drifts there', () => {
-    expect(count(coverPlaceSource(false).vertex, 'coverNoiseAt(vec2(u_gW.xy), wl)')).toBe(1);
+    // from the window's cell and the fraction in it, both of the stable place
+    expect(count(coverPlaceSource(false).vertex, 'coverNoiseAt(vec2(u_gW.xy + cc), sf * 24.0)')).toBe(1);
   });
 });
 
@@ -175,12 +177,29 @@ describe('the drawn ground is read with today\'s own text', () => {
     expect(count(v, 'if (!mixed) ro = 0.0;')).toBe(1); // and a cell without road vertices gets no road: today's density there
   });
 
-  it('the move of a road point is cut back to its own cell before it is applied, and the building cell is asked after it', () => {
-    const v = coverPlaceSource(false).vertex, cut = v.indexOf('shove = (clamp(fr + shove'), moved = v.indexOf('relCam += shove'), house = v.indexOf('].y > 0.5) { emitNothing(); return; }', moved);
+  it('the move of a road point is cut back to its own cell, strictly inside it, before it is applied', () => {
+    const v = coverPlaceSource(false).vertex, cut = v.indexOf('shove = (clamp(fr + shove'), moved = v.indexOf('relCam += shove');
     expect(cut).toBeGreaterThan(0);
-    expect(v.slice(cut, moved)).toContain('0.0005, 0.9995'); // strictly inside, so no point lands on a house's wall line
     expect(moved).toBeGreaterThan(cut);
-    expect(house).toBeGreaterThan(moved);
+    expect(v.slice(cut, moved)).toContain('0.0005, 0.9995'); // so the point stays in the cell the window read found to be no house's
+  });
+
+  it('whatever the capture decides it reads at the place worked out from the lattice\'s own numbers (acgl2-smoke-cover-looks.ts walks the camera over it)', () => {
+    const v = coverPlaceSource(false).vertex, main = v.slice(v.lastIndexOf('void main()'));
+    expect(main).toContain('vec2 at = ((vec2(wt) + jit) * spacing + mv) / 24.0;');
+    for (const read of ['ivec2 cc = clamp(ivec2(floor(at)) - u_gW.xy', 'float road = mix(mix(vSW.z, vSE.z, sf.x)', 'drawnGround(cell.z, cell.w, sf, ', 'vec2 q = sf + o / 24.0;', 'vec4 vNear = sf.y < 0.5']) expect(count(main, read), read).toBe(1);
+  });
+
+  it('a window with a block that is not loaded holds no more ground of the cover\'s own than its blocks do: a missing vertex is of no type', () => {
+    const snow = { heights: new Array<number>(81).fill(1), terrain: new Array<number>(81).fill(15 << 2) };
+    const src = { grassTerrain: (bx: number) => (bx === 101 ? null : snow), grassBuildingCell: () => false, grassGeneration: () => 1 };
+    const field = new GrassField();
+    field.updateCell(100 * 8 + 7, 100 * 8 + 4, src);
+    const types = new Set(Array.from({ length: GRASS_VTX_VEC4 }, (_, v) => field.data[v * 4 + 3]!));
+    expect([...types].sort((p, q) => p - q)).toEqual([-1, 15]); // the control: the window does reach into the missing block
+    expect(ALL).not.toContain(-1);
+    expect(coverExtraGround(field.data)).toBe(false);
+    expect(coverNothing(field.data, false)).toBe(true);
   });
 
   it('the capture reads it once a point, and the kinds of the table are COVER_KIND\'s', () => {

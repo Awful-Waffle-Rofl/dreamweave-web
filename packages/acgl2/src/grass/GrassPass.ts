@@ -36,7 +36,7 @@ import { GRASS_S, GRASS_W, grassBladeVerts, grassCardVerts, grassShellVerts } fr
 import { writeAnchorRel } from '../anchorRel.js';
 import { uniformOf } from '../gl/Locations.js';
 import { PLANT_PICTURE_UNIT } from '../gl/Units.js';
-import { coverExtraGround } from '../shaders/coverPlants.js';
+import { coverExtraGround, coverNothing } from '../shaders/coverPlants.js';
 import { CoverCapture } from './CoverCapture.js';
 import { PlantPictures } from './PlantPictures.js';
 
@@ -137,6 +137,8 @@ export class GrassPass {
   private dirty = true;
   /** The window holds road, bare rock or sand: ground cover then reads the drawn ground for the cells that do (shaders/coverPlants.ts). */
   private extraGround = false;
+  /** Nothing can grow anywhere in the window (coverNothing): ground cover neither captures nor draws. */
+  private nothing = false;
   private vao: WebGLVertexArrayObject | null = null;
   private ubo: WebGLBuffer | null = null;
   /** The pipelines by program (index) and alpha-to-coverage (0 = off, 1 = on), rebuilt only when that program's handle changes. */
@@ -225,7 +227,7 @@ export class GrassPass {
     const cx = Math.floor(ctr[0] / GRASS_CELL_M) | 0, cz = Math.floor(ctr[2] / GRASS_CELL_M) | 0; // int32: the window centre cell is a whole number everywhere it travels (no double field, no boxed argument)
     const h = anchored ? GRASS_WIN_HYST_CELLS : 0;
     if (!this.wSet || Math.abs(cx - this.wcx) > h || Math.abs(cz - this.wcz) > h) { this.wcx = cx; this.wcz = cz; this.wSet = true; }
-    if (field.updateCell(this.wcx, this.wcz, src)) { this.dirty = true; this.extraGround = coverExtraGround(field.data); } // cells, not the camera's doubles: see GrassField.updateCell
+    if (field.updateCell(this.wcx, this.wcz, src)) { this.dirty = true; this.extraGround = coverExtraGround(field.data); this.nothing = coverNothing(field.data, this.extraGround); } // cells, not the camera's doubles: see GrassField.updateCell
     const time = Number.isFinite(input.timeSec) ? input.timeSec : 0;
     const styled = input.style !== undefined;
     const def = styled ? grassStyleDef(input.style) : GRASS_STYLES[0]!;
@@ -251,7 +253,8 @@ export class GrassPass {
         if (d2.program !== 'grass') { this.stageStyled(this.layers[1]!, d2, null, cam, def); this.layerCount = 2; }
       }
     }
-    if (l0.prog === 'grassCover' && !this.picturesReady()) return 0; // staged, and nothing to draw: `n` stays 0 until the pictures are all there
+    // staged, and nothing to draw: `n` stays 0 until the pictures are all there, and where nothing can grow (snow, open water) the whole lattice would be empty records
+    if (l0.prog === 'grassCover' && (!this.picturesReady() || this.nothing)) return 0;
     for (let k = 0; k < this.layerCount; k++) { const l = this.layers[k]!; this.n += l.n; if (l.soft) this.soft = true; }
     return this.n;
   }

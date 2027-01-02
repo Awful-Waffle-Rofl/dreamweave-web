@@ -184,7 +184,10 @@ export const GLSL_GRASS_OFFSCREEN = `bool grassOffScreen(vec4 lo, vec4 hi, vec2 
 `;
 /** The length of the view's side planes, never too small: |row 0| + |row 3| and |row 1| + |row 3| of the clip transform (a side plane is row 3 plus or minus row 0 or row 1). */
 export const GRASS_VIEW_K = `vec2(length(vec3(u_viewProj[0].x, u_viewProj[1].x, u_viewProj[2].x)), length(vec3(u_viewProj[0].y, u_viewProj[1].y, u_viewProj[2].y))) + length(vec3(u_viewProj[0].w, u_viewProj[1].w, u_viewProj[2].w))`;
-/** How far from its ground point a card can draw, metres: its width plus three heights (the tallest card is 1.6 heights, and lean and sway stay under one). */
+/**
+ * How far from its ground point a card can draw, metres: its width plus three heights (the tallest card is 1.6 heights, and lean and sway stay under one), 1.54 m with the shipped card (0.4 + 3 x 0.38).
+ * Ground cover's view test uses it too, before a road patch moves: the largest move (0.68 m) and half the largest patch's diagonal (0.67 m) make 1.35 m (tests/verify-acgl2-ground-cover.ts).
+ */
 export const GRASS_CARD_REACH = `${gs(GRASS_S.k1)} + 3.0 * ${gu(GRASS_U.height)}`;
 
 // ---- the JS twins of GLSL_GRASS_VARY (for the tests; doubles where the shader has float32) ---------------------------------------------------------------------------------
@@ -274,17 +277,31 @@ void emitNothing() {
 }
 `;
 
-/** The window read of a point `rel` (metres relative to the lattice centre, the window offset's own origin): the cell, the fraction in it and the four corner vertices. Rejects (returns from main) outside the window or on a building cell. */
-const WINDOW_READ = `  vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
+/** The cell of the window a point is in and the fraction in it, from `cf` (window position in cells). */
+const CARD_CELL = `  ivec2 cc = ivec2(cf);
+  vec2 fr = cf - vec2(cc);
+`;
+/**
+ * The same for the ground-cover capture. `rel` is rebuilt every frame from the character's position and flickers in its last bits, so whatever the capture DECIDES (the cell, which texel is read, which
+ * ground is drawn there, which place is darkest) is taken from the lattice's own whole numbers and the plant's move, the same every frame and in every window: `at` is that place in world cells, `cc`
+ * its cell of the window and `sf` the fraction in it. `fr`, from `rel` and held inside the same cell, is for where the geometry goes. The two are a few millimetres apart at most.
+ */
+const COVER_CELL = `  vec2 at = ((vec2(wt) + jit) * spacing + mv) / ${f(GRASS_CELL_M)};
+  ivec2 cc = clamp(ivec2(floor(at)) - u_gW.xy, ivec2(0), ivec2(${GRASS_WIN_CELLS - 1}));
+  vec2 fr = clamp(cf - vec2(cc), 0.0, 1.0);
+  vec2 sf = fract(at);
+`;
+
+/** The window read of a point `rel` (metres relative to the lattice centre, the window offset's own origin): the cell (`cellAt`), the fraction in it and the four corner vertices. Rejects (returns from main) outside the window or on a building cell. */
+const windowRead = (cellAt: string): string => `  vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
   if (wl.x < 0.0 || wl.y < 0.0 || wl.x >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)} || wl.y >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)}) { emitNothing(); return; }
   vec2 cf = wl / ${f(GRASS_CELL_M)};
-  ivec2 cc = ivec2(cf);
-  vec2 fr = cf - vec2(cc);
-  vec4 cell = g_cell[cc.x + cc.y * ${GRASS_WIN_CELLS}];
+${cellAt}  vec4 cell = g_cell[cc.x + cc.y * ${GRASS_WIN_CELLS}];
   if (cell.y > 0.5) { emitNothing(); return; }
   int vi = cc.x + cc.y * ${GRASS_WIN_VERTS};
   vec4 vSW = g_vtx[vi], vSE = g_vtx[vi + 1], vNW = g_vtx[vi + ${GRASS_WIN_VERTS}], vNE = g_vtx[vi + ${GRASS_WIN_VERTS + 1}];
 `;
+const WINDOW_READ = windowRead(CARD_CELL);
 
 /** The lattice point from its number `index`: hash, jitter, distance from the lattice centre, and the radius reject. */
 const latticeText = (index: string): string => `  int side = u_gI.z;
@@ -300,7 +317,7 @@ const latticeText = (index: string): string => `  int side = u_gI.z;
 `;
 
 /** The cards' early rejects and their move into patches and clumps. `gate` is the thinning number the first reject reads (`rnd`, or less of it and another); `pre` is put in front of that reject. */
-const varyMoveText = (gate: string, pre = ''): string => `  float patch01 = 0.5; uint clump = 0u; float hv = ${gs(GRASS_S.varyHeight)};
+const varyMoveText = (gate: string, pre = '', keepMove = false): string => `  float patch01 = 0.5; uint clump = 0u; float hv = ${gs(GRASS_S.varyHeight)};
   // Out early: past the distance this point ends at on the densest ground, or out of view wherever the patches move it (GLSL_GRASS_OFFSCREEN).
   float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
 ${pre}  float farD = ${gu(GRASS_U.farDensity)}, band = ${gu(GRASS_U.band)};
@@ -310,9 +327,9 @@ ${pre}  float farD = ${gu(GRASS_U.farDensity)}, band = ${gu(GRASS_U.band)};
   float moveM = hv > 0.0 ? ${f(+GRASS_VARY_REACH.tiles.toFixed(3))} * ${gs(GRASS_S.varyPull)} * spacing + ${f(+GRASS_VARY_REACH.grad.toFixed(3))} * ${gs(GRASS_S.varyShift)} / ${gs(GRASS_S.varyPeriod)} : 0.0;
   vec2 own = rel + ${grassSlot2(GRASS_U.anchorX)};
   if (grassOffScreen(u_viewProj * vec4(own.x, float(u_gW.${COMP[GRASS_W.minY]}) - camY, own.y, 1.0), u_viewProj * vec4(own.x, float(u_gW.${COMP[GRASS_W.maxY]}) - camY, own.y, 1.0), viewK, reach + moveM)) { emitNothing(); return; }
-  if (hv > 0.0) { // cards in patches: every gate below reads the moved point; its distance is never less than its own
-    rel += varyPoint(wt, jit, (vec2(wt) + jit) * spacing, spacing, ${gs(GRASS_S.varyPeriod)}, ${gs(GRASS_S.varyShift)}, ${gs(GRASS_S.varyPull)}, patch01, clump);
-    dist = varyDist(dist, length(rel));
+${keepMove ? '  vec2 mv = vec2(0.0); // the move into the patch, kept: the decisions read the place from it and the lattice\'s own numbers\n' : ''}  if (hv > 0.0) { // cards in patches: every gate below reads the moved point; its distance is never less than its own
+    ${keepMove ? 'mv = ' : 'rel += '}varyPoint(wt, jit, (vec2(wt) + jit) * spacing, spacing, ${gs(GRASS_S.varyPeriod)}, ${gs(GRASS_S.varyShift)}, ${gs(GRASS_S.varyPull)}, patch01, clump);
+${keepMove ? '    rel += mv;\n' : ''}    dist = varyDist(dist, length(rel));
     if (dist >= radius) { emitNothing(); return; }
   }
 `;
@@ -473,7 +490,7 @@ export function grassCardPlant(index: 'gl_InstanceID' | 'gl_VertexID'): string {
 export function grassCoverPlace(): string {
   return `${latticeText('gl_VertexID')}${varyMoveText('(extra ? min(rnd, rr) : rnd)', `  float rr = u01(gHash(h0 ^ 0x6d2b79f5u));
   bool extra = ${gs(GRASS_S.coverExtra)} > 0.5;
-`)}${RELCAM}${WINDOW_READ}${ROAD_READ}`;
+`, true)}${RELCAM}${windowRead(COVER_CELL)}${ROAD_READ.replace(/\bfr\./g, 'sf.')}`;
 }
 
 /** The card's width `W`, metres (the size pair's second half). */

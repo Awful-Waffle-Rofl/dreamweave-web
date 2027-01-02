@@ -38,6 +38,8 @@ ${grounds.rock ? `  if (${anyOf(COVER_TYPES.rock)}) return 3.0;\n` : ''}${ground
 `;
 }
 
+/** The width of a patch of gravel, metres: `base + span * b`, `b` in 0..1. */
+export const COVER_GRAVEL_WIDTH_M = Object.freeze({ base: 0.55, span: 0.4 });
 /** Nothing stands taller than 0.8 m. */
 export const COVER_MAX_HEIGHT_M = 0.8;
 export const GLSL_COVER_HEIGHT = `float coverHeight(float size, float vary) {
@@ -67,6 +69,16 @@ export function coverExtraGround(data: ArrayLike<number>, grounds: Readonly<{ ro
   return false;
 }
 
+/**
+ * Whether nothing at all can stand in the window: no ground of the cover's own (`extra`, coverExtraGround) and no vertex of any grass density. The types a cell draws are among its corners', so every
+ * point of such a window is empty. Allocates nothing.
+ */
+export function coverNothing(data: ArrayLike<number>, extra: boolean): boolean {
+  if (extra) return false;
+  for (let v = 0; v < GRASS_VTX_VEC4; v++) if (data[v * 4 + 1]! > 0) return false;
+  return true;
+}
+
 /** A picture's first layer and variant count, as the table hands them to the draw. */
 const pic = (name: PlantPicture): string => `vec2(${f(PLANT_PICTURES[name].first)}, ${f(PLANT_PICTURES[name].count)})`;
 
@@ -87,7 +99,7 @@ float coverDrift(vec2 w, float period, vec2 off) {
 `;
 
 /**
- * `coverPlant(rule, ty, at, ro, a, b, c, tone, ...)`: the planting table of rules 1 (green ground's swaps), 2 (road), 3 (rock) and 4 (sand). `at` is the point in world metres (the noise of the drifts),
+ * `coverPlant(rule, ty, at, ro, a, b, c, tone, ...)`: the planting table of rules 1 (green ground's swaps), 2 (road), 3 (rock) and 4 (sand). `at` is the point in metres counted from world cell 1024 (coverNoiseAt; the noise of the drifts),
  * `a`, `b`, `c` the point's own random numbers, `tone` the ground texture's mean colour (rock). Out: `kind` (K_TUFT = today's tuft, whose size and colour the shared card text gives), `dens` (the density of
  * rules 2 to 4), `size` (height, width; gravel: width of the patch; stones: height, radius), `col`, `acc`, `pics` (first layer, count; 0 count = a solid). Needs vnoise and groundTone.
  */
@@ -97,7 +109,7 @@ ${GLSL_COVER_DRIFT}vec3 coverFlower(float pick) {
 }
 // A patch of gravel lying on the ground, or a single loose stone.
 void coverGravel(float b, float c, vec3 dark, vec3 light, out float kind, out vec2 size, out vec3 col, out vec3 acc, out vec2 pics) {
-  kind = K_GRAVEL; size = vec2(0.1, 0.55 + 0.4 * b); col = mix(dark, light, 0.25 * c); acc = light; pics = ${pic('gravel')};
+  kind = K_GRAVEL; size = vec2(0.1, ${f(COVER_GRAVEL_WIDTH_M.base)} + ${f(COVER_GRAVEL_WIDTH_M.span)} * b); col = mix(dark, light, 0.25 * c); acc = light; pics = ${pic('gravel')};
 }
 void coverStone(float kindIn, float radius, float c, vec3 shade, out float kind, out vec2 size, out vec3 col, out vec3 acc, out vec2 pics) {
   kind = kindIn; col = shade * (0.9 + 0.3 * c); acc = vec3(1.0); pics = vec2(0.0);
