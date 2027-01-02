@@ -67,6 +67,22 @@ describe('BUG.jump-through-ceiling — advanceAirborneFrame (the frame loop\'s a
     expect(f.velocityY).toBe(0);
   });
 
+  it('BUG.jump-false-ceiling: a slow frame that takes the head well past that floor still stops under it', () => {
+    // 13 m/s at 10 fps: the head goes from 3.09 to 4.24 in the second frame, past a floor at 3.2 with no ceiling face.
+    const around = { floorAtHead: () => 3.2, height: 1.835 };
+    const a = advanceAirborneFrame(0, 0, 13, [0.1], 0, G, around);
+    expect(a.ceilingHit).toBe(false);
+    const b = advanceAirborneFrame(0, a.offsetY, a.velocityY, [0.1], 0, G, around);
+    expect(b.ceilingHit).toBe(true);
+    expect(b.offsetY).toBeCloseTo(3.2 - 1.835, 6);
+  });
+
+  it('a slow frame up a ramp is not stopped by the ramp: its floor was under the head all along', () => {
+    const f = advanceAirborneFrame(0, 0, 13, [0.1], 0, G, { floorAtHead: () => 1.2, height: 1.835 });
+    expect(f.ceilingHit).toBe(false);
+    expect(f.offsetY).toBeGreaterThan(1.2);
+  });
+
   it('ceilingStop: only a rise asks', () => {
     expect(ceilingStop(1, 1, () => 0)).toBeNull();
     expect(ceilingStop(1, 0.5, () => 0)).toBeNull();
@@ -146,6 +162,18 @@ describe.skipIf(!DATS)('BUG.jump-through-ceiling — Mountain Keep (0x01D2), the
     expect(r.landed).toBe(true);
     expect(r.z).toBeCloseTo(0, 2);
     expect(r.cell).toBe(C(0x2a2));
+  });
+
+  /**
+   * BUG.jump-false-ceiling - a running jump in 0x01D201C0 with a storey's floor above it. Retail's physics (ACE's port,
+   * 30 Hz) takes the feet to z -2.55 before the head meets the ceiling; the head clamp stopped them at z -3.65, with that
+   * floor still 1.8 m over the head.
+   */
+  it('a jump under a storey\'s floor rises until the head is there, as retail (not 1.8 m short of it)', () => {
+    const r = liveFrames({ x: 67.9106, y: -20.4853, z: -5.995 }, { jump: { vx: 6.1643, vy: -2.9911, up: 11.2051 }, dt: 1 / 30 });
+    expect(Math.abs(r.peak - -2.55), `peak ${r.peak}`).toBeLessThan(0.3);
+    expect(r.landed).toBe(true);
+    expect(r.z).toBeCloseTo(-6, 1); // back on its own floor, not on the storey above
   });
 
   it('a gentle walking jump off the pit\'s ledge (0x01D202A6 → the air cell 0x01D202A7) falls to the floor below, not hanging at the ledge', () => {
