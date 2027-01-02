@@ -326,6 +326,11 @@ export class ParticleSystem {
     return sim.stopped && sim.particles.length === 0 && !sim.parentGone && !this.reaped && this.frameSource?.kind === 'record';
   }
 
+  /** No live particle, and none can come while the parent stays where it is (dreamweave/world/spentMissiles.ts). */
+  get isQuietAtRest(): boolean {
+    return this.sim.particles.length === 0 && !this.sim.canEmitAtRest();
+  }
+
   /** True once `reap` ran. */
   get isReaped(): boolean {
     return this.reaped;

@@ -129,6 +129,11 @@ export interface ObjectBlobGateDeps {
    * nothing. Absent: no revive.
    */
   reviveReleased?(guid: number, instanceSequence?: number): boolean;
+  /**
+   * True when the message is for a projectile the client dropped ahead of the server (dreamweave/world/spentMissiles.ts): it applies to nothing, so it
+   * is neither queued nor revived. `deleting`: the DeleteObject, which still runs its handler (the host's own bookkeeping).
+   */
+  droppedByUs?(guid: number, instanceSequence: number | undefined, deleting: boolean): boolean;
   /** Drop the kept record of a released object (the server deleted it; an older instance's delete keeps it). Absent: nothing kept. */
   forgetReleased?(guid: number, instanceSequence?: number): void;
   isNewer(a: number, b: number): boolean;
@@ -151,6 +156,7 @@ export function createObjectBlobGate(deps: ObjectBlobGateDeps): ObjectBlobGate {
       let instance = deps.worldInstance(guid);
       if (instance === null) {
         if (deps.knownWithoutWorldRecord(guid)) return false;
+        if (deps.droppedByUs?.(guid, instanceSequence, onUnknown === 'forget')) return onUnknown !== 'forget';
         // The delete itself still queues below, as retail's QueueBlobForObject does: only the kept record goes.
         if (onUnknown === 'forget') deps.forgetReleased?.(guid, instanceSequence);
         // The revive runs the create path, whose replay of what was queued

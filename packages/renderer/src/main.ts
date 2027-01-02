@@ -212,6 +212,7 @@ import { gpuParticlesReport, setGpuParticlesOverride } from './dreamweave/perf/g
 import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
 import { cellBoundsOn, cellBoundsOverride, setCellBoundsOverride } from './dreamweave/perf/cellBounds.js';
 import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
+import { droppedByUsGate, installSpentMissiles, wireSpentMissiles } from './dreamweave/world/spentMissiles.js';
 import { installMissileCourse, missileCourseStats, sweepScenery } from './dreamweave/world/missileCourse.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
@@ -10744,6 +10745,7 @@ async function main() {
     // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
     installActivityGate(serverObjectManager);
     installCrowdShapes(serverObjectManager);
+    installSpentMissiles(serverObjectManager);
     installMissileCourse(serverObjectManager);
     // dreamweave/perf/animLod.ts: the player's selected object and current target keep animating at any distance.
     installAnimLodExempt(serverObjectManager, () => selectedObjectId(), () => currentTargetGuid);
@@ -10892,6 +10894,8 @@ async function main() {
           'effects', picked.volume).catch(() => { /* decode failure */ });
       },
     });
+    wireSpentMissiles({ objects: serverObjectManager, scripts: physicsScriptPlayer, messages: pendingPlayScripts,
+      selected: () => selectedObjectId(), target: () => currentTargetGuid });
     // CORE.9.a — SETUP sky objects: the day-group timeline (SkyboxRenderer)
     // opens/closes their windows; each active one plays its Setup's
     // DefaultScript here (retail CPhysicsObj::makeObject → InitDefaults →
@@ -11493,6 +11497,7 @@ async function main() {
       // BUG.released-object-revive-behind-gate - the gate asks before it queues (see reviveReleased below).
       reviveReleased: (guid, instanceSequence) => reviveReleased(guid, instanceSequence),
       forgetReleased: (guid, instanceSequence) => serverObjectManager?.forgetReleased(guid, instanceSequence),
+      droppedByUs: droppedByUsGate(() => serverObjectManager),
       worldInstance: (guid) => {
         const o = serverObjectManager?.getObject(guid);
         return o ? o.instanceSequence : null;
@@ -18485,6 +18490,16 @@ async function main() {
         if (!serverObjectManager) return null;
         if (on !== undefined) installCrowdShapes(serverObjectManager, on);
         return serverObjectManager.crowdShapes;
+      },
+      /**
+       * dreamweave/world/spentMissiles.ts: hit projectiles with nothing left to show are dropped ahead of the server's delete. true / false sets it now,
+       * null returns to `?spentmissiles=`; no argument reads it. Also the projectiles dropped and the guids remembered. null = no world yet.
+       */
+      setSpentMissiles: (on?: boolean | null) => {
+        if (!serverObjectManager) return null;
+        if (on !== undefined) installSpentMissiles(serverObjectManager, on);
+        const m = serverObjectManager.droppedMissiles;
+        return { on: serverObjectManager.spentMissiles, drops: m.drops, remembered: m.remembered };
       },
       /**
        * dreamweave/world/missileCourse.ts: a flying missile lists what it can meet once (the same results for less work).

@@ -12,6 +12,7 @@ import {
   type RecorderDeps, type Recording, type SceneObject,
 } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
 import { missileCourseOn } from '../packages/renderer/src/dreamweave/world/missileCourse.js';
+import { spentMissilesOn } from '../packages/renderer/src/dreamweave/world/spentMissiles.js';
 import { perfViewChatHandled, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.js';
 import { FRAME_PHASES, HandlerMeter, PHASE, FramePhaseTimer } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { WorldReporter } from '../packages/renderer/src/telemetry/WorldReporter.js';
@@ -311,8 +312,9 @@ describe('/perfview record: the numbers', () => {
 });
 
 describe('/perfview record: the switches it stores', () => {
-  it('names the missile course switch', () => {
+  it('names the projectile switches', () => {
     expect(pageSwitches().missilecourse).toBe(missileCourseOn());
+    expect(pageSwitches().spentmissiles).toBe(spentMissilesOn());
   });
 });
 

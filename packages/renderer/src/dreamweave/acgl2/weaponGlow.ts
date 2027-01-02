@@ -10,7 +10,7 @@
  *    equipment list first (what the item panel shows), then the item's server-object mirror (`uiEffects`, set by updates), then what CreateObject sent (`wireUiEffects`)
  *    (weaponLights.ts:73-74, `weaponUiEffects`). The held copies are looked at every WEAPON_SCAN_FRAMES frames (weaponLights.ts:40, used at :159); the light's POSITION is acgl2's, which poses it with the item every frame.
  *  - A launched missile is no longer held: it is a server object of its own, and it keeps the light it had in the hand (owner report 2026-12-04, "Projectile in flight loses its glow").
- *    The host's `liveProjectiles` (tracked projectiles that still have the Missile bit, so a landed one goes dark) is read EVERY frame (weaponLights.ts:180-198, `collectMissiles`: a missile lives well under
+ *    The host's `liveProjectiles` (tracked projectiles that still have the Missile bit and are not NoDraw, so a hit one goes dark at the hit) is read EVERY frame (weaponLights.ts:180-198, `collectMissiles`: a missile lives well under
  *    a second, a scan every 15 frames would light it late), the light at the missile's own origin.
  *
  * The switch: `record.weaponGain` (glowHost.ts writes it: 0 while the `lights` effect is off). At 0 the adapter gives acgl2 nothing and takes back what it gave, so a frame with the effect
@@ -54,7 +54,7 @@ export interface WeaponGlowSources {
   ownItemUiEffects(guid: number): number | undefined;
   /** The server object of a wielded item (its UiEffects as the host mirrored them), or undefined (an item the host holds no object for). */
   objectOf(guid: number): { readonly uiEffects?: number; readonly wireUiEffects?: number } | undefined;
-  /** The missiles in flight (ServerObjectManager.liveProjectileObjects). An array, so the every-frame read builds no iterator; the host passes `NO_MISSILES` when it has none. */
+  /** The drawn missiles in flight (ServerObjectManager.liveProjectileObjects: a NoDraw one is not listed). An array, so the every-frame read builds no iterator; the host passes `NO_MISSILES` when it has none. */
   liveProjectiles(): ReadonlyArray<WeaponGlowMissile>;
 }
 

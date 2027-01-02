@@ -23,6 +23,7 @@ import { offCameraParticlesOn } from './offCameraParticles.js';
 import { gpuParticlesOn } from './gpuParticles.js';
 import { crowdShapesOn } from '../world/standingCollision.js';
 import { missileCourseOn } from '../world/missileCourse.js';
+import { spentMissilesOn } from '../world/spentMissiles.js';
 
 export const RECORD_SECONDS = 10;
 /** Rows are sized for this frame rate over the whole recording. */
@@ -61,7 +62,7 @@ export function recordedDispatch<E>(next: (e: E) => void): (e: E) => void {
 /** The page's perf switches as they stand (the ones that change how much of a crowd is worked on). */
 export function pageSwitches(): Record<string, boolean | number> {
   return {
-    crowdshapes: crowdShapesOn(), missilecourse: missileCourseOn(), offcamerapose: offCameraPoseOn(), particlecull: particleDrawCullOn(), particlefreeze: particleViewFreezeOn(),
+    crowdshapes: crowdShapesOn(), missilecourse: missileCourseOn(), spentmissiles: spentMissilesOn(), offcamerapose: offCameraPoseOn(), particlecull: particleDrawCullOn(), particlefreeze: particleViewFreezeOn(),
     dungeoncellflood: dungeonCellFloodOn(), unreachedemitters: unreachedEmittersOn(), effectsfrozen: effectsFrozenCheapOn(), offcameraparticles: offCameraParticlesOn(), gpuparticles: gpuParticlesOn(), animLodDistanceM: animLodDistance(),
   };
 }

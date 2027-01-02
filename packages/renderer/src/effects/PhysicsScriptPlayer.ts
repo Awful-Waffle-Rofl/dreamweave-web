@@ -24,6 +24,7 @@ import { isStaticAnchor } from './ScriptAnchors.js';
 import { skyAnchorInfo, type SkyAnchorFrame } from './SkyAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
 import { heldCopyInfo, holderRecordOf } from '../models/HeldRecords.js';
+import { emittersFinished } from '../dreamweave/world/spentMissiles.js';
 import { setCopyObjectTranslucency, setCopyPartMaterial, setCopyPartTranslucency, type HeldCopyShape } from '../models/HeldCopyState.js';
 
 /**
@@ -253,6 +254,8 @@ export class PhysicsScriptPlayer {
    * StopParticle that missed its Hidden emitters left the bubbles running.)
    */
   private pendingEmitters: Map<ObjectRecord, Map<number, { stopped: boolean; cancelled: boolean }>> = new Map();
+  /** Every emitter still waiting for its files, with or without an emitter id (`effectsFinished`). */
+  private awaiting = new Map<ObjectRecord, Set<object>>();
   /**
    * The live three-built emitters of the sky cell's objects (the sink's, acgl2's, are not in it). The Environs fog override reaches acgl2's sky
    * particle layers through the sky frame input (`FrameInput.sky.fogOverrideActive`), not through here.
@@ -660,6 +663,16 @@ export class PhysicsScriptPlayer {
     return (this.states.get(anchor)?.scripts ?? []).map(d => d.script);
   }
 
+  /** dreamweave/world/spentMissiles.ts: nothing on `anchor` is queued, waiting for files, or able to draw again; `moving`: its object turns or falls. */
+  effectsFinished(anchor: ObjectRecord, moving = false): boolean {
+    this.fresh(anchor);
+    const st = this.states.get(anchor);
+    if (st && (st.scripts.length > 0 || st.hooks.length > 0)) return false;
+    return !this.awaiting.has(anchor)
+      && emittersFinished(this.objectSystems.get(anchor), moving)
+      && emittersFinished(this.emittersById.get(anchor)?.values(), moving);
+  }
+
   /** Cancel everything targeting the given anchor (e.g. when the object unloads). */
   stopForAnchor(anchor: ObjectRecord): void {
     this.born.delete(anchor);
@@ -667,6 +680,7 @@ export class PhysicsScriptPlayer {
     this.suspendedAnchors.delete(anchor);
     // ~CPhysicsObj: its script manager and hook list (pending CallPES included) go.
     this.states.delete(anchor);
+    this.awaiting.delete(anchor);
     this.omegaAnchors.delete(anchor);
     this.omegaAxes.delete(anchor);
     const systems = this.objectSystems.get(anchor);
@@ -827,7 +841,10 @@ export class PhysicsScriptPlayer {
         slots.set(emitterId, slot);
       }
       const born = anchor.epoch;
+      const waiting = this.awaiting.get(anchor) ?? new Set<object>();
+      this.awaiting.set(anchor, waiting.add(slot));
       const settle = (): void => {
+        if (waiting.delete(slot) && waiting.size === 0 && this.awaiting.get(anchor) === waiting) this.awaiting.delete(anchor);
         // FX.pending-emitter-orphaned-by-rebuild — the object may have been rebuilt meanwhile: the record is the same one, and its node now is the new mesh.
         const slots = this.pendingEmitters.get(anchor);
         if (slots?.get(emitterId) === slot) {

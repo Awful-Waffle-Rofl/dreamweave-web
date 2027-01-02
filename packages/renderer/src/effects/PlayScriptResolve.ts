@@ -197,9 +197,12 @@ export type QueuedBlobOutcome = { played: true } | { played: false; reason: stri
 export class PendingPlayScripts {
   private readonly byGuid = new Map<number, Array<{ at: number; retry: () => unknown; ready?: () => boolean }>>();
 
+  /** Guids whose plays are not parked: a projectile the client dropped ahead of the server (dreamweave/world/spentMissiles.ts). */
+  discards: ((guid: number) => boolean) | null = null;
+
   /** Park a play that found no object; returns true when it was queued. */
   park(outcome: QueuedBlobOutcome, guid: number, retry: () => unknown, now: number): boolean {
-    if (outcome.played || outcome.reason !== 'no-object') return false;
+    if (outcome.played || outcome.reason !== 'no-object' || this.discards?.(guid)) return false;
     this.queue(guid, retry, now);
     return true;
   }
