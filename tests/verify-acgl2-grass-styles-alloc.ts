@@ -32,6 +32,8 @@ describe('styled passive grass: nothing per frame', () => {
     const style = src.style;
     it(`${src.label}: a frame with grass allocates no more than one without (paired), still and walking, with a positive control`, () => {
       const r = rig();
+      const meadow = { heights: new Array<number>(81).fill(1), terrain: new Array<number>(81).fill(1 << 2) }; // one object: the read allocates nothing
+      r.w.grassTerrain = () => meadow; // the rig has no block loaded, where ground cover draws nothing
       const target = { framebuffer: null, width: 640, height: 480 } as never;
       const f = frame([30, 5, 20]);
       const input = { ...f, grass: null as GrassInput | null };
