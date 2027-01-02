@@ -486,6 +486,37 @@ const RISE_STEP_M = 0.05;
 /** riseLimit: a face stops the rise when its normal points down by more than this (cos): ceilings, not walls. */
 const RISE_GRAZE = 0.1;
 
+/** A BSP source as DungeonCollision.bodySources hands it out: the fields a body test reads. */
+export interface BodyBsp {
+  readonly bsp: CollisionBSPNode;
+  readonly origin: { x: number; y: number; z: number };
+  readonly quat: { w: number; x: number; y: number; z: number };
+  readonly blockOffsetX: number;
+  readonly blockOffsetY: number;
+  readonly scale: number;
+  readonly building: boolean;
+}
+
+/**
+ * What a body at one spot can collide with (DungeonCollision.bodySources). Caller-owned and refilled on every call.
+ * Keys run parallel to their obstacles; a lent shape (`guests`) has the key ''.
+ */
+export interface BodySources {
+  bsps: BodyBsp[];
+  spheres: SphereObstacle[];
+  sphereKeys: CollisionKey[];
+  cylinders: CylinderObstacle[];
+  cylinderKeys: CollisionKey[];
+  /** The landscape's land cells are in the body's cell array (reachesLandCells). */
+  land: boolean;
+  /** SPHEREPATH::hits_interior_cell, computed only when a building shell is among the sources. */
+  interior: boolean;
+}
+
+export function createBodySources(): BodySources {
+  return { bsps: [], spheres: [], sphereKeys: [], cylinders: [], cylinderKeys: [], land: true, interior: false };
+}
+
 /** The terrain under (x, z) (three.js world): height, Y-up plane normal, wade depth. */
 export type TerrainLandingSource = (x: number, z: number) => {
   height: number;
@@ -2189,6 +2220,63 @@ export class DungeonCollision {
       }
     }
     return false;
+  }
+
+  /** Obstacle object -> key, filled for bodySources (the maps are keyed the other way round). */
+  private readonly obstacleKeys = new WeakMap<object, CollisionKey>();
+  private obstacleKey(entry: object, all: ReadonlyMap<CollisionKey, object>): CollisionKey {
+    let key = this.obstacleKeys.get(entry);
+    if (key === undefined) {
+      for (const [k, v] of all) this.obstacleKeys.set(v, k);
+      key = this.obstacleKeys.get(entry) ?? '';
+    }
+    return key;
+  }
+
+  /**
+   * The sources in scope of the player's body spheres with the feet at (x, feetY, z) (three.js world: feetY is height),
+   * for a caller that runs its own tests over them (AirborneBody). BSPs within `reach` of the spot, obstacles within
+   * `reach` past their own radius, in registration order, except that the BSPs of the env cell `first` (the body's
+   * current cell: CTransition::transitional_insert @ 0050b6f0 tests it before the others) come first, then those of
+   * the cells its portals lead to. Fills and returns `out`. Reads only: the scope lookup's cell hint is put back, so
+   * no later query of the player's differs for this one having run.
+   */
+  bodySources(x: number, z: number, feetY: number, reach: number, out: BodySources, first = 0): BodySources {
+    const savedShell = this.lastShellCell;
+    if (first) this.lastShellCell = first;
+    const scope = this.scopeFor(this.bodySphereHeights.map((h) => ({ x, y: z, z: feetY + h })), this.bodySphereRadius, this.bodyCell);
+    this.lastShellCell = savedShell;
+    out.bsps.length = out.spheres.length = out.sphereKeys.length = out.cylinders.length = out.cylinderKeys.length = 0;
+    out.land = scope.land;
+    out.interior = false;
+    let building = false;
+    for (const cell of this.cellsNear(x, z, reach)) {
+      if (scoped(cell) && !this.inScope(cell, scope)) continue;
+      building ||= cell.building;
+      out.bsps.push(cell);
+    }
+    if (first && out.bsps.length > 1) {
+      const next = this.envCells.get(first >>> 0)?.neighbors ?? [];
+      const rank = (c: CellCollision): number => {
+        if (c.envCellId === first) return 0;
+        const i = next.indexOf(c.envCellId);
+        return i < 0 ? next.length + 1 : i + 1;
+      };
+      (out.bsps as CellCollision[]).sort((a, b) => rank(a) - rank(b));
+    }
+    const pad = reach + this.maxObstacleRadius;
+    for (const s of this.spheresAt(x, z, pad)) {
+      if (scoped(s) && !this.inScope(s, scope)) continue;
+      out.spheres.push(s);
+      out.sphereKeys.push(this.obstacleKey(s, this.spheres));
+    }
+    for (const c of this.cylindersAt(x, z, pad)) {
+      if (scoped(c) && !this.inScope(c, scope)) continue;
+      out.cylinders.push(c);
+      out.cylinderKeys.push(this.obstacleKey(c, this.cylinders));
+    }
+    if (building) out.interior = this.hitsInteriorCell(x, z, feetY);
+    return out;
   }
 
   /**
