@@ -18,6 +18,9 @@ import { GRASS_CELL_M, GRASS_CELL_OFFSET, GRASS_DEFAULTS, GRASS_WIN_CELLS, GRASS
 import { COVER_POINT_BYTES, coverPlaceSource } from '../../packages/acgl2/src/shaders/groundCover.js';
 import { GRASS_ROOT_SINK, grassHash, grassTerrainHeight, grassTerrainSlope, grassU01 } from '../../packages/acgl2/src/shaders/grass.js';
 import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
+import { PLANT_PICTURES } from '../../packages/acgl2/src/shaders/plantPictures.js';
+import { COVER_META, COVER_KIND } from '../../packages/acgl2/src/shaders/groundCover.js';
+import { coverLookCases } from './acgl2-smoke-cover-looks.js';
 
 interface CoverResult { name: string; samples: never[]; ok: boolean; note?: string }
 
@@ -178,7 +181,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       return { y: grassTerrainHeight(sw, nw, se, ne, split, fx, fz) - CAMY, slope: [s[0] / GRASS_CELL_M, s[1] / GRASS_CELL_M] };
     };
 
-    let drawn = 0, empty = 0, disagree = 0, shifted = 0, sloped = 0, leaning = 0, otherWords = 0, ground = 0, slopeOff = 0, nearGrow = 0;
+    let swapped = 0, drawn = 0, empty = 0, disagree = 0, shifted = 0, sloped = 0, leaning = 0, otherWords = 0, ground = 0, slopeOff = 0, nearGrow = 0;
     const worst: Record<string, number> = {};
     for (let i = 0; i < points; i++) {
       const d = differences(i, i);
@@ -187,26 +190,31 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       if (rec[r + 3]! <= 0) { empty++; if (words.subarray(r, r + 16).some((w) => w !== 0)) otherWords++; continue; }
       drawn++;
       if (Math.hypot(rec[r]!, rec[r + 2]!) < input.radiusM / 2) nearGrow = Math.max(nearGrow, rec[r + 15]!); // no anchor: the lattice centre is the camera
-      for (const [k, v] of Object.entries(d)) worst[k] = Math.max(worst[k] ?? 0, v);
+      // green ground swaps some tufts for other green plants: those stand where the card program's do, at their own size and colour
+      const tuft = (words[r + 11]! & 255) === COVER_KIND.blades && words[r + 11]! >>> COVER_META.layerShift === PLANT_PICTURES.short.first + 1;
+      if (!tuft) swapped++;
+      for (const [k, v] of Object.entries(d)) if (tuft || k === 'root' || k === 'fade') worst[k] = Math.max(worst[k] ?? 0, v); // the shadow footprint, and so the light, goes with the width
       const slope = halves(words[r + 6]!), want = terrain(i);
       ground = Math.max(ground, Math.abs(want.y - rec[r + 1]!));
       slopeOff = Math.max(slopeOff, Math.abs(slope[0] - want.slope[0]), Math.abs(slope[1] - want.slope[1]));
       if (Math.abs(slope[0]) + Math.abs(slope[1]) > 0.02) sloped++;
       const lean = halves(words[r + 5]!);
       if (Math.hypot(lean[0], lean[1]) > 0.05) leaning++;
-      // the words of the looks that are not blades: kind 0, head 0, no layer, a white accent
+      // today's tuft: kind blades, the short picture's variant count and first layer, a white accent
       const accent = [halves(words[r + 9]!)[1], ...halves(words[r + 10]!)];
-      if (words[r + 11] !== 0 || accent.some((v) => v !== 1)) otherWords++;
+      const meta = (COVER_KIND.blades | (PLANT_PICTURES.short.count << COVER_META.headShift) | ((PLANT_PICTURES.short.first + 1) << COVER_META.layerShift)) >>> 0;
+      if (tuft && (words[r + 11] !== meta || accent.some((v) => v !== 1))) otherWords++;
+      if (!tuft) continue;
       const next = differences(i, (i + 1) % points);
       if (next === null || Object.entries(next).some(([k, v]) => v > LIMIT[k]!)) shifted++;
     }
     const note = `${drawn} plants, ${empty} empty, of ${points}; worst ${Object.entries(worst).map(([k, v]) => `${k} ${v.toExponential(1)}`).join(', ')}`;
     results.push({ name: `${tag}: a plant in exactly the places where the card program draws one`, samples: [], ok: disagree === 0, note: `${disagree} disagree` });
-    results.push({ name: `${tag}: control - plants and empty points both, on slopes and in leaning clumps`, samples: [], ok: drawn > 100 && empty > 50 && sloped > 30 && leaning > 10, note: `${drawn} plants, ${empty} empty, ${sloped} sloped, ${leaning} leaning` });
+    results.push({ name: `${tag}: control - plants and empty points both, on slopes and in leaning clumps`, samples: [], ok: drawn > 100 && empty > 50 && sloped > 30 && leaning > 10 && swapped > 0 && drawn - swapped > 100, note: `${drawn} plants (${swapped} swapped for another kind), ${empty} empty, ${sloped} sloped, ${leaning} leaning` });
     results.push({ name: `${tag}: root, height, width, style height, facing, lean, colour, light and fade are the card program's`, samples: [], ok: drawn > 0 && Object.entries(LIMIT).every(([k, l]) => worst[k]! <= l), note });
     results.push({ name: `${tag}: a plant near the centre stores a full grow (above 0.99; the card's fade saturates at 0.5 and cannot tell)`, samples: [], ok: nearGrow > 0.99, note: `${nearGrow.toFixed(4)}` });
-    results.push({ name: `${tag}: control - the comparison fails against the neighbouring point`, samples: [], ok: shifted > drawn * 0.8, note: `${shifted} of ${drawn} differ` });
-    results.push({ name: `${tag}: the root height and the slope are the terrain triangle's; empty records are all zero, blades carry a white accent and no kind, head or layer`, samples: [], ok: ground < 1e-4 && slopeOff < 1e-3 && otherWords === 0, note: `height ${ground.toExponential(1)}, slope ${slopeOff.toExponential(1)}, ${otherWords} other` });
+    results.push({ name: `${tag}: control - the comparison fails against the neighbouring point`, samples: [], ok: shifted > (drawn - swapped) * 0.8, note: `${shifted} of ${drawn - swapped} differ` });
+    results.push({ name: `${tag}: the root height and the slope are the terrain triangle's; empty records are all zero, today\'s tufts carry a white accent and the short picture`, samples: [], ok: ground < 1e-4 && slopeOff < 1e-3 && otherWords === 0, note: `height ${ground.toExponential(1)}, slope ${slopeOff.toExponential(1)}, ${otherWords} other` });
     records.set(receive, rec);
     record.dispose(); corners.dispose(); pass.dispose(); cardSet.dispose(); placeSet.dispose();
     err(`${tag}: dispose`);
@@ -221,11 +229,21 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
     results.push({ name: 'ground cover capture with the shadow receiver: control - the plants under the caster are darker in the record and the others are not', samples: [], ok: darker > 30 && same > 30, note: `${darker} darker, ${same} unchanged` });
   }
   results.push(...drawnAreaCases());
+  results.push(...coverLookCases(gl, a, inner.executor, errors));
   a.dispose();
   return results;
 
-  /** Look 9 against look 8 in one pose, through GrassPass: the covered area and tiles. */
+  /**
+   * Look 9 against look 8 in one pose, through GrassPass: the covered area and tiles. With green ground's swaps for other green plants taken out of the capture, so that the two draw the same
+   * plants, today's tufts (the swaps change the silhouette by design; the planting cases of acgl2-smoke-cover-looks.ts cover them).
+   */
   function drawnAreaCases(): CoverResult[] {
+    const tuftsOnly = <T extends { name: string; vertex: string }>(p: T): T => {
+      if (p.name !== 'grassPlace') return p;
+      const swap = /\n {4}if \(!\([^\n]*\)\) return;\n/g;
+      if (p.vertex.match(swap)?.length !== 1) throw new Error('tuftsOnly: the capture does not hold the green swaps gate once');
+      return { ...p, vertex: p.vertex.replace(swap, '\n    return;\n') };
+    };
     const SIZE = 256, TILE = 16, C45 = Math.SQRT1_2, K = 1 / 40;
     canvas.width = SIZE; canvas.height = SIZE;
     const eye = [BX * 192 + 96, 24, BY * 192 + 96];
@@ -247,7 +265,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       const view = [1 / halfM, 0, 0, 0, 0, C45 / halfM, -K * C45, 0, 0, C45 / halfM, K * C45, 0, 0, 0, 0, 1];
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.radiusM = 16; input.density = 2; input.wind = 0;
-      const set = new ProgramSet(gl!, a.caps, grassProgramSources(grassProgramsNeeded(input), false));
+      const set = new ProgramSet(gl!, a.caps, grassProgramSources(grassProgramsNeeded(input), false).map(tuftsOnly));
       const fail = set.finish();
       const covered = new Uint8Array(SIZE * SIZE);
       if (fail !== null) { set.dispose(); return { covered, n: 0, bright: 0, edge: 'none', fail }; }

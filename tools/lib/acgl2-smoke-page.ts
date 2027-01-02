@@ -30,6 +30,7 @@ import { coverCaptureCases } from './acgl2-smoke-cover.js';
 import { landOverlayUvJs } from '../../packages/acgl2/src/shaders/grassGround.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
+import { coverMixedSource, coverRuleSource } from '../../packages/acgl2/src/shaders/coverPlants.js';
 import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
 import { grassProgramSources, type ProgramSource } from '../../packages/acgl2/src/shaders/index.js';
 import { preGlowGrass } from '../../tests/_harness/preGlowGrass.js';
@@ -63,6 +64,16 @@ function prime(a: Acgl2, pass: GrassPass, input: ReturnType<typeof grassInputFor
   if (input.style !== GRASS_DEFAULT_STYLE) return;
   a.invalidateGlState(); // the scenarios bind with raw GL between draws: as a host does before a frame
   for (let i = 0; i < 64; i++) if (pass.stage(input, cam, src) > 0) return;
+}
+/** The ground-cover capture with the rock and sand looks switched off. */
+function grassOnly<T extends { vertex: string }>(p: T): T {
+  const off = { rock: false, sand: false };
+  let vertex = p.vertex;
+  for (const [on, without_] of [[coverRuleSource(), coverRuleSource(off)], [coverMixedSource(), coverMixedSource(off)]] as const) {
+    if (!vertex.includes(on)) throw new Error('grassOnly: the capture does not hold that text');
+    vertex = vertex.replace(on, without_);
+  }
+  return { ...p, vertex };
 }
 const CAPTURE_GLOW_LINE = '  light += grassGlow(vec3(relCam.x, gy - u_g[1].z, relCam.y), nrm);\n';
 /** `text` without `piece`, which it must hold exactly once. */
@@ -995,7 +1006,9 @@ function main(): unknown {
       input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.fadeBandM = 2; input.farDensity = 1;
       if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; } // fat blades: at 0.75 m a pixel a 6 cm blade would hardly cover one
       const progs = grassProgramsNeeded(input);
-      const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
+      // ground cover also puts stones and dry tufts on bare rock: this scenario asks where the GRASS stands, so that look is switched off by its own one value (the planting cases of acgl2-smoke-cover-looks.ts cover it on)
+      const sources = grassProgramSources(progs, false).map((p) => (p.name === 'grassPlace' ? grassOnly(p) : p));
+      const set = new ProgramSet(gl, a.caps, sources);
       const fail = set.finish();
       const tag = `style ${style} (${progs.join('+')})`;
       results.push({ name: `grass placement ${tag}: the grass programs that read the land's textures link on this driver`, samples: [], ok: fail === null, note: fail ?? 'ok' });

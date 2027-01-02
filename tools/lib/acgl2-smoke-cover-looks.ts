@@ -1,0 +1,275 @@
+/**
+ * Real-GL cases for ground cover's looks, part of tools/lib/acgl2-smoke-page.ts (through acgl2-smoke-cover.ts).
+ *
+ * First, the planting: a small scene captured through GrassPass over hand made land layers (one ground at a time, every cell the same), and the records read back. Each ground holds only its kinds, a
+ * building cell holds none, snow and ice hold nothing even under a road, every picture plant carries its own picture's first layer and variant count, and nothing is taller than 0.8 m.
+ *
+ * Second, the draw: each kind alone (tools/lib/acgl2-cover-rig.ts), seen from above at 45 degrees at four scales with both soft edges, against the same records drawn with 16 samples a pixel from the
+ * pictures' sharpest mip. Covered area and brightness: a sparse picture must not thin out or vanish at a distance.
+ */
+import type { Acgl2 } from '../../packages/acgl2/src/index.js';
+import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
+import { BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, CELL_TEXELS_PER_BLOCK } from '../../packages/acgl2/src/gl/Capabilities.js';
+import { TEX_UNIT_ALPHA, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_TERRAIN } from '../../packages/acgl2/src/gl/Units.js';
+import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
+import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
+import { GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, type GrassTerrainSource } from '../../packages/acgl2/src/grass/contract.js';
+import { GLSL_CARD_RESOLVE } from '../../packages/acgl2/src/shaders/grassStyles.js';
+import { COVER_KIND, COVER_META, COVER_POINT_BYTES, GLSL_COVER_LOOKUP } from '../../packages/acgl2/src/shaders/groundCover.js';
+import { PLANT_PICTURES, type PlantPicture } from '../../packages/acgl2/src/shaders/plantPictures.js';
+import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
+import { COVER_SPECIMENS, CoverRig, coverRecords, coverSpots, type EdgeMode } from './acgl2-cover-rig.js';
+
+interface LookResult { name: string; samples: never[]; ok: boolean; note?: string }
+type Executor = ConstructorParameters<typeof GrassPass>[0]['executor'];
+
+const ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+const frameBase = { view: ident, proj: ident, sunDir: [0.48, 0.64, 0.6], sunColor: [0.8, 0.7, 0.6], ambient: [0.3, 0.35, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: true };
+
+const K = COVER_KIND;
+/** The kinds a ground may hold, and the ones it must. */
+export interface CoverGround { name: string; type: number; road: 'none' | 'full' | 'edge'; may: readonly number[]; must: readonly number[] }
+export const COVER_SCENE_GROUNDS: ReadonlyArray<CoverGround> = [
+  { name: 'green', type: 1, road: 'none', may: [K.blades, K.flower, K.clover, K.broad, K.fern], must: [K.blades, K.flower, K.clover, K.broad, K.fern] },
+  { name: 'marsh', type: 4, road: 'none', may: [K.blades], must: [K.blades] },
+  { name: 'mossy rock', type: 14, road: 'none', may: [K.blades], must: [K.blades] },
+  { name: 'road on green', type: 1, road: 'full', may: [K.gravel, K.stone], must: [K.gravel, K.stone] },
+  { name: 'road\'s edge on green', type: 1, road: 'edge', may: [K.blades, K.flower, K.clover, K.broad, K.fern, K.gravel, K.stone], must: [K.blades, K.gravel, K.stone] },
+  { name: 'bare rock', type: 13, road: 'none', may: [K.blades, K.twig, K.stone, K.pebbles], must: [K.blades, K.twig, K.stone, K.pebbles] },
+  { name: 'sand', type: 10, road: 'none', may: [K.brush, K.gravel, K.stone], must: [K.brush, K.gravel, K.stone] },
+  { name: 'snow under a road', type: 15, road: 'full', may: [], must: [] },
+  { name: 'snow', type: 15, road: 'none', may: [], must: [] },
+  { name: 'ice under a road', type: 2, road: 'full', may: [], must: [] },
+];
+const PICTURES_OF: Readonly<Record<number, readonly PlantPicture[]>> = {
+  [K.blades]: ['short', 'seed', 'dry'], [K.flower]: ['flower'], [K.clover]: ['clover', 'cloverHead'], [K.broad]: ['broad'], [K.fern]: ['fern'], [K.twig]: ['twig'], [K.brush]: ['brush'], [K.gravel]: ['gravel'],
+};
+/** Metres, the building cell's square relative to the camera (the cell north east of it). */
+const HOUSE = [0, 24] as const;
+
+/**
+ * The small scene of the planting cases: one block of land every cell of which is the same ground, read through hand made land textures. `capture` runs GrassPass over it and returns the records, camera
+ * relative (the camera 20 m over the ground). The contact sheet of a review draws them too.
+ */
+export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Executor, errors: string[]) {
+  const canvas = gl.canvas as HTMLCanvasElement;
+  const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
+  const BX = 100, BY = 100, eye = [BX * 192 + 96, 30, BY * 192 + 96];
+  canvas.width = 64; canvas.height = 64;
+  // hand made land textures (the alpha map's alpha 0.8: an opacity of 0.2, a road's soft edge) in the land program's formats: one block, every cell the same
+  const texture = (unit: number, target: number, set: () => void): WebGLTexture => {
+    const t = gl.createTexture()!;
+    gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(target, t); set();
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    return t;
+  };
+  const nearest = (target: number): void => { gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST); };
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  const blocks = texture(TEX_UNIT_BLOCKS, gl.TEXTURE_2D, () => {
+    const d = new Float32Array(BLOCK_TEX_WIDTH * 4); d[3] = 8;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BLOCK_TEX_WIDTH, 1, 0, gl.RGBA, gl.FLOAT, d); nearest(gl.TEXTURE_2D);
+  });
+  const cellData = new Uint32Array(CELL_BLOCKS_PER_ROW * CELL_TEXELS_PER_BLOCK * 4);
+  const cells = texture(TEX_UNIT_CELLS, gl.TEXTURE_2D, () => {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, CELL_BLOCKS_PER_ROW * CELL_TEXELS_PER_BLOCK, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, cellData); nearest(gl.TEXTURE_2D);
+  });
+  const alpha = texture(TEX_UNIT_ALPHA, gl.TEXTURE_2D_ARRAY, () => {
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 204])); nearest(gl.TEXTURE_2D_ARRAY);
+  });
+  // layer 0 the ground, layer 1 the road: light stones with a dark quarter, so the road step has a joint to find
+  const terr = texture(TEX_UNIT_TERRAIN, gl.TEXTURE_2D_ARRAY, () => {
+    const side = 16, d = new Uint8Array(side * side * 2 * 4);
+    for (let i = 0; i < side * side * 2; i++) { const road = i >= side * side, dark = road && (i % side) < 4; d.set(road ? (dark ? [40, 36, 30, 255] : [170, 160, 140, 255]) : [130, 112, 92, 255], i * 4); }
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, side, side, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
+  });
+  const bindLand = (): void => {
+    for (const [unit, target, t] of [[TEX_UNIT_BLOCKS, gl.TEXTURE_2D, blocks], [TEX_UNIT_CELLS, gl.TEXTURE_2D, cells], [TEX_UNIT_ALPHA, gl.TEXTURE_2D_ARRAY, alpha], [TEX_UNIT_TERRAIN, gl.TEXTURE_2D_ARRAY, terr]] as const) {
+      gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(target, t);
+    }
+    a.invalidateGlState();
+  };
+
+  /** The records of one ground, with or without the house, plant height knob `heightM`. */
+  const capture = (g: CoverGround, house: boolean, heightM: number): { f: Float32Array; u: Uint32Array; fail: string | null } => {
+    // the cells' packed layers (world-geom packCellLayers): t0 = (type and flags, overlays, overlay 3 | road layer + 1, base layer + 1), t1 = (alphas, alpha 3 | road alpha, ..)
+    const full = g.road === 'full', edge = g.road === 'edge';
+    for (let c = 0; c < 64; c++) {
+      cellData.set([g.type | (full ? 1 << 5 : 0) | (edge ? 1 << 9 : 0), 0, g.road === 'none' ? 0 : 2 << 16, 1, 0, edge ? 1 << 16 : 0, 0, 0], c * 8);
+    }
+    gl.activeTexture(gl.TEXTURE0 + TEX_UNIT_CELLS); gl.bindTexture(gl.TEXTURE_2D, cells);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_BLOCKS_PER_ROW * CELL_TEXELS_PER_BLOCK, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, cellData);
+    a.invalidateGlState();
+    // at a road's edge every other vertex column is road, so each cell has road bits
+    const block = { heights: new Array<number>(81).fill(10), terrain: Array.from({ length: 81 }, (_, i) => (g.type << 2) | (full || (edge && Math.floor(i / 9) % 2 === 0) ? 1 : 0)) };
+    const src: GrassTerrainSource = { grassTerrain: () => block, grassBuildingCell: (bx, by, cx, cy) => house && bx === BX && by === BY && cx === 4 && cy === 4, grassGeneration: () => 1, grassBlockSlot: () => 0 };
+    const input = grassInputForStyle(9, { ...GRASS_DEFAULTS, timeSec: 0 });
+    input.radiusM = 40; input.density = 2; input.wind = 0; input.heightM = heightM;
+    const set = new ProgramSet(gl, a.caps, grassProgramSources(grassProgramsNeeded(input), false));
+    const fail = set.finish();
+    if (fail !== null) { set.dispose(); return { f: new Float32Array(0), u: new Uint32Array(0), fail }; }
+    const pass = new GrassPass({ gl, cache: a.cache, executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); bindLand(); } });
+    a.invalidateGlState();
+    for (let i = 0; i < 64 && pass.stage(input, eye, src) === 0; i++);
+    const points = pass.stage(input, eye, src);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, 64, 64); a.invalidateGlState();
+    // x and z to screen at 48 m to the edge, so the whole lattice is in view
+    a.ubos!.update({ ...frameBase, proj: [1 / 48, 0, 0, 0, 0, 0, -1 / 64, 0, 0, 1 / 48, 0, 0, 0, 0, 0, 1] } as never, [0, 0, 0], 1, eye);
+    a.lightTable.reset(eye); a.lights!.update(a.lightTable);
+    pass.draw(0);
+    const bytes = new ArrayBuffer(points * COVER_POINT_BYTES);
+    a.cache.bindVertexArray((pass as unknown as { capture: { vao: WebGLVertexArrayObject } }).capture.vao);
+    const buffer = gl.getVertexAttrib(0, gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) as WebGLBuffer;
+    a.cache.bindVertexArray(null);
+    gl.bindBuffer(gl.COPY_READ_BUFFER, buffer);
+    gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, new Uint8Array(bytes));
+    gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+    pass.dispose(); set.dispose();
+    a.invalidateGlState();
+    err(`ground cover planting, ${g.name}`);
+    return { f: new Float32Array(bytes), u: new Uint32Array(bytes), fail: null };
+  };
+
+  const dispose = (): void => {
+  for (const [unit, t] of [[TEX_UNIT_BLOCKS, blocks], [TEX_UNIT_CELLS, cells], [TEX_UNIT_ALPHA, alpha], [TEX_UNIT_TERRAIN, terr]] as const) { gl.activeTexture(gl.TEXTURE0 + unit); gl.deleteTexture(t); }
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  a.invalidateGlState();
+  };
+  return { capture, bindLand, dispose };
+}
+
+export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: Executor, errors: string[]): LookResult[] {
+  const canvas = gl.canvas as HTMLCanvasElement;
+  const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
+  return [...plantingCases(), ...drawCases()];
+
+  function plantingCases(): LookResult[] {
+    const out: LookResult[] = [];
+    const scene = coverScene(gl, a, executor, errors);
+    const { capture } = scene;
+    const names = Object.entries(COVER_KIND);
+    const kindName = (k: number): string => names.find(([, v]) => v === k)?.[0] ?? `kind ${k}`;
+    for (const g of COVER_SCENE_GROUNDS) {
+      const { f, u, fail } = capture(g, true, GRASS_DEFAULTS.heightM);
+      const held = new Map<number, number>();
+      let plants = 0, inHouse = 0, wrongPicture = 0, tallest = 0;
+      for (let r = 0; r < f.length; r += 16) {
+        if (!(f[r + 3]! > 0)) continue;
+        plants++;
+        tallest = Math.max(tallest, f[r + 3]!);
+        const x = f[r]!, z = f[r + 2]!;
+        if (x > HOUSE[0] && x < HOUSE[1] && z > HOUSE[0] && z < HOUSE[1]) inHouse++;
+        const meta = u[r + 11]!, kind = meta & 255, head = (meta >>> COVER_META.headShift) & 255, layer1 = meta >>> COVER_META.layerShift;
+        held.set(kind, (held.get(kind) ?? 0) + 1);
+        const pictures = PICTURES_OF[kind];
+        if (pictures ? !pictures.some((p) => PLANT_PICTURES[p].first + 1 === layer1 && PLANT_PICTURES[p].count === head)
+          : head !== 0 || layer1 !== (g.name === 'bare rock' || g.name === 'sand' ? 1 : 0)) wrongPicture++;
+      }
+      const note = `${fail ?? ''}${plants} plants: ${[...held].sort((p, q) => p[0] - q[0]).map(([k, n]) => `${kindName(k)} ${n}`).join(', ')}; tallest ${tallest.toFixed(3)} m`;
+      out.push({ name: `ground cover planting, ${g.name}: only its own kinds${g.must.length ? ', all of them' : ', nothing at all'}`, samples: [], ok: fail === null && [...held.keys()].every((k) => g.may.includes(k)) && g.must.every((k) => (held.get(k) ?? 0) > 0) && (g.may.length > 0) === (plants > 0), note });
+      out.push({ name: `ground cover planting, ${g.name}: no plant of any kind in the building cell`, samples: [], ok: fail === null && inHouse === 0, note: `${inHouse} in it` });
+      out.push({ name: `ground cover planting, ${g.name}: every plant carries its own picture's first layer and variant count, a solid the ground's layer on rock and sand and none elsewhere`, samples: [], ok: fail === null && wrongPicture === 0, note: `${wrongPicture} wrong` });
+      if (g.name === 'road\'s edge on green') {
+        const stony = (held.get(K.gravel) ?? 0) + (held.get(K.stone) ?? 0), share = stony / Math.max(plants, 1);
+        out.push({ name: 'ground cover planting, road\'s edge on green: gravel and stones take a share of the points, not all', samples: [], ok: share > 0.4 && share < 0.8, note: share.toFixed(3) });
+      }
+      if (g.name === 'green' || g.name === 'sand') {
+        const control = capture(g, false, GRASS_DEFAULTS.heightM);
+        let there = 0;
+        for (let r = 0; r < control.f.length; r += 16) if (control.f[r + 3]! > 0 && control.f[r]! > HOUSE[0] && control.f[r]! < HOUSE[1] && control.f[r + 2]! > HOUSE[0] && control.f[r + 2]! < HOUSE[1]) there++;
+        out.push({ name: `ground cover planting, ${g.name}: control - without the house that square holds plants`, samples: [], ok: there > 20, note: `${there}` });
+        const tall = capture(g, true, 3);
+        let max = 0;
+        for (let r = 0; r < tall.f.length; r += 16) max = Math.max(max, tall.f[r + 3]!);
+        out.push({ name: `ground cover planting, ${g.name}: nothing stands taller than 0.8 m, with the height knob at 3 m`, samples: [], ok: max <= 0.8 + 1e-6 && max > (g.name === 'green' ? 0.79 : 0.2), note: max.toFixed(4) });
+      }
+    }
+    scene.dispose();
+    return out;
+  }
+
+  /** Each kind alone against the same records with 16 samples a pixel from the sharpest mip. */
+  function drawCases(): LookResult[] {
+    const SIZE = 256, SUPER = 4, C45 = Math.SQRT1_2, KZ = 1 / 40;
+    canvas.width = 64; canvas.height = 64;
+    const rig = new CoverRig(gl as WebGL2RenderingContext, a, executor, (fragment) => {
+      const ref = fragment.replace(GLSL_COVER_LOOKUP, '  vec4 pic = textureLod(u_plants, vec3(v_uv, v_layer), 0.0);\n  if (pic.a < 0.5) discard;\n  float a = 1.0, lift = 1.0;\n').replace(GLSL_CARD_RESOLVE, '');
+      if (ref === fragment) throw new Error('the reference fragment did not change');
+      return ref;
+    });
+    if (rig.fail !== null) return [{ name: 'ground cover draw per kind: the programs link', samples: [], ok: false, note: rig.fail }];
+    const target = (side: number, samples: number): { fb: WebGLFramebuffer; done: () => void } => {
+      const fb = gl.createFramebuffer()!, rbs: WebGLRenderbuffer[] = [];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      for (const [format, at] of [[gl.RGBA8, gl.COLOR_ATTACHMENT0], [gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]] as const) {
+        const rb = gl.createRenderbuffer()!; rbs.push(rb); gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+        if (samples > 0) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, side, side); else gl.renderbufferStorage(gl.RENDERBUFFER, format, side, side);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, rb);
+      }
+      return { fb, done: () => { gl.deleteFramebuffer(fb); for (const rb of rbs) gl.deleteRenderbuffer(rb); } };
+    };
+    const big = target(SIZE * SUPER, 0), one = target(SIZE, 0), multi = target(SIZE, 4), resolved = target(SIZE, 0);
+
+    /** Coverage (a covered sample takes the draw's colour, the rest the clear colour: black, then white) and the light of the covered part, in pixels of the SIZE canvas. */
+    const measure = (records: ArrayBuffer, halfM: number, mode: EdgeMode, reference: boolean): { area: number; light: number } => {
+      const side = reference ? SIZE * SUPER : SIZE;
+      const view = [1 / halfM, 0, 0, 0, 0, C45 / halfM, -KZ * C45, 0, 0, C45 / halfM, KZ * C45, 0, 0, 0, 0, 1];
+      const px = [new Uint8Array(side * side * 4), new Uint8Array(side * side * 4)];
+      for (const [bg, into] of [[0, px[0]!], [1, px[1]!]] as const) {
+        const fb = reference ? big.fb : mode === 'a2c' ? multi.fb : one.fb;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(0, 0, side, side); gl.disable(gl.SCISSOR_TEST); gl.colorMask(true, true, true, true);
+        gl.depthMask(true); gl.clearColor(bg, bg, bg, 1); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        a.invalidateGlState();
+        a.ubos!.update({ ...frameBase, view } as never, [0, 0, 0], 1, [0, 0, 0]);
+        rig.draw(records, mode, reference);
+        if (!reference && mode === 'a2c') {
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, multi.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, resolved.fb);
+          gl.blitFramebuffer(0, 0, SIZE, SIZE, 0, 0, SIZE, SIZE, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, resolved.fb);
+        }
+        gl.readPixels(0, 0, side, side, gl.RGBA, gl.UNSIGNED_BYTE, into);
+      }
+      let area = 0, light = 0;
+      for (let i = 0; i < side * side * 4; i += 4) {
+        const black = (px[0]![i]! + px[0]![i + 1]! + px[0]![i + 2]!) / 3, white = (px[1]![i]! + px[1]![i + 1]! + px[1]![i + 2]!) / 3;
+        area += 1 - (white - black) / 255;
+        light += black;
+      }
+      const per = reference ? SUPER * SUPER : 1;
+      return { area: area / per, light: light / per };
+    };
+
+    const out: LookResult[] = [];
+    for (const s of COVER_SPECIMENS.filter((k) => k.picture !== null)) {
+      for (const ppm of [161, 51, 13, 6] as const) {
+        const halfM = SIZE / 2 / ppm, step = Math.max(s.w * 1.15, 0.6);
+        const records = coverRecords(s, coverSpots(Math.max(2, Math.floor((2 * halfM) / step)), step));
+        const truth = measure(records, halfM, 'dither', true);
+        for (const mode of ['a2c', 'dither'] as const) {
+          const got = measure(records, halfM, mode, false);
+          const area = got.area / Math.max(truth.area, 1), bright = (got.light / Math.max(got.area, 1)) / (truth.light / Math.max(truth.area, 1));
+          const lo = AREA_FLOOR[s.name] ?? 0.7, hi = AREA_CEIL[s.name]!;
+          out.push({
+            name: `ground cover ${s.name} at ${ppm} px/m, ${mode}: covers ${lo} to ${hi} of the area of the many-sample reference, at ${BRIGHT[0]} to ${BRIGHT[1]} of its brightness`,
+            samples: [], ok: truth.area > 50 && area >= lo && area <= hi && bright >= BRIGHT[0] && bright <= BRIGHT[1],
+            note: `area ${area.toFixed(3)} (reference ${truth.area.toFixed(0)} px), brightness ${bright.toFixed(3)}`,
+          });
+        }
+      }
+    }
+    big.done(); one.done(); multi.done(); resolved.done();
+    rig.dispose();
+    err('ground cover draw per kind');
+    return out;
+  }
+}
+
+/**
+ * Lowest and highest covered area as a share of the reference's, and the same for the brightness. The floor is what matters: no picture may thin out or vanish at a distance. Above 1 is the pictures'
+ * own floor on the width of a thin shape at the coarse mips (the cards never draw a blade thinner than a pixel), largest for blades far away; the ceilings are measured values with a little room.
+ */
+/** With the small-card corrections of a blade put on them, the sparse pictures fall under their floor (gravel 0.33 at 6 px/m, a twig 0.55, dry brush 0.72). */
+const AREA_FLOOR: Readonly<Record<string, number>> = { gravel: 0.8, brush: 0.78, twig: 0.7, flower: 0.9 };
+const AREA_CEIL: Readonly<Record<string, number>> = { tuft: 3.7, seed: 3, dry: 4.8, flower: 3.3, clover: 4.6, cloverHead: 3.8, broad: 1.6, fern: 1.6, twig: 2.3, brush: 2.2, gravel: 2.3 };
+const BRIGHT = [0.6, 1.55] as const;
