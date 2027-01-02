@@ -11,13 +11,13 @@
  * the tunnel's TAS_TUNNEL_CONTINUE / FADE_OUT, as it did in retail.
  *
  * The tests drive the shipped smartBoxPhysicsSteps (main.ts feeds the
- * gate's isHolding into it) through the shipped fall integration.
+ * gate's isHolding into it) through the shipped airborne flight, one step per
+ * physics chunk as the frame loop does.
  */
 import { describe, it, expect } from 'vitest';
 import { smartBoxPhysicsSteps, physicsQuantumSteps, MAX_QUANTUM } from '@ac/shared';
-import { advanceAirborne } from '../packages/renderer/src/world/fallPhysics.js';
-
-const G = -9.8;
+import { AirFlight } from '../packages/renderer/src/player/AirborneFrame.js';
+import { airPose, flySteps, openAir } from './_harness/openAir.js';
 
 describe('smartBoxPhysicsSteps — no CPhysics::UseTime while blocking_for_cells', () => {
   it('a held frame integrates nothing', () => {
@@ -34,23 +34,20 @@ describe('smartBoxPhysicsSteps — no CPhysics::UseTime while blocking_for_cells
 
   it('a body in mid-air stays put through a 3 s hold, then falls once the hold ends', () => {
     // 180 frames at 60 fps held by the gate: no fall at the spot the teleport left.
-    let offsetY = 0;
-    let vy = 0;
+    const env = openAir(0);
+    const flight = new AirFlight();
+    let pose = airPose(100);
     for (let i = 0; i < 180; i++) {
-      const r = advanceAirborne(100, offsetY, vy, smartBoxPhysicsSteps(1 / 60, true), 0, G);
-      offsetY = r.offsetY;
-      vy = r.velocityY;
+      pose = flySteps(flight, env, pose, smartBoxPhysicsSteps(1 / 60, true)).pose;
     }
-    expect(offsetY).toBe(0);
-    expect(vy).toBe(0);
+    expect(pose.feetY - 100).toBe(0);
+    expect(pose.vy).toBe(0);
     // Released (tunnel continue / fade-out): gravity runs again.
     for (let i = 0; i < 60; i++) {
-      const r = advanceAirborne(100, offsetY, vy, smartBoxPhysicsSteps(1 / 60, false), 0, G);
-      offsetY = r.offsetY;
-      vy = r.velocityY;
+      pose = flySteps(flight, env, pose, smartBoxPhysicsSteps(1 / 60, false)).pose;
     }
-    // One second of free fall: 0.5 · 9.8 · 1² = 4.9 m (integrated per frame).
-    expect(offsetY).toBeCloseTo(-4.9, 0);
-    expect(vy).toBeCloseTo(-9.8, 6);
+    // One second of free fall: 0.5 · 9.8 · 1² = 4.9 m (integrated per air step).
+    expect(pose.feetY - 100).toBeCloseTo(-4.9, 0);
+    expect(pose.vy).toBeCloseTo(-9.8, 6);
   });
 });

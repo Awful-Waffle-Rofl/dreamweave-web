@@ -18,7 +18,6 @@ import {
 import {
   stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementStepState,
 } from '../packages/renderer/src/player/OutdoorMovement.js';
-import { advanceAirborne } from '../packages/renderer/src/world/fallPhysics.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { TerrainCollision } from '../packages/shared/src/physics/TerrainCollision.js';
 import { WaterMap } from '../packages/shared/src/physics/WaterMap.js';
@@ -238,18 +237,6 @@ describe('the frame loop: a slide ends on the walkable below, or stuck in a crea
     expect(r.events).toEqual(['leave', 'hit']);
     expect(r.contact.stuck).toBe(true);
     expect(Math.abs(r.x - (X0 + 96))).toBeLessThan(2);
-  });
-});
-
-describe('advanceAirborne — the landing velocity a slide inherits', () => {
-  it('reports the vertical velocity at the landing chunk', () => {
-    const r = advanceAirborne(10, 0, 0, [0.5], 9, -9.8);
-    expect(r.landed).toBe(true);
-    expect(r.velocityY).toBe(0);
-    expect(r.impactVelocityY).toBeCloseTo(-4.9, 9);
-  });
-  it('is 0 while still in the air', () => {
-    expect(advanceAirborne(10, 0, 5, [0.1], 0, -9.8).impactVelocityY).toBe(0);
   });
 });
 

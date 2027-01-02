@@ -10,8 +10,8 @@
  *   cell-scoped search), the planner's the floor under a point anywhere below: over Mountain Keep's pit it planned
  *   three of the twenty jumps down to −12 where the live body lands on the −6 floor's edge.
  *
- * Now simulateFlight runs the frame loop's own order through the shipped functions (the collided airborne step, the
- * frame's ground — main.ts bodyGroundY, the function the frame loop calls — advanceAirborneFrame with the ceiling,
+ * Now simulateFlight runs the frame loop's own order through the shipped functions (the airborne sweep,
+ * player/AirborneFrame.plannedFlight; the frame's ground, main.ts bodyGroundY, the function the frame loop calls;
  * landingGroundVelocity and the coast through stepPlayerMovement's groundVelocity, losesContact), and returns where
  * the body comes to rest. tests/_harness/liveFrames.ts is main.ts's frame order over the real cells; the two agree.
  *

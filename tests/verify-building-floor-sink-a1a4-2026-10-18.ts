@@ -25,8 +25,9 @@
  *
  * Behavioural: the shipped outdoorGroundY, DungeonCollision and
  * stepPlayerMovement over the real cell DAT (tests/_harness/a9b4-world.ts
- * buildLandblockWorld), with main.ts's frame order for the vertical
- * (traceGroundAlongPath → losesContact → advanceAirborneFrame). The same house
+ * buildLandblockWorld), with main.ts's frame order (AirFlight.step while the
+ * body is in the air, stepPlayerMovement while it stands, then
+ * traceGroundAlongPath → losesContact). The same house
  * and cellar are in the Dark Majesty and 1999 DATs; those run when present.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -34,7 +35,8 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { outdoorGroundY, traceGroundAlongPath, floorSearchFromY, type OutdoorGroundSources } from '../packages/renderer/src/world/outdoorGround.js';
 import { stepPlayerMovement, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
-import { losesContact, advanceAirborneFrame, airborneReferenceY } from '../packages/renderer/src/world/fallPhysics.js';
+import { losesContact, airborneReferenceY } from '../packages/renderer/src/world/fallPhysics.js';
+import { AirFlight, playerAirEnvironment, type AirEnvironment } from '../packages/renderer/src/player/AirborneFrame.js';
 import type { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { DAT_PATHS } from './_harness/dat.js';
 
@@ -82,6 +84,7 @@ for (const era of ERAS) {
     let dc: DungeonCollision;
     let probeGround: OutdoorGroundSources;
     let bodyGround: OutdoorGroundSources;
+    let air: AirEnvironment;
 
     beforeAll(async () => {
       const { buildLandblockWorld } = await import('./_harness/a9b4-world.js');
@@ -92,49 +95,66 @@ for (const era of ERAS) {
       probeGround = { terrainHeight: (x, z) => services.terrain.getHeightAt(x, z), floorHeight: (x, z, y) => dc.getFloorHeight(x, z, y), cellAt };
       bodyGround = { ...probeGround, floorHeight: (x, z, y) => dc.getBodyFloorHeight(x, z, y, services.stepDownHeight) };
       (services as { groundAt?: MovementServices['groundAt'] }).groundAt = (x, z, y) => outdoorGroundY(probeGround, x, z, y);
+      air = playerAirEnvironment({
+        inDungeon: false, dungeonCollision: null, outdoorCollision: dc, dungeonFloorY: 0, services, objects: null,
+        terrain: (x, z) => {
+          const height = services.terrain.getHeightAt(x, z);
+          return height === null ? null : { height, normal: services.terrain.getTriangleNormalAt(x, z) ?? { x: 0, y: 1, z: 0 } };
+        },
+      });
     }, 180_000);
 
     /**
      * Run toward each local waypoint in turn at `speed` m/s, `chunks` physics
      * chunks of `dt` per frame, as main.ts's frame loop moves and follows the
-     * floor (no creatures). Returns every frame's feet height, position and cell.
+     * floor (no creatures). Returns every frame's feet height, position, cell
+     * and whether the body was in the air.
      */
     function walk(x0: number, y0: number, legs: [number, number][], opts: { speed?: number; dt?: number; chunks?: number; seconds?: number; floor?: number } = {}) {
       const { speed = 4.5, dt = 1 / 60, chunks = 1, seconds = 6 } = opts;
       let x = OX + x0, z = OY + y0;
       let last = opts.floor ?? (outdoorGroundY(bodyGround, x, z, TERRAIN) as number);
-      let air = false, base = 0, off = 0, vy = 0, jvx = 0, jvz = 0;
+      let airborne = false, feetY = last, vx = 0, vy = 0, vz = 0;
       let prevGrounded: number | null = last;
       services.slide!.slidingNormal = null;
-      const frames: { x: number; y: number; feet: number; cell: number }[] = [];
+      const flight = new AirFlight();
+      const frames: { x: number; y: number; feet: number; cell: number; airborne: boolean }[] = [];
       let leg = 0;
       for (let t = 0; t < seconds && leg < legs.length; t += dt * chunks) {
         const dx = OX + legs[leg][0] - x, dz = OY + legs[leg][1] - z, d = Math.hypot(dx, dz);
         if (d < 0.3) { leg++; continue; }
         const preX = x, preZ = z;
+        let touchedDownAt: { x: number; z: number } | null = null;
         for (let c = 0; c < chunks; c++) {
-          const st = stepPlayerMovement({ x, z, floorY: airborneReferenceY(air, base, off, last), inDungeon: false, airborne: air, jumpVelocityX: jvx, jumpVelocityZ: jvz },
-            (dx / d) * speed * dt, (dz / d) * speed * dt, dt, services);
-          x = st.x; z = st.z;
+          if (airborne) {
+            const r = flight.step({ x, z, feetY, vx, vy, vz, cell: dc.findCellContaining(x, z, feetY + dc.lowerSphereHeight, 0) }, dt, air);
+            x = r.x; z = r.z; feetY = r.feetY; vx = r.vx; vy = r.vy; vz = r.vz;
+            if (r.touchdown) {
+              airborne = false;
+              touchedDownAt = { x: r.touchdown.x, z: r.touchdown.z };
+              last = prevGrounded = r.touchdown.feetY;
+            }
+          } else {
+            const st = stepPlayerMovement({ x, z, floorY: last, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 },
+              (dx / d) * speed * dt, (dz / d) * speed * dt, dt, services);
+            x = st.x; z = st.z;
+          }
         }
-        const from = floorSearchFromY(null, airborneReferenceY(air, base, off, last), dc.lastStepUp);
-        const g = traceGroundAlongPath((px, pz, fy) => outdoorGroundY(bodyGround, px, pz, fy), preX, preZ, x, z, from, dc.transitionSphereRadius);
-        const groundY = g ?? 0;
-        last = groundY;
-        if (!air && losesContact(prevGrounded, g, services.stepDownHeight)) {
-          air = true; base = prevGrounded as number; off = 0; vy = 0;
-          jvx = (x - preX) / (dt * chunks); jvz = (z - preZ) / (dt * chunks);
+        if (!airborne) {
+          const from = floorSearchFromY(null, airborneReferenceY(false, 0, 0, last), dc.lastStepUp);
+          const start = touchedDownAt ?? { x: preX, z: preZ };
+          const g = flight.ground(x, z, air, () => traceGroundAlongPath(
+            (px, pz, fy) => outdoorGroundY(bodyGround, px, pz, fy), start.x, start.z, x, z, from, dc.transitionSphereRadius)).ground;
+          last = g ?? 0;
+          if (losesContact(prevGrounded, g, services.stepDownHeight)) {
+            airborne = true; flight.reset();
+            feetY = prevGrounded as number; vy = 0;
+            vx = (x - preX) / (dt * chunks); vz = (z - preZ) / (dt * chunks);
+          }
+          prevGrounded = airborne || g === null ? null : last;
         }
-        prevGrounded = air || g === null ? null : groundY;
-        if (air) {
-          const r = advanceAirborneFrame(base, off, vy, new Array(chunks).fill(dt), groundY, -9.8, {
-            riseLimit: (a, b) => dc.riseLimit(x, z, a, b), floorAtHead: (h) => services.groundAt!(x, z, h), height: dc.playerHeight,
-          });
-          off = r.offsetY; vy = r.velocityY;
-          if (r.landed) { air = false; off = 0; vy = 0; jvx = 0; jvz = 0; }
-        }
-        const feet = air ? base + off : groundY;
-        frames.push({ x: x - OX, y: z - OY, feet, cell: dc.findCellContaining(x, z, feet + dc.lowerSphereHeight, 0) });
+        const feet = airborne ? feetY : last;
+        frames.push({ x: x - OX, y: z - OY, feet, cell: dc.findCellContaining(x, z, feet + dc.lowerSphereHeight, 0), airborne });
       }
       return frames;
     }
@@ -171,6 +191,9 @@ for (const era of ERAS) {
       // From inside the jeweler's room (0x11A, floor 50.04) out through the doorway and across the yard over the cellar.
       const f = walk(130.1, 125.9, [[129.0, 127.0], [128.0, 128.1], [126.5, 129.5], [124.5, 131.0]], { floor: SHOP_FLOOR });
       expect(Math.min(...f.map((s) => s.feet))).toBeGreaterThan(TERRAIN - 0.05);
+      // The airborne sweep lands on the terrain, so a ground wrongly found down in the cellar no longer shows in the
+      // feet height alone: the body must also never leave the ground.
+      expect(f.filter((s) => s.airborne)).toEqual([]);
       expect((f[0].cell & 0xffff)).toBe(0x11a);
       expect(f.every((s) => ![0x11e, 0x11f, 0x120].includes(s.cell & 0xffff))).toBe(true);
       const end = f.at(-1)!;
@@ -184,6 +207,7 @@ for (const era of ERAS) {
       for (const opts of [{}, { dt: 0.1, chunks: 3 }, { dt: 0.1, chunks: 10 }]) {
         const f = walk(119, 128, [[125.3, 135.6]], opts);
         expect(Math.min(...f.map((s) => s.feet))).toBeGreaterThan(TERRAIN - 0.05);
+        expect(f.filter((s) => s.airborne)).toEqual([]);
         expect(f.every((s) => s.cell === 0)).toBe(true);
         const end = f.at(-1)!;
         // ACE: blocked at (123.63, 133.58), z 50.01, land cell 0xA1A4002E.
@@ -192,6 +216,7 @@ for (const era of ERAS) {
       // ACE walks (121, 131) → (126, 131.5) on the terrain the whole way.
       const across = walk(121, 131, [[126, 131.5]]);
       expect(Math.min(...across.map((s) => s.feet))).toBeGreaterThan(TERRAIN - 0.05);
+      expect(across.filter((s) => s.airborne)).toEqual([]);
       expect(Math.hypot(across.at(-1)!.x - 126, across.at(-1)!.y - 131.5)).toBeLessThan(0.5);
     });
 

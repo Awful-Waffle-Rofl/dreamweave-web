@@ -151,32 +151,6 @@ export function jumpSkillWithStamina(jumpSkill: number, staminaCurrent: number):
 }
 
 /**
- * Advance one airborne integration step.
- *
- * ACE PhysicsObj.cs:1854-1858 (UpdatePositionInternal):
- *   position += Velocity * quantum + Acceleration * 0.5 * quantum²
- *   Velocity += Acceleration * quantum
- *
- * Exact for constant gravity at any step size, unlike semi-implicit Euler
- * (v += g·dt first, then y += v·dt), which undershoots the peak by ~v0·dt/2 —
- * a 33% height loss at 12fps (FAITHFUL.596). `gravity` is ACE
- * PhysicsGlobals.Gravity = -9.8 (the launch formula's 19.6 is 2g, not g).
- *
- * @returns the stepped height and vertical velocity
- */
-export function integrateAirborneStep(
-  y: number,
-  velocityY: number,
-  dt: number,
-  gravity = -9.8,
-): { y: number; velocityY: number } {
-  return {
-    y: y + velocityY * dt + gravity * 0.5 * dt * dt,
-    velocityY: velocityY + gravity * dt,
-  };
-}
-
-/**
  * Calculate stamina cost for jumping (PvE).
  *
  * ACE formula: ceil((burden + 0.5) * power * 8.0 + 2.0)

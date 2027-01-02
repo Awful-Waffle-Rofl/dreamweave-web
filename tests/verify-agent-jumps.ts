@@ -2,13 +2,13 @@
  * AGENT.walk-drops-jumps — the jump physics walk_to plans with
  * (packages/renderer/src/agent/jumpPlan.ts): ACE's fall damage, the safe drop
  * height, a flight through a small world, the charge time, and the client's
- * in-air collision height and head clamp (world/fallPhysics.ts).
+ * in-air collision height (world/fallPhysics.ts).
  */
 import { describe, expect, it } from 'vitest';
 import { getJumpVelocity } from '@ac/shared';
 import { ACE_FALL_MODEL, FALL_SPEED_MARGIN, LANDING_MARGIN_M, dropDamage, expectedFallDamage, fallBudget, fallDamage, fallModelFor, gdleFallModel, jumpOptions, reaimJump, safeDropHeight, simulateFlight, stableLanding, type JumpKit } from '../packages/renderer/src/agent/jumpPlan.ts';
 import { flightCrossesDisk } from '../packages/renderer/src/agent/navPlanner.ts';
-import { airborneReferenceY, headroomClamp } from '../packages/renderer/src/world/fallPhysics.ts';
+import { airborneReferenceY } from '../packages/renderer/src/world/fallPhysics.ts';
 import { jumpChargeSeconds } from '../packages/renderer/src/animation/CharacterAnimController.ts';
 import { MotionStance } from '../packages/renderer/src/animation/MotionCommands.ts';
 
@@ -242,16 +242,5 @@ describe('the client\'s in-air collision height (fallPhysics)', () => {
   it('is the feet in the air and the floor on the ground', () => {
     expect(airborneReferenceY(true, 10, 1.25, 0)).toBe(11.25);
     expect(airborneReferenceY(false, 10, 1.25, 4)).toBe(4);
-  });
-  it('the head clamp stops a rising body under a floor above, and leaves floors it stands on or ramps alone', () => {
-    expect(headroomClamp(2, 3, 3.5, 1.835)).toEqual({ feetY: 1.665, velocityY: 0, hit: true });
-    expect(headroomClamp(2, 3, 2.4, 1.835).hit).toBe(false); // a ramp or floor under the body
-    expect(headroomClamp(2, -3, 3.5, 1.835).hit).toBe(false); // falling
-    expect(headroomClamp(2, 3, null, 1.835).hit).toBe(false);
-  });
-  it('BUG.jump-false-ceiling: a floor still over the head does not stop the rise; the head reaching it does', () => {
-    expect(headroomClamp(2, 3, 3.9, 1.835)).toEqual({ feetY: 2, velocityY: 3, hit: false }); // 6.5 cm over the head (3.835)
-    expect(headroomClamp(2, 3, 5.7, 1.835).hit).toBe(false); // the search's reach, nearly 2 m over the head
-    expect(headroomClamp(2.1, 3, 3.9, 1.835)).toEqual({ feetY: 3.9 - 1.835, velocityY: 0, hit: true });
   });
 });

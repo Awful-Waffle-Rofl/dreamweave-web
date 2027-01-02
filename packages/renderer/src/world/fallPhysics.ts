@@ -11,8 +11,6 @@
  * drops out from underfoot.
  */
 
-import { integrateAirborneStep } from '@ac/shared';
-
 /**
  * The human player SetupModel (0x02000001) StepDownHeight from portal.dat.
  * ACE's transition system keeps an object in contact only when a walkable
@@ -76,69 +74,6 @@ export function resolveArrival(
 }
 
 /**
- * TRUE when an airborne player has reached the ground: the absolute feet
- * height (launch base + integrated offset) is at or below the ground under
- * the current position. On flat ground (baseY === groundY) this reduces to
- * the classic offset <= 0; over a cliff edge the fall continues until the
- * feet reach the LOWER terrain.
- */
-export function hasLanded(airborneBaseY: number, offsetY: number, groundY: number): boolean {
-  return airborneBaseY + offsetY <= groundY;
-}
-
-/** Result of advancing an airborne player through one frame's physics chunks. */
-export interface AirborneAdvance {
-  /** Offset above airborneBaseY after the last simulated chunk (0 on landing). */
-  offsetY: number;
-  /** Vertical velocity after the last simulated chunk (0 on landing). */
-  velocityY: number;
-  /** Highest offset reached at any chunk boundary this frame. */
-  peakY: number;
-  /** Simulated time consumed (stops at the landing chunk). */
-  airtime: number;
-  /** TRUE when a chunk ended with the feet at or below the ground. */
-  landed: boolean;
-  /** Vertical velocity at the landing chunk's end (velocityY is 0 on landing); 0 when not landed. */
-  impactVelocityY: number;
-}
-
-/**
- * BUG.flow-movement-outdoor-jump-height — step the airborne arc once per
- * physics chunk, checking for ground contact after each, as retail does:
- * CPhysicsObj::update_object splits a long frame into MAX_QUANTUM chunks
- * (retail 0.2 s; ACE's server 0.1 s) and runs UpdateObjectInternal —
- * integration AND the collision transition — on every one (ACE
- * PhysicsObj.cs:4175-4179). Integrating the
- * whole frame in one step and testing contact only at its end skipped the
- * apex whenever a frame ran long: a 0.79 s frame took a 0.35 m jump from
- * launch straight to below ground, so the character never left the grass.
- * `steps` is the frame's physicsQuantumSteps; `groundY` the ground under
- * the player's current position.
- */
-export function advanceAirborne(
-  airborneBaseY: number,
-  offsetY: number,
-  velocityY: number,
-  steps: readonly number[],
-  groundY: number,
-  gravity: number,
-): AirborneAdvance {
-  let y = offsetY;
-  let vy = velocityY;
-  let peakY = y;
-  let airtime = 0;
-  for (const dt of steps) {
-    ({ y, velocityY: vy } = integrateAirborneStep(y, vy, dt, gravity));
-    airtime += dt;
-    peakY = Math.max(peakY, y);
-    if (hasLanded(airborneBaseY, y, groundY)) {
-      return { offsetY: 0, velocityY: 0, peakY, airtime, landed: true, impactVelocityY: vy };
-    }
-  }
-  return { offsetY: y, velocityY: vy, peakY, airtime, landed: false, impactVelocityY: 0 };
-}
-
-/**
  * AGENT.walk-drops-jumps — where an airborne body's collision and floor search
  * start: its feet, not the ground under it. Retail moves a jumping body's
  * spheres where the body is (every transition, airborne or not, starts from
@@ -150,93 +85,4 @@ export function advanceAirborne(
  */
 export function airborneReferenceY(airborne: boolean, airborneBaseY: number, offsetY: number, groundY: number): number {
   return airborne ? airborneBaseY + offsetY : groundY;
-}
-
-/**
- * The head of a rising body meets the floor of the level above (the body has
- * no ceiling collision of its own in the airborne step): it stops rising
- * there and its feet stay a body height under that floor. `floorAtHead` is
- * the walkable found searching down from the head (feet + height); one more
- * than 1 m above the feet is a floor over the body, not one it stands on or a
- * ramp under it. Without this, searching the floor from the feet would land a
- * high jump on the floor above.
- *
- * BUG.jump-false-ceiling - the floor search also answers with a floor ABOVE
- * the height it starts from (getFloorHeight's nearest floor reaches 2 m up).
- * The head has not met that one yet: the rise goes on until it does.
- * `fromFeetY` is where the feet were before this frame's rise: a floor the head
- * passed on the way is over the body too, however far a long frame took it.
- */
-export function headroomClamp(feetY: number, velocityY: number, floorAtHead: number | null, height: number, fromFeetY = feetY): { feetY: number; velocityY: number; hit: boolean } {
-  if (velocityY <= 0 || floorAtHead === null || floorAtHead > feetY + height) return { feetY, velocityY, hit: false };
-  const passedThisFrame = floorAtHead >= fromFeetY + height;
-  if (floorAtHead <= feetY + 1 && !passedThisFrame) return { feetY, velocityY, hit: false };
-  return { feetY: Math.min(feetY, floorAtHead - height), velocityY: 0, hit: true };
-}
-
-/** What the airborne frame needs from the collision world around the body (each optional: none = open air). */
-export interface AirborneSurroundings {
-  /**
-   * BUG.jump-through-ceiling — the highest feet height the body rising at its position from `fromY` toward `toY`
-   * reaches before its spheres meet a face over it (DungeonCollision.riseLimit), null when nothing stops it.
-   */
-  riseLimit?: ((fromY: number, toY: number) => number | null) | null;
-  /** The walkable found searching down from the head (feet + `height`): a storey's floor over the body (headroomClamp). */
-  floorAtHead?: ((headY: number) => number | null) | null;
-  /** The body's height (the collision's playerHeight). */
-  height: number;
-}
-
-/** One frame of an airborne body's vertical motion: advanceAirborne, then the rise stopped by what is over it. */
-export interface AirborneFrame extends AirborneAdvance {
-  /** TRUE when a ceiling (riseLimit) or the floor of a storey above (headroomClamp) stopped the rise this frame. */
-  ceilingHit: boolean;
-}
-
-/**
- * The main.ts frame loop's airborne vertical step: the arc stepped per physics chunk (advanceAirborne), then the
- * head meeting a ceiling (riseLimit; BUG.jump-through-ceiling) or the floor of the storey above (headroomClamp)
- * stops the rise: the feet stay under it and the vertical velocity is 0, so the body falls from there. A frame
- * whose arc already came back down under the ceiling keeps its fall.
- */
-export function advanceAirborneFrame(
-  airborneBaseY: number,
-  offsetY: number,
-  velocityY: number,
-  steps: readonly number[],
-  groundY: number,
-  gravity: number,
-  around: AirborneSurroundings,
-): AirborneFrame {
-  const air = advanceAirborne(airborneBaseY, offsetY, velocityY, steps, groundY, gravity);
-  const out: AirborneFrame = { ...air, ceilingHit: false };
-  if (air.landed) return out;
-  const top = ceilingStop(airborneBaseY + offsetY, airborneBaseY + air.peakY, around.riseLimit);
-  if (top !== null && airborneBaseY + out.offsetY > top) {
-    out.offsetY = top - airborneBaseY;
-    out.velocityY = 0;
-    out.ceilingHit = true;
-  }
-  if (out.velocityY > 0 && around.floorAtHead) {
-    const feet = airborneBaseY + out.offsetY;
-    const c = headroomClamp(feet, out.velocityY, around.floorAtHead(feet + around.height), around.height, airborneBaseY + offsetY);
-    if (c.hit) { out.offsetY = c.feetY - airborneBaseY; out.velocityY = c.velocityY; out.ceilingHit = true; }
-  }
-  return out;
-}
-
-/**
- * BUG.jump-through-ceiling — where a rising body's feet stop under the ceiling: the airborne arc went up from
- * `startFeetY` to `peakFeetY` this frame (or flight step), and `riseLimit` (DungeonCollision.riseLimit at the
- * body's position) says how high the body's spheres get before one meets a face over it. Returns that feet
- * height (the caller stops the rise there: vertical velocity 0), or null when the body did not rise or nothing
- * is over it. headroomClamp still catches the floor of a storey above, seen from below.
- */
-export function ceilingStop(
-  startFeetY: number,
-  peakFeetY: number,
-  riseLimit: ((fromY: number, toY: number) => number | null) | null | undefined,
-): number | null {
-  if (!riseLimit || !(peakFeetY > startFeetY)) return null;
-  return riseLimit(startFeetY, peakFeetY);
 }
