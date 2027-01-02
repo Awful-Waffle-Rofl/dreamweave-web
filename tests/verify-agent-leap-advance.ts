@@ -200,6 +200,19 @@ describe('a leap is aimed at its own point', () => {
     expect(most).toBeLessThanOrEqual(26); // 13 charges, walking and running
   });
 
+  it('a search that used up the aimed flights is not one that tried everything', () => {
+    // Open air only to the east: the grid jumps one way from a lip point, the aimed leaps five.
+    const kit: JumpKit = { ...kitOf(rects), airStep: (from, dx, dy) => (dx > 0.9 ? { x: from.x + dx, y: from.y + dy } : { x: from.x, y: from.y }) };
+    const ends = (maxFlights: number): boolean => {
+      const s = new PathSearch(probeOf(rects), FROM, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit, maxDamage: MAX_DAMAGE, maxFlights, advance: Object.assign((): number | null => null, { key: 'never', aim: rule.aim }) } });
+      let r; do r = s.step(1e9); while (!r);
+      if (r.status !== 'none') throw new Error(r.status);
+      return r.enclosed;
+    };
+    expect(ends(1500)).toBe(true);
+    expect(ends(120)).toBe(false);
+  });
+
   it('at the take-off the jump keeps the way it was planned when a wall turned it on the way', () => {
     // Past x = 2 the body slides along a wall: no more y. The line to where it came down leaves y too low.
     const turned: JumpKit = { ...kitOf([[-10, 30, -5, 5]]), airStep: (from, dx, dy) => ({ x: from.x + dx, y: from.x + dx > 2 ? from.y : from.y + dy }) };

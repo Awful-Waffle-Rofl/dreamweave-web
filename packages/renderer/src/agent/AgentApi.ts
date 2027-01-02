@@ -14501,7 +14501,7 @@ export class AgentApi {
         }
         this.trace(`walk search ${r.status} after ${r.expanded} points in ${((now - timedAt) / 1000).toFixed(1)} s (${((now - start) / 1000).toFixed(1)} s into the walk)${timedFrames > 0 && now > timedAt ? `; frames ${(timedFrameMs / timedFrames).toFixed(0)} ms, ${(r.expanded / ((now - timedAt) / 1000)).toFixed(0)} points/s` : ''}${legs.length ? `: ${legs.map(legText).join(' ')}` : ''}`);
         // A take-off search for the route's leap that found none: its grid is laid from where you stand, and a corner leap's
-        // take-off is a point or two of it (a 0.6 m grid tries jumps only from its points, in its eight directions). Laid
+        // take-off is a point or two of it (a 0.6 m grid tries jumps only from its points). Laid
         // again from a few spots a step aside before the leap is given up. Arcanist's searches from (280.8, 40255.0) found
         // no take-off for Mountain Keep's 7.1 m leap over 0x01D202A7 three times, and the one from 1 m east found it in 30
         // points (stream, 2026-10-18 03:21:02–03:22:46Z); offline the cell DAT gives the same from both spots.

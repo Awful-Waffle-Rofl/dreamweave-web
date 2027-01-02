@@ -301,8 +301,9 @@ export class PathSearch {
       }
       if (this.jumps && stuck.length) this.tryJumps(k, p, stuck);
     }
-    // The open set ran dry inside the box, within the node budget and (with jumps) the flight budget: closed in.
-    const exhausted = !this.open.size && this.expanded <= this.maxNodes && !this.boxed && (!this.jumps || this.flights < (this.jumps.maxFlights ?? 1500));
+    // The open set ran dry inside the box, within the node budget and (with jumps) the flight budgets: closed in.
+    const exhausted = !this.open.size && this.expanded <= this.maxNodes && !this.boxed
+      && (!this.jumps || Math.max(this.flights, this.aimedFlights) < (this.jumps.maxFlights ?? 1500));
     return (this.done = this.none(exhausted));
   }
 
