@@ -214,6 +214,70 @@ describe('a jump from where the ground movement stops the body against an object
   });
 });
 
+/** Would the first step (1/30 s) of a run at `speed` from `d` short of the shape's axis end inside it? */
+function firstStepEndsInside(shape: Shape, d: number, speed: number): boolean {
+  const { model: m, scale } = SHAPES[shape];
+  const across = d - speed / 30, feet = 4.75 / 30 - (0.5 * 9.8) / 900;
+  // The body's sphere centres above its feet (it rests 5 mm above them), and clearly inside: not a hair.
+  const centres = [feet + 0.48, feet + 1.355], margin = 0.005;
+  return m.spheres.some((q) => centres.some((c) => Math.hypot(across, c - q.origin.z * scale) < q.radius * scale + 0.48 - margin))
+    || m.cylSpheres.some((q) => across < q.radius * scale + 0.48 - margin
+      && centres.some((c) => c + 0.48 > q.origin.z * scale && c - 0.48 < (q.origin.z + q.height) * scale));
+}
+
+describe('a run into a creature from just short of touching', () => {
+  for (const shape of ['mumiyah', 'drudge', 'large', 'cylinder'] as const) {
+    it(`goes up wherever the first step would have been refused (${shape})`, () => {
+      const env = world(() => [{ shape, x: 0, z: 0 }]);
+      const round = axis(shape);
+      for (const speed of [3, 8]) {
+        let refused = 0;
+        // From touching to 0.4 m short of it, head on to the shape's axis.
+        for (let k = 0; k <= 20; k++) {
+          const d = SHAPES[shape].reach + k * 0.02;
+          if (!firstStepEndsInside(shape, d, speed)) continue;
+          refused++;
+          const from = { x: round.x - d, z: round.z }, v = { vx: speed, vz: 0 };
+          const flown = [30, 60, 144].map((fps) => jump(env, from, v, fps, undefined, round));
+          flown.push(swept(env, from, v, 30, undefined, round));
+          for (const got of flown) {
+            expect(got.rise, `${speed} m/s from ${d.toFixed(2)}`).toBeGreaterThan(FULL);
+            expect(got.nearest, `${speed} m/s from ${d.toFixed(2)} no deeper`).toBeGreaterThan(d - 0.01);
+          }
+        }
+        expect(refused, `${speed} m/s`).toBeGreaterThan(2);
+      }
+    });
+  }
+
+  it('goes up between two creatures side by side, each of which refuses it', () => {
+    const env = world(() => [{ shape: 'mumiyah', x: 0, z: 0.7 }, { shape: 'mumiyah', x: 0, z: -0.7 }]);
+    // Clear of both, and the first step ends inside both.
+    for (const [speed, from] of [[8, 0.86], [8, 0.94], [8, 1.04], [3, 0.86], [3, 0.88]]) {
+      for (const [how, fly] of FLY) {
+        for (const around of [{ x: 0, z: 0.7 }, { x: 0, z: -0.7 }]) {
+          const got = fly(env, { x: -from, z: 0 }, { vx: speed, vz: 0 }, 30, undefined, around);
+          expect(got.rise, `${how} ${speed} m/s from ${from}`).toBeGreaterThan(FULL);
+          expect(got.nearest, `${how} ${speed} m/s from ${from} no deeper`).toBeGreaterThan(Math.hypot(from, 0.7) - 0.01);
+        }
+      }
+    }
+  });
+
+  it('goes up where sliding off the creature in the way runs into one beside it', () => {
+    const env = world(() => [{ shape: 'mumiyah', x: 0, z: 0.9 }, { shape: 'mumiyah', x: 0, z: -0.9 }]);
+    for (const d of [0.8, 0.82]) {
+      for (const [how, fly] of FLY) expect(fly(env, { x: -d, z: 0 }, { vx: 8, vz: -2 }, 30).rise, `${how} from ${d}`).toBeGreaterThan(FULL);
+    }
+  });
+
+  it('keeps retail\'s refusal for a lifestone', () => {
+    const env = world(() => [{ shape: 'lifestone', x: 0, z: 0, moves: false }]);
+    // The low bounce off it, as before: nowhere near the 1.15 m of a jump against a wall.
+    expect(jump(env, { x: -(SHAPES.lifestone.reach + 0.1), z: 0 }, JUMPS.into, 30).rise).toBeCloseTo(0.16, 1);
+  });
+});
+
 describe('several creatures around the body', () => {
   const ring = (n: number, d: number): Thing[] =>
     Array.from({ length: n }, (_, i) => ({ shape: 'mumiyah' as const, x: d * Math.cos((2 * Math.PI * i) / n), z: d * Math.sin((2 * Math.PI * i) / n) }));
@@ -369,6 +433,39 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('walked into with the grounded st
     door: { setup: 0x0200024f, state: 0x10008 },
   };
   const ground = () => ({ col: new DungeonCollision(), stepDown: 1.5 }) as never;
+
+  const uneven = [0.004, 0.021, 0.0167, 0.033, 0.0069, 0.05, 0.0111, 0.0021];
+  const RATES: Array<[string, number | ((frame: number) => number)]> = [
+    ['30', 1 / 30], ['60', 1 / 60], ['144', 1 / 144], ['uneven', (f) => uneven[f % uneven.length]],
+  ];
+
+  for (const name of ['mumiyah', 'large', 'cylinder'] as const) {
+    it(`${name}: a run into it rises the same wherever the frame rate let the walk stop`, () => {
+      const objects = [{ ...THINGS[name], x: 30, y: 30, z: 10 }];
+      for (const speed of [4, 1.3]) {
+        const stops: string[] = [];
+        for (const [fps, dt] of RATES) {
+          let at = { x: 26, y: 30, z: 10 }, best = Infinity;
+          liveFramesOver(ground(), 0, at, {
+            objects, ground: 10, walk: { vx: speed, vy: 0 }, seconds: 5 / speed + 0.3, dt,
+            onFrame: (f) => {
+              const d = Math.hypot(f.x - 30, f.y - 30);
+              if (d < best - 1e-3) { best = d; at = { x: f.x, y: f.y, z: f.z }; }
+            },
+          });
+          stops.push(best.toFixed(3));
+          const l = Math.hypot(30 - at.x, 30 - at.y);
+          for (const run of [0, 8, 3]) {
+            const r = liveFramesOver(ground(), 0, at, {
+              objects, ground: 10, jump: { vx: (run * (30 - at.x)) / l, vy: (run * (30 - at.y)) / l, up: 4.75 }, dt,
+            });
+            // At a walk's pace the first step from the farthest stop still goes: retail's answer, 1.05 m.
+            expect(r.peak - 10, `${run} m/s at ${fps} fps, stopped ${stops.at(-1)}`).toBeGreaterThan(run === 3 ? 1.0 : FULL);
+          }
+        }
+      }
+    }, 30_000);
+  }
 
   for (const [name, thing] of Object.entries(THINGS)) {
     it(`${name}: up, away and along go their full height`, () => {
