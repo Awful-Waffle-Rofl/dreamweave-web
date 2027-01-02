@@ -95,8 +95,8 @@ const MAX_STEPS = 16;
 const MAX_INDICATOR = 5;
 /** The longest guide id a StartGuide carries, in UTF-8 bytes. */
 export const MAX_GUIDE_ID_BYTES = 48;
-/** The most bends one step carries. */
-export const MAX_VIAS = 16;
+/** The most bends one step carries (the server's NavLine.MaxBends). */
+export const MAX_VIAS = 64;
 /** A via: cell u32, x f32, y f32. */
 const VIA_BYTES = 12;
 /** Outdoor (land) cells are 1 to 64 in the low word; 0x100 and up are indoor. */
@@ -182,7 +182,7 @@ function parse(bytes: Uint8Array): NavRouteParse {
 
 /**
  * The optional block after the label, inside the entry: viaCount u8, then viaCount times cell u32, x f32, y f32. Anything off
- * (no block, a count of 0 or over 16, a block the entry cannot hold, a number that is not finite, a cell that is not outdoor)
+ * (no block, a count of 0 or over MAX_VIAS, a block the entry cannot hold, a number that is not finite, a cell that is not outdoor)
  * means no vias for this step: never an error for the route. Bytes after the block are a later version's.
  */
 function parseVias(dv: DataView, at: number, end: number): readonly NavVia[] {

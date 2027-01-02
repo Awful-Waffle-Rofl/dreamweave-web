@@ -76,15 +76,15 @@ describe('nav vias: the parser', () => {
     expect(steps[1]!.vias).toBe(NO_VIAS);
     expect(Object.isFrozen(NO_VIAS)).toBe(true);
   });
-  it('takes 16 vias', () => {
-    const many = Array.from({ length: 16 }, (_, i) => at(0, 100 + i));
-    expect(parse([entryBody(walk(), viaBlock(many))])[0]!.vias).toHaveLength(16);
+  it('takes 64 vias', () => {
+    const many = Array.from({ length: 64 }, (_, i) => at(0, 100 + i));
+    expect(parse([entryBody(walk(), viaBlock(many))])[0]!.vias).toEqual(many.map(({ cell, x, y }) => ({ cell, x, y })));
   });
   const good = { cell: 0xa9b4001c, x: 1, y: 2 };
   const bad: Array<[string, number[]]> = [
     ['a count of 0', viaBlock([], 0)],
     ['a count of 0 with bytes after it', viaBlock([good], 0)],
-    ['a count over 16', viaBlock(Array.from({ length: 17 }, () => good))],
+    ['a count over 64', viaBlock(Array.from({ length: 65 }, () => good))],
     ['a count with no vias', viaBlock([], 3)],
     ['a block shorter than its count', viaBlock([good, good], 3)],
     ['a via cut off', [2, ...viaBytes(good), ...viaBytes(good).slice(0, 11)]],

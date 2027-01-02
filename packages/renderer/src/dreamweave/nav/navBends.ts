@@ -7,8 +7,8 @@
  * place the player was first seen on this leg. The next bend is passed when
  *  - the player is within BEND_NEAR_M of it, or
  *  - the player's distance to the polyline after the bend is under half their distance to the polyline before it.
- * BEND_NEAR_M is small because the bends are the corners of the server's 192 m sea squares: handing over early would aim the
- * player through the corner of the sea, and the place is sampled four times a second. The second rule lets a player who takes
+ * BEND_NEAR_M is small because the server's line runs close round cliffs and water (ACE NavLine.HandoverMetres is this number):
+ * handing over earlier would aim the player at the cliff, and the place is sampled four times a second. The second rule lets a player who takes
  * their own line, cutting a corner well wide of the bend, move on. It asks for a clear margin (half) because the count never goes
  * back: where the walk doubles back, being only a little nearer its far side must not skip it. It compares against everything
  * before the bend, so walking back along an earlier part of the walk skips nothing. Outside a corner the parts before and after
