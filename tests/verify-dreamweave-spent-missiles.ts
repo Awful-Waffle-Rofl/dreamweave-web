@@ -63,7 +63,7 @@ interface World {
   selection: { id: number; target: number | null };
   /** Set: the next emitters wait for `arrive()`. */
   streaming: { on: boolean; arrive: () => void };
-  step(seconds: number): void;
+  step(seconds: number, frame?: number): void;
   play(s: unknown, guid?: number): void;
 }
 
@@ -126,12 +126,12 @@ function world(opts: { info?: ParticleEmitterInfo; on?: boolean; lights?: boolea
     loadScript: () => script({ startTime: 0, hook: particleHook(0) }),
     play: (s, a) => player.play(s, a),
   };
-  const step = (seconds: number): void => {
-    for (let i = 0, n = Math.round(seconds / FRAME); i < n; i++) {
-      now += FRAME * 1000;
-      som.updateAnimations(FRAME);
-      player.update(FRAME);
-      for (const s of live) s.update(FRAME);
+  const step = (seconds: number, frame = FRAME): void => {
+    for (let i = 0, n = Math.round(seconds / frame); i < n; i++) {
+      now += frame * 1000;
+      som.updateAnimations(frame);
+      player.update(frame);
+      for (const s of live) s.update(frame);
     }
   };
   const play = (s: unknown, guid = BOLT): void => player.play(s as never, som.getObject(guid)!.record!);
@@ -446,6 +446,23 @@ describe('a spent arc (Gravity)', () => {
     expect([w.systems[0].totalEmittedCount, w.systems[0].activeCount, w.systems[0].isStopped, present(w)]).toEqual([1, 0, false, true]);
     w.step(2.5); // landed
     expect(w.som.getObject(BOLT)).toBeUndefined();
+  });
+
+  it.each([0, 1])('at rest, a look that always lands on the frame with a step of gravity does not keep it (stopped %i frame after the state)', (later) => {
+    // Four frames to a look: resting bodies alternate between vel.z = 0 and one step of gravity, so every look sees the same one of the two.
+    const QUARTER = 0.0625;
+    const w = world({ info: emitterInfo({ emitterType: EmitterType.BirthratePerMeter, birthrate: 100, initialParticles: 0, lifespan: 0.3 }) });
+    w.som.missileEnvironmentSweep = (from, to) => (to.z < from.z ? { t: 0, normal: { x: 0, y: 0, z: 1 } } : null);
+    arc(w);
+    w.play(script({ startTime: 0, hook: particleHook(1) }));
+    w.step(0.25, QUARTER);
+    w.messages.onSetState!({ guid: BOLT, physicsState: ARC_IMPACT, instanceSequence: 5, stateSequence: 1 });
+    w.step(later * QUARTER, QUARTER);
+    w.messages.onVectorUpdate!(vector());
+    w.step(0.75, QUARTER);
+    expect([w.systems[0].isStopped, present(w)]).toEqual([false, true]);
+    w.step(1.5, QUARTER);
+    expect(present(w)).toBe(false);
   });
 
   it('the 1 s does not start again while vel.z comes and goes on the ground', () => {
