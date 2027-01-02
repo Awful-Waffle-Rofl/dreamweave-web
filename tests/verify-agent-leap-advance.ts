@@ -200,6 +200,18 @@ describe('a leap is aimed at its own point', () => {
     expect(most).toBeLessThanOrEqual(26); // 13 charges, walking and running
   });
 
+  it('a search with no leap still takes a whole point a turn: its rungs\' walls are counted in points', () => {
+    // Every jump is refused after one flight, so a point's flights are seven charges, walking and running, a direction.
+    const kit: JumpKit = { ...kitOf([NEAR]), airStep: (from, dx, dy) => ({ x: from.x + dx, y: from.y + dy }) };
+    let flights = 0;
+    const counted: JumpKit = { ...kit, launch: (p, w) => { flights++; return kit.launch(p, w); } };
+    const s = new PathSearch(probeOf([NEAR]), { x: -0.5, y: 1.5, z: 0 }, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit: counted, maxDamage: MAX_DAMAGE } });
+    let asked = 0;
+    expect(s.step(0.5, () => (asked++ < 2 ? 0 : 1))).toBeNull();
+    expect(flights).toBeGreaterThan(14);
+    expect(flights % 14).toBe(0);
+  });
+
   it('a search that used up the aimed flights is not one that tried everything', () => {
     // Open air only to the east: the grid jumps one way from a lip point, the aimed leaps five.
     const kit: JumpKit = { ...kitOf(rects), airStep: (from, dx, dy) => (dx > 0.9 ? { x: from.x + dx, y: from.y + dy } : { x: from.x, y: from.y }) };

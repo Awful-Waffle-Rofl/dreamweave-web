@@ -192,7 +192,7 @@ export class PathSearch {
   private flights = 0;
   /** The flights of the aimed leaps, on a budget of their own: they never take the grid's. */
   private aimedFlights = 0;
-  /** The directions still to be jumped from the node last expanded: one a turn, so that a step's budget holds (a node's flights together take up to a second). */
+  /** A leap's search: the directions still to be jumped from the node last expanded, one a turn, so that a step's budget holds (a node's flights together take up to a second). */
   private ways: { k: number; p: NavPoint; aimed: Array<[number, number]>; stuck: Array<[number, number]> } | null = null;
   private boxed = false;
   private expanded = 0;
@@ -338,6 +338,8 @@ export class PathSearch {
   private tryJumps(k: number, p: NavPoint, stuck: Array<[number, number]>): void {
     if (this.jumps!.skipFrom?.().some((q) => Math.hypot(q.x - p.x, q.y - p.y) < SKIP_TAKEOFF_M && Math.abs(q.z - p.z) < 0.5)) return;
     this.ways = { k, p, aimed: this.aimedLeaps(p, stuck), stuck };
+    // Only a leap's search spreads them over turns: another's turn is a whole point, which is what its rungs' walls count on.
+    if (!this.jumps!.advance) while (this.ways) this.tryNextWay();
   }
 
   /** The jumps along one direction of `ways`: the grid's, then, where none of them makes the leap, the aimed ones. */
