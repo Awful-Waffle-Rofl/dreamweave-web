@@ -26,6 +26,7 @@ import { cellDelayedObjectLight, cellShade, cellVertexLight, type MirrorLight, t
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
 import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
 import { particleRecordCases } from './acgl2-smoke-particle-records.js';
+import { coverCaptureCases } from './acgl2-smoke-cover.js';
 import { landOverlayUvJs } from '../../packages/acgl2/src/shaders/grassGround.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
@@ -2438,6 +2439,9 @@ function main(): unknown {
     sky.dispose();
     sa.dispose();
   }
+
+  // ---- ground cover: the capture works out the card program's own plants (acgl2-smoke-cover.ts, a context of its own)
+  results.push(...coverCaptureCases(errors));
 
   out.glError = errors.length;
   out.results = results;

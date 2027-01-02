@@ -283,10 +283,10 @@ const WINDOW_READ = `  vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
 `;
 
 /** The lattice point of a blade / card instance: jittered position, window, ground, density and road gates. Declares h0, jit, wt, rel, dist, cc, fr, cell, v** corners, road, patch. `vary` (the card program) also moves the point into its patch and clump and declares patch01, clump, hv. */
-function placement(patchOn: boolean, vary = false): string {
+function placement(patchOn: boolean, vary = false, index = 'gl_InstanceID'): string {
   return `  int side = u_gI.z;
-  int di = gl_InstanceID % side - u_gI.w;
-  int dj = gl_InstanceID / side - u_gI.w;
+  int di = ${index} % side - u_gI.w;
+  int dj = ${index} / side - u_gI.w;
   float spacing = ${gu(GRASS_U.spacing)}, radius = ${gu(GRASS_U.radius)};
   ivec2 wt = u_gI.xy + ivec2(di, dj);
   uint h0 = gHash2(wt);
@@ -429,8 +429,49 @@ ${RESOLVE_ALPHA}  }
 
 // ---- grassCard -------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+// ---- the card's per-PLANT text --------------------------------------------------------------------------------------------------------------------------------------------
+// Everything about a plant that its 18 vertices share, as text both the card program and the ground-cover capture (shaders/groundCover.ts, one vertex per plant) are built from, so the two work
+// out the same plant: same hashes, same rejections in the same order, same numbers.
+
+/** The declarations and functions in front of the card's `main`: the window block, the uniforms, the helpers and, with `receive`, the five-tap receiver. */
+export function grassCardHeader(receive: boolean): string {
+  return `${headerVs(receive)}${receive ? GLSL_SHADOW_RECEIVE_GRASS_CARD : ''}`;
+}
+
+/**
+ * From the lattice point to the ground under its plant: hash, every rejection (each calls `emitNothing()` and returns), the move into its patch and clump, the window read, the gates, `grow`, the
+ * height of the ground, its normal and its nearest vertex. `index` is the built-in that numbers the lattice point: the instance in the card program, the vertex in the capture.
+ */
+export function grassCardPlant(index: 'gl_InstanceID' | 'gl_VertexID'): string { return placement(false, true, index); }
+
+/** The card's width `W`, metres (the size pair's second half). */
+export const GLSL_CARD_WIDTH = `  float W = ${gs(GRASS_S.k1)};
+`;
+/** The plant's height `H`, metres (needs `grow`). */
+export const GLSL_CARD_HEIGHT = `  float H = ${gu(GRASS_U.height)} * (0.8 + 0.4 * u01(gHash(h0 ^ 0x1b873593u))) * grow;
+  if (hv > 0.0) H = ${gu(GRASS_U.height)} * grow * varyHeightFactor(hv, patch01, u01(gHash(h0 ^ ${hex(V.cardHash)})), u01(gHash(clump ^ ${hex(V.clumpHeightHash)})));
+`;
+/** A clump leans one way: the angle, and how far its top goes per metre of height (both only where `hv` is above 0). */
+export const GLSL_CARD_LEAN_ANGLE = `6.2831853 * u01(gHash(clump ^ ${hex(V.leanAngleHash)}))`;
+export const GLSL_CARD_LEAN_SHARE = `hv * ${f(V.lean)} * u01(gHash(clump ^ ${hex(V.leanAmountHash)}))`;
+
+/** The plant's light into `out`: sun and ambient from the ground's side, the five-tap shadow over its footprint (`receive`; needs `W`), then the lamps. */
+export function grassCardLight(receive: boolean, out: string): string {
+  return `  ${receive ? `vec3 nCard = normalize(nrm + vec3(0.0, 0.7, 0.0)); // a card is not a slab: light it from the ground's side, tilted up
+  ${out} = grassShadowLight(vertexLight(nCard), nCard, grassShadowVisCard(vec3(relCam.x, gy - ${gu(GRASS_U.camY)}, relCam.y), nrm, 0.5 * W + ${f(GRASS_CARD_SHADOW_PAD_M)}));` : `${out} = vertexLight(normalize(nrm + vec3(0.0, 0.7, 0.0))); // a card is not a slab: light it from the ground's side, tilted up`}
+  ${out} += grassGlow(vec3(relCam.x, gy - ${gu(GRASS_U.camY)}, relCam.y), nrm);
+`;
+}
+
+/** The plant's colour into `out`: the ground tone with the card's own jitter, then the clump's and patch's tint. */
+export function grassCardColour(out: string): string {
+  return `  ${out} = colorJitter(groundTone(int(vNear.w + 0.5)), h0, ${gs(GRASS_S.jitter)});
+  if (hv > 0.0) ${out} *= varyTint(hv, patch01, u01(gHash(clump ^ ${hex(V.tintDryHash)})), u01(gHash(clump ^ ${hex(V.tintValueHash)})));
+`;
+}
+
 export function grassCardVertex(receive = false): string {
-  return `${headerVs(receive)}${receive ? GLSL_SHADOW_RECEIVE_GRASS_CARD : ''}out vec3 v_col;
+  return `${grassCardHeader(receive)}out vec3 v_col;
 out vec3 v_light;
 out vec3 v_rel;
 out vec2 v_fog;
@@ -438,7 +479,7 @@ flat out float v_fade;
 out vec2 v_uv;
 flat out uint v_seed;
 ${EMIT_NOTHING.replace('v_fade = 0.0;', 'v_fade = 0.0; v_uv = vec2(0.0); v_seed = 0u;')}${GLSL_GRASS_VARY}${GLSL_GRASS_OFFSCREEN}void main() {
-${placement(false, true)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
+${grassCardPlant('gl_InstanceID')}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   int stride = 6;
   int q = gl_VertexID / stride;
   int lv = gl_VertexID % stride;
@@ -446,29 +487,21 @@ ${placement(false, true)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   if (q >= quads) { q = quads - 1; lv = 3; }
   float yaw = 6.2831853 * u01(gHash(h0 ^ 0x2c1b3c6du)) + float(q) * 3.14159265 / float(quads);
   vec2 right = vec2(cos(yaw), sin(yaw));
-  float H = ${gu(GRASS_U.height)} * (0.8 + 0.4 * u01(gHash(h0 ^ 0x1b873593u))) * grow;
-  if (hv > 0.0) H = ${gu(GRASS_U.height)} * grow * varyHeightFactor(hv, patch01, u01(gHash(h0 ^ ${hex(V.cardHash)})), u01(gHash(clump ^ ${hex(V.clumpHeightHash)})));
-  float W = ${gs(GRASS_S.k1)};
-  float uu = float(lv & 1), vv = float(lv >> 1);
+${GLSL_CARD_HEIGHT}${GLSL_CARD_WIDTH}  float uu = float(lv & 1), vv = float(lv >> 1);
   vec2 horiz = relCam + right * ((uu - 0.5) * W);
   if (hv > 0.0) { // a clump leans one way
-    float la = 6.2831853 * u01(gHash(clump ^ ${hex(V.leanAngleHash)}));
-    horiz += vec2(cos(la), sin(la)) * (vv * H * hv * ${f(V.lean)} * u01(gHash(clump ^ ${hex(V.leanAmountHash)})));
+    float la = ${GLSL_CARD_LEAN_ANGLE};
+    horiz += vec2(cos(la), sin(la)) * (vv * H * ${GLSL_CARD_LEAN_SHARE});
   }
   vec3 pos = vec3(horiz.x, gy - ${gu(GRASS_U.camY)} - ${f(GRASS_ROOT_SINK)} + vv * H, horiz.y);
   pos += swayCore(vv * H, H, u01(gHash(h0 ^ 0x9e3779b9u)), ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w); v_fogRel = vec4(pos, 1.0);
-  ${receive ? `vec3 nCard = normalize(nrm + vec3(0.0, 0.7, 0.0)); // a card is not a slab: light it from the ground's side, tilted up
-  v_light = grassShadowLight(vertexLight(nCard), nCard, grassShadowVisCard(vec3(relCam.x, gy - ${gu(GRASS_U.camY)}, relCam.y), nrm, 0.5 * W + ${f(GRASS_CARD_SHADOW_PAD_M)}));` : `v_light = vertexLight(normalize(nrm + vec3(0.0, 0.7, 0.0))); // a card is not a slab: light it from the ground's side, tilted up`}
-  v_light += grassGlow(vec3(relCam.x, gy - ${gu(GRASS_U.camY)}, relCam.y), nrm);
-  v_rel = pos;
+${grassCardLight(receive, 'v_light')}  v_rel = pos;
   v_uv = vec2(uu, vv);
   v_seed = gHash(h0 ^ (0x7f4a7c15u * uint(q + 1)));
   v_fade = min(1.0, grow * ${f(GRASS_FADE_SOLID)});
-  v_col = colorJitter(groundTone(int(vNear.w + 0.5)), h0, ${gs(GRASS_S.jitter)});
-  if (hv > 0.0) v_col *= varyTint(hv, patch01, u01(gHash(clump ^ ${hex(V.tintDryHash)})), u01(gHash(clump ^ ${hex(V.tintValueHash)})));
-}
+${grassCardColour('v_col')}}
 `;
 }
 

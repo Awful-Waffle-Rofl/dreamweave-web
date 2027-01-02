@@ -126,8 +126,11 @@ export const GRASS_DEFAULTS: Readonly<Omit<GrassInput, 'timeSec'>> = Object.free
   density: GRASS_DEFAULT_DENSITY, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, fadeBandM: GRASS_DEFAULT_FADE_BAND_M, farDensity: 0.25, wind: 1,
 });
 
-/** The program a style draws with ('grass' is today's blade program, untouched; the others are the styled family, shaders/grassStyles.ts). */
-export type GrassStyleProgram = 'grass' | 'grassBlade' | 'grassCard' | 'grassShell';
+/**
+ * The program a style draws with ('grass' is today's blade program, untouched; the others are the styled family, shaders/grassStyles.ts). 'grassCover' is ground cover (shaders/groundCover.ts): the card
+ * style's plants, each worked out once by a capture program before they are drawn.
+ */
+export type GrassStyleProgram = 'grass' | 'grassBlade' | 'grassCard' | 'grassShell' | 'grassCover';
 
 /**
  * One look option (dev switch). A flat table of tunables: a field a style does not use is 0. `density`, `radiusM`, `heightM`, `widthM`, `fadeFraction`, `farDensity` and `wind` become the frame's
@@ -229,9 +232,9 @@ export function grassStyleDef(style: number | undefined): Readonly<GrassStyleDef
 }
 
 /** One bit per grass program, so a frame's needs and a compiled set are plain integers (nothing is allocated asking). */
-export const GRASS_PROGRAM_BITS: Readonly<Record<GrassStyleProgram, number>> = Object.freeze({ grass: 1, grassBlade: 2, grassCard: 4, grassShell: 8 });
+export const GRASS_PROGRAM_BITS: Readonly<Record<GrassStyleProgram, number>> = Object.freeze({ grass: 1, grassBlade: 2, grassCard: 4, grassShell: 8, grassCover: 16 });
 /** The programs in bit order (the order a set is listed in). */
-export const GRASS_PROGRAM_ORDER: readonly GrassStyleProgram[] = Object.freeze(['grass', 'grassBlade', 'grassCard', 'grassShell'] as GrassStyleProgram[]);
+export const GRASS_PROGRAM_ORDER: readonly GrassStyleProgram[] = Object.freeze(['grass', 'grassBlade', 'grassCard', 'grassShell', 'grassCover'] as GrassStyleProgram[]);
 const programMaskOfStyle = (d: Readonly<GrassStyleDef>): number => GRASS_PROGRAM_BITS[d.program] | (d.layer2Style >= 0 ? GRASS_PROGRAM_BITS[grassStyleDef(d.layer2Style).program] : 0);
 /** `grassProgramMask` per style, built once (the table is frozen). */
 const STYLE_PROGRAM_MASKS: readonly number[] = GRASS_STYLES.map(programMaskOfStyle);

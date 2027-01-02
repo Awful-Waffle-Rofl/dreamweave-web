@@ -6,6 +6,7 @@
 import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../../packages/acgl2/src/shaders/gradeInline.js';
 import { farProgramSources } from '../../packages/acgl2/src/shaders/far.js';
+import { coverPlaceSource } from '../../packages/acgl2/src/shaders/groundCover.js';
 import { rainProgramSources } from '../../packages/acgl2/src/shaders/rain.js';
 import { softProgramSources } from '../../packages/acgl2/src/shaders/softDepth.js';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
@@ -38,6 +39,8 @@ export function acgl2Programs(): GlslProgram[] {
     for (const s of [...programSources(v.params), ...waterProgramSources(v.params), ...waterLevel2ProgramSources(v.params), ...grassProgramSources(GRASS_ALL_PROGRAMS)]) out.push(glslProgram(`acgl2/${v.id}/${s.name}`, s));
     // the grass programs WITH the sun-shadow receiver (GrassInput.receiveShadow): a vertex-stage sampler2DShadow tap; a compile error would only show as no grass on High
     for (const s of grassProgramSources(GRASS_ALL_PROGRAMS, true)) out.push(glslProgram(`acgl2/${v.id}/${s.name}+receive`, s));
+    // ground cover's capture program (transform feedback), without and with the receiver's five taps
+    for (const receive of [false, true]) out.push(glslProgram(`acgl2/${v.id}/grassPlace${receive ? '+receive' : ''}`, coverPlaceSource(receive)));
     // far scenery (the Distant Trees box, on in High): its own ProgramSet, so a compile error would only show as no far trees
     for (const p of farProgramSources(v.params)) pushWithTwins(out, `acgl2/${v.id}/${p.name}`, p);
     // falling rain drops: likewise its own ProgramSet, so a compile error would only show as the sheets staying
@@ -55,6 +58,6 @@ export function acgl2Programs(): GlslProgram[] {
 
 export const ACGL2_PROVIDER: GlslProgramProvider = {
   id: 'acgl2',
-  description: 'acgl2 raw GL core: land, landWater, landWater2, grass, mesh, punch, cell (+ gl_DrawID variants), particle with records on the card, rain drops, full and narrow-device builds',
+  description: 'acgl2 raw GL core: land, landWater, landWater2, grass, ground cover, mesh, punch, cell (+ gl_DrawID variants), particle with records on the card, rain drops, full and narrow-device builds',
   programs: acgl2Programs,
 };
