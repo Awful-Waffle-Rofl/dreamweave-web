@@ -1095,7 +1095,7 @@ export class ServerObjectManager {
   /** …the guids dropped and the ones being watched. */
   readonly droppedMissiles = new SpentMissiles(isSequenceNewer);
   /** …wired by main.ts: no script, emitter or queued message of `obj` has anything left. Null: nothing is ever dropped. */
-  missileEffectsDone: ((obj: ServerObject, turning: boolean) => boolean) | null = null;
+  missileEffectsDone: ((obj: ServerObject, moving: boolean) => boolean) | null = null;
   /**
    * The world a missile collides with (terrain, building/static/cell BSPs,
    * scenery CylSpheres/Spheres), wired by main.ts — AC world axes. Creatures
@@ -4463,7 +4463,7 @@ export class ServerObjectManager {
         toRemove.push(guid);
         continue;
       }
-      if (this.spentMissiles && spent.ready(guid, isSpent(obj.physicsState, body.vel)) && this.missileQuiet(obj, body)) spent.due.push(guid);
+      if (this.spentMissiles && spent.ready(guid, isSpent(obj.physicsState, body.vel), body.vel.z !== 0) && this.missileQuiet(obj, body)) spent.due.push(guid);
       if (gateMe && this.beyondActivityRange(obj, body, gateMe)) {
         body.carry = 0; // set_active @ 0050fc40 re-stamps update_time: no time is owed on return
         continue;
@@ -4494,8 +4494,9 @@ export class ServerObjectManager {
   private missileQuiet(obj: ServerObject, body: MissileBody): boolean {
     const done = this.missileEffectsDone;
     if (done === null || this.animatedObjects.has(obj.guid) || this.defaultAnims.get(obj.guid)?.hooked === true || missileStillShows(obj)) return false;
+    // Turning, or falling (a Gravity arc keeps its fall here after the server stopped it): an emitter's origin still moves.
     const w = body.omega;
-    return done(obj, w.x !== 0 || w.y !== 0 || w.z !== 0);
+    return done(obj, w.x !== 0 || w.y !== 0 || w.z !== 0 || body.vel.z !== 0);
   }
 
   /** Copy a missile body (AC axes) onto its ServerObject + mesh (THREE axes). */
@@ -4901,14 +4902,17 @@ export class ServerObjectManager {
 
   private readonly liveProjectileScratch: ServerObject[] = [];
 
-  /** The missiles in flight (tracked, with a mesh, body still Missile); one reused array. */
+  /**
+   * The missiles in flight (tracked, with a mesh, body still Missile, not NoDraw); one reused array. A hit projectile keeps the Missile bit until the
+   * server deletes it but is NoDraw: it leaves the list, so its glow light goes out at the hit, and comes back if the server clears NoDraw.
+   */
   liveProjectileObjects(): readonly ServerObject[] {
     const out = this.liveProjectileScratch;
     out.length = 0;
     for (const [guid, body] of this.projectiles) {
       if ((body.state & PhysicsState.Missile) === 0) continue;
       const obj = this.objects.get(guid);
-      if (obj?.record?.geometry) out.push(obj);
+      if (obj?.record?.geometry && (obj.physicsState & PHYSICS_NODRAW_MASK) === 0) out.push(obj);
     }
     return out;
   }

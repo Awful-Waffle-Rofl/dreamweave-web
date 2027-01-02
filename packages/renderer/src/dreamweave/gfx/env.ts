@@ -40,7 +40,7 @@ export interface GfxWorldEnv {
   loadSetupModel(id: number): SetupModel | null;
   /** Every server object known now (ServerObjectManager.getAllObjects), or none before login. */
   serverObjects(): Iterable<ServerObject>;
-  /** The missiles in flight (ServerObjectManager.liveProjectileObjects: tracked projectiles that still have the Missile bit), or none. */
+  /** The missiles in flight (ServerObjectManager.liveProjectileObjects: tracked projectiles that still have the Missile bit and are not NoDraw), or none. */
   liveProjectiles(): Iterable<ServerObject>;
   /** UiEffects of an item the player has equipped, from the player's own equipment list. */
   ownItemUiEffects(guid: number): number | undefined;

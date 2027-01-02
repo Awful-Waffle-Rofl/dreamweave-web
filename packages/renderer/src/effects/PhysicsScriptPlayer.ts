@@ -663,14 +663,14 @@ export class PhysicsScriptPlayer {
     return (this.states.get(anchor)?.scripts ?? []).map(d => d.script);
   }
 
-  /** dreamweave/world/spentMissiles.ts: nothing on `anchor` is queued, waiting for files, or able to draw again while it stands still. */
-  effectsFinished(anchor: ObjectRecord, turning = false): boolean {
+  /** dreamweave/world/spentMissiles.ts: nothing on `anchor` is queued, waiting for files, or able to draw again; `moving`: its object turns or falls. */
+  effectsFinished(anchor: ObjectRecord, moving = false): boolean {
     this.fresh(anchor);
     const st = this.states.get(anchor);
     if (st && (st.scripts.length > 0 || st.hooks.length > 0)) return false;
     return !this.awaiting.has(anchor)
-      && emittersFinished(this.objectSystems.get(anchor), turning)
-      && emittersFinished(this.emittersById.get(anchor)?.values(), turning);
+      && emittersFinished(this.objectSystems.get(anchor), moving)
+      && emittersFinished(this.emittersById.get(anchor)?.values(), moving);
   }
 
   /** Cancel everything targeting the given anchor (e.g. when the object unloads). */

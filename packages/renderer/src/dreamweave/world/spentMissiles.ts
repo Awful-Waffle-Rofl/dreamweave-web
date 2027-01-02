@@ -6,7 +6,6 @@
  */
 import { PhysicsState } from '@ac/shared';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
-import { UI_EFFECTS_ACID, UI_EFFECTS_FIRE, UI_EFFECTS_FROST, UI_EFFECTS_LIGHTNING } from '../gfx/lights/elementLight.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 /** On by default in DreamWeave: nothing visible or audible changes, only the cost. */
@@ -23,18 +22,18 @@ export const SPENT_ASK_EVERY_S = 0.25;
 export const DROPPED_REMEMBER_S = 60;
 
 const SPENT_STATE = PhysicsState.NoDraw | PhysicsState.Ethereal;
-/** The UiEffects that give a projectile a glow light (dreamweave/acgl2/weaponGlow.ts), which stays on a NoDraw object. */
-const GLOW_EFFECTS = UI_EFFECTS_FIRE | UI_EFFECTS_LIGHTNING | UI_EFFECTS_FROST | UI_EFFECTS_ACID;
 
-/** Hit and standing: not drawn, not collided with, not moving. */
+/**
+ * Hit and stopped: not drawn, not collided with, and the server left it no velocity. A Gravity body (an arc) is stopped by the server too, but this
+ * client's own fall adds vel.z back each step, so its vel.z is not asked.
+ */
 export function isSpent(physicsState: number, vel: { x: number; y: number; z: number }): boolean {
-  return (physicsState & SPENT_STATE) === SPENT_STATE && vel.x === 0 && vel.y === 0 && vel.z === 0;
+  return (physicsState & SPENT_STATE) === SPENT_STATE && vel.x === 0 && vel.y === 0
+    && (vel.z === 0 || (physicsState & PhysicsState.Gravity) !== 0);
 }
 
-/** What of the object itself can still be seen, apart from its scripts and emitters: a lit Setup light, an elemental glow light, a held item. */
-export function missileStillShows(obj: { physicsState: number; setupHasLights?: boolean; uiEffects?: number; wireUiEffects?: number; record?: ObjectRecord }): boolean {
-  if (obj.setupHasLights === true && (obj.physicsState & PhysicsState.LightingOn) !== 0) return true;
-  if (((obj.uiEffects ?? obj.wireUiEffects ?? 0) & GLOW_EFFECTS) !== 0) return true;
+/** What of the object itself holds it back, apart from its scripts and emitters: a held item. No light does: a hidden projectile's goes out at the hit. */
+export function missileStillShows(obj: { record?: ObjectRecord }): boolean {
   return (obj.record?.held.length ?? 0) > 0;
 }
 
@@ -48,14 +47,14 @@ export interface SpentEmitter {
 }
 
 /**
- * None of `emitters` can draw again: each is done, disposed, or empty and unable to emit while its object stands still. `turning`: the object has an
- * omega, so an emitter's origin may still move and only a stopped one counts.
+ * None of `emitters` can draw again: each is done, disposed, or empty and unable to emit while its object stands still. `moving`: the object turns
+ * (omega) or falls, so an emitter's origin may still move and only a stopped one counts.
  */
-export function emittersFinished(emitters: Iterable<SpentEmitter> | undefined, turning: boolean): boolean {
+export function emittersFinished(emitters: Iterable<SpentEmitter> | undefined, moving: boolean): boolean {
   if (emitters === undefined) return true;
   for (const e of emitters) {
     if (e.isDone || e.isDisposed) continue;
-    if (turning ? e.isStopped && e.activeCount === 0 : e.isQuietAtRest === true) continue;
+    if (moving ? e.isStopped && e.activeCount === 0 : e.isQuietAtRest === true) continue;
     return false;
   }
   return true;
@@ -89,8 +88,12 @@ export class SpentMissiles {
     }
   }
 
-  /** True when the projectile has been spent for SPENT_AFTER_S and its effects are due to be looked at. */
-  ready(guid: number, spent: boolean): boolean {
+  /**
+   * True when the projectile has been spent for SPENT_AFTER_S and its effects are due to be looked at. `vertical`: its vel.z is not 0. A Gravity
+   * body lying on the ground has one only every other frame (the fall adds it, the contact takes it away), so a look that finds one waits a frame:
+   * one still there means the body is falling. Without the wait an even number of frames between looks could land on the same frame every time.
+   */
+  ready(guid: number, spent: boolean, vertical = false): boolean {
     if (!spent) {
       this.watching.delete(guid);
       return false;
@@ -101,6 +104,10 @@ export class SpentMissiles {
       return false;
     }
     if (this.now < at) return false;
+    if (vertical && at > 0) {
+      this.watching.set(guid, 0); // due at once: the next frame looks, whatever it finds
+      return false;
+    }
     this.watching.set(guid, this.now + SPENT_ASK_EVERY_S);
     return true;
   }
@@ -154,11 +161,18 @@ export function installSpentMissiles(som: { spentMissiles: boolean; droppedMissi
   return som.spentMissiles;
 }
 
+/** The object blob gate's `droppedByUs` (world/ObjectBlobGate.ts), asking whichever manager `manager` answers with when a message comes. */
+export function droppedByUsGate(
+  manager: () => { droppedMissiles: SpentMissiles } | null | undefined,
+): (guid: number, instanceSequence: number | undefined, deleting: boolean) => boolean {
+  return (guid, instanceSequence, deleting) => manager()?.droppedMissiles.message(guid, instanceSequence, deleting) === true;
+}
+
 /** What main.ts knows about a spent projectile that the manager does not. */
 export interface SpentMissileHost<O> {
-  objects: { droppedMissiles: SpentMissiles; missileEffectsDone: ((obj: O, turning: boolean) => boolean) | null };
+  objects: { droppedMissiles: SpentMissiles; missileEffectsDone: ((obj: O, moving: boolean) => boolean) | null };
   /** The PhysicsScript player. */
-  scripts: { effectsFinished(anchor: ObjectRecord, turning: boolean): boolean };
+  scripts: { effectsFinished(anchor: ObjectRecord, moving: boolean): boolean };
   /** The client's queue of messages by guid. */
   messages: { has(guid: number): boolean; discards: ((guid: number) => boolean) | null };
   /** Guids the player has selected: a selection is not taken away early. */
@@ -169,6 +183,6 @@ export interface SpentMissileHost<O> {
 export function wireSpentMissiles<O extends { guid: number; record?: ObjectRecord }>(host: SpentMissileHost<O>): void {
   const { objects, scripts, messages } = host;
   messages.discards = (guid) => objects.droppedMissiles.has(guid);
-  objects.missileEffectsDone = (obj, turning) => obj.record !== undefined && obj.guid !== host.selected() && obj.guid !== host.target()
-    && !messages.has(obj.guid) && scripts.effectsFinished(obj.record, turning);
+  objects.missileEffectsDone = (obj, moving) => obj.record !== undefined && obj.guid !== host.selected() && obj.guid !== host.target()
+    && !messages.has(obj.guid) && scripts.effectsFinished(obj.record, moving);
 }

@@ -14,7 +14,12 @@ import { createObjectBlobGate, gateObjectHandlers } from '../packages/renderer/s
 import { PendingPlayScripts, playScriptTypeInOrder, type PlayScriptSink } from '../packages/renderer/src/effects/PlayScriptResolve.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
-import { installSpentMissiles, wireSpentMissiles, DROPPED_REMEMBER_S } from '../packages/renderer/src/dreamweave/world/spentMissiles.js';
+import { droppedByUsGate, installSpentMissiles, wireSpentMissiles, DROPPED_REMEMBER_S } from '../packages/renderer/src/dreamweave/world/spentMissiles.js';
+import { fileHeldCopy, dropHeldRecordsOf } from '../packages/renderer/src/models/HeldRecords.js';
+import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
+import { WeaponGlowAdopter, type WeaponGlowFeed, type WeaponGlowTarget } from '../packages/renderer/src/dreamweave/acgl2/weaponGlow.js';
+import { UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.js';
+import { createGlowRecord } from '@ac/world-geom/records/glow.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { EmitterType, type ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { ServerMessageHandlers } from '../packages/renderer/src/network/ServerMessageHandler.js';
@@ -55,7 +60,7 @@ interface World {
   seen: string[];
   deleted: number[];
   removed: Array<Array<{ reason: string }>>;
-  selection: { id: number };
+  selection: { id: number; target: number | null };
   /** Set: the next emitters wait for `arrive()`. */
   streaming: { on: boolean; arrive: () => void };
   step(seconds: number): void;
@@ -86,8 +91,8 @@ function world(opts: { info?: ParticleEmitterInfo; on?: boolean; lights?: boolea
     getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
   } as never);
   const queue = new PendingPlayScripts();
-  const selection = { id: 0 };
-  wireSpentMissiles({ objects: som, scripts: player, messages: queue, selected: () => selection.id, target: () => null });
+  const selection: { id: number; target: number | null } = { id: 0, target: null };
+  wireSpentMissiles({ objects: som, scripts: player, messages: queue, selected: () => selection.id, target: () => selection.target });
   const deleted: number[] = [];
   som.onObjectDeleted = (o) => { deleted.push(o.guid); player.stopForAnchor(o.record!); };
   const removed: Array<Array<{ reason: string }>> = [];
@@ -100,7 +105,7 @@ function world(opts: { info?: ParticleEmitterInfo; on?: boolean; lights?: boolea
     worldInstance: (g) => { const o = som.getObject(g); return o ? o.instanceSequence : null; },
     knownWithoutWorldRecord: () => false,
     reviveReleased: () => { seen.push('revive'); return false; },
-    droppedByUs: (g, i, d) => som.droppedMissiles.message(g, i, d),
+    droppedByUs: droppedByUsGate(() => som),
     isNewer: isSequenceNewer,
     now: () => now,
   });
@@ -150,8 +155,8 @@ const vector = (guid = BOLT, instanceSequence = 5, x = 0, omegaZ = 0) => ({
 });
 
 /** What ACE sends on impact, less the Explode script. */
-function hit(w: World, omegaZ = 0): void {
-  w.messages.onSetState!({ guid: BOLT, physicsState: IMPACT_STATE, instanceSequence: 5, stateSequence: 1 });
+function hit(w: World, omegaZ = 0, state = IMPACT_STATE): void {
+  w.messages.onSetState!({ guid: BOLT, physicsState: state, instanceSequence: 5, stateSequence: 1 });
   w.messages.onVectorUpdate!(vector(BOLT, 5, 0, omegaZ));
 }
 
@@ -303,7 +308,13 @@ describe('a spent projectile is dropped', () => {
     const moving = world();
     moving.som.createObject(boltData());
     moving.som.setPhysicsState(BOLT, IMPACT_STATE);
-    for (const w of [flying, drawn, solid, moving]) {
+    const up = world(); // an arc flying straight up: no horizontal velocity, but drawn and solid
+    up.som.createObject(boltData({ physicsState: BOLT_STATE | PhysicsState.Gravity, velocityY: 0, velocityZ: 15 }));
+    const rising = world(); // hit, but still climbing and with no Gravity to explain it
+    rising.som.createObject(boltData());
+    rising.som.setPhysicsState(BOLT, IMPACT_STATE);
+    rising.som.applyVectorUpdate(BOLT, 0, 0, 5);
+    for (const w of [flying, drawn, solid, moving, up, rising]) {
       w.step(3);
       expect(present(w)).toBe(true);
       expect(w.som.droppedMissiles.drops).toBe(0);
@@ -322,20 +333,45 @@ describe('a spent projectile is dropped', () => {
     expect(present(w)).toBe(false);
   });
 
-  it('not while its Setup light is on', () => {
-    const w = hitBolt({ lights: true });
-    w.som.setLights(BOLT, true);
+  it('a light does not hold it back: a lit Setup light, an elemental glow', () => {
+    const lit = hitBolt({ lights: true });
+    lit.som.setLights(BOLT, true);
+    const glowing = hitBolt({}, { uiEffects: UI_EFFECTS_FIRE });
+    for (const w of [lit, glowing]) {
+      w.step(1.4);
+      expect(present(w)).toBe(false);
+    }
+  });
+
+  it('not while it is the current target', () => {
+    const w = hitBolt();
+    w.selection.target = BOLT;
     w.step(3);
     expect(present(w)).toBe(true);
-    w.som.setLights(BOLT, false);
+    w.selection.target = null;
     w.step(0.5);
     expect(present(w)).toBe(false);
   });
 
-  it('not while it carries an elemental glow light', () => {
-    const w = hitBolt({}, { uiEffects: 0x20 }); // fire
+  it('not while it holds an item', () => {
+    const w = hitBolt();
+    const record = w.som.getObject(BOLT)!.record!;
+    fileHeldCopy(record, 0x80000044, 1, 0, { setupId: 0x02000123, objScale: 1 });
     w.step(3);
     expect(present(w)).toBe(true);
+    dropHeldRecordsOf(record);
+    w.step(0.5);
+    expect(present(w)).toBe(false);
+  });
+
+  it('not while a motion table animates it', () => {
+    const w = hitBolt();
+    w.som.registerAnimatedEntity(BOLT, new AnimatedEntity({ getFileData: () => null } as never));
+    w.step(3);
+    expect(present(w)).toBe(true);
+    (w.som as unknown as { animatedObjects: Map<number, unknown> }).animatedObjects.delete(BOLT);
+    w.step(0.5);
+    expect(present(w)).toBe(false);
   });
 
   it('not while it is the selection', () => {
@@ -373,6 +409,78 @@ describe('a spent projectile is dropped', () => {
       hit(w);
       w.step(3);
       expect(present(w)).toBe(hooked);
+    }
+  });
+});
+
+/** An arc: the server stops it like a bolt, but the Gravity bit stays and this client's fall goes on. */
+describe('a spent arc (Gravity)', () => {
+  const ARC_IMPACT = IMPACT_STATE | PhysicsState.Gravity;
+  function arc(w: World): void {
+    w.som.createObject(boltData({ physicsState: BOLT_STATE | PhysicsState.Gravity }));
+  }
+
+  it('with no emitters is dropped after 1 s, still falling', () => {
+    const w = world();
+    arc(w);
+    hit(w, 0, ARC_IMPACT);
+    w.step(0.9);
+    expect(present(w)).toBe(true);
+    expect(w.som.getMissileBody(BOLT)!.vel.z).toBeLessThan(-5); // the fall itself is untouched
+    w.step(0.5);
+    expect(present(w)).toBe(false);
+  });
+
+  it('keeps an unstopped per-metre emitter while it falls, and lets it go once the body rests on the ground', () => {
+    // One particle at the start, the next only after 100 m: while it falls this one is empty and unstopped.
+    const w = world({ info: emitterInfo({ emitterType: EmitterType.BirthratePerMeter, birthrate: 100, initialParticles: 0, lifespan: 0.3 }) });
+    // A floor 12 m under the launch point: an Inelastic contact stops the body there (AC axes, z up).
+    const FLOOR = 18;
+    w.som.missileEnvironmentSweep = (from, to) => (to.z < FLOOR ? { t: Math.max(0, (from.z - FLOOR) / (from.z - to.z)), normal: { x: 0, y: 0, z: 1 } } : null);
+    arc(w);
+    w.play(script({ startTime: 0, hook: particleHook(1) }));
+    w.step(0.2);
+    hit(w, 0, ARC_IMPACT);
+    w.step(1.3); // spent for over 1 s, still above the floor
+    expect(w.som.getMissileBody(BOLT)!.pos.z).toBeGreaterThan(FLOOR);
+    expect([w.systems[0].totalEmittedCount, w.systems[0].activeCount, w.systems[0].isStopped, present(w)]).toEqual([1, 0, false, true]);
+    w.step(2.5); // landed
+    expect(w.som.getObject(BOLT)).toBeUndefined();
+  });
+
+  it('the 1 s does not start again while vel.z comes and goes on the ground', () => {
+    const w = world();
+    w.som.missileEnvironmentSweep = (from, to) => (to.z < from.z ? { t: 0, normal: { x: 0, y: 0, z: 1 } } : null);
+    arc(w);
+    hit(w, 0, ARC_IMPACT);
+    w.step(1.4);
+    expect(present(w)).toBe(false);
+  });
+});
+
+describe('a projectile\'s glow light', () => {
+  /** The real adopter over the real list, into a target that keeps which handles are lit. */
+  function glow(w: World) {
+    const lit = new Set<number>();
+    const target: WeaponGlowTarget = { setGlow: (h, def) => { if (def) lit.add(h); else lit.delete(h); return true; } };
+    const feed: WeaponGlowFeed = { forEachHeldCopy: () => {}, handleOf: () => 21 };
+    const record = createGlowRecord();
+    record.weaponGain = 0.8;
+    const adopter = new WeaponGlowAdopter({ ownItemUiEffects: () => undefined, objectOf: () => undefined, liveProjectiles: () => w.som.liveProjectileObjects() }, record);
+    let n = 0;
+    return { lit: (): number => { w.step(FRAME); adopter.frame(target, feed, ++n); return lit.size; } };
+  }
+
+  it('is lit in flight, out on the frame after the impact state, and back if NoDraw is cleared; the switch does not matter', () => {
+    for (const on of [true, false]) {
+      const w = world({ on });
+      w.som.createObject(boltData({ uiEffects: UI_EFFECTS_FIRE }));
+      const g = glow(w);
+      expect(g.lit()).toBe(1);
+      hit(w);
+      expect(g.lit()).toBe(0);
+      w.messages.onSetState!({ guid: BOLT, physicsState: BOLT_STATE, instanceSequence: 5, stateSequence: 2 });
+      expect(g.lit()).toBe(1);
     }
   });
 });

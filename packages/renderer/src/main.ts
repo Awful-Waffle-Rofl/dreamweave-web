@@ -212,7 +212,7 @@ import { gpuParticlesReport, setGpuParticlesOverride } from './dreamweave/perf/g
 import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
 import { cellBoundsOn, cellBoundsOverride, setCellBoundsOverride } from './dreamweave/perf/cellBounds.js';
 import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
-import { installSpentMissiles, wireSpentMissiles } from './dreamweave/world/spentMissiles.js';
+import { droppedByUsGate, installSpentMissiles, wireSpentMissiles } from './dreamweave/world/spentMissiles.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
@@ -11495,7 +11495,7 @@ async function main() {
       // BUG.released-object-revive-behind-gate - the gate asks before it queues (see reviveReleased below).
       reviveReleased: (guid, instanceSequence) => reviveReleased(guid, instanceSequence),
       forgetReleased: (guid, instanceSequence) => serverObjectManager?.forgetReleased(guid, instanceSequence),
-      droppedByUs: (guid, instanceSequence, deleting) => serverObjectManager?.droppedMissiles.message(guid, instanceSequence, deleting) === true,
+      droppedByUs: droppedByUsGate(() => serverObjectManager),
       worldInstance: (guid) => {
         const o = serverObjectManager?.getObject(guid);
         return o ? o.instanceSequence : null;
