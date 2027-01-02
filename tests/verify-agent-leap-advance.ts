@@ -254,6 +254,23 @@ describe('a leap is aimed at its own point', () => {
     expect(flown).toHaveLength(0);
   });
 
+  it('a far floor below the take-off is reached by charges that would fall short on the level', () => {
+    const far: Rect = [5, 30, -6, 6], floors = [NEAR, far];
+    const down: JumpKit = {
+      ...kitOf(floors),
+      floor: (x, y, fromZ) => (inside([NEAR], x, y) && fromZ >= -0.05 ? 0 : inside([far], x, y) && fromZ >= -4.05 ? -4 : fromZ >= -30.05 ? -30 : null),
+    };
+    const low: LeapRoutePoint[] = [{ x: 6.5, y: 0, z: -4, leap: 5 }, { x: 13, y: 0, z: -4 }];
+    const flown: number[] = [];
+    const s = new PathSearch(probeOf(floors), FROM, low[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: {
+      kit: { ...down, launch: (p, w) => { flown.push(p); return down.launch(p, w); } }, maxDamage: MAX_DAMAGE, advance: makeLeapAdvance(probeOf(floors), low, null),
+    } });
+    let r; do r = s.step(1e9); while (!r);
+    expect(r.status).toBe('found');
+    // The first 26 look at the launches. A tap falls 4 m in a second: 8 m out, where on the level it comes down after 1.3 m.
+    expect(flown[26]).toBe(0.02);
+  });
+
   it('the higher arcs and the grid\'s own ways come after every point\'s lowest, and are not lost', () => {
     // Only a full charge's landing counts, 13 m out: the last of the arcs.
     const far = counted(kitOf([NEAR, [5, 40, -20, 20]]), ruleLike((_a, b) => b.x > 10.5));

@@ -380,8 +380,9 @@ export class PathSearch {
   }
 
   /**
-   * The charges and paces worth flying for the leap from `p`, the likeliest first. Nothing a body meets in the air carries
-   * it farther than its free arc, so one whose free arc comes down short of the far lip is left out. The rest go by their
+   * The charges and paces worth flying for the leap from `p`, the likeliest first. A wall or a floor never carries a body
+   * farther than its free arc (only a sloped roof could, turning some of its rise sideways), so one whose free arc comes
+   * down short of the far lip is left out. The rest go by their
    * time in the air: a leap between two doorways is made by the lowest arc that reaches (a higher one meets the wall over the
    * far opening and drops into the gap), and a strong jumper's arcs all come down far past the lip, so how near it they
    * land says nothing. Those that reach by less than the take-off's allowance come last.
