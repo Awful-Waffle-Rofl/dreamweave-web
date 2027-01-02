@@ -212,6 +212,7 @@ import { gpuParticlesReport, setGpuParticlesOverride } from './dreamweave/perf/g
 import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
 import { cellBoundsOn, cellBoundsOverride, setCellBoundsOverride } from './dreamweave/perf/cellBounds.js';
 import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
+import { installMissileCourse, missileCourseStats, sweepScenery } from './dreamweave/world/missileCourse.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
@@ -10743,6 +10744,7 @@ async function main() {
     // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
     installActivityGate(serverObjectManager);
     installCrowdShapes(serverObjectManager);
+    installMissileCourse(serverObjectManager);
     // dreamweave/perf/animLod.ts: the player's selected object and current target keep animating at any distance.
     installAnimLodExempt(serverObjectManager, () => selectedObjectId(), () => currentTargetGuid);
     {
@@ -11074,13 +11076,13 @@ async function main() {
     // collision sources (or the dungeon's cells when the missile is in an
     // interior cell). AC world axes in and out; the collision classes are
     // THREE-world (x, y=height, z).
-    serverObjectManager.missileEnvironmentSweep = (from, to, radius) => {
+    serverObjectManager.missileEnvironmentSweep = (from, to, radius, course) => {
       const f3 = { x: from.x, y: from.z, z: from.y };
       const t3 = { x: to.x, y: to.z, z: to.y };
       const toAc = (h: { t: number; normal: { x: number; y: number; z: number } } | null) =>
         h ? { t: h.t, normal: { x: h.normal.x, y: h.normal.z, z: h.normal.y } } : null;
       const inside = playerInDungeon && dungeonCollision;
-      const objects = toAc(inside ? dungeonCollision!.sweepSphere(f3, t3, radius) : outdoorCollision.sweepSphere(f3, t3, radius));
+      const objects = toAc(sweepScenery(inside ? dungeonCollision! : outdoorCollision, course, f3, t3, radius));
       if (inside) return objects;
       const ground = sweepHeightfield(from, to, radius,
         (x, y) => terrainCollision.getHeightAt(x, y),
@@ -18483,6 +18485,16 @@ async function main() {
         if (!serverObjectManager) return null;
         if (on !== undefined) installCrowdShapes(serverObjectManager, on);
         return serverObjectManager.crowdShapes;
+      },
+      /**
+       * dreamweave/world/missileCourse.ts: a flying missile lists what it can meet once (the same results for less work).
+       * true / false sets it now, null returns to `?missilecourse=`; no argument reads it, with the counts since page load
+       * of courses built, sweeps a course answered and sweeps that fell back to the full search. null = no world yet.
+       */
+      setMissileCourse: (on?: boolean | null) => {
+        if (!serverObjectManager) return null;
+        if (on !== undefined) installMissileCourse(serverObjectManager, on);
+        return { on: serverObjectManager.missileCourse, ...missileCourseStats };
       },
       /** The distance of every animated creature and looping static from the player, with the freeze and engaged flags (the perf-lab anim-lod census). */
       animLodCensus: () => {

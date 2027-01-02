@@ -226,6 +226,46 @@ interface CellCollision extends GridEntry {
   cellBox?: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number };
   /** The env cell this source is (an EnvCell) or stands in (one of its statics, collisionKey.cellStatic); 0 for any other. */
   envCellId: number;
+  /** The XZ disc cellGrid files it under (registerCell); all NaN for a source with no bounding sphere. */
+  discX: number;
+  discZ: number;
+  discR: number;
+}
+
+/** Whether AC landblock-global (x, y, z) is outside an env cell's bounds (none known: no). */
+function outsideCellBox(b: CellCollision['cellBox'], x: number, y: number, z: number): boolean {
+  return b !== undefined && (x < b.minX || x > b.maxX || y < b.minY || y > b.maxY || z < b.minZ || z > b.maxZ);
+}
+
+/** What DungeonCollision.gatherSources hands out: a BSP source, a CylSphere, a Sphere, or an env cell by its bounds. */
+export const SOURCE_CELL = 0;
+export const SOURCE_CYLINDER = 1;
+export const SOURCE_SPHERE = 2;
+export const SOURCE_ENV_BOUNDS = 3;
+
+/** gatherSources' receiver. (x, z, radius): a ground disc outside which the source gives no contact; a NaN means none is known. */
+export interface SourceSink {
+  take(kind: number, src: GridEntry, x: number, z: number, radius: number): void;
+}
+
+/** A source a flight can meet, and the stretch [lo, hi] of its ground line (m from the line's start) where it can. */
+export interface ListedSource {
+  src: GridEntry;
+  lo: number;
+  hi: number;
+}
+
+/** What sweepListed tests (dreamweave/world/missileCourse.ts): the first `...Count` of each, each kind in registration order. */
+export interface SourceList {
+  readonly cells: readonly ListedSource[];
+  readonly cellCount: number;
+  readonly cylinders: readonly ListedSource[];
+  readonly cylinderCount: number;
+  readonly spheres: readonly ListedSource[];
+  readonly sphereCount: number;
+  /** The env cells whose bounds the line runs by (findCellContaining can name one only inside them). */
+  readonly rooms: readonly ListedSource[];
+  readonly roomCount: number;
 }
 
 /** An env cell's entry in DungeonCollision's envCellGrid. */
@@ -655,6 +695,17 @@ export class DungeonCollision {
   private cylinderGrid = new CollisionGrid<CylinderObstacle>();
   private sphereGrid = new CollisionGrid<SphereObstacle>();
   private nextSeq = 0;
+  /**
+   * missileCourse.ts: which sources are registered, as (how many, the sum of their seqs, re-registrations of a live key);
+   * the register and remove functions keep them, and nothing else writes the three maps. Equal values mean the same set:
+   * say S was registered when nextSeq was N, and later R of S has gone and A is new. Every seq in A is at least N and
+   * every seq in R is below N. An equal count gives |A| = |R|, and then the sums differ unless both are empty. So a
+   * source added and removed again leaves no trace, which is what the movers' per-move registrations do. The sum is
+   * exact: it is of the live seqs only, far below 2^53.
+   */
+  sourceCount = 0;
+  sourceSeqSum = 0;
+  sourceReregistered = 0;
   /** Largest cylinder / sphere radius registered (query padding for the camera boom). */
   private maxObstacleRadius = 0;
 
@@ -1249,12 +1300,13 @@ export class DungeonCollision {
   private readonly reachPoint = { x: 0, y: 0, z: 0 };
 
   /** Map.set semantics (a re-registered key keeps its original scan position) + the spatial grid. */
-  private registerCell(key: CollisionKey, data: Omit<CellCollision, 'seq' | 'gridCells' | 'landCell' | 'envCellId'>): void {
+  private registerCell(key: CollisionKey, data: Omit<CellCollision, 'seq' | 'gridCells' | 'landCell' | 'envCellId' | 'discX' | 'discZ' | 'discR'>): void {
     const prev = this.cells.get(key);
     const landCell = data.building || landKey(key);
-    const entry: CellCollision = { ...data, landCell, envCellId: landCell ? 0 : envCellOfKey(key), seq: prev ? prev.seq : this.nextSeq++, gridCells: [] };
+    const entry: CellCollision = { ...data, landCell, envCellId: landCell ? 0 : envCellOfKey(key), seq: prev ? prev.seq : this.nextSeq++, gridCells: [], discX: NaN, discZ: NaN, discR: NaN };
     if (prev) this.cellGrid.remove(prev);
     this.cells.set(key, entry);
+    this.noteRegistered(prev, entry.seq);
     this.scopeEpoch++;
     if (typeof key === 'number') {
       this.components = null;
@@ -1277,10 +1329,20 @@ export class DungeonCollision {
       return;
     }
     const c = quatRotate(data.quat, { x: bs.center.x * data.scale, y: bs.center.y * data.scale, z: bs.center.z * data.scale });
-    this.cellGrid.insert(entry,
-      data.blockOffsetX + data.origin.x + c.x,
-      data.blockOffsetY + data.origin.y + c.y,
-      bs.radius * data.scale);
+    entry.discX = data.blockOffsetX + data.origin.x + c.x;
+    entry.discZ = data.blockOffsetY + data.origin.y + c.y;
+    entry.discR = bs.radius * data.scale;
+    this.cellGrid.insert(entry, entry.discX, entry.discZ, entry.discR);
+  }
+
+  private noteRegistered(prev: GridEntry | undefined, seq: number): void {
+    if (prev) this.sourceReregistered++;
+    else { this.sourceCount++; this.sourceSeqSum += seq; }
+  }
+
+  private noteRemoved(prev: GridEntry): void {
+    this.sourceCount--;
+    this.sourceSeqSum -= prev.seq;
   }
 
   private dropEnvCell(cellId: number): void {
@@ -1294,6 +1356,7 @@ export class DungeonCollision {
     if (!prev) return;
     this.cellGrid.remove(prev);
     this.cells.delete(key);
+    this.noteRemoved(prev);
     this.scopeEpoch++;
     if (typeof key === 'number') { this.dropEnvCell(key); this.components = null; }
   }
@@ -1375,8 +1438,7 @@ export class DungeonCollision {
   private pointInEnvCell(cellId: number, acX: number, acY: number, acZ: number): boolean {
     const cell = this.envCells.get(cellId);
     if (!cell || !cell.cellBspRoot) return false;
-    const b = cell.cellBox;
-    if (b && (acX < b.minX || acX > b.maxX || acY < b.minY || acY > b.maxY || acZ < b.minZ || acZ > b.maxZ)) return false;
+    if (outsideCellBox(cell.cellBox, acX, acY, acZ)) return false;
     const p = this.findPoint;
     p.x = acX - cell.blockOffsetX; p.y = acY - cell.blockOffsetY; p.z = acZ;
     return pointInCell(cell.cellBspRoot, cell.origin, cell.quat, p);
@@ -1408,6 +1470,7 @@ export class DungeonCollision {
       seq: prev ? prev.seq : this.nextSeq++, gridCells: [],
     };
     this.cylinders.set(key, entry);
+    this.noteRegistered(prev, entry.seq);
     this.cylinderGrid.insert(entry, worldX, worldZ, radius);
     if (radius > this.maxObstacleRadius) this.maxObstacleRadius = radius;
   }
@@ -1417,6 +1480,7 @@ export class DungeonCollision {
     if (!prev) return;
     this.cylinderGrid.remove(prev);
     this.cylinders.delete(key);
+    this.noteRemoved(prev);
   }
 
   get cylinderCount(): number {
@@ -1439,6 +1503,7 @@ export class DungeonCollision {
       seq: prev ? prev.seq : this.nextSeq++, gridCells: [],
     };
     this.spheres.set(key, entry);
+    this.noteRegistered(prev, entry.seq);
     this.sphereGrid.insert(entry, worldX, worldZ, radius);
     if (radius > this.maxObstacleRadius) this.maxObstacleRadius = radius;
   }
@@ -1448,6 +1513,7 @@ export class DungeonCollision {
     if (!prev) return;
     this.sphereGrid.remove(prev);
     this.spheres.delete(key);
+    this.noteRemoved(prev);
   }
 
   get sphereCount(): number {
@@ -1862,6 +1928,110 @@ export class DungeonCollision {
     }
     return null;
   }
+  /** Hand `sink` every source the XZ box can reach, by kind, each kind in registration order, then the env cells' bounds. */
+  gatherSources(xMin: number, xMax: number, zMin: number, zMax: number, sink: SourceSink): void {
+    const cells = this.cellGrid.queryBox(xMin, xMax, zMin, zMax, this.scCells);
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i], q = c.quat;
+      // The disc bounds the source only while its rotation keeps lengths (a DAT quaternion does, to float32 rounding).
+      const rigid = Math.abs(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z - 1) < 1e-5;
+      sink.take(SOURCE_CELL, c, c.discX, c.discZ, rigid ? c.discR : NaN);
+    }
+    const cyls = this.cylinderGrid.queryBox(xMin, xMax, zMin, zMax, this.scCyls);
+    for (let i = 0; i < cyls.length; i++) sink.take(SOURCE_CYLINDER, cyls[i], cyls[i].x, cyls[i].z, cyls[i].radius);
+    const sphs = this.sphereGrid.queryBox(xMin, xMax, zMin, zMax, this.scSphs);
+    for (let i = 0; i < sphs.length; i++) sink.take(SOURCE_SPHERE, sphs[i], sphs[i].x, sphs[i].z, Number.isFinite(sphs[i].y) ? sphs[i].radius : NaN);
+    const slots = this.envCellGrid.queryBox(xMin, xMax, zMin, zMax, this.findSlots);
+    for (let i = 0; i < slots.length; i++) {
+      const cell = this.envCells.get(slots[i].cellId)!, b = cell.cellBox;
+      sink.take(SOURCE_ENV_BOUNDS, cell, b ? (b.minX + b.maxX) / 2 : NaN, b ? (b.minY + b.maxY) / 2 : NaN,
+        b ? Math.hypot(b.maxX - b.minX, b.maxY - b.minY) / 2 : NaN);
+    }
+  }
+
+  /**
+   * sweepSphere testing only `list`'s sources, for a move from `s0` to `s1` m along the list's line. The list must hold,
+   * for the registered set as it is now, every source that can be met within those distances. The result is this
+   * instance's scratch, as sweepSphereScoped's; undefined = it cannot answer as sweepSphere would, so run that.
+   *
+   * A source is tested at a step only when it is listed for that distance AND sweepSphere's grid query would return it
+   * there, so the tests are a subset of sweepSphere's, in its order, and none it leaves out can be met.
+   *
+   * One thing outlives a sweep: the scope test (scopeFor) leaves the env cell it found in lastShellCell, the preferred
+   * cell of later lookups, which decides between overlapping cells. sweepSphere builds that scope at a step as soon as
+   * any env cell source near it is tested, listed here or not, so a step inside an env cell leaves the same hint here.
+   * Where it cannot be told whether sweepSphere built it, the hint is put back and undefined returned.
+   */
+  sweepListed(
+    list: SourceList,
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    radius: number,
+    s0: number,
+    s1: number,
+  ): { t: number; normal: { x: number; y: number; z: number } } | null | undefined {
+    const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+    const len = Math.hypot(dx, dy, dz);
+    if (!(len > 0) || !(radius > 0)) return null;
+    const n = Math.max(1, Math.ceil(len / radius));
+    const acStep = this.sweepStep;
+    acStep.x = dx / n; acStep.y = dz / n; acStep.z = dy / n;
+    const hint = this.lastShellCell;
+    const { cells, cylinders, spheres, rooms } = list;
+    for (let i = 1; i <= n; i++) {
+      const x = from.x + dx * (i / n), y = from.y + dy * (i / n), z = from.z + dz * (i / n);
+      const s = s0 + (s1 - s0) * (i / n);
+      this.scMemo = undefined;
+      this.scX = x; this.scY = y; this.scZ = z; this.scR = radius;
+      let hit = false;
+      for (let k = 0; k < list.cellCount && !hit; k++) {
+        const e = cells[k];
+        if (e.lo > s || e.hi < s) continue;
+        const c = e.src as CellCollision;
+        hit = this.cellGrid.discQueried(c, c.discX, c.discZ, c.discR, x, z, radius) && this.cellContactAt(c, x, y, z, radius, acStep);
+      }
+      for (let k = 0; k < list.cylinderCount && !hit; k++) {
+        const e = cylinders[k];
+        if (e.lo > s || e.hi < s) continue;
+        const c = e.src as CylinderObstacle;
+        hit = this.cylinderGrid.discQueried(c, c.x, c.z, c.radius, x, z, radius + this.maxObstacleRadius)
+          && this.cylinderContactAt(c, x, y, z, radius, acStep, false);
+      }
+      for (let k = 0; k < list.sphereCount && !hit; k++) {
+        const e = spheres[k];
+        if (e.lo > s || e.hi < s) continue;
+        const o = e.src as SphereObstacle;
+        hit = this.sphereGrid.discQueried(o, o.x, o.z, o.radius, x, z, radius + this.maxObstacleRadius)
+          && this.sphereObstacleContactAt(o, x, y, z, radius, acStep, false);
+      }
+      if (this.scMemo === undefined) {
+        // AC axes: (x, z, y).
+        let inBounds = false;
+        for (let k = 0; k < list.roomCount && !inBounds; k++) {
+          const e = rooms[k];
+          inBounds = e.lo <= s && e.hi >= s && !outsideCellBox((e.src as CellCollision).cellBox, x, z, y);
+        }
+        if (inBounds) {
+          const id = this.findCellContaining(x, z, y, this.bodyCell || this.lastShellCell);
+          if (id !== 0) {
+            const cell = this.envCells.get(id)!;
+            // A hit on a source outside every scope, or a cell sweepSphere's query would not return: only it can tell.
+            if (hit || !this.cellGrid.discQueried(cell, cell.discX, cell.discZ, cell.discR, x, z, radius)) {
+              this.lastShellCell = hint;
+              return undefined;
+            }
+            this.lastShellCell = id;
+          }
+        }
+      }
+      if (hit) {
+        this.sweepHit.t = (i - 1) / n;
+        return this.sweepHit;
+      }
+    }
+    return null;
+  }
+
   /** sweepSphereScoped's per-step movement (AC axes), scratch. A sweep never nests, so one per instance. */
   private readonly sweepStep = { x: 0, y: 0, z: 0 };
   /** The contact normal sphereContactAt leaves (THREE world), scratch. */
