@@ -41,18 +41,18 @@ Named places where the client deliberately differs from the decompiled retail cl
 
 Paths are under `packages/renderer/` unless they start with `tests/`. Built in #1086 (the sweep) and #1092 (the client moves on it).
 
-- `src/world/AirborneBody.ts` is the 3-D sweep (`stepAirborneBody`, `:1124`). `src/player/AirborneFrame.ts` turns frame time into its steps (`AirFlight`, `:167`; the jump planner's `plannedFlight`, `:377`).
+- `src/world/AirborneBody.ts` is the 3-D sweep (`stepAirborneBody`, `:1122`). `src/player/AirborneFrame.ts` turns frame time into its steps (`AirFlight`, `:167`; the jump planner's `plannedFlight`, `:377`).
 - Air steps are exactly 1/30 s at any frame rate (`src/player/AirborneFrame.ts:128`, why at `:7`), except that a server correction sideways shortens the running one (`:298`). With a step per drawn frame, a jump that landed at 30 Hz missed at 60 and 144 (#1092).
-- `takeOffBody` (`src/world/AirborneBody.ts:68`) needs the floor's real normal: pass `takeOffNormal` (`src/player/AirborneFrame.ts:355`). A flat one stops running jumps on a ramp (`:352`).
+- `takeOffBody` (`src/world/AirborneBody.ts:66`) needs the floor's real normal: pass `takeOffNormal` (`src/player/AirborneFrame.ts:355`). A flat one stops running jumps on a ramp (`:352`).
 - Remote bodies still use the older path, which collides only sideways (`src/world/RemoteTransition.ts:132`, `:217`; `src/world/RemotePhysics.ts:1047`). So does the planner's take-off shift (`src/main.ts:20243`).
 
 Deliberate differences from retail (bare line numbers are in `src/world/AirborneBody.ts`):
 
-- A creature that touches the body at the start of a jump is an upright wall, where retail refuses the jump (`:826-846`). It stays one, at its reach, until the feet are above it (`:834-838`), except after a refused take-off, where it stays at the body (`:902-905`).
-- Coming down on a creature that moved into the body does not land on it (`:843`; `tests/verify-airborne-creature-overlap.ts:378`).
-- Feet rest 5 mm lower than retail's (`:12`). A velocity under 0.25 m/s is not zeroed in the air (`:1122`).
-- Terrain does not catch a body 0.5 m or more under it, so a cellar is not lifted to the grass (`:132`).
-- A take-off whose first step gets nowhere is flown again, sliding off the wall it runs into (`:1184`).
-- Shapes are tested by kind, not cell by cell (`:770`). A long frame counts as one step towards the stationary stop (`:1110`). Steep terrain hands over to the terrain slide (`:91`).
+- One rule for creatures (`:823`): every moving object within one body radius of touching the body sideways, and at its height, when a jump starts is an upright wall for that jump, where retail refuses it. The body slides along it at its reach and never stops rising; it ends when the feet are above the object. A creature overhead, or met later in the flight, keeps the sweep's answer (`tests/verify-airborne-creature-overlap.ts:368`). In mid-air an object that moves into the body becomes such a wall (`:830`), so the body does not land on it (`tests/verify-airborne-creature-overlap.ts:516`). Do not add a case for one more arrangement of creatures: four rounds of that were replaced by this.
+- A fixed object (lifestone, chest, door) is a wall only after a take-off it refused (`:834`).
+- Feet rest 5 mm lower than retail's (`:12`). A velocity under 0.25 m/s is not zeroed in the air (`:1120`).
+- Terrain does not catch a body 0.5 m or more under it, so a cellar is not lifted to the grass (`:131`).
+- A take-off whose first step gets nowhere is flown again, sliding off the wall it runs into (`:1170`). A running jump into a building corner, or into the corner a creature makes with a wall, still mostly does nothing.
+- Shapes are tested by kind, not cell by cell (`:768`). A long frame counts as one step towards the stationary stop (`:1108`). Steep terrain hands over to the terrain slide (`:89`).
 
 Known misses are named in `tests/verify-airborne-body-retail.ts:37` (7 of 270 jumps) and `tests/verify-airborne-body-census.ts:37-42` (4 of 564 take-offs, 14 of 288 walk-ins).
