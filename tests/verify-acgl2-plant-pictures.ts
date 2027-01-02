@@ -13,6 +13,7 @@ import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { registerProgram } from '../packages/acgl2/src/gl/ProgramRegister.js';
 import type { LinkedProgram } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { TEX_UNIT_ARRAY } from '../packages/acgl2/src/gl/Units.js';
+import { grassHash } from '../packages/acgl2/src/shaders/grass.js';
 import type { ProgramSource } from '../packages/acgl2/src/shaders/index.js';
 import { ANISO_PNAME, createFakeGl, type FakeCall, type FakeGl, type FakeGlOptions, type FakeObject } from './_harness/acgl2FakeGl.ts';
 
@@ -172,6 +173,21 @@ describe('drawing the pictures', () => {
     }
   });
 
+  it('seeds every variant from its own number in the table, so a variant added to one picture re-rolls no other', () => {
+    // the numbers behind the shapes on the contact sheet that was looked at; changing one changes that picture
+    const looked: Record<PlantPicture, number[]> = {
+      short: [1, 2, 3, 4, 105, 6], verge: [7, 8], dry: [9, 10], seed: [11, 12], flower: [13, 14, 15, 16], clover: [17], cloverHead: [18, 19],
+      broad: [20, 21], fern: [22, 23], twig: [24, 25], brush: [26, 27, 28], gravel: [29, 30, 631, 32],
+    };
+    const r = rig();
+    const all = r.finish().flatMap((s) => draws(s.calls));
+    for (const [name, def] of Object.entries(PLANT_PICTURES)) {
+      expect(def.seeds, name).toEqual(looked[name as PlantPicture]);
+      expect(def.count, name).toBe(def.seeds.length);
+      def.seeds.forEach((input, i) => expect(all.find((d) => d.layer === def.first + i)!.seed, `${name} ${i}`).toBe(grassHash(input)));
+    }
+  });
+
   it('gives no two layers seeds the shape code can step from one to the other', () => {
     // element i of a picture (a blade, a stone) is drawn from seed + i * 0x9e3779b1, so seeds a few such steps apart draw almost the same picture
     const r = rig();
@@ -245,6 +261,35 @@ describe('what a step leaves behind', () => {
     expect(live(r.fake, 'texture')).toHaveLength(1);
     expect(live(r.fake, 'framebuffer')).toHaveLength(0);
     expect(live(r.fake, 'vao')).toHaveLength(0);
+  });
+});
+
+describe('a draw that throws', () => {
+  it('puts back the framebuffer and viewport, and the object can be started again or disposed', () => {
+    const r = rig();
+    const gl = r.fake.gl;
+    const target = gl.createFramebuffer()!;
+    r.cache.bindDrawFramebuffer(target);
+    r.cache.viewport(3, 4, 640, 480);
+    const draw = gl.drawArrays;
+    let calls = 0;
+    gl.drawArrays = (mode: number, first: number, count: number) => {
+      if (++calls === 3) throw new Error('the draw threw');
+      draw(mode, first, count);
+    };
+    expect(() => r.pictures.step(r.prog)).toThrow('the draw threw');
+    expect(lastArgs(r.fake, 'bindFramebuffer', (a) => a[0] === gl.DRAW_FRAMEBUFFER)![1]).toBe(target);
+    expect(lastArgs(r.fake, 'viewport')).toEqual([3, 4, 640, 480]);
+    expect(r.pictures.texture).toBeNull();
+
+    // going on draws every picture, the one that was cut short included
+    gl.drawArrays = draw;
+    const all = r.finish().flatMap((s) => draws(s.calls));
+    expect(new Set(all.map((d) => `${d.layer}:${d.level}`)).size).toBe(PLANT_LAYERS * LEVELS);
+
+    r.pictures.dispose();
+    for (const kind of ['texture', 'vao']) expect(live(r.fake, kind), kind).toHaveLength(0);
+    expect(live(r.fake, 'framebuffer')).toEqual([target]);
   });
 });
 

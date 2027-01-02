@@ -20,23 +20,11 @@ const LEVELS = Math.log2(PLANT_SIZE) + 1;
 /** The flat gravel is seen at a low angle. */
 const ANISOTROPY = 4;
 
-/**
- * Layers whose own number drew badly, with the number they take instead: layer 4 (a short tuft with every blade on one half of the card) and layer 30 (gravel that
- * was nearly all specks and read as a ring from far away). Looked at, not computed: after a change to the shapes or the table, look at the pictures again.
- */
-const RESEEDED: Readonly<Record<number, number>> = { 4: 105, 30: 631 };
-
-/**
- * A layer's seed is its number (from 1: the hash of 0 is 0) put through the hash. The shape code draws element i of a picture from seed + i * 0x9e3779b1, so seeds
- * that are multiples of that constant apart would draw variants sharing almost every blade or stone.
- */
-const seedOf = (layer: number): number => grassHash(RESEEDED[layer] ?? layer + 1);
-
 /** What the bake shader is told for each layer of the array. */
 const LAYERS = (() => {
   const out: Array<{ kind: number; aspect: number; head: number; blades: readonly [number, number, number, number]; seed: number }> = [];
   for (const p of Object.values(PLANT_PICTURES)) {
-    for (let i = 0; i < p.count; i++) out[p.first + i] = { kind: p.kind, aspect: p.aspect, head: p.head, blades: p.blades, seed: seedOf(p.first + i) };
+    for (let i = 0; i < p.count; i++) out[p.first + i] = { kind: p.kind, aspect: p.aspect, head: p.head, blades: p.blades, seed: grassHash(p.seeds[i]!) };
   }
   return out;
 })();
@@ -70,27 +58,31 @@ export class PlantPictures {
     const b = this.bound !== null && this.bound.handle === prog.handle ? this.bound : this.adopt(prog);
 
     cache.beginOffscreen(this.framebuffer!, PLANT_SIZE, PLANT_SIZE);
-    executor.applyPipeline(b.pipeline);
-    cache.colorMask(true, true, true, true); // alpha is the coverage: written whatever the executor is holding
-    cache.bindVertexArray(this.vao);
-    gl.disable(gl.RASTERIZER_DISCARD); // not shadowed: a leftover would leave every picture empty
-    cache.note();
-    const end = Math.min(this.next + PLANT_BAKE_PER_FRAME, PLANT_LAYERS);
-    for (; this.next < end; this.next++) {
-      const l = LAYERS[this.next]!;
-      gl.uniform4f(b.shape, l.kind, l.aspect, l.head, 0);
-      gl.uniform4f(b.blades, l.blades[0], l.blades[1], l.blades[2], l.blades[3]);
-      gl.uniform1ui(b.seed, l.seed);
-      cache.note(3);
-      // every mip size is drawn by the shape code, never generateMipmap, so a thin blade keeps its width far away
-      for (let m = 0; m < LEVELS; m++) {
-        gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.pictures, m, this.next);
-        cache.viewport(0, 0, PLANT_SIZE >> m, PLANT_SIZE >> m);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        cache.note(2);
+    // a throw (the executor's program hook, say) must not leave the next draw going into the pictures at a mip-sized viewport
+    try {
+      executor.applyPipeline(b.pipeline);
+      cache.colorMask(true, true, true, true); // alpha is the coverage: written whatever the executor is holding
+      cache.bindVertexArray(this.vao);
+      gl.disable(gl.RASTERIZER_DISCARD); // not shadowed: a leftover would leave every picture empty
+      cache.note();
+      const end = Math.min(this.next + PLANT_BAKE_PER_FRAME, PLANT_LAYERS);
+      for (; this.next < end; this.next++) {
+        const l = LAYERS[this.next]!;
+        gl.uniform4f(b.shape, l.kind, l.aspect, l.head, 0);
+        gl.uniform4f(b.blades, l.blades[0], l.blades[1], l.blades[2], l.blades[3]);
+        gl.uniform1ui(b.seed, l.seed);
+        cache.note(3);
+        // every mip size is drawn by the shape code, never generateMipmap, so a thin blade keeps its width far away
+        for (let m = 0; m < LEVELS; m++) {
+          gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.pictures, m, this.next);
+          cache.viewport(0, 0, PLANT_SIZE >> m, PLANT_SIZE >> m);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          cache.note(2);
+        }
       }
+    } finally {
+      cache.endOffscreen();
     }
-    cache.endOffscreen();
     if (this.next < PLANT_LAYERS) return false;
     this.deleteTools();
     return true;

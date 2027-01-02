@@ -30,24 +30,45 @@ export interface PlantPictureDef {
   head: number;
   /** Blades: count, half width as a share of the card, shortest blade as a share of the tallest, lean. */
   blades: readonly [number, number, number, number];
+  /**
+   * One number per variant; its hash (`grassHash`) is the variant's seed. The numbers are the picture's own, so adding a variant or a picture re-rolls no other shape.
+   * Hashed because the shape code draws element i from seed + i * 0x9e3779b1: seeds that are multiples of that constant apart would share almost every blade or stone.
+   * The shapes behind these numbers were looked at: after a change to one, or to the shape code, look at the pictures again. A new variant takes an unused number.
+   */
+  seeds: readonly number[];
 }
 
 const NO_BLADES = [0, 0, 0, 0] as const;
 
-export const PLANT_PICTURES: Readonly<Record<PlantPicture, PlantPictureDef>> = {
-  short: { first: 0, count: 6, kind: 0, aspect: 0.95, head: 0, blades: [6, 0.035, 0.5, 0.5] }, // six: by far the most common plant
-  verge: { first: 6, count: 2, kind: 0, aspect: 0.95, head: 0, blades: [7, 0.03, 0.5, 0.7] },
-  dry: { first: 8, count: 2, kind: 0, aspect: 1, head: 0, blades: [7, 0.02, 0.45, 0.85] },
-  seed: { first: 10, count: 2, kind: 0, aspect: 1.6, head: 1, blades: [6, 0.016, 0.6, 0.55] },
-  flower: { first: 12, count: 4, kind: 1, aspect: 1, head: 0, blades: [4, 0.03, 0.5, 0.5] },
-  clover: { first: 16, count: 1, kind: 2, aspect: 0.41, head: 0, blades: NO_BLADES },
-  cloverHead: { first: 17, count: 2, kind: 2, aspect: 0.41, head: 1, blades: NO_BLADES },
-  broad: { first: 19, count: 2, kind: 3, aspect: 0.72, head: 0, blades: NO_BLADES },
-  fern: { first: 21, count: 2, kind: 4, aspect: 0.53, head: 0, blades: NO_BLADES },
-  twig: { first: 23, count: 2, kind: 5, aspect: 0.75, head: 0, blades: NO_BLADES },
-  brush: { first: 25, count: 3, kind: 5, aspect: 0.56, head: 2, blades: NO_BLADES },
-  gravel: { first: 28, count: 4, kind: 5, aspect: 1, head: 4, blades: NO_BLADES },
+type PlantShape = Omit<PlantPictureDef, 'first' | 'count'>;
+
+// In layer order. A number out of sequence (105, 631) replaced one that drew badly: a short tuft with every blade on one half, gravel that was nearly all specks.
+const SHAPES: Readonly<Record<PlantPicture, PlantShape>> = {
+  short: { kind: 0, aspect: 0.95, head: 0, blades: [6, 0.035, 0.5, 0.5], seeds: [1, 2, 3, 4, 105, 6] }, // six: by far the most common plant
+  verge: { kind: 0, aspect: 0.95, head: 0, blades: [7, 0.03, 0.5, 0.7], seeds: [7, 8] },
+  dry: { kind: 0, aspect: 1, head: 0, blades: [7, 0.02, 0.45, 0.85], seeds: [9, 10] },
+  seed: { kind: 0, aspect: 1.6, head: 1, blades: [6, 0.016, 0.6, 0.55], seeds: [11, 12] },
+  flower: { kind: 1, aspect: 1, head: 0, blades: [4, 0.03, 0.5, 0.5], seeds: [13, 14, 15, 16] },
+  clover: { kind: 2, aspect: 0.41, head: 0, blades: NO_BLADES, seeds: [17] },
+  cloverHead: { kind: 2, aspect: 0.41, head: 1, blades: NO_BLADES, seeds: [18, 19] },
+  broad: { kind: 3, aspect: 0.72, head: 0, blades: NO_BLADES, seeds: [20, 21] },
+  fern: { kind: 4, aspect: 0.53, head: 0, blades: NO_BLADES, seeds: [22, 23] },
+  twig: { kind: 5, aspect: 0.75, head: 0, blades: NO_BLADES, seeds: [24, 25] },
+  brush: { kind: 5, aspect: 0.56, head: 2, blades: NO_BLADES, seeds: [26, 27, 28] },
+  gravel: { kind: 5, aspect: 1, head: 4, blades: NO_BLADES, seeds: [29, 30, 631, 32] },
 };
+
+/** The shapes laid out in the array: each picture's variants in consecutive layers. */
+export const PLANT_PICTURES: Readonly<Record<PlantPicture, PlantPictureDef>> = (() => {
+  const out = {} as Record<PlantPicture, PlantPictureDef>;
+  let first = 0;
+  for (const name of Object.keys(SHAPES) as PlantPicture[]) {
+    const count = SHAPES[name].seeds.length;
+    out[name] = { first, count, ...SHAPES[name] };
+    first += count;
+  }
+  return out;
+})();
 
 export const PLANT_LAYERS: number = Object.values(PLANT_PICTURES).reduce((n, p) => n + p.count, 0);
 
@@ -125,6 +146,7 @@ const BAKE_SHAPES = `  if (kind <= 1) { // blades, and the flowers that stand am
       if (in01 > -0.5 && c > 0.0) { cov = max(cov, c); colr = MAIN * (0.72 + 0.5 * u01(gHash(h ^ 0x3u))) * mix(0.6, 1.12, clamp(v, 0.0, 1.0)) * (abs(ac) < 0.12 ? 1.28 : ac > 0.0 ? 0.9 : 1.04); }
     }
   } else if (kind == 4) { // a fern: arching fronds with leaflets
+    // (at the small sizes the midrib and the stones are widened past their own edge: their tone terms stop at the edge, or they would go black)
     for (int i = 0; i < 4; i++) {
       uint h = gHash(seed + uint(i) * 0x9e3779b1u);
       float s = (i & 1) == 0 ? 1.0 : -1.0, span = (i < 2 ? 0.48 : 0.27) * (0.85 + 0.15 * u01(h)), rise = (i < 2 ? 0.72 : 0.95) * (0.85 + 0.15 * u01(gHash(h ^ 0x1u)));
@@ -136,7 +158,7 @@ const BAKE_SHAPES = `  if (kind <= 1) { // blades, and the flowers that stand am
       float d = abs(v - yc);
       float c = d < half_ * (0.35 + 0.65 * saw) ? 1.0 : 0.0;
       if (d * asp < max(0.006, 0.5 * fw)) c = 1.0;
-      if (c > cov) { cov = c; colr = MAIN * (0.68 + 0.4 * u01(gHash(h ^ 0x2u))) * mix(1.15, 0.72, d / half_) * mix(0.7, 1.15, t); }
+      if (c > cov) { cov = c; colr = MAIN * (0.68 + 0.4 * u01(gHash(h ^ 0x2u))) * mix(1.15, 0.72, min(d / half_, 1.0)) * mix(0.7, 1.15, t); }
     }
   } else if (head > 3.5) { // gravel, seen from above: rounded stones of several sizes, lit from one side
     for (int i = 0; i < 26; i++) {
@@ -145,7 +167,7 @@ const BAKE_SHAPES = `  if (kind <= 1) { // blades, and the flowers that stand am
       vec2 q = P - 0.5 - vec2(cos(an), sin(an)) * rr, q0 = q / R; float t = 6.2831853 * u01(gHash(h ^ 0x3u));
       q = vec2(cos(t) * q.x + sin(t) * q.y, (cos(t) * q.y - sin(t) * q.x) * (1.15 + 0.5 * u01(gHash(h ^ 0x4u))));
       float r = length(q) / R * (1.0 + 0.1 * sin(3.0 * atan(q.y, q.x) + t)), c = clamp((1.0 - r) * R / fw + 0.5, 0.0, 1.0);
-      if (c > 0.0 && c >= cov * 0.6) { cov = max(cov, c); colr = mix(MAIN, ACCENT, u01(gHash(h ^ 0x5u))) * clamp(0.86 + 0.42 * q0.y - 0.16 * r * r, 0.42, 1.25); }
+      if (c > 0.0 && c >= cov * 0.6) { cov = max(cov, c); colr = mix(MAIN, ACCENT, u01(gHash(h ^ 0x5u))) * clamp(0.86 + 0.42 * clamp(q0.y, -1.0, 1.0) - 0.16 * min(r, 1.0) * min(r, 1.0), 0.42, 1.25); }
     }
   } else if (head > 1.5) { // dry brush: many thin stems from one root, low and wide
     float d = 1.0;
