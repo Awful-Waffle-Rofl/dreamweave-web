@@ -1,8 +1,9 @@
 /**
  * Launch census for the airborne sweep: spots found by WALKING the ground path the game uses (so a body rests where the
- * game would leave it), then a standing and a running jump from each, watched for its first 0.2 s.
+ * game would leave it), then standing and running jumps from each, watched for their first 0.2 s.
  */
 import { stepAirborneBody, type AirBody } from '../../packages/renderer/src/world/AirborneBody.js';
+import type { SlideState } from '../../packages/renderer/src/player/OutdoorMovement.js';
 import { crossedAt, type JumpSample, type ReplayWorld } from './airborneReplay.js';
 
 export type Kind = 'stairs' | 'ramp' | 'doorway' | 'ledge' | 'wall' | 'open';
@@ -14,9 +15,9 @@ export interface Spot {
   x: number; y: number; z: number;
   /** The direction walked to get there. */
   dx: number; dy: number;
+  /** The sliding normal the walk ended with (AC x, y), or null. */
+  slide: { x: number; y: number } | null;
 }
-
-export interface Failure { spot: Spot; jump: 'standing' | 'running'; hz: number; what: string }
 
 const DT = 1 / 60;
 const RUN_M_S = 4;
@@ -39,19 +40,20 @@ export function findSpots(w: ReplayWorld, seeds: readonly { x: number; y: number
   const seen = new Set<string>();
   const queue = seeds.map((s) => ({ x: w.bx + s.x, y: w.by + s.y, z: s.z }));
   const cellAt = (p: { x: number; y: number; z: number }): number => col.findCellContaining(p.x, p.y, p.z + low);
-  const keep = (kind: Kind, p: { x: number; y: number; z: number }, dx: number, dy: number): void => {
+  const keep = (kind: Kind, p: { x: number; y: number; z: number }, dx: number, dy: number, walk: SlideState): void => {
     const key = `${Math.round(p.x * 2)},${Math.round(p.y * 2)},${Math.round(p.z * 2)}`;
     if ((count.get(kind) ?? 0) >= perKind || taken.has(key)) return;
     taken.add(key);
     count.set(kind, (count.get(kind) ?? 0) + 1);
-    spots.push({ kind, x: p.x - w.bx, y: p.y - w.by, z: p.z, dx, dy });
+    const n = walk.slidingNormal;
+    spots.push({ kind, x: p.x - w.bx, y: p.y - w.by, z: p.z, dx, dy, slide: n ? { x: n.x, y: n.z } : null });
   };
 
   const full = (): boolean => KINDS.every((k) => (count.get(k) ?? 0) >= perKind);
   for (let legs = 0, head = 0; head < queue.length && legs < maxLegs && !full(); head++) {
     for (let d = 0; d < 8 && legs < maxLegs; d++, legs++) {
       const dx = Math.cos((d * Math.PI) / 4 + 0.1), dy = Math.sin((d * Math.PI) / 4 + 0.1);
-      const slide = { slidingNormal: null };
+      const slide: SlideState = { slidingNormal: null };
       let p = queue[head];
       const trail = [p];
       let stuck = 0;
@@ -65,15 +67,15 @@ export function findSpots(w: ReplayWorld, seeds: readonly { x: number; y: number
         const back = trail[Math.max(0, trail.length - 8)];
         const rise = p.z - back.z;
         const oneFrame = Math.abs(p.z - trail[trail.length - 2].z);
-        if (oneFrame > 0.08) keep('stairs', p, dx, dy);
-        else if (Math.abs(rise) > 0.08 && oneFrame > 0.01) keep('ramp', p, dx, dy);
-        if (i % 3 === 0 && cellAt(p) !== cellAt(back)) keep('doorway', p, dx, dy);
-        if (i % 20 === 10 && stuck === 0 && Math.abs(rise) < 0.01) keep('open', p, dx, dy);
+        if (oneFrame > 0.08) keep('stairs', p, dx, dy, slide);
+        else if (Math.abs(rise) > 0.08 && oneFrame > 0.01) keep('ramp', p, dx, dy, slide);
+        if (i % 3 === 0 && cellAt(p) !== cellAt(back)) keep('doorway', p, dx, dy, slide);
+        if (i % 20 === 10 && stuck === 0 && Math.abs(rise) < 0.01) keep('open', p, dx, dy, slide);
       }
       const ahead = { x: p.x + dx * 0.7, y: p.y + dy * 0.7 };
       const floor = nav.kit.floor(ahead.x, ahead.y, p.z + 0.5);
-      if (floor === null || p.z - floor > LEDGE_M) keep('ledge', p, dx, dy);
-      else if (stuck >= 6) keep('wall', p, dx, dy);
+      if (floor === null || p.z - floor > LEDGE_M) keep('ledge', p, dx, dy, slide);
+      else if (stuck >= 6) keep('wall', p, dx, dy, slide);
       const key = `${Math.round(p.x / 2)},${Math.round(p.y / 2)},${Math.round(p.z)}`;
       if (!seen.has(key)) { seen.add(key); queue.push(p); }
     }
@@ -81,40 +83,59 @@ export function findSpots(w: ReplayWorld, seeds: readonly { x: number; y: number
   return spots;
 }
 
-/** Launch both jumps from `spot` at `hz` and report what went wrong in the first 0.2 s. */
-export function launch(w: ReplayWorld, spot: Spot, hz: number, up: number): Failure[] {
+/** The four launches from a spot: standing and running, two jump heights. Velocity in AC axes. */
+export function launches(spot: Spot): { jump: string; v: [number, number, number] }[] {
+  return [0, RUN_M_S * 2].flatMap((run) => [4.5, 9].map((up) => ({
+    jump: `${run ? 'r' : 's'}-${up}`, v: [spot.dx * run, spot.dy * run, up] as [number, number, number],
+  })));
+}
+
+/**
+ * A take-off from `spot` as the game hands it over: the floor it stands on as the contact plane (`floor`, its normal in
+ * AC axes), and the sliding normal the walk ended with.
+ */
+function takeOff(w: ReplayWorld, spot: Spot, [vx, vy, vz]: readonly number[], floor: readonly number[] = [0, 0, 1]): AirBody {
   const col = w.air.collider;
-  const low = col.bodySphereLayout.heights[0];
-  const out: Failure[] = [];
-  for (const jump of ['standing', 'running'] as const) {
-    const run = jump === 'running' ? RUN_M_S * 2 : 0;
-    let body: AirBody = {
-      x: w.bx + spot.x, y: spot.z, z: w.by + spot.y, vx: spot.dx * run, vy: up, vz: spot.dy * run,
-      contact: null, slide: { slidingNormal: null }, stationary: 0,
-      cell: col.findCellContaining(w.bx + spot.x, w.by + spot.y, spot.z + low),
-    };
-    const sample = (t: number): JumpSample => ({ t, x: body.x - w.bx, y: body.z - w.by, z: body.y + w.restFloat });
-    const path = [sample(0)];
-    let far = 0;
-    let wedged = false;
-    let down = false;
-    for (let i = 1; i <= Math.ceil(WATCH_S * hz - 1e-9); i++) {
-      const s = stepAirborneBody(body, 1 / hz, w.air);
-      body = s.body;
-      path.push(sample(i / hz));
-      far = Math.max(far, Math.hypot(body.x - w.bx - spot.x, body.z - w.by - spot.y, body.y - spot.z));
-      wedged ||= body.stationary >= 2 || s.landed?.support.kind === 'wedged';
-      down = !!s.landed || !!s.slope;
-      if (down) break;
-    }
-    const fail = (what: string): void => { out.push({ spot, jump, hz, what }); };
-    // A run up a face steeper than the jump's own climb meets it at once: a landing, not a refusal.
-    if (wedged) fail('wedged');
-    else if (far < 0.05) fail(down ? 'lands at once' : 'refused');
-    const at = crossedAt(w, path);
-    if (at !== null) fail(`through a face at step ${at}`);
-    const ground = w.air.terrain?.(body.x, body.z);
-    if (ground && body.cell === 0 && spot.z > ground.height - 0.1 && body.y < ground.height - 0.3) fail('under the terrain');
+  const { radius, heights } = col.bodySphereLayout;
+  const x = w.bx + spot.x, z = w.by + spot.y;
+  // The plane rests under the foot sphere.
+  const [nx, ny, nz] = floor;
+  const d = radius - (nx * x + ny * z + nz * (spot.z + w.restFloat + heights[0]));
+  return {
+    x, y: spot.z, z, vx, vy: vz, vz: vy,
+    contact: { x: nx, y: nz, z: ny, d },
+    slide: { slidingNormal: spot.slide ? { x: spot.slide.x, z: spot.slide.y } : null }, stationary: 0,
+    cell: col.findCellContaining(x, z, spot.z + heights[0]),
+  };
+}
+
+/** Where the function moves a take-off from `spot` before it flies (block-local AC, retail height). */
+export function clearedStart(w: ReplayWorld, spot: Spot): { x: number; y: number; z: number } {
+  const { body } = stepAirborneBody(takeOff(w, spot, [0, 0, 0]), DT, w.air);
+  return { x: body.x - w.bx, y: body.z - w.by, z: body.y + w.restFloat };
+}
+
+/**
+ * Fly a take-off for its first 0.2 s. `stopped`: it never left the spot, or its velocity was taken (gone nowhere for two
+ * retail steps). `through`: a body sphere went through a face or the body ended under the terrain.
+ */
+export function fly(
+  w: ReplayWorld, spot: Spot, v: readonly number[], floor: readonly number[], hz: number,
+): { stopped: boolean; through: boolean } {
+  let body = takeOff(w, spot, v, floor);
+  const sample = (t: number): JumpSample => ({ t, x: body.x - w.bx, y: body.z - w.by, z: body.y + w.restFloat });
+  const path = [sample(0)];
+  let far = 0;
+  let wedged = false;
+  for (let i = 1; i <= Math.ceil(WATCH_S * hz - 1e-9); i++) {
+    const s = stepAirborneBody(body, 1 / hz, w.air);
+    body = s.body;
+    path.push(sample(i / hz));
+    far = Math.max(far, Math.hypot(body.x - w.bx - spot.x, body.z - w.by - spot.y, body.y - spot.z));
+    wedged ||= body.stationary >= 2 || s.landed?.support.kind === 'wedged';
+    if (s.landed || s.slope) break;
   }
-  return out;
+  const ground = w.air.terrain?.(body.x, body.z);
+  const under = !!ground && body.cell === 0 && spot.z > ground.height - 0.1 && body.y < ground.height - 0.3;
+  return { stopped: far < 0.05 || wedged, through: under || crossedAt(w, path) !== null };
 }

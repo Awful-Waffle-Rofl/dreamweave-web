@@ -26,6 +26,17 @@ import type { MovementCreatureObstacles, SlideState } from '../player/OutdoorMov
 /** A contact plane: unit normal n and d with n . p + d = 0 on it. */
 export type AirPlane = Vec3 & { d: number };
 
+/**
+ * A body in flight, as one step hands it to the next.
+ *
+ * At take-off the caller passes what retail carries into the first air step (CMotionInterp::jump @ 00528780 clears only
+ * OnWalkable; CPhysicsObj::get_object_info @ 00511cc0 passes the rest on), all from the ground movement:
+ * - `contact`: the floor plane the body stands on (walkable). It is what marks a take-off: the body is then moved out
+ *   of any face the ground path left it in, and a velocity leaving the plane drops the contact.
+ * - `slide`: the sliding normal of the last ground move, null if it had none.
+ * - `cell`: the body's env cell; `stationary` 0.
+ * After that, pass on the `body` of the step before.
+ */
 export interface AirBody {
   /** Feet, three.js world (y = height). */
   x: number; y: number; z: number;
@@ -95,6 +106,9 @@ const CREATURE_REACH_M = 6;
 const CONTACT_STEP_M = 0.04;
 /** Retail's physics step: the unit the blocked time is counted in. */
 const RETAIL_STEP_S = 1 / 30;
+/** Faces a take-off is moved out of, one at a time, and how far clear of each it is left, m. */
+const CLEAR_PASSES = 8;
+const CLEAR_MARGIN_M = 0.001;
 /** Slack past the body radius for the BSP source query, m. */
 const SOURCE_REACH_SLACK_M = 0.1;
 /** transitional_insert's tries for a move, a step down and a placement (insert_into_cell's are the same number). */
@@ -541,6 +555,110 @@ function hitCylinder(s: Sweep, o: CylinderObstacle, key: CollisionKey, placement
   return State.Adjusted;
 }
 
+/** The way out of `verts` for a sphere at `c` that overlaps them from the front, all in one space; null when clear. */
+function wayOut(verts: readonly V[], n: V, d: number, c: V, radius: number): V | null {
+  const front = n.x * c.x + n.y * c.y + n.z * c.z + d;
+  if (front < 0 || front >= radius - EPSILON) return null;
+  // The polygon's point nearest the centre: under it when that is inside, else on the nearest edge.
+  let px = c.x - n.x * front, py = c.y - n.y * front, pz = c.z - n.z * front;
+  let inside = true, turn = 0, best = Infinity, ex = 0, ey = 0, ez = 0;
+  for (let i = 0; i < verts.length; i++) {
+    const u = verts[i], v = verts[(i + 1) % verts.length];
+    const ux = v.x - u.x, uy = v.y - u.y, uz = v.z - u.z, wx = px - u.x, wy = py - u.y, wz = pz - u.z;
+    const side = (uy * wz - uz * wy) * n.x + (uz * wx - ux * wz) * n.y + (ux * wy - uy * wx) * n.z;
+    if (side !== 0) { if (turn === 0) turn = Math.sign(side); else if (Math.sign(side) !== turn) inside = false; }
+    const len = ux * ux + uy * uy + uz * uz;
+    const t = len > 0 ? Math.max(0, Math.min(1, (wx * ux + wy * uy + wz * uz) / len)) : 0;
+    const qx = u.x + ux * t, qy = u.y + uy * t, qz = u.z + uz * t;
+    const dist = (c.x - qx) ** 2 + (c.y - qy) ** 2 + (c.z - qz) ** 2;
+    if (dist < best) { best = dist; ex = qx; ey = qy; ez = qz; }
+  }
+  if (!inside) { px = ex; py = ey; pz = ez; }
+  const ax = c.x - px, ay = c.y - py, az = c.z - pz;
+  const away = Math.sqrt(ax * ax + ay * ay + az * az);
+  if (away >= radius - EPSILON || away < EPSILON) return null;
+  const k = (radius - away) / away;
+  return { x: ax * k, y: ay * k, z: az * k };
+}
+
+/**
+ * The deepest overlap of the body at its position with any source in `s.sources`, as the move that ends it: up for a
+ * face it could stand on, else the shortest way out.
+ */
+function deepestOverlap(s: Sweep): V | null {
+  let push: V | null = null, deep = 0;
+  const take = (x: number, y: number, z: number): void => {
+    const l = x * x + y * y + z * z;
+    if (l > deep) { deep = l; push = { x, y, z }; }
+  };
+  for (const cell of s.sources.bsps) {
+    const k = 1 / cell.scale;
+    for (const h of s.heights) {
+      toLocal(cell, s.x, s.y, s.z + h, LOCAL);
+      SPHERE.center = LOCAL; SPHERE.radius = (s.radius + CLEAR_MARGIN_M) * k;
+      overlapWalk(cell.bsp, SPHERE, (poly) => {
+        const n = poly.plane.normal, c = SPHERE.center;
+        const up = worldNormal(cell, n).z;
+        if (up >= FLOOR_WALKABLE_Z) {
+          // A floor or a stair's tread: retail's placement rests the sphere on its plane, straight up.
+          const front = n.x * c.x + n.y * c.y + n.z * c.z + poly.plane.distance;
+          if (front >= 0 && front < SPHERE.radius - EPSILON) take(0, 0, (SPHERE.radius - front) * cell.scale / up);
+          return;
+        }
+        const out = wayOut(poly.vertices, n, poly.plane.distance, c, SPHERE.radius);
+        if (!out) return;
+        const w = rotateInto(cell.quat, false, out.x * cell.scale, out.y * cell.scale, out.z * cell.scale, zero());
+        take(w.x, w.y, w.z);
+      });
+    }
+  }
+  const round = (ox: number, oy: number, oz: number, sum: number): void => {
+    const away = Math.sqrt(ox * ox + oy * oy + oz * oz);
+    if (away < sum - EPSILON && away > EPSILON) { const k = (sum - away) / away; take(ox * k, oy * k, oz * k); }
+  };
+  const clear = s.radius + CLEAR_MARGIN_M;
+  for (const o of s.sources.spheres) for (const h of s.heights) round(s.x - o.x, s.y - o.z, s.z + h - o.y, o.radius + clear);
+  for (const o of s.sources.cylinders) {
+    if (s.z + s.heights[s.heights.length - 1] + s.radius > o.bottomY && s.z + s.heights[0] - s.radius < o.topY - EPSILON) {
+      round(s.x - o.x, s.y - o.z, 0, o.radius + clear);
+    }
+  }
+  return push;
+}
+
+function overlapWalk(node: CollisionBSPNode | undefined, sphere: CollisionSphere, visit: (poly: PhysicsPolygon) => void): void {
+  if (!node) return;
+  const c = sphere.center;
+  if (node.boundingSphere) {
+    const b = node.boundingSphere.center;
+    const dx = c.x - b.x, dy = c.y - b.y, dz = c.z - b.z, r = sphere.radius + node.boundingSphere.radius;
+    if (dx * dx + dy * dy + dz * dz > r * r) return;
+  }
+  if (node.type === 'LEAF') {
+    for (const poly of node.polygons ?? []) if (polygonTouchesSphere(poly, sphere)) visit(poly);
+    return;
+  }
+  overlapWalk(node.posNode, sphere, visit);
+  overlapWalk(node.negNode, sphere, visit);
+}
+
+/**
+ * Take-off only. The ground path can leave the body inside a face (a stair's tread or edge, a wall at a corner), where
+ * retail's placement would not rest it; every step from there would be refused. Move it out first, deepest overlap
+ * first, and no further than a body radius in all.
+ */
+function clearStart(s: Sweep): void {
+  const x = s.x, y = s.y, z = s.z;
+  for (let i = 0; i < CLEAR_PASSES; i++) {
+    s.cx = s.x; s.cy = s.y; s.cz = s.z;
+    querySources(s);
+    const push = deepestOverlap(s);
+    if (!push) return;
+    if (Math.hypot(s.x + push.x - x, s.y + push.y - y, s.z + push.z - z) > s.radius) break;
+    s.x += push.x; s.y += push.y; s.z += push.z;
+  }
+}
+
 /**
  * Every source once, in order, stopping at the first that does not pass: the landscape first for a body outdoors, the
  * env cell first and the landscape last for one indoors, as retail tests the body's current cell first.
@@ -777,6 +895,8 @@ export function stepAirborneBody(body: AirBody, dt: number, world: AirWorld): Ai
     s.lastKnown = s.contact;
     s.contact = null;
   }
+  // A walkable contact on the way in means a take-off (a flight that touched a walkable has ended).
+  if (c && c.y >= FLOOR_WALKABLE_Z) clearStart(s);
 
   const release = world.creatures?.(col, body.x, body.z, Math.sqrt(dx * dx + dy * dy + dz * dz) + CREATURE_REACH_M);
   let ran: boolean;

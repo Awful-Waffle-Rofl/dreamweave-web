@@ -298,4 +298,30 @@ describe('stepAirborneBody', () => {
     expect(s.body.cell).toBe(0x00000100);
     expect([player.bodyCell, player.lastShellCell]).toEqual([0x00000155, 0x00000177]);
   });
+
+  /** A take-off from the floor at height 0. */
+  const takeOff = (up: number): AirBody => body(0, 0, 0, 0, 0, up, { contact: { x: 0, y: 1, z: 0, d: 0 } });
+
+  // Breaks without the clearStart call: every step touches the wall and is refused.
+  it('moves a take-off out of a wall it was left in, then lets it rise', () => {
+    const near = quad([[0.43, -9, -1], [0.43, 9, -1], [0.43, 9, 4], [0.43, -9, 4]], [-1, 0, 0]);
+    const s = stepAirborneBody(takeOff(5), 1 / HZ, world(collider(floor(), near)));
+    expect(s.body.x - O).toBeCloseTo(0.43 - 0.48 - 0.001, 4);
+    expect(s.body.y).toBeGreaterThan(0.15);
+  });
+
+  // Breaks when the walkable branch of deepestOverlap takes the shortest way out: the body is pushed off the tread.
+  it('lifts a take-off left against a tread straight up onto its plane', () => {
+    const tread = quad([[0.3, -9, 0.2], [1.5, -9, 0.2], [1.5, 9, 0.2], [0.3, 9, 0.2]], [0, 0, 1]);
+    const s = stepAirborneBody(takeOff(5), 1 / HZ, world(collider(floor(), tread)));
+    expect(s.body.x).toBeCloseTo(O, 6);
+    expect(s.body.y).toBeGreaterThan(0.35);
+  });
+
+  // Breaks when clearStart runs without a contact: a body in flight would be moved.
+  it('moves no body that is not taking off', () => {
+    const near = quad([[0.43, -9, -1], [0.43, 9, -1], [0.43, 9, 4], [0.43, -9, 4]], [-1, 0, 0]);
+    const s = stepAirborneBody(body(0, 0, 1, 0, 0, 5), 1 / HZ, world(collider(near)));
+    expect(s.body.x).toBe(O);
+  });
 });
