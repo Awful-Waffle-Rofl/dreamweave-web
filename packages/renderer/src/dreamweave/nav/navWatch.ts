@@ -16,6 +16,7 @@
  */
 import { ELEVATED_GOAL_M, LANDBLOCK_M } from './navFollow.js';
 import type { NavState } from './navStore.js';
+import { isIndoorCell } from './navWaypoint.js';
 import { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, NavClearReason, NavStepFlag, NavStepKind, type NavRouteMsg, type NavStep } from './navWire.js';
 
 export { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST };
@@ -192,9 +193,17 @@ const flatDistance = (a: WatchPos, b: WatchPos): number => Math.hypot(globalX(a)
 const startOf = (s: NavStep): WatchPos => ({ cell: s.cell, x: s.x, y: s.y, z: s.z });
 const landingOf = (s: NavStep): WatchPos => ({ cell: s.toCell, x: s.toX, y: s.toY, z: s.toZ });
 
-/** `me` is within `radius` of the place on the map and on its floor; a dungeon place also needs its landblock. */
+/**
+ * `at` is still in the dungeon of `place`: the same landblock, and not out on its land while the place is an interior cell (a
+ * closed-off room under ordinary land is a dungeon, and its exit can lead outdoors in the same landblock). Some dungeon data names
+ * an outdoor cell: for such a place the landblock alone decides.
+ */
+const inDungeonOf = (at: WatchPos, place: { readonly cell: number }): boolean =>
+  landblock(at.cell) === landblock(place.cell) && (isIndoorCell(at.cell) || !isIndoorCell(place.cell));
+
+/** `me` is within `radius` of the place on the map and on its floor; a dungeon place also needs `me` in that dungeon. */
 function atPlace(me: WatchPos, place: WatchPos, dungeon: boolean, radius: number): boolean {
-  if (dungeon && landblock(me.cell) !== landblock(place.cell)) return false;
+  if (dungeon && !inDungeonOf(me, place)) return false;
   return flatDistance(me, place) <= radius && Math.abs(me.z - place.z) < FLOOR_GAP_M;
 }
 
@@ -203,14 +212,14 @@ function landedAsPlanned(jump: NavStep, at: WatchPos): boolean {
   if (jump.kind === NavStepKind.Walk) return false;
   const to = landingOf(jump);
   if ((jump.flags & NavStepFlag.ToIndoor) === 0) return flatDistance(at, to) <= OUTDOOR_LANDING_M;
-  if (landblock(at.cell) !== landblock(to.cell)) return false;
+  if (!inDungeonOf(at, to)) return false;
   const hop = (jump.flags & NavStepFlag.Indoor) !== 0 && landblock(jump.cell) === landblock(jump.toCell);
   return !hop || Math.hypot(flatDistance(at, to), at.z - to.z) <= HOP_LANDING_M;
 }
 
 /** The teleport stayed in the dungeon the step is done in, so the step is still there to do (the agent's walker hops like this itself). */
 function stayedInStepDungeon(step: NavStep, at: WatchPos): boolean {
-  return (step.flags & NavStepFlag.Indoor) !== 0 && landblock(at.cell) === landblock(step.cell);
+  return (step.flags & NavStepFlag.Indoor) !== 0 && inDungeonOf(at, step);
 }
 
 const stepId = (s: NavStep): string => `${s.kind}:${s.cell}:${s.x}:${s.y}:${s.z}:${s.toCell}`;

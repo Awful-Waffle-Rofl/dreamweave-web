@@ -1123,3 +1123,63 @@ describe('a refresh does not take a good route away', () => {
     expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: CLIENT_NO_ANSWER });
   });
 });
+
+describe('a dungeon under ordinary land: its exit leads outdoors in the same landblock', () => {
+  // Temple Exit (weenie 88227) goes from cell 0x8954041D to cell 0x8954003B.
+  const findX = indoor(0x8954, 40, 40, -12, 0x03b7);
+  const inside = indoor(0x8954, 60, 40, -12, 0x041d);
+  const out = indoor(0x8954, 100, 100, 20, 0x003b);
+
+  it('the exit on the final walk asks for a new route, on foot and on Auto Play', () => {
+    for (const autoPlay of [false, true]) {
+      const s = held([walk(findX)], { autoPlay });
+      s.position(inside);
+      teleport(s, out);
+      expect([autoPlay, asked(s), s.route.kind]).toEqual([autoPlay, 1, 'pending']);
+      expect(s.last.reason).toBe('teleport');
+    }
+  });
+
+  it('a hop to another room of that dungeon keeps the route', () => {
+    for (const autoPlay of [false, true]) {
+      const s = held([walk(findX)], { autoPlay });
+      s.position(inside);
+      teleport(s, indoor(0x8954, 100, 100, -12, 0x0416));
+      expect([autoPlay, asked(s), s.route.kind]).toEqual([autoPlay, 0, 'route']);
+    }
+  });
+
+  it('a jump into the dungeon is not landed by the outdoor cell of its landblock', () => {
+    const drop = indoor(0x8954, 100, 100, -12, 0x0416);
+    const route = (): NavStep[] => [jump(portalAt, drop), walk(findX)];
+    const planned = held(route());
+    teleport(planned, drop);
+    expect([planned.current, asked(planned)]).toEqual([1, 0]);
+    const off = held(route());
+    teleport(off, { ...drop, cell: out.cell });
+    expect([asked(off), off.route.kind]).toEqual([1, 'pending']);
+    expect(off.last.reason).toBe('teleport');
+  });
+
+  it('the land over the target is not arrival', () => {
+    const s = held([walk(findX)]);
+    s.position({ ...findX, cell: out.cell });
+    expect(s.route.kind).toBe('route');
+    s.position(findX);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('a dungeon place that names an outdoor cell needs only its landblock', () => {
+    const place = indoor(0x8954, 40, 40, -12, 0x003b);
+    const route = (): NavStep[] => [step(NavStepKind.Walk, place, null, NavStepFlag.Indoor)];
+    for (const cell of [0x0001, 0x0416]) {
+      const hop = held(route());
+      hop.position(inside);
+      teleport(hop, indoor(0x8954, 100, 100, -12, cell));
+      expect([cell, asked(hop), hop.route.kind]).toEqual([cell, 0, 'route']);
+      const there = held(route());
+      there.position(indoor(0x8954, 40, 40, -12, cell));
+      expect([cell, there.route.kind]).toEqual([cell, 'cleared']);
+    }
+  });
+});
