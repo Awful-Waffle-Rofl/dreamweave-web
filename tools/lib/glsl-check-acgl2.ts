@@ -15,13 +15,18 @@ const VARIANTS: ReadonlyArray<{ id: string; params: ShaderParams }> = [
   { id: 'narrow', params: { partsPerRow: 16, surfacesPerRow: 32, multiDraw: false } },
 ];
 
+/** A source as the check compiles it, under `name`: what decides the link comes with it. */
+export function glslProgram(name: string, s: ProgramSource): GlslProgram {
+  return { name, vertex: s.vertex, fragment: s.fragment, ...(s.feedback ? { feedback: s.feedback } : {}) };
+}
+
 /** A program and, where it has them, its grade and vivid twins. */
 function pushWithTwins(out: GlslProgram[], name: string, s: ProgramSource): void {
-  out.push({ name, vertex: s.vertex, fragment: s.fragment });
+  out.push(glslProgram(name, s));
   if (!hasGradeTwin(s.name)) return;
-  out.push({ name: `${name}+grade`, vertex: s.vertex, fragment: gradeTwinFragment(s.fragment) });
+  out.push(glslProgram(`${name}+grade`, { ...s, fragment: gradeTwinFragment(s.fragment) }));
   const vivid = gradeTwinVivid(s);
-  out.push({ name: `${name}+vivid`, vertex: vivid.vertex, fragment: vivid.fragment });
+  out.push(glslProgram(`${name}+vivid`, { ...s, ...vivid }));
 }
 
 export function acgl2Programs(): GlslProgram[] {
@@ -30,9 +35,9 @@ export function acgl2Programs(): GlslProgram[] {
     // landWater (Enhanced water level 1) is compiled by the core in a ProgramSet of its own, so it is not part of programSources; a compile error in it would only show as a silent fall back to plain land.
     // landWater2 (Enhanced water level 2, E12) likewise: its own ProgramSet, so a compile error would only show as the level 1 water.
     // grass (Enhanced passive grass PoC) likewise: its own ProgramSet, so a compile error would only show as no grass (and one console.warn).
-    for (const s of [...programSources(v.params), ...waterProgramSources(v.params), ...waterLevel2ProgramSources(v.params), ...grassProgramSources(GRASS_ALL_PROGRAMS)]) out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
+    for (const s of [...programSources(v.params), ...waterProgramSources(v.params), ...waterLevel2ProgramSources(v.params), ...grassProgramSources(GRASS_ALL_PROGRAMS)]) out.push(glslProgram(`acgl2/${v.id}/${s.name}`, s));
     // the grass programs WITH the sun-shadow receiver (GrassInput.receiveShadow): a vertex-stage sampler2DShadow tap; a compile error would only show as no grass on High
-    for (const s of grassProgramSources(GRASS_ALL_PROGRAMS, true)) out.push({ name: `acgl2/${v.id}/${s.name}+receive`, vertex: s.vertex, fragment: s.fragment });
+    for (const s of grassProgramSources(GRASS_ALL_PROGRAMS, true)) out.push(glslProgram(`acgl2/${v.id}/${s.name}+receive`, s));
     // far scenery (the Distant Trees box, on in High): its own ProgramSet, so a compile error would only show as no far trees
     for (const p of farProgramSources(v.params)) pushWithTwins(out, `acgl2/${v.id}/${p.name}`, p);
     // falling rain drops: likewise its own ProgramSet, so a compile error would only show as the sheets staying

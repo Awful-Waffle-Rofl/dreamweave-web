@@ -325,6 +325,7 @@ export class ProgramSet {
     gl.shaderSource(fs, src.fragment); gl.compileShader(fs);
     const program = gl.createProgram()!;
     gl.attachShader(program, vs); gl.attachShader(program, fs);
+    if (src.feedback?.length) gl.transformFeedbackVaryings(program, src.feedback, gl.INTERLEAVED_ATTRIBS);
     gl.linkProgram(program);
     p.vs = vs; p.fs = fs; p.program = program;
   }

@@ -27,6 +27,8 @@ export interface ProgramSource {
   name: ProgramName;
   vertex: string;
   fragment: string;
+  /** Transform feedback varyings the program captures, interleaved in this order. The link reads them, so every path that links sets them first. */
+  feedback?: readonly string[];
 }
 
 /** Sources for the program family. The `*Multi` variants (gl_DrawID) are only included when `p.multiDraw` is set. */

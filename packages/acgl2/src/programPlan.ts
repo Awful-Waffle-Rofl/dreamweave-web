@@ -27,6 +27,8 @@ export interface ProgramBankSpec {
   name: string;
   vertex: string;
   fragment: string;
+  /** `ProgramSource.feedback` (scene programs only). */
+  feedback?: readonly string[];
 }
 
 export interface ProgramPlanInput {
@@ -57,7 +59,7 @@ export function programPlanSteps(i: ProgramPlanInput): Array<() => ProgramBankSp
         for (let l = hasGradeTwin(src.name) && i.oneCopy ? look : LOOK_PLAIN; l <= (hasGradeTwin(src.name) ? look : LOOK_PLAIN); l++) {
           try {
             const c = lookCopy(src, l as Look);
-            out.push({ kind: 'scene', name: c.name, vertex: c.vertex, fragment: c.fragment });
+            out.push({ kind: 'scene', name: c.name, vertex: c.vertex, fragment: c.fragment, ...(c.feedback ? { feedback: c.feedback } : {}) });
           } catch { /* a copy that cannot be wrapped: the instance finds that out itself and takes the look below */ }
         }
       }

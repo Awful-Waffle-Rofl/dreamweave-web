@@ -2,8 +2,9 @@
  * Programs made ahead of the instance that will draw with them (the front door links them while the player signs in). One bank per GL context, holding ONLY programs.
  *
  * A program is keyed by everything that decides the result: its kind, its exact shader source texts and, for a scene program, its name (block bindings and sampler units go by it,
- * gl/ProgramRegister.ts). No program made here uses transform feedback varyings or bound attribute locations (the sources use layout qualifiers); one that did would add them to
- * the key. `ProgramSet` and the post programs ask the bank first: a hit claims the program, a miss compiles as always, so a wrong guess costs time and never correctness.
+ * gl/ProgramRegister.ts). A scene program that captures (`feedback`) is linked with its transform feedback varyings, and their names are part of its key: equal texts with
+ * different lists are different programs. No program made here uses bound attribute locations (the sources use layout qualifiers); one that did would add them to the
+ * key too. `ProgramSet` and the post programs ask the bank first: a hit claims the program, a miss compiles as always, so a wrong guess costs time and never correctness.
  * A claimed program belongs to its claimer and leaves the bank; `dispose` deletes what nobody claimed.
  *
  * With a queue (no parallel compile) the bank reads a finished link itself, at once, with nothing else in flight, so a later claim asks the graphics side nothing.
@@ -35,7 +36,8 @@ interface Entry extends BankedProgram {
 
 export type LinkedBy = (error: string | null) => void;
 
-const sceneKey = (s: { name: string; vertex: string; fragment: string }): string => `scene\0${s.name}\0${s.vertex}\0${s.fragment}`;
+const sceneKey = (s: { name: string; vertex: string; fragment: string; feedback?: readonly string[] }): string =>
+  `scene\0${s.name}\0${s.vertex}\0${s.fragment}${s.feedback?.length ? `\0${s.feedback.join(',')}` : ''}`;
 const postKey = (vertex: string, fragment: string): string => `post\0${vertex}\0${fragment}`;
 
 export class ProgramBank {
@@ -67,6 +69,7 @@ export class ProgramBank {
         gl.shaderSource(fs, spec.fragment); gl.compileShader(fs);
         const program = gl.createProgram()!;
         gl.attachShader(program, vs); gl.attachShader(program, fs);
+        if (spec.feedback?.length) gl.transformFeedbackVaryings(program, spec.feedback, gl.INTERLEAVED_ATTRIBS);
         gl.linkProgram(program);
         e.vs = vs; e.fs = fs; e.program = program;
       },
