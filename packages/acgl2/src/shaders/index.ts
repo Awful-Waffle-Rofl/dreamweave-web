@@ -14,19 +14,25 @@ import { shadowFragment, shadowVertex } from './shadow.js';
 import { skyFragment, skyVertex } from './sky.js';
 import { skyGradientFragment, skyGradientVertex } from './skyGradient.js';
 import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVertex } from './skyVeil.js';
+import { coverDrawSource, coverPlaceSource } from './groundCover.js';
+import { plantBakeSource } from './plantPictures.js';
 
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
 export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2' | 'grass' | 'grassBlade' | 'grassCard' | 'grassShell'
+  | 'grassPlace' | 'grassCover' | 'grassBake' // ground cover: the capture (shaders/groundCover.ts), its draw, and the plant pictures
   | 'far' | 'farBake' | 'farResolve' // far scenery (shaders/far.ts), a set of its own
   | 'rain' // falling rain drops (shaders/rain.ts), a set of its own
+  | 'grassBake' | 'grassCover' // ground cover: the plant pictures' bake (shaders/plantPictures.ts) and the draw that reads them
   | 'meshSoft' | 'meshMultiSoft' | 'meshSwaySoft' | 'meshMultiSwaySoft' | 'cellSoft' | 'cellMultiSoft' | 'particleSoft' | 'markerSoft'; // the last eight: the soft glow variants (shaders/softDepth.ts)
 
 export interface ProgramSource {
   name: ProgramName;
   vertex: string;
   fragment: string;
+  /** Transform feedback varyings the program captures, interleaved in this order. The link reads them, so every path that links sets them first. */
+  feedback?: readonly string[];
 }
 
 /** Sources for the program family. The `*Multi` variants (gl_DrawID) are only included when `p.multiDraw` is set. */
@@ -142,7 +148,7 @@ export function waterLevel2ProgramSources(p: ShaderParams): ProgramSource[] {
   return [{ name: 'landWater2', vertex: landVertex(w), fragment: landFragment(w) }];
 }
 
-/** Every grass program, in the order they are listed in a set (the GLSL compile check lists all of them). */
+/** The grass looks that are one program each, in the order they are listed in a set (the GLSL compile check lists all of them). Ground cover (`grassCover`) is three programs and is listed beside them. */
 export const GRASS_ALL_PROGRAMS: readonly GrassStyleProgram[] = ['grass', 'grassBlade', 'grassCard', 'grassShell'];
 
 /**
@@ -157,5 +163,7 @@ export function grassProgramSources(need: Iterable<GrassStyleProgram> = ['grass'
   if (want.has('grassBlade')) out.push({ name: 'grassBlade', vertex: grassBladeVertex(receive), fragment: grassBladeFragment() });
   if (want.has('grassCard')) out.push({ name: 'grassCard', vertex: grassCardVertex(receive), fragment: grassCardFragment() });
   if (want.has('grassShell')) out.push({ name: 'grassShell', vertex: grassShellVertex(receive), fragment: grassShellFragment() });
+  // ground cover: the capture (the only one the receiver changes), the draw, and the bake of the plant pictures
+  if (want.has('grassCover')) out.push(coverPlaceSource(receive), coverDrawSource(), plantBakeSource());
   return out;
 }

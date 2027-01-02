@@ -13,6 +13,8 @@ export interface GlslProgram {
   readonly name: string;
   readonly vertex: string;
   readonly fragment: string;
+  /** Transform feedback varyings the client links with (interleaved); the page must link with them too. */
+  readonly feedback?: readonly string[];
   /** A self-check program that MUST fail to compile or link (the broken control). */
   readonly expectFail?: boolean;
 }
@@ -67,7 +69,7 @@ export const RESULT_ELEMENT_ID = 'glsl-check-result';
  */
 export function buildCompilePage(programs: readonly GlslProgram[]): string {
   // `<` escaped so no source text can close the script element.
-  const data = JSON.stringify(programs.map((p) => ({ name: p.name, vertex: p.vertex, fragment: p.fragment, expectFail: p.expectFail === true })))
+  const data = JSON.stringify(programs.map((p) => ({ name: p.name, vertex: p.vertex, fragment: p.fragment, feedback: p.feedback, expectFail: p.expectFail === true })))
     .replace(/</g, '\\u003c');
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>glsl-check</title></head><body>
 <pre id="${RESULT_ELEMENT_ID}"></pre>
@@ -86,7 +88,9 @@ export function buildCompilePage(programs: readonly GlslProgram[]): string {
         return { s: s, ok: !!gl.getShaderParameter(s, gl.COMPILE_STATUS), log: gl.getShaderInfoLog(s) || '' };
       };
       var v = mk(gl.VERTEX_SHADER, p.vertex), f = mk(gl.FRAGMENT_SHADER, p.fragment);
-      var prog = gl.createProgram(); gl.attachShader(prog, v.s); gl.attachShader(prog, f.s); gl.linkProgram(prog);
+      var prog = gl.createProgram(); gl.attachShader(prog, v.s); gl.attachShader(prog, f.s);
+      if (p.feedback && p.feedback.length) gl.transformFeedbackVaryings(prog, p.feedback, gl.INTERLEAVED_ATTRIBS);
+      gl.linkProgram(prog);
       var linkOk = !!gl.getProgramParameter(prog, gl.LINK_STATUS);
       var log = [v.log, f.log, linkOk ? '' : (gl.getProgramInfoLog(prog) || '')].filter(function (x) { return x; }).join('\\n');
       out.results.push({ name: p.name, vertexOk: v.ok, fragmentOk: f.ok, linkOk: linkOk, log: log, expectFail: p.expectFail });

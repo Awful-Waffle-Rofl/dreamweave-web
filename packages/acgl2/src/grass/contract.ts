@@ -126,8 +126,11 @@ export const GRASS_DEFAULTS: Readonly<Omit<GrassInput, 'timeSec'>> = Object.free
   density: GRASS_DEFAULT_DENSITY, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, fadeBandM: GRASS_DEFAULT_FADE_BAND_M, farDensity: 0.25, wind: 1,
 });
 
-/** The program a style draws with ('grass' is today's blade program, untouched; the others are the styled family, shaders/grassStyles.ts). */
-export type GrassStyleProgram = 'grass' | 'grassBlade' | 'grassCard' | 'grassShell';
+/**
+ * The program a style draws with ('grass' is today's blade program, untouched; the others are the styled family, shaders/grassStyles.ts). 'grassCover' is ground cover (shaders/groundCover.ts): the card
+ * style's plants, each worked out once by a capture program before they are drawn.
+ */
+export type GrassStyleProgram = 'grass' | 'grassBlade' | 'grassCard' | 'grassShell' | 'grassCover';
 
 /**
  * One look option (dev switch). A flat table of tunables: a field a style does not use is 0. `density`, `radiusM`, `heightM`, `widthM`, `fadeFraction`, `farDensity` and `wind` become the frame's
@@ -175,6 +178,8 @@ export interface GrassStyleDef {
   cardQuads: number;
   cardWidthM: number;
   cardBlades: number;
+  /** Ground cover: past this many metres from the lattice centre a plant's second and third card narrow away (0 = never). */
+  coverFarM: number;
   /** Shell fuzz: shell count, lift per shell (m), strand cell edge (m), grid spacing (m; 24 / spacing must be a whole number so the grid tiles the terrain cells). */
   shells: number;
   shellStepM: number;
@@ -188,7 +193,7 @@ export interface GrassStyleDef {
 
 const NO: Omit<GrassStyleDef, 'name' | 'summary' | 'program'> = {
   density: 0, radiusM: 0, heightM: 0, widthM: 0, fadeFraction: 0.2, fadeBandM: GRASS_DEFAULT_FADE_BAND_M, farDensity: 0.25, wind: 1, pairs: 0, tuftMin: 1, tuftMax: 1, heightVar: 0, colorJitter: 0, curve: 0, tipFade: 0,
-  patchPeriodM: 0, patchLow: 0, patchHigh: 0, varyHeight: 0, varyPeriodM: 0, varyShiftM: 0, varyPull: 0, cardQuads: 0, cardWidthM: 0, cardBlades: 0, shells: 0, shellStepM: 0, strandM: 0, shellGridM: 0, layer2Style: -1, layer2Density: 0, layer2RadiusM: 0,
+  patchPeriodM: 0, patchLow: 0, patchHigh: 0, varyHeight: 0, varyPeriodM: 0, varyShiftM: 0, varyPull: 0, cardQuads: 0, cardWidthM: 0, cardBlades: 0, coverFarM: 0, shells: 0, shellStepM: 0, strandM: 0, shellGridM: 0, layer2Style: -1, layer2Density: 0, layer2RadiusM: 0,
 };
 
 /** Number of looks, and the table (index = the `?acgl2grassstyle` value). Style 0 mirrors GRASS_DEFAULTS and draws through the unchanged `grass` program. */
@@ -208,12 +213,15 @@ export const GRASS_STYLES: readonly Readonly<GrassStyleDef>[] = Object.freeze([
     colorJitter: 0.18, shells: 8, shellStepM: 0.04, strandM: 0.028, shellGridM: 1 },
   { ...NO, name: 'hybrid', summary: 'shell fuzz (6 shells) plus sparse thin blades on top, 2 draws', program: 'grassShell', radiusM: 20, heightM: 0.3, fadeFraction: 0.3, farDensity: 1,
     colorJitter: 0.18, shells: 6, shellStepM: 0.04, strandM: 0.028, shellGridM: 1, layer2Style: 1, layer2Density: 14, layer2RadiusM: 24 },
-  { ...NO, name: 'cards in patches', summary: 'the style 5 cards moved into 11 m patches and 3 m clumps, height / lean / tint shared by clump (the shipped look)', program: 'grassCard', density: GRASS_DEFAULT_CARD_DENSITY, radiusM: 32, heightM: 0.38, widthM: 0.4, fadeFraction: 0.25, farDensity: 0.4,
+  { ...NO, name: 'cards in patches', summary: 'the style 5 cards moved into 11 m patches and 3 m clumps, height / lean / tint shared by clump', program: 'grassCard', density: GRASS_DEFAULT_CARD_DENSITY, radiusM: 32, heightM: 0.38, widthM: 0.4, fadeFraction: 0.25, farDensity: 0.4,
     colorJitter: 0.1, curve: 0.3, tipFade: 0.2, cardQuads: 3, cardWidthM: 0.4, cardBlades: 6, varyHeight: 0.24, varyPeriodM: 11, varyShiftM: 11, varyPull: 0.35 },
+  // style 8's plants (every placement field is the same), each worked out once a frame and drawn from pictures (shaders/groundCover.ts)
+  { ...NO, name: 'ground cover', summary: 'the cards in patches, each plant worked out once a frame and drawn from plant pictures (the shipped look)', program: 'grassCover', density: GRASS_DEFAULT_CARD_DENSITY, radiusM: 32, heightM: 0.38, widthM: 0.4, fadeFraction: 0.25, farDensity: 0.4,
+    colorJitter: 0.1, curve: 0.3, tipFade: 0.2, cardQuads: 3, cardWidthM: 0.4, cardBlades: 6, varyHeight: 0.24, varyPeriodM: 11, varyShiftM: 11, varyPull: 0.35, coverFarM: 26 },
 ] as GrassStyleDef[]);
 export const GRASS_STYLE_COUNT = GRASS_STYLES.length;
-/** The look drawn when no dev style is selected: 8, the procedural cards in patches and clumps (owner pick 2026-12-24 from in-game stills; style 5 is the same cards without the variation). */
-export const GRASS_DEFAULT_STYLE = 8;
+/** The look drawn when no dev style is selected: 9, ground cover. It is 8's plants (the procedural cards in patches and clumps, owner pick 2026-12-24 from in-game stills) drawn the cheaper way. */
+export const GRASS_DEFAULT_STYLE = 9;
 
 /** The ground tone each terrain type reads as in the terrain texture, as gamma-space texel values. ESTIMATES (the grass shader cannot sample the terrain texture: all 16 texture units are taken), tuned by eye against the shots. */
 export const GRASS_GROUND_TONES: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
@@ -229,9 +237,9 @@ export function grassStyleDef(style: number | undefined): Readonly<GrassStyleDef
 }
 
 /** One bit per grass program, so a frame's needs and a compiled set are plain integers (nothing is allocated asking). */
-export const GRASS_PROGRAM_BITS: Readonly<Record<GrassStyleProgram, number>> = Object.freeze({ grass: 1, grassBlade: 2, grassCard: 4, grassShell: 8 });
+export const GRASS_PROGRAM_BITS: Readonly<Record<GrassStyleProgram, number>> = Object.freeze({ grass: 1, grassBlade: 2, grassCard: 4, grassShell: 8, grassCover: 16 });
 /** The programs in bit order (the order a set is listed in). */
-export const GRASS_PROGRAM_ORDER: readonly GrassStyleProgram[] = Object.freeze(['grass', 'grassBlade', 'grassCard', 'grassShell'] as GrassStyleProgram[]);
+export const GRASS_PROGRAM_ORDER: readonly GrassStyleProgram[] = Object.freeze(['grass', 'grassBlade', 'grassCard', 'grassShell', 'grassCover'] as GrassStyleProgram[]);
 const programMaskOfStyle = (d: Readonly<GrassStyleDef>): number => GRASS_PROGRAM_BITS[d.program] | (d.layer2Style >= 0 ? GRASS_PROGRAM_BITS[grassStyleDef(d.layer2Style).program] : 0);
 /** `grassProgramMask` per style, built once (the table is frozen). */
 const STYLE_PROGRAM_MASKS: readonly number[] = GRASS_STYLES.map(programMaskOfStyle);

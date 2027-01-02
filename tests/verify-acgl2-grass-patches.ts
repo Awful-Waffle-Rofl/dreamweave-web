@@ -1,5 +1,5 @@
 /**
- * Passive grass, the cards in patches (style 8, the shipped look; docs/superpowers/specs/2026-12-24-grass-patches-design.md): the style 5 cards moved into patches and clumps by GLSL_GRASS_VARY in the card
+ * Passive grass, the cards in patches (style 8; the shipped look, 9, plants the same; docs/superpowers/specs/2026-12-24-grass-patches-design.md): the style 5 cards moved into patches and clumps by GLSL_GRASS_VARY in the card
  * vertex stage. What is run here: the pass's draw, the GLSL helper functions against their JS twins (tests/_harness/glslEval.ts), and the twins over large areas. The hashing and the clump loop of the shader
  * are not evaluable: they and the twin are built from the one GRASS_VARY table, and the real compile is tools/glsl-compile-check.ts.
  */
@@ -26,8 +26,8 @@ const close = (got: GVal, want: readonly number[]): void => { (got as number[]).
 const spread = (i: number, k: number): number => (i * k) % 1;
 
 describe('the table row and the draw', () => {
-  it('style 8 is style 5 with a smaller colour jitter and the variation numbers, and is the shipped look', () => {
-    expect(GRASS_DEFAULT_STYLE).toBe(8);
+  it('style 8 is style 5 with a smaller colour jitter and the variation numbers, and the shipped look plants it', () => {
+    expect(GRASS_DEFAULT_STYLE).toBe(9);
     expect(VARIED).toEqual({ ...PLAIN, name: 'cards in patches', summary: VARIED.summary, colorJitter: 0.1, varyHeight: 0.24, varyPeriodM: 11, varyShiftM: 11, varyPull: 0.35 });
     for (const d of GRASS_STYLES.slice(0, 8)) expect([d.varyHeight, d.varyPeriodM, d.varyShiftM, d.varyPull], d.name).toEqual([0, 0, 0, 0]);
   });

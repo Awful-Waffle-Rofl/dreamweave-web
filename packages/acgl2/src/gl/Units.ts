@@ -87,3 +87,10 @@ export const SOFT_DEPTH_UNIT = TEX_UNIT_SKY_NOISE;
  * the drops in the after-world sky pass, the markers after the alpha list.
  */
 export const RAIN_COVER_UNIT = TEX_UNIT_MARKER;
+
+/**
+ * The ground cover's plant pictures (`mediump sampler2DArray u_plants`, fragment stage of the `grassCover` program only; `grass/PlantPictures.ts` draws them). All 16 units are taken, so it SHARES
+ * the array unit 2 on purpose (not a TEX_UNIT_ export: the unique-slot guard is about accidental collisions). Safe because both are `sampler2DArray`, no program has both `u_plants` and `u_tex`,
+ * every bind goes through the state cache, so whichever draws next binds its own array, and the program that draws INTO the pictures (`grassBake`) samples nothing (no feedback loop).
+ */
+export const PLANT_PICTURE_UNIT = TEX_UNIT_ARRAY;

@@ -7,7 +7,7 @@ import { readLocationsAhead, uniformOf } from './Locations.js';
 import type { LinkedProgram } from './ProgramSet.js';
 import type { ProgramSource } from '../shaders/index.js';
 import { PARTICLE_HEAD_UNIT, PARTICLE_REC_UNIT, UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, UBO_BINDING_GRASS, UBO_BINDING_HIGHLIGHT, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
-import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, SOFT_DEPTH_UNIT, RAIN_COVER_UNIT, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
+import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, SOFT_DEPTH_UNIT, RAIN_COVER_UNIT, PLANT_PICTURE_UNIT, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
 /** `ahead`: read every location now (queue mode: no pass may ask for one later, when a link may be in flight). */
 export function registerProgram(gl: WebGL2RenderingContext, src: ProgramSource, h: WebGLProgram, ahead: boolean): LinkedProgram {
@@ -35,6 +35,7 @@ export function registerProgram(gl: WebGL2RenderingContext, src: ProgramSource, 
   if (src.vertex.includes('u_particleRec')) { setI('u_particleRec', PARTICLE_REC_UNIT); setI('u_particleHead', PARTICLE_HEAD_UNIT); } // the particle program built with `particleGpu`; no lookup for any other
   setI('u_marker', TEX_UNIT_MARKER); setI('u_partUv', TEX_UNIT_PART_UV); setI('u_softDepth', SOFT_DEPTH_UNIT);
   if (src.name === 'rain') setI('u_rainCover', RAIN_COVER_UNIT); // the roof cover map; no lookup for any other program
+  if (src.name === 'grassCover') setI('u_plants', PLANT_PICTURE_UNIT); // the plant pictures; no lookup for any other program
   setI('u_detail', src.name.startsWith('cell') ? TEX_UNIT_DETAIL_ENV : TEX_UNIT_DETAIL_BUILDING);
   gl.useProgram(prev);
   return {

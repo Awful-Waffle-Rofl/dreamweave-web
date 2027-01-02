@@ -26,11 +26,12 @@ import { cellDelayedObjectLight, cellShade, cellVertexLight, type MirrorLight, t
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
 import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
 import { particleRecordCases } from './acgl2-smoke-particle-records.js';
+import { coverCaptureCases } from './acgl2-smoke-cover.js';
 import { landOverlayUvJs } from '../../packages/acgl2/src/shaders/grassGround.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
 import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
-import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
+import { grassProgramSources, type ProgramSource } from '../../packages/acgl2/src/shaders/index.js';
 import { preGlowGrass } from '../../tests/_harness/preGlowGrass.js';
 import { buildTerrainGeometry, remapLayers } from '../../packages/acgl2/src/world/Terrain.js';
 import { CELL_TEXELS_PER_ROW } from '../../packages/acgl2/src/world/Terrain.js';
@@ -57,6 +58,19 @@ function px(buf: Uint8Array, x: number, y: number): number[] {
 /** NDC (x, y) to the pixel that contains it. */
 const toPix = (nx: number, ny: number): [number, number] => [Math.min(W - 1, Math.floor((nx + 1) / 2 * W)), Math.min(H - 1, Math.floor((ny + 1) / 2 * H))];
 
+/** Ground cover draws its plant pictures a few a `stage` and nothing until all are there: stage it until it has something to draw. Other looks: nothing to do. */
+function prime(a: Acgl2, pass: GrassPass, input: ReturnType<typeof grassInputForStyle>, cam: ArrayLike<number>, src: GrassTerrainSource): void {
+  if (input.style !== GRASS_DEFAULT_STYLE) return;
+  a.invalidateGlState(); // the scenarios bind with raw GL between draws: as a host does before a frame
+  for (let i = 0; i < 64; i++) if (pass.stage(input, cam, src) > 0) return;
+}
+const CAPTURE_GLOW_LINE = '  light += grassGlow(vec3(relCam.x, gy - u_g[1].z, relCam.y), nrm);\n';
+/** `text` without `piece`, which it must hold exactly once. */
+function without(text: string, piece: string): string {
+  const parts = text.split(piece);
+  if (parts.length !== 2) throw new Error(`without: ${parts.length - 1} x ${JSON.stringify(piece)}, not exactly one`);
+  return parts.join('');
+}
 function near(a: number[], b: number[]): boolean { return a.every((v, i) => Math.abs(v - b[i]) <= TOL); }
 
 function context(): WebGL2RenderingContext | null {
@@ -762,8 +776,8 @@ function main(): unknown {
       return { n, mean: n ? sum / n : 0 };
     };
     const sameCols = (x: Uint8Array, y: Uint8Array, x0: number, x1: number): boolean => { for (let r = 0; r < H; r++) for (let c = x0; c < x1; c++) for (let k = 0; k < 4; k++) if (x[(r * W + c) * 4 + k] !== y[(r * W + c) * 4 + k]) return false; return true; };
-    // every look the dev switch offers that draws through a different program: blades (0), thin blades (1), cards (5, and the shipped look) and shells (6)
-    for (const style of [0, 1, 5, 6, GRASS_DEFAULT_STYLE]) {
+    // every look the dev switch offers that draws through a different program: blades (0), thin blades (1), cards (5, 8), shells (6) and ground cover (the shipped look)
+    for (const style of [0, 1, 5, 6, 8, GRASS_DEFAULT_STYLE]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
       const progs = grassProgramsNeeded(input);
@@ -774,10 +788,11 @@ function main(): unknown {
       // side starts past all of that and half a map texel (the texel is 0.25 m here), at 32 px a metre.
       const cardW = grassStyleDef(style).cardWidthM;
       const eastFrom = progs.includes('grassShell') ? 32 + Math.ceil(grassStyleDef(style).shellGridM * 16) + 2
-        : progs.includes('grassCard') ? 32 + Math.ceil((cardW / 2 + GRASS_CARD_SHADOW_PAD_M + 0.125 + cardW / 2 + 0.16) * 32) : 40;
+        : progs.includes('grassCard') || progs.includes('grassCover') ? 32 + Math.ceil((cardW / 2 + GRASS_CARD_SHADOW_PAD_M + 0.125 + cardW / 2 + 0.16) * 32) : 40;
       const linked = made && plain.fail === null && recv.fail === null;
       results.push({ name: `grass shadow ${tag}: both grass programs (without and with the vertex-stage receiver) link on this driver, and the map exists`, samples: [], ok: linked, note: `plain ${plain.fail ?? 'ok'}, receiver ${recv.fail ?? 'ok'}` });
       if (linked) {
+        prime(a, plain.pass, input, cam, src); prime(a, recv.pass, input, cam, src);
         const r0 = render(plain, false, true, input, false); // the receiver-less program: what the grass was before (the map contents are irrelevant to it)
         const covered = lum(r0, 0, W);
         const offF = render(recv, false, true, input, true); // receiver program, shadow OFF this frame (the map west half IS shadowed: nothing may read it)
@@ -808,7 +823,7 @@ function main(): unknown {
     const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
     const TOP_DOWN = [0.5, 0, 0, 0, 0, 0, -0.25, 0, 0, 0.5, 0, 0, 0, 0, 0, 1];
     const scene = { view: ident(), proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
-    for (const style of [0, 1, 5, 6, GRASS_DEFAULT_STYLE]) {
+    for (const style of [0, 1, 5, 6, 8, GRASS_DEFAULT_STYLE]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
       const progs = grassProgramsNeeded(input);
@@ -830,6 +845,7 @@ function main(): unknown {
           gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
           return b;
         };
+        prime(a, pass, input, Float64Array.from(cam), src);
         const count = (b: Uint8Array, x0: number, x1: number): number => { let n = 0; for (let y = 0; y < H; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; if (b[i] + b[i + 1] + b[i + 2] > 0) n++; } return n; };
         const c0 = render(0, null), c1 = render(0.4, 0.1), c2 = render(0, 0), c3 = render(6, 0), c4 = render(2.5, 0);
         const n0 = count(c0, 0, W);
@@ -862,13 +878,15 @@ function main(): unknown {
     const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
     const TOP_DOWN = [0.5, 0, 0, 0, 0, 0, -0.25, 0, 0, 0.5, 0, 0, 0, 0, 0, 1]; // shells, as in 8b2
     const scene = { view: ident(), proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.1, 0.1, 0.1], ambient: [0.2, 0.2, 0.2], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0, hemi: false }; // display values: a night scene in linear 8 bit is 1 or 2 steps above black
-    for (const style of [0, 1, 5, 6, GRASS_DEFAULT_STYLE]) {
+    for (const style of [0, 1, 5, 6, 8, GRASS_DEFAULT_STYLE]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
       const progs = grassProgramsNeeded(input);
       const tag = `style ${style} (${progs.join('+')})`;
       const build = (before: boolean): { set: ProgramSet; pass: GrassPass; fail: string | null } => {
-        const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false).map((p) => (before ? { ...p, vertex: preGlowGrass(p.vertex) } : p)));
+        // ground cover's lamp light is in its capture: "before" is that program without the one line; its draw and picture programs have no glow to undo
+        const unlit = (p: ProgramSource): ProgramSource => (p.name === 'grassCover' || p.name === 'grassBake' ? p : { ...p, vertex: p.name === 'grassPlace' ? without(p.vertex, CAPTURE_GLOW_LINE) : preGlowGrass(p.vertex) });
+        const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false).map((p) => (before ? unlit(p) : p)));
         const fail = set.finish();
         const pass = new GrassPass({ gl, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); } });
         return { set, pass, fail };
@@ -899,6 +917,7 @@ function main(): unknown {
       const linked = before.fail === null && after.fail === null;
       results.push({ name: `grass glow ${tag}: the grass programs link on this driver, before and after`, samples: [], ok: linked, note: `before ${before.fail ?? 'ok'}, after ${after.fail ?? 'ok'}` });
       if (linked) {
+        prime(a, before.pass, input, cam, src); prime(a, after.pass, input, cam, src);
         // The lamp reaches roots up to 0.87 m east of itself, i.e. x < -0.13 m. East of that by a tuft's width and lean (a shell: by one ground quad) no pixel belongs to a lit instance.
         const eastFrom = progs.includes('grassShell') ? 32 + Math.ceil(grassStyleDef(style).shellGridM * 16) + 2 : 32 + Math.ceil((grassStyleDef(style).cardWidthM / 2 + 0.2) * 32);
         const b0 = render(before, true), off = render(after, false), on = render(after, true);
@@ -971,7 +990,7 @@ function main(): unknown {
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (b[i] + b[i + 1] + b[i + 2] > 0) { if (x < 16) out.west++; else if (x < 48) out.blend++; else out.east++; } }
       return out;
     };
-    for (const style of [0, 5, GRASS_DEFAULT_STYLE]) {
+    for (const style of [0, 5, 8, GRASS_DEFAULT_STYLE]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.fadeBandM = 2; input.farDensity = 1;
       if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; } // fat blades: at 0.75 m a pixel a 6 cm blade would hardly cover one
@@ -988,6 +1007,7 @@ function main(): unknown {
           gl, cache: a.cache, executor: inner.executor, field, program: (n = 'grass') => set.programs.get(n) ?? null,
           bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); a.cache.bindTextureArray(4, alphaTex); a.cache.bindTexture2D(5, cellsTex); },
         });
+        prime(a, pass, input, cam, src);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
         a.invalidateGlState(); a.cache.resetFrame();
@@ -1100,7 +1120,7 @@ function main(): unknown {
       }
       return out;
     };
-    for (const style of [0, 5, GRASS_DEFAULT_STYLE]) {
+    for (const style of [0, 5, 8, GRASS_DEFAULT_STYLE]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.fadeBandM = 2; input.farDensity = 1;
       if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; }
@@ -1117,6 +1137,7 @@ function main(): unknown {
           gl, cache: a.cache, executor: inner.executor, field, program: (n = 'grass') => set.programs.get(n) ?? null,
           bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); a.cache.bindTextureArray(4, alphaTex); a.cache.bindTexture2D(5, cellsTex); },
         });
+        prime(a, pass, input, cam, terr);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
         a.invalidateGlState(); a.cache.resetFrame();
@@ -2438,6 +2459,9 @@ function main(): unknown {
     sky.dispose();
     sa.dispose();
   }
+
+  // ---- ground cover: the capture works out the card program's own plants (acgl2-smoke-cover.ts, a context of its own)
+  results.push(...coverCaptureCases(errors));
 
   out.glError = errors.length;
   out.results = results;

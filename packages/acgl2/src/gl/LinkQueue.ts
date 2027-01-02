@@ -38,10 +38,10 @@ export const LINK_DEFAULT_COST_MS = 150;
  * What each program costs to link, ms, by `ProgramSource` name. THE ONLY cost table: it orders the queue (longest first) and says which links are long.
  * Source: the Firefox link replay of 2026-12-29 (one link at a time, 82 programs, the figures kept outside this repository as `firefox-login/d3/replay-per.json`, keyed to
  * names by `names-programs.json`), the largest of the plain, grade and vivid figures for the name, rounded. Not measured there and taken from a near relative: the gl_DrawID (`Multi`) forms
- * (their plain form), `grass`, `grassBlade`, `grassShell` (`grassCard`), and the post programs (the replay's post and self-check programs, a few ms).
+ * (their plain form), `grass`, `grassBlade`, `grassShell`, `grassPlace`, `grassCover`, `grassBake` (`grassCard`), and the post programs (the replay's post and self-check programs, a few ms).
  */
 export const LINK_COST_MS: Readonly<Record<string, number>> = {
-  landWater2: 560, grassCard: 379, grass: 379, grassBlade: 379, grassShell: 379, landWater: 362, land: 245,
+  landWater2: 560, grassCard: 379, grass: 379, grassBlade: 379, grassShell: 379, grassPlace: 379, grassCover: 379, grassBake: 379, landWater: 362, land: 245,
   meshSwaySoft: 166, meshSoft: 164, meshFadeSway: 163, meshFade: 161, meshSway: 154, mesh: 154, cellSoft: 145, cell: 141, cellFade: 129,
   particleSoft: 81, particle: 78, sky: 69, horizon: 30, markerSoft: 25, skygrad: 22, veil: 22,
   shadowSway: 14, veilstars: 12, marker: 12, punch: 8, shadow: 7, post: 6, contact: 5,

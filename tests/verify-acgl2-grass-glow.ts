@@ -15,10 +15,18 @@ import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../pack
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { GLOW_LINE_ROOT, GLOW_LINE_SHELL, preGlowGrass } from './_harness/preGlowGrass.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
+import { PLANT_BAKE_PER_FRAME } from '../packages/acgl2/src/grass/PlantPictures.js';
+import { PLANT_LAYERS } from '../packages/acgl2/src/shaders/plantPictures.js';
+
+/** The frames ground cover (the default look) takes to draw its plant pictures; it draws nothing before. */
+const BAKE_FRAMES = Math.ceil(PLANT_LAYERS / PLANT_BAKE_PER_FRAME);
 
 const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'land')!;
 const count = (s: string, piece: string): number => s.split(piece).length - 1;
-const both = [false, true].flatMap((receive) => grassProgramSources(GRASS_ALL_PROGRAMS, receive).map((p) => ({ ...p, id: `${p.name}${receive ? '+receive' : ''}` })));
+const named = (receive: boolean) => [...grassProgramSources(GRASS_ALL_PROGRAMS, receive), ...grassProgramSources(['grassCover'], receive).filter((p) => p.name === 'grassPlace')];
+const both = [false, true].flatMap((receive) => named(receive).map((p) => ({ ...p, id: `${p.name}${receive ? '+receive' : ''}` })));
+/** Ground cover's capture works the card's light out into a local, then hands it on; its glow line is the same term on that local. */
+const GLOW_LINE_CAPTURE = GLOW_LINE_ROOT.replace('v_light', 'light');
 
 describe('the term is the ground\'s', () => {
   it('every grass vertex stage and the land fragment carry the same Lights block and the same glow functions, once', () => {
@@ -26,7 +34,7 @@ describe('the term is the ground\'s', () => {
       expect(count(text, GLSL_GLOW)).toBe(1);
       expect(count(text, GLSL_LIGHTS_BLOCK)).toBe(1);
     }
-    expect(both).toHaveLength(8);
+    expect(both).toHaveLength(10);
   });
 
   it('grassGlow: the sum over the frame\'s glow lights at the point and normal it is given; no glow light = zero, and the loop is not entered', () => {
@@ -61,11 +69,12 @@ describe('the term is the ground\'s', () => {
 describe('the consumers', () => {
   it('each vertex stage adds it once, at the root on the ground with the ground\'s normal, after the sun light and its shadow and before the end of main', () => {
     for (const p of both) {
-      const line = p.name === 'grassShell' ? GLOW_LINE_SHELL : GLOW_LINE_ROOT;
+      const line = p.name === 'grassShell' ? GLOW_LINE_SHELL : p.name === 'grassPlace' ? GLOW_LINE_CAPTURE : GLOW_LINE_ROOT;
+      const sun = p.name === 'grassPlace' ? '  light = ' : '  v_light = ';
       expect(count(p.vertex, 'grassGlow('), p.id).toBe(2); // the function and its one call
       expect(count(p.vertex, line), p.id).toBe(1);
       const main = p.vertex.slice(p.vertex.indexOf('void main() {'));
-      const at = main.indexOf(line), light = main.lastIndexOf('  v_light = ');
+      const at = main.indexOf(line), light = main.lastIndexOf(sun);
       expect(light, p.id).toBeGreaterThan(0);
       expect(at, p.id).toBeGreaterThan(light);
       expect(main.slice(light, at).includes('grassShadowVis'), p.id).toBe(p.id.endsWith('+receive')); // the shadow factor is on the sun light alone: the glow is added past it
@@ -75,7 +84,9 @@ describe('the consumers', () => {
   it('only the vertex stage has it, and undoing the two edits leaves no trace of the glow', () => {
     for (const p of both) {
       expect(p.fragment, p.id).not.toMatch(/u_glow|glowLight|grassGlow/);
-      expect(preGlowGrass(p.vertex), p.id).not.toMatch(/u_glow|glowLight|grassGlow|uniform Lights/);
+      // the helper is for the programs whose text is pinned to an earlier value; the capture has none, so its two edits are undone here
+      const undone = p.name === 'grassPlace' ? p.vertex.replace(GLSL_GRASS_GLOW, '').replace(GLOW_LINE_CAPTURE, '') : preGlowGrass(p.vertex);
+      expect(undone, p.id).not.toMatch(/u_glow|glowLight|grassGlow|uniform Lights/);
     }
   });
 });
@@ -100,7 +111,7 @@ describe('what the renderer hands the GL', () => {
       const g = style === undefined ? { ...GRASS_DEFAULTS, timeSec: 1 } : grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 1 });
       const r = rig();
       r.a.glow.setBlock(1, new Float64Array([...LAMP, 1, 0.6, 0.3, 9]));
-      for (let i = 0; i < 4; i++) one(r, g, 0.8);
+      for (let i = 0; i < 4 + BAKE_FRAMES; i++) one(r, g, 0.8);
       const start = r.fake.log.length;
       const log = one(r, g, 0.8);
       const at = log.findIndex((c) => c.name === 'drawArraysInstanced');
