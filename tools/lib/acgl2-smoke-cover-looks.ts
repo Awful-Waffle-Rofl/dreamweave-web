@@ -14,7 +14,10 @@ import { TEX_UNIT_ALPHA, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_TERRAIN } fro
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
 import { GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, type GrassTerrainSource } from '../../packages/acgl2/src/grass/contract.js';
-import { GLSL_CARD_RESOLVE } from '../../packages/acgl2/src/shaders/grassStyles.js';
+import { GLSL_CARD_RESOLVE, GLSL_STYLE_HELPERS } from '../../packages/acgl2/src/shaders/grassStyles.js';
+import { f, GLSL_GRASS_HASH, GRASS_ROOT_SINK, grassHash, grassHash2, grassU01 } from '../../packages/acgl2/src/shaders/grass.js';
+import { GLSL_PRECISION, GLSL_VERSION } from '../../packages/acgl2/src/shaders/common.js';
+import { GLSL_COVER_DRIFT, GLSL_COVER_NOISE_AT } from '../../packages/acgl2/src/shaders/coverPlants.js';
 import { COVER_KIND, COVER_META, COVER_POINT_BYTES, GLSL_COVER_LOOKUP } from '../../packages/acgl2/src/shaders/groundCover.js';
 import { PLANT_PICTURES, type PlantPicture } from '../../packages/acgl2/src/shaders/plantPictures.js';
 import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
@@ -28,12 +31,21 @@ const frameBase = { view: ident, proj: ident, sunDir: [0.48, 0.64, 0.6], sunColo
 
 const K = COVER_KIND;
 /** The kinds a ground may hold, and the ones it must. */
-export interface CoverGround { name: string; type: number; road: 'none' | 'full' | 'edge'; may: readonly number[]; must: readonly number[] }
+export interface CoverGround {
+  name: string; type: number; road: 'none' | 'full' | 'edge'; may: readonly number[]; must: readonly number[];
+  /** The only pictures its blades may wear (marsh and mossy rock: today's tuft). */
+  pictures?: readonly PlantPicture[];
+  /** Rise of the ground per metre eastwards. */
+  slope?: number;
+  /** A blend with green: this type is every cell's base and the vertex type of every other column, grass (1) the rest and half-covering every cell. */
+  blend?: boolean;
+}
 export const COVER_SCENE_GROUNDS: ReadonlyArray<CoverGround> = [
   { name: 'green', type: 1, road: 'none', may: [K.blades, K.flower, K.clover, K.broad, K.fern], must: [K.blades, K.flower, K.clover, K.broad, K.fern] },
-  { name: 'marsh', type: 4, road: 'none', may: [K.blades], must: [K.blades] },
-  { name: 'mossy rock', type: 14, road: 'none', may: [K.blades], must: [K.blades] },
+  { name: 'marsh', type: 4, road: 'none', may: [K.blades], must: [K.blades], pictures: ['short'] },
+  { name: 'mossy rock', type: 14, road: 'none', may: [K.blades], must: [K.blades], pictures: ['short'] },
   { name: 'road on green', type: 1, road: 'full', may: [K.gravel, K.stone], must: [K.gravel, K.stone] },
+  { name: 'road on sloped green', type: 1, road: 'full', may: [K.gravel, K.stone], must: [K.gravel, K.stone], slope: 0.3 },
   { name: 'road\'s edge on green', type: 1, road: 'edge', may: [K.blades, K.flower, K.clover, K.broad, K.fern, K.gravel, K.stone], must: [K.blades, K.gravel, K.stone] },
   { name: 'bare rock', type: 13, road: 'none', may: [K.blades, K.twig, K.stone, K.pebbles], must: [K.blades, K.twig, K.stone, K.pebbles] },
   { name: 'sand', type: 10, road: 'none', may: [K.brush, K.gravel, K.stone], must: [K.brush, K.gravel, K.stone] },
@@ -41,6 +53,8 @@ export const COVER_SCENE_GROUNDS: ReadonlyArray<CoverGround> = [
   { name: 'snow', type: 15, road: 'none', may: [], must: [] },
   { name: 'ice under a road', type: 2, road: 'full', may: [], must: [] },
 ];
+/** Ground that gets nothing new, each blended with green. */
+const BLENDS: ReadonlyArray<readonly [string, number]> = [['patchy dirt', 8], ['marsh', 4], ['mossy rock', 14], ['snow', 15]];
 const PICTURES_OF: Readonly<Record<number, readonly PlantPicture[]>> = {
   [K.blades]: ['short', 'seed', 'dry'], [K.flower]: ['flower'], [K.clover]: ['clover', 'cloverHead'], [K.broad]: ['broad'], [K.fern]: ['fern'], [K.twig]: ['twig'], [K.brush]: ['brush'], [K.gravel]: ['gravel'],
 };
@@ -74,7 +88,7 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, CELL_BLOCKS_PER_ROW * CELL_TEXELS_PER_BLOCK, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, cellData); nearest(gl.TEXTURE_2D);
   });
   const alpha = texture(TEX_UNIT_ALPHA, gl.TEXTURE_2D_ARRAY, () => {
-    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 204])); nearest(gl.TEXTURE_2D_ARRAY);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 204, 0, 0, 0, 128])); nearest(gl.TEXTURE_2D_ARRAY);
   });
   // layer 0 the ground, layer 1 the road: light stones with a dark quarter, so the road step has a joint to find
   const terr = texture(TEX_UNIT_TERRAIN, gl.TEXTURE_2D_ARRAY, () => {
@@ -97,12 +111,15 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
     const full = g.road === 'full', edge = g.road === 'edge';
     for (let c = 0; c < 64; c++) {
       cellData.set([g.type | (full ? 1 << 5 : 0) | (edge ? 1 << 9 : 0), 0, g.road === 'none' ? 0 : 2 << 16, 1, 0, edge ? 1 << 16 : 0, 0, 0], c * 8);
+      // blend: overlay 0 is grass (type 1, texture layer 0) through alpha layer 1, opacity 0.498
+      if (g.blend) cellData.set([g.type | (1 << 6), 1, 0, (1 << 16) | 1, 2, 0, 0, 0], c * 8);
     }
     gl.activeTexture(gl.TEXTURE0 + TEX_UNIT_CELLS); gl.bindTexture(gl.TEXTURE_2D, cells);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_BLOCKS_PER_ROW * CELL_TEXELS_PER_BLOCK, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, cellData);
     a.invalidateGlState();
     // at a road's edge every other vertex column is road, so each cell has road bits
-    const block = { heights: new Array<number>(81).fill(10), terrain: Array.from({ length: 81 }, (_, i) => (g.type << 2) | (full || (edge && Math.floor(i / 9) % 2 === 0) ? 1 : 0)) };
+    const heights = Array.from({ length: 81 }, (_, i) => 10 + (g.slope ?? 0) * 24 * Math.floor(i / 9));
+    const block = { heights, terrain: Array.from({ length: 81 }, (_, i) => ((g.blend && Math.floor(i / 9) % 2 === 1 ? 1 : g.type) << 2) | (full || (edge && Math.floor(i / 9) % 2 === 0) ? 1 : 0)) };
     const src: GrassTerrainSource = { grassTerrain: () => block, grassBuildingCell: (bx, by, cx, cy) => house && bx === BX && by === BY && cx === 4 && cy === 4, grassGeneration: () => 1, grassBlockSlot: () => 0 };
     const input = grassInputForStyle(9, { ...GRASS_DEFAULTS, timeSec: 0 });
     input.radiusM = 40; input.density = 2; input.wind = 0; input.heightM = heightM;
@@ -142,7 +159,7 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
 export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: Executor, errors: string[]): LookResult[] {
   const canvas = gl.canvas as HTMLCanvasElement;
   const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
-  return [...plantingCases(), ...drawCases()];
+  return [...plantingCases(), ...blendCases(), ...slopeFollowCases(), ...driftCases(), ...drawCases()];
 
   function plantingCases(): LookResult[] {
     const out: LookResult[] = [];
@@ -162,7 +179,7 @@ export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: E
         if (x > HOUSE[0] && x < HOUSE[1] && z > HOUSE[0] && z < HOUSE[1]) inHouse++;
         const meta = u[r + 11]!, kind = meta & 255, head = (meta >>> COVER_META.headShift) & 255, layer1 = meta >>> COVER_META.layerShift;
         held.set(kind, (held.get(kind) ?? 0) + 1);
-        const pictures = PICTURES_OF[kind];
+        const pictures = kind === K.blades && g.pictures ? g.pictures : PICTURES_OF[kind];
         if (pictures ? !pictures.some((p) => PLANT_PICTURES[p].first + 1 === layer1 && PLANT_PICTURES[p].count === head)
           : head !== 0 || layer1 !== (g.name === 'bare rock' || g.name === 'sand' ? 1 : 0)) wrongPicture++;
       }
@@ -170,6 +187,16 @@ export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: E
       out.push({ name: `ground cover planting, ${g.name}: only its own kinds${g.must.length ? ', all of them' : ', nothing at all'}`, samples: [], ok: fail === null && [...held.keys()].every((k) => g.may.includes(k)) && g.must.every((k) => (held.get(k) ?? 0) > 0) && (g.may.length > 0) === (plants > 0), note });
       out.push({ name: `ground cover planting, ${g.name}: no plant of any kind in the building cell`, samples: [], ok: fail === null && inHouse === 0, note: `${inHouse} in it` });
       out.push({ name: `ground cover planting, ${g.name}: every plant carries its own picture's first layer and variant count, a solid the ground's layer on rock and sand and none elsewhere`, samples: [], ok: fail === null && wrongPicture === 0, note: `${wrongPicture} wrong` });
+      if (g.slope !== undefined) {
+        // the camera stands 96 m into the block, 30 m up
+        let worst = 0, off = 0;
+        for (let r = 0; r < f.length; r += 16) {
+          if (!(f[r + 3]! > 0)) continue;
+          const d = Math.abs(f[r + 1]! - (10 + g.slope * (96 + f[r]!) - 30));
+          worst = Math.max(worst, d); if (d > 1e-3) off++;
+        }
+        out.push({ name: `ground cover planting, ${g.name}: every record stands at the terrain's height at its own place, moved or not`, samples: [], ok: fail === null && plants > 100 && off === 0, note: `${off} of ${plants} off, worst ${worst.toFixed(4)} m` });
+      }
       if (g.name === 'road\'s edge on green') {
         const stony = (held.get(K.gravel) ?? 0) + (held.get(K.stone) ?? 0), share = stony / Math.max(plants, 1);
         out.push({ name: 'ground cover planting, road\'s edge on green: gravel and stones take a share of the points, not all', samples: [], ok: share > 0.4 && share < 0.8, note: share.toFixed(3) });
@@ -186,6 +213,118 @@ export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: E
       }
     }
     scene.dispose();
+    return out;
+  }
+
+  /**
+   * Green blending with ground that gets nothing new. Which ground the land draws at a point of such a cell is the point's own second number against the overlay's opacity (drawnGround), so it is
+   * known here for every record: on the other ground only today's tuft, and on the grass the green plants, where the nearest corner is the other type too.
+   */
+  function blendCases(): LookResult[] {
+    const out: LookResult[] = [];
+    const scene = coverScene(gl, a, executor, errors);
+    const opacity = 1 - 128 / 255, t = (opacity - 0.3) / 0.4, overlay = t * t * (3 - 2 * t);
+    for (const [name, type] of BLENDS) {
+      const { f, u, fail } = scene.capture({ name: `green and ${name}`, type, road: 'none', may: [], must: [], blend: true }, false, GRASS_DEFAULTS.heightM);
+      let onOther = 0, wrong = 0, swaps = 0;
+      for (let r = 0; r < f.length; r += 16) {
+        if (!(f[r + 3]! > 0)) continue;
+        const pick = grassU01(grassHash((u[r + 4]! ^ 0x2f6b1c9d) >>> 0));
+        if (Math.abs(pick - overlay) < 1e-3) continue;
+        const meta = u[r + 11]!, tuft = (meta & 255) === K.blades && meta >>> COVER_META.layerShift === PLANT_PICTURES.short.first + 1;
+        if (pick >= overlay) { onOther++; if (!tuft) wrong++; continue; }
+        // the nearest vertex column: even columns are the other type
+        const col = Math.round((96 + f[r]!) / 24);
+        if (!tuft && col % 2 === 0) swaps++;
+      }
+      out.push({ name: `ground cover planting, green and ${name}: every plant on ground drawn as ${name} is today's tuft`, samples: [], ok: fail === null && wrong === 0 && onOther > 50, note: `${fail ?? ''}${wrong} wrong of ${onOther}` });
+      out.push({ name: `ground cover planting, green and ${name}: control - ground drawn as grass grows the green plants, nearest a ${name} vertex too`, samples: [], ok: fail === null && swaps > 5, note: `${swaps}` });
+    }
+    scene.dispose();
+    return out;
+  }
+
+  /** Cards on a slope: the bottom corners lie along the ground, today's tuft keeps its flat base as the card program draws it; gravel and stones lie on the ground already. */
+  function slopeFollowCases(): LookResult[] {
+    const rig = new CoverRig(gl as WebGL2RenderingContext, a, executor);
+    if (rig.fail !== null) return [{ name: 'ground cover slope: the programs link', samples: [], ok: false, note: rig.fail }];
+    const slope = [0.36, -0.2] as const, root = [3, -1.5, -4] as const, sink = GRASS_ROOT_SINK;
+    const out: LookResult[] = [];
+    for (const s of COVER_SPECIMENS) {
+      const pos = rig.corners(coverRecords(s, [root], slope));
+      /** Vertex `i`'s height over the ground plane through the root. */
+      const over = (i: number): number => pos[i * 3 + 1]! / (s.name === 'gravel' ? 0.994 : 1) - root[1] - slope[0] * (pos[i * 3]! / (s.name === 'gravel' ? 0.994 : 1) - root[0]) - slope[1] * (pos[i * 3 + 2]! / (s.name === 'gravel' ? 0.994 : 1) - root[2]);
+      const wide = Math.hypot(pos[3]! - pos[0]!, pos[5]! - pos[2]!);
+      let ok: boolean, note: string;
+      if (s.picture === null || s.name === 'gravel') {
+        const want = s.name === 'gravel' ? 0.015 : -0.05;
+        ok = Math.abs(over(0) - want) < 2e-3; note = `vertex 0 is ${over(0).toFixed(4)} m over the ground, want ${want}`;
+      } else if (s.name === 'tuft') {
+        const drop = [0, 6, 12].map((i) => Math.abs(pos[(i + 1) * 3 + 1]! - pos[i * 3 + 1]!));
+        ok = wide > 0.1 && Math.max(...drop) < 1e-4; note = `the base corners differ by ${Math.max(...drop).toFixed(4)} m`;
+      } else {
+        const off = [0, 1, 6, 7, 12, 13].map((i) => Math.abs(over(i) + sink));
+        ok = wide > 0.1 && Math.max(...off) < 2e-3; note = `the base corners are up to ${Math.max(...off).toFixed(4)} m off the ground`;
+      }
+      out.push({ name: `ground cover slope, ${s.name}: ${s.name === 'tuft' ? 'today\'s flat base' : 'it stands on the slope'}`, samples: [], ok, note });
+    }
+    rig.dispose();
+    err('ground cover slope');
+    return out;
+  }
+
+  /** The drift noise on the GPU, across cell 1024 (noise coordinate 0, negative to the west) and at the approved spot, against the same noise from the hash's CPU twin. */
+  function driftCases(): LookResult[] {
+    const N = 192, period = 17, off = [3.1, 8.7] as const;
+    const set = new ProgramSet(gl, a.caps, [{
+      name: 'grass',
+      vertex: `${GLSL_VERSION}${GLSL_PRECISION}void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n`,
+      fragment: `${GLSL_VERSION}${GLSL_PRECISION}uniform vec4 u_at;\n${GLSL_GRASS_HASH}${GLSL_STYLE_HELPERS}${GLSL_COVER_NOISE_AT}${GLSL_COVER_DRIFT}out vec4 o;
+void main() {
+  float v = coverDrift(coverNoiseAt(u_at.xy, vec2(u_at.z + (gl_FragCoord.x - 0.5) * 0.5, u_at.w)), ${f(period)}, vec2(${f(off[0])}, ${f(off[1])}));
+  float k = floor(v * 65535.0 + 0.5);
+  o = vec4(floor(k / 256.0) / 255.0, mod(k, 256.0) / 255.0, 0.0, 1.0);
+}
+`,
+    }]);
+    const fail = set.finish();
+    if (fail !== null) { set.dispose(); return [{ name: 'ground cover drift: the probe links', samples: [], ok: false, note: fail }]; }
+    const program = set.programs.get('grass')!;
+    canvas.width = N; canvas.height = 1;
+    const vao = gl.createVertexArray()!;
+    const read = (at: readonly number[]): number[] => {
+      a.invalidateGlState();
+      gl.useProgram(program.handle); gl.uniform4f(gl.getUniformLocation(program.handle, 'u_at'), at[0]!, at[1]!, at[2]!, at[3]!);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, N, 1); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.colorMask(true, true, true, true);
+      gl.bindVertexArray(vao); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.bindVertexArray(null);
+      const px = new Uint8Array(N * 4);
+      gl.readPixels(0, 0, N, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      a.invalidateGlState();
+      return Array.from({ length: N }, (_, i) => (px[i * 4]! * 256 + px[i * 4 + 1]!) / 65535);
+    };
+    const noise = (x: number, y: number): number => {
+      const ix = Math.floor(x), iy = Math.floor(y), ux = (x - ix) ** 2 * (3 - 2 * (x - ix)), uy = (y - iy) ** 2 * (3 - 2 * (y - iy));
+      const n = (i: number, j: number): number => grassU01(grassHash2(ix + i, iy + j));
+      return (n(0, 0) * (1 - ux) + n(1, 0) * ux) * (1 - uy) + (n(0, 1) * (1 - ux) + n(1, 1) * ux) * uy;
+    };
+    const drift = (x: number, y: number): number => 0.65 * noise((0.8 * x + 0.6 * y) / period + off[0], (-0.6 * x + 0.8 * y) / period + off[1])
+      + 0.35 * noise((0.28 * x - 0.96 * y) / (period * 0.41) + off[1], (0.96 * x + 0.28 * y) / (period * 0.41) + off[0]);
+    const out: LookResult[] = [];
+    // [window origin cell, metres into the window, where the noise is read]: 96 m across cell 1024 in x and in y below it; and cell 1328, 1432, where the approved formula read (304, 408) cells
+    for (const [name, at, from] of [
+      ['across cell 1024', [1022, 1500, 0, 3], [-48, 11427]],
+      ['south west of cell 1024 in both', [1022, 990, 0, 3], [-48, -813]],
+      ['at cell 1328, 1432 (the approved formula)', [1328, 1432, 0, 3], [304 * 24, 408 * 24 + 3]],
+    ] as const) {
+      const got = read(at);
+      let worst = 0, jump = 0;
+      got.forEach((v, i) => { worst = Math.max(worst, Math.abs(v - drift(from[0] + i * 0.5, from[1]))); if (i > 0) jump = Math.max(jump, Math.abs(v - got[i - 1]!)); });
+      const spread = Math.max(...got) - Math.min(...got);
+      out.push({ name: `ground cover drift ${name}: the noise of that place, with no step`, samples: [], ok: worst < 2e-3 && jump < 0.1 && spread > 0.1, note: `worst ${worst.toExponential(1)}, largest step ${jump.toFixed(3)} in half a metre, range ${spread.toFixed(3)}` });
+    }
+    gl.deleteVertexArray(vao); set.dispose();
+    canvas.width = 64; canvas.height = 64;
+    err('ground cover drift');
     return out;
   }
 

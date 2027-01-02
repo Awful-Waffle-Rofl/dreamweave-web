@@ -49,15 +49,15 @@ function half(v: number): number {
 }
 const half2 = (a: number, b: number): number => (half(a) | (half(b) << 16)) >>> 0;
 
-/** The records of `spots` (x, y, z relative to the camera), each the specimen `s`, its picture variant and facing picked by a per-record number. */
-export function coverRecords(s: CoverSpecimen, spots: ReadonlyArray<readonly [number, number, number]>): ArrayBuffer {
+/** The records of `spots` (x, y, z relative to the camera) on ground of `slope` (rise per metre east and north), each the specimen `s`, its picture variant and facing picked by a per-record number. */
+export function coverRecords(s: CoverSpecimen, spots: ReadonlyArray<readonly [number, number, number]>, slope: readonly [number, number] = [0, 0]): ArrayBuffer {
   const buffer = new ArrayBuffer(spots.length * COVER_POINT_BYTES), f = new Float32Array(buffer), u = new Uint32Array(buffer);
   const pic = s.picture ? PLANT_PICTURES[s.picture] : null;
   spots.forEach(([x, y, z], i) => {
     const r = i * 16, h0 = grassHash(i * 977 + 13);
     const meta = (s.kind | ((pic ? pic.count : 0) << COVER_META.headShift) | ((pic ? pic.first + 1 : 0) << COVER_META.layerShift)) >>> 0;
     f.set([x, y, z, s.h * (0.92 + 0.16 * grassU01(grassHash(h0 ^ 7)))], r);
-    u.set([h0, half2(0, 0), half2(0, 0), half2(0.38, s.w)], r + 4);
+    u.set([h0, half2(0, 0), half2(slope[0], slope[1]), half2(0.38, s.w)], r + 4);
     u.set([half2(s.col[0], s.col[1]), half2(s.col[2], s.acc[0]), half2(s.acc[1], s.acc[2]), meta], r + 8);
     f.set([1, 1, 1, 1], r + 12);
   });
@@ -81,6 +81,7 @@ export class CoverRig {
   private readonly pictures: PlantPictures;
   private readonly set: ProgramSet;
   private readonly plain: ProgramSet;
+  private readonly feedback: ProgramSet;
   private readonly vao: WebGLVertexArrayObject;
   private readonly buffer: WebGLBuffer;
   readonly fail: string | null;
@@ -89,7 +90,8 @@ export class CoverRig {
     const draw = coverDrawSource();
     this.set = new ProgramSet(gl, a.caps, [plantBakeSource(), draw]);
     this.plain = new ProgramSet(gl, a.caps, referenceFragment ? [{ ...draw, fragment: referenceFragment(draw.fragment) }] : [draw]);
-    this.fail = this.set.finish() ?? this.plain.finish();
+    this.feedback = new ProgramSet(gl, a.caps, [{ ...draw, feedback: ['v_rel'] }]);
+    this.fail = this.set.finish() ?? this.plain.finish() ?? this.feedback.finish();
     this.pictures = new PlantPictures({ gl, cache: a.cache, executor });
     if (this.fail === null) { a.invalidateGlState(); for (let i = 0; i < 64 && !this.pictures.step(this.set.programs.get('grassBake')!); i++); }
     this.vao = gl.createVertexArray()!;
@@ -133,9 +135,44 @@ export class CoverRig {
     a.invalidateGlState();
   }
 
+  /** Where the draw puts vertices 0 to 17 of each record: `pos` (camera relative), 3 floats a vertex, record by record. No wind. */
+  corners(records: ArrayBuffer): Float32Array {
+    const { gl, a } = this, n = records.byteLength / COVER_POINT_BYTES, out = new Float32Array(n * 18 * 3);
+    const program = this.feedback.programs.get('grassCover')!;
+    a.invalidateGlState();
+    a.ubos!.bind();
+    gl.useProgram(program.handle);
+    const sty = new Float32Array(16);
+    sty[GRASS_S.k0] = 3;
+    gl.uniform4fv(gl.getUniformLocation(program.handle, 'u_gS'), sty);
+    gl.uniform4fv(gl.getUniformLocation(program.handle, 'u_g'), new Float32Array(16));
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, records, gl.STREAM_DRAW);
+    const into = gl.createBuffer()!, tf = gl.createTransformFeedback()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tf);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, into);
+    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, out.byteLength, gl.STREAM_READ);
+    gl.enable(gl.RASTERIZER_DISCARD);
+    gl.beginTransformFeedback(gl.POINTS);
+    gl.drawArraysInstanced(gl.POINTS, 0, 18, n);
+    gl.endTransformFeedback();
+    gl.disable(gl.RASTERIZER_DISCARD);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+    gl.bindBuffer(gl.COPY_READ_BUFFER, into);
+    gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, out);
+    gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+    gl.deleteBuffer(into); gl.deleteTransformFeedback(tf);
+    gl.bindVertexArray(null);
+    a.invalidateGlState();
+    return out;
+  }
+
   dispose(): void {
     this.gl.deleteVertexArray(this.vao); this.gl.deleteBuffer(this.buffer);
-    this.pictures.dispose(); this.set.dispose(); this.plain.dispose();
+    this.pictures.dispose(); this.set.dispose(); this.plain.dispose(); this.feedback.dispose();
     this.a.invalidateGlState();
   }
 }

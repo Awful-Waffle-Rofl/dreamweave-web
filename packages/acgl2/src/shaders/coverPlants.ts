@@ -70,17 +70,26 @@ export function coverExtraGround(data: ArrayLike<number>, grounds: Readonly<{ ro
 /** A picture's first layer and variant count, as the table hands them to the draw. */
 const pic = (name: PlantPicture): string => `vec2(${f(PLANT_PICTURES[name].first)}, ${f(PLANT_PICTURES[name].count)})`;
 
+/** Where a point stands in the noise of the drifts: metres, from the window's origin cell (`origin`, u_gW.xy) and the point in the window (`wl`). */
+export const GLSL_COVER_NOISE_AT = `vec2 coverNoiseAt(vec2 origin, vec2 wl) {
+  return origin * 24.0 + wl;
+}
+`;
+
+/** `coverDrift(w, period, off)`: 0..1, needs vnoise. */
+export const GLSL_COVER_DRIFT = `// Two turned layers of value noise: where drifts of flowers, clover and seed heads gather, and the sparse grounds' cover.
+float coverDrift(vec2 w, float period, vec2 off) {
+  return 0.65 * vnoise(vec2(0.8 * w.x + 0.6 * w.y, -0.6 * w.x + 0.8 * w.y) / period + off) + 0.35 * vnoise(vec2(0.28 * w.x - 0.96 * w.y, 0.96 * w.x + 0.28 * w.y) / (period * 0.41) + off.yx);
+}
+`;
+
 /**
  * `coverPlant(rule, ty, at, ro, a, b, c, tone, ...)`: the planting table of rules 1 (green ground's swaps), 2 (road), 3 (rock) and 4 (sand). `at` is the point in world metres (the noise of the drifts),
  * `a`, `b`, `c` the point's own random numbers, `tone` the ground texture's mean colour (rock). Out: `kind` (K_TUFT = today's tuft, whose size and colour the shared card text gives), `dens` (the density of
  * rules 2 to 4), `size` (height, width; gravel: width of the patch; stones: height, radius), `col`, `acc`, `pics` (first layer, count; 0 count = a solid). Needs vnoise and groundTone.
  */
 export const GLSL_COVER_PLANT = `const float K_TUFT = -1.0;
-// Two turned layers of value noise: where drifts of flowers, clover and seed heads gather, and the sparse grounds' cover.
-float coverDrift(vec2 w, float period, vec2 off) {
-  return 0.65 * vnoise(vec2(0.8 * w.x + 0.6 * w.y, -0.6 * w.x + 0.8 * w.y) / period + off) + 0.35 * vnoise(vec2(0.28 * w.x - 0.96 * w.y, 0.96 * w.x + 0.28 * w.y) / (period * 0.41) + off.yx);
-}
-vec3 coverFlower(float pick) {
+${GLSL_COVER_DRIFT}vec3 coverFlower(float pick) {
   return pick < 0.34 ? vec3(0.86, 0.85, 0.78) : pick < 0.6 ? vec3(0.87, 0.72, 0.2) : pick < 0.82 ? vec3(0.53, 0.42, 0.72) : vec3(0.74, 0.28, 0.22);
 }
 // A patch of gravel lying on the ground, or a single loose stone.

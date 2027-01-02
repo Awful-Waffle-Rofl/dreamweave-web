@@ -117,6 +117,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
     const corners = new CoverCapture({ gl, cache: a.cache }); // its 64 bytes a point hold the 40 of a card vertex
     record.ensure(points); corners.ensure(points);
     let rec: Float32Array = new Float32Array(0);
+    const uniforms: { ivecs: ReadonlyArray<readonly [string, Int32Array | Float32Array | null]>; vecs: ReadonlyArray<readonly [string, Int32Array | Float32Array | null]> } = { ivecs: [], vecs: [] };
     const quad: Float32Array[] = [];
     if (receive) shp.enterWorld();
     try {
@@ -125,6 +126,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       const get = (name: string): Int32Array | Float32Array | null => { const l = gl.getUniformLocation(card.handle, name); return l ? (gl.getUniform(card.handle, l) as Int32Array | Float32Array) : null; };
       const ivecs = ['u_gI', 'u_gW'].map((n) => [n, get(n)] as const);
       const vecs = ['u_g[0]', 'u_g[1]', 'u_g[2]', 'u_g[3]', 'u_gS[0]', 'u_gS[1]', 'u_gS[2]', 'u_gS[3]'].map((n) => [n, get(n)] as const);
+      uniforms.ivecs = ivecs; uniforms.vecs = vecs;
       inner.executor.applyPipeline(pipeline(place));
       for (const [n, v] of ivecs) if (v) gl.uniform4iv(gl.getUniformLocation(place.handle, n), v as Int32Array);
       for (const [n, v] of vecs) if (v) gl.uniform4fv(gl.getUniformLocation(place.handle, n), v as Float32Array);
@@ -152,15 +154,16 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       const lean = halves(words[r + 5]!), size = halves(words[r + 7]!);
       const rg = halves(words[r + 8]!), ba = halves(words[r + 9]!);
       const yaw = 6.2831853 * grassU01(grassHash((h0 ^ 0x2c1b3c6d) >>> 0));
-      const ex = c[1]![0]! - c[0]![0]!, ez = c[1]![2]! - c[0]![2]!;
+      const ex = c[1]![0]! - c[0]![0]!, ez = c[1]![2]! - c[0]![2]!, wide = Math.hypot(ex, ez), tall = c[2]![1]! - c[0]![1]!;
       const worst = (...d: number[]): number => Math.max(...d.map(Math.abs));
       return {
         root: worst((c[0]![0]! + c[1]![0]!) / 2 - rec[r]!, (c[0]![2]! + c[1]![2]!) / 2 - rec[r + 2]!, c[0]![1]! + GRASS_ROOT_SINK - rec[r + 1]!),
         height: worst(c[2]![1]! - c[0]![1]! - H),
         width: worst(Math.hypot(ex, ez) - size[1]),
         style: worst(size[0] - styleHeight),
-        facing: worst(ex - Math.cos(yaw) * size[1], ez - Math.sin(yaw) * size[1]),
-        lean: worst(c[2]![0]! - c[0]![0]! - lean[0] * H, c[2]![2]! - c[0]![2]! - lean[1] * H),
+        // the direction of the card and its lean per metre of height: what holds for a plant of another size too
+        facing: worst(ex / wide - Math.cos(yaw), ez / wide - Math.sin(yaw)),
+        lean: worst((c[2]![0]! - c[0]![0]!) / tall - lean[0], (c[2]![2]! - c[0]![2]!) / tall - lean[1]),
         colour: worst(c[0]![3]! - rg[0], c[0]![4]! - rg[1], c[0]![5]! - ba[0]),
         light: worst(c[0]![6]! - rec[r + 12]!, c[0]![7]! - rec[r + 13]!, c[0]![8]! - rec[r + 14]!),
         fade: worst(c[0]![9]! - Math.min(1, 2 * rec[r + 15]!)),
@@ -193,7 +196,8 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       // green ground swaps some tufts for other green plants: those stand where the card program's do, at their own size and colour
       const tuft = (words[r + 11]! & 255) === COVER_KIND.blades && words[r + 11]! >>> COVER_META.layerShift === PLANT_PICTURES.short.first + 1;
       if (!tuft) swapped++;
-      for (const [k, v] of Object.entries(d)) if (tuft || k === 'root' || k === 'fade') worst[k] = Math.max(worst[k] ?? 0, v); // the shadow footprint, and so the light, goes with the width
+      const stony = (words[r + 11]! & 255) >= COVER_KIND.gravel;
+      for (const [k, v] of Object.entries(d)) if (tuft || k === 'root' || k === 'fade' || (!stony && (k === 'facing' || k === 'lean' || k === 'style'))) worst[k] = Math.max(worst[k] ?? 0, v); // the shadow footprint, and so the light, goes with the width
       const slope = halves(words[r + 6]!), want = terrain(i);
       ground = Math.max(ground, Math.abs(want.y - rec[r + 1]!));
       slopeOff = Math.max(slopeOff, Math.abs(slope[0] - want.slope[0]), Math.abs(slope[1] - want.slope[1]));
@@ -208,6 +212,27 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       const next = differences(i, (i + 1) % points);
       if (next === null || Object.entries(next).some(([k, v]) => v > LIMIT[k]!)) shifted++;
     }
+    // the counts of this green scene (grass and patchy grass, one column of mossy rock): look 9 plants as many as look 8 draws. The control thins the capture's green plants by a tenth.
+    const cardPlants = Array.from({ length: points }, (_, i) => quad[0]![i * CARD_FLOATS + 9]!).filter((fade) => fade > 0).length;
+    const thinned = { ...coverPlaceSource(receive), name: 'grassPlace' as const };
+    const own = 'rule == 1.0 ? keep : dens';
+    if (!thinned.vertex.includes(own)) throw new Error('the capture does not hold the density of a green plant');
+    thinned.vertex = thinned.vertex.replace(own, 'rule == 1.0 ? keep * 0.9 : dens');
+    const thinSet = new ProgramSet(gl, a.caps, [thinned]);
+    let fewer = 0;
+    if (thinSet.finish() === null) {
+      const program = thinSet.programs.get('grassPlace')!;
+      a.invalidateGlState(); a.ubos!.bind(); a.lights!.bind();
+      inner.executor.applyPipeline(pipeline(program));
+      for (const [n, v] of uniforms.ivecs) if (v) gl.uniform4iv(gl.getUniformLocation(program.handle, n), v as Int32Array);
+      for (const [n, v] of uniforms.vecs) if (v) gl.uniform4fv(gl.getUniformLocation(program.handle, n), v as Float32Array);
+      record.run(() => gl.drawArrays(gl.POINTS, 0, points));
+      const got = readBack(record, (points * COVER_POINT_BYTES) / 4);
+      for (let r = 0; r < got.length; r += 16) if (got[r + 3]! > 0) fewer++;
+    }
+    thinSet.dispose();
+    results.push({ name: `${tag}: as many plants on green as the card program, within 3 percent`, samples: [], ok: cardPlants > 100 && Math.abs(drawn / cardPlants - 1) < 0.03, note: `${drawn} against ${cardPlants}` });
+    results.push({ name: `${tag}: control - with the green density a tenth lower the counts are more than 3 percent apart`, samples: [], ok: fewer > 0 && Math.abs(fewer / cardPlants - 1) > 0.03, note: `${fewer} against ${cardPlants}` });
     const note = `${drawn} plants, ${empty} empty, of ${points}; worst ${Object.entries(worst).map(([k, v]) => `${k} ${v.toExponential(1)}`).join(', ')}`;
     results.push({ name: `${tag}: a plant in exactly the places where the card program draws one`, samples: [], ok: disagree === 0, note: `${disagree} disagree` });
     results.push({ name: `${tag}: control - plants and empty points both, on slopes and in leaning clumps`, samples: [], ok: drawn > 100 && empty > 50 && sloped > 30 && leaning > 10 && swapped > 0 && drawn - swapped > 100, note: `${drawn} plants (${swapped} swapped for another kind), ${empty} empty, ${sloped} sloped, ${leaning} leaning` });

@@ -26,7 +26,7 @@ import {
   GRASS_S, grassCardColour, grassCardHeader, grassCardLight, grassCoverPlace,
 } from './grassStyles.js';
 import { GRASS_CELL_M, GRASS_ROAD_CUTOFF, GRASS_WIN_CELLS } from '../grass/contract.js';
-import { GLSL_COVER_HEIGHT, GLSL_COVER_PLANT, coverMixedSource, coverRuleSource } from './coverPlants.js';
+import { GLSL_COVER_HEIGHT, GLSL_COVER_PLANT, coverMixedSource, coverRuleSource, GLSL_COVER_NOISE_AT } from './coverPlants.js';
 import { GLSL_DRAWN_GROUND, GLSL_GRASS_BILINEAR } from './grassGround.js';
 import { COMP, GLSL_GRASS_HASH, GRASS_FADE_SOLID, GRASS_ROOT_SINK, GRASS_U, f, grassSlot, grassSlot2 } from './grass.js';
 import { PLANT_SHARE_SCALE, PLANT_SIZE } from './plantPictures.js';
@@ -62,7 +62,7 @@ void emitNothing() {
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   o_a0 = vec4(0.0); o_a1 = uvec4(0u); o_a2 = uvec4(0u); o_a3 = vec4(0.0);
 }
-${GLSL_GRASS_VARY}${GLSL_GRASS_OFFSCREEN}${GLSL_DRAWN_GROUND}${KIND_CONSTANTS}${coverRuleSource()}${coverMixedSource()}${GLSL_COVER_HEIGHT}${GLSL_COVER_PLANT}void main() {
+${GLSL_GRASS_VARY}${GLSL_GRASS_OFFSCREEN}${GLSL_DRAWN_GROUND}${KIND_CONSTANTS}${coverRuleSource()}${coverMixedSource()}${GLSL_COVER_HEIGHT}${GLSL_COVER_NOISE_AT}${GLSL_COVER_PLANT}void main() {
 ${grassCoverPlace()}  // Cells that can show only today's grass leave here by today's gate (the road weight, then the best corner density), before anything is read.
   bool mixed = extra && coverMixed(vSW, vSE, vNW, vNE);
   if (!mixed && (road > ${f(GRASS_ROAD_CUTOFF)} || dist >= grassEndDist(rnd, max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)), farD, radius, band))) { emitNothing(); return; }
@@ -82,7 +82,7 @@ ${GLSL_CARD_ROOT}${GLSL_CARD_NEAR}  // What the land draws here, and today's den
   float kind, dens;
   vec2 size, pics;
   vec3 pcol, accent;
-  coverPlant(rule, ty, vec2(u_gW.xy) * ${f(GRASS_CELL_M)} + wl, ro, a, b, c, tone, kind, dens, size, pcol, accent, pics);
+  coverPlant(rule, ty, coverNoiseAt(vec2(u_gW.xy), wl), ro, a, b, c, tone, kind, dens, size, pcol, accent, pics);
   // today's grass is thinned by its own number, everything the new rules plant by the second one
   float endD = grassEndDist(rule == 1.0 ? rnd : rr, rule == 1.0 ? keep : dens, farD, radius, band);
   if (dist >= endD) { emitNothing(); return; }

@@ -1,17 +1,15 @@
 /**
  * Ground cover, what stands at a point (shaders/coverPlants.ts; docs/superpowers/specs/2027-01-01-ground-cover-design.md): the rule and the height cap, evaluated as the very GLSL the capture compiles
- * (tests/_harness/glslEval.ts), the per-ground switches, and the read of the drawn ground it shares with today's grass. What the planting table puts on each ground, and in which picture, is read back
- * from a real context (tools/lib/acgl2-smoke-cover-looks.ts, run by tools/acgl2-gl-smoke.ts): the hashing and the ground read are not evaluable.
+ * (tests/_harness/glslEval.ts), the per-ground switches, and the read of the drawn ground it shares with today's grass. What the planting table puts on each ground, and in which picture, and that green ground carries as
+ * many plants as today's, is read back from a real context (tools/lib/acgl2-smoke-cover-looks.ts, run by tools/acgl2-gl-smoke.ts): the hashing and the ground read are not evaluable.
  */
 import { describe, expect, it } from 'vitest';
-import { GRASS_STYLES, GRASS_VTX_VEC4 } from '../packages/acgl2/src/grass/contract.js';
+import { GRASS_VTX_VEC4 } from '../packages/acgl2/src/grass/contract.js';
 import {
-  COVER_GROUNDS, COVER_MAX_HEIGHT_M, COVER_TYPES, GLSL_COVER_HEIGHT, coverExtraGround, coverMixedSource, coverRuleSource,
+  COVER_GROUNDS, COVER_MAX_HEIGHT_M, COVER_TYPES, GLSL_COVER_HEIGHT, GLSL_COVER_NOISE_AT, coverExtraGround, coverMixedSource, coverRuleSource,
 } from '../packages/acgl2/src/shaders/coverPlants.js';
-import { grassHash, grassHash2, grassU01 } from '../packages/acgl2/src/shaders/grass.js';
 import { GLSL_DRAWN_GROUND, GLSL_GRASS_GROUND } from '../packages/acgl2/src/shaders/grassGround.js';
 import { COVER_KIND, coverPlaceSource } from '../packages/acgl2/src/shaders/groundCover.js';
-import { grassVaryPoint } from '../packages/acgl2/src/shaders/grassStyles.js';
 import { glslFunction } from './_harness/glslEval.ts';
 
 type Rule = (ty: number, ro: number, rnd: number, keep: number, a: number) => number;
@@ -137,25 +135,22 @@ describe('heights', () => {
   });
 });
 
-describe('green ground has no more plants than today', () => {
-  it('over 200 x 200 m, as many points of the moved lattice carry a plant as style 8\'s, within 3 percent', () => {
-    const varied = GRASS_STYLES[8]!, spacing = 1 / Math.sqrt(varied.density), SIDE = 200, X0 = 30000, Z0 = 18000, margin = 8;
-    let eight = 0, cover = 0, swappedBase = 0;
-    for (let tx = Math.floor((X0 - margin) / spacing); tx * spacing < X0 + SIDE + margin; tx++) {
-      for (let tz = Math.floor((Z0 - margin) / spacing); tz * spacing < Z0 + SIDE + margin; tz++) {
-        const h0 = grassHash2(tx, tz), m = grassVaryPoint(tx, tz, spacing, varied);
-        const u = (tx + grassU01(h0)) * spacing + m.dx - X0, v = (tz + grassU01(grassHash((h0 ^ 0x68bc21eb) >>> 0))) * spacing + m.dz - Z0;
-        if (u < 0 || v < 0 || u >= SIDE || v >= SIDE) continue;
-        const rnd = grassU01(grassHash((h0 ^ 0xa511e9b3) >>> 0)), a = grassU01(grassHash((h0 ^ 0x1f83d9ab) >>> 0)), ty = GREEN[(tx & 0x7fff) % GREEN.length]!;
-        if (rnd < 1) eight++; // green: today's density is 1
-        const r = rule(ty, 0, rnd, 1, a);
-        if (r !== 0) cover++;
-        if (r === 1) swappedBase++;
-      }
+describe('the drifts stand where the approved look had them, with no seam', () => {
+  const at = glslFunction(GLSL_COVER_NOISE_AT) as unknown as (origin: number[], wl: number[]) => number[];
+  /** The approved look's position: the window origin cell modulo 1024 (which cut every drift at cell 1024). */
+  const approved = (cell: number[], wl: number[]): number[] => [(cell[0]! % 1024) * 24 + wl[0]!, (cell[1]! % 1024) * 24 + wl[1]!];
+  it('at cell 1328, 1432 the noise is read where the approved formula read it', () => {
+    for (const wl of [[0, 0], [13.25, 70.5], [287.9, 1]]) expect(at([1328, 1432], wl)).toEqual(approved([1328, 1432], wl));
+  });
+  it('cells 1023 and 1024 (and 2047 and 2048) are next to each other in the noise too', () => {
+    for (const edge of [1024, 2048]) {
+      const west = at([edge - 1, 1432], [23.999, 5]), east = at([edge, 1432], [0, 5]);
+      expect(east[0]! - west[0]!).toBeCloseTo(0.001, 6);
+      expect(east[1]).toBe(west[1]);
     }
-    expect(eight).toBeGreaterThan(40000);
-    expect(Math.abs(cover / eight - 1)).toBeLessThan(0.03);
-    expect(swappedBase).toBe(cover); // with no road nothing but today's plants is planted
+  });
+  it('the capture reads the drifts there', () => {
+    expect(count(coverPlaceSource(false).vertex, 'coverNoiseAt(vec2(u_gW.xy), wl)')).toBe(1);
   });
 });
 
