@@ -46,7 +46,7 @@ export interface LiveFrameOptions {
   /** A flat floor at this height wherever the cells have none (dungeonNav's `ground`): open level ground. */
   ground?: number;
   /** Server objects standing there (landblock-local, AC axes), as the live client registers them for a step. */
-  objects?: JumpObject[];
+  objects?: (JumpObject & { creature?: boolean; scale?: number })[];
   /** Called with the flight's `AirFlight` once it is made (a test that takes the held contact away). */
   onFlight?: (flight: AirFlight) => void;
   /** Every frame after its step: time (ms from the start), landblock-local position, feet, the cell, on the ground. */
@@ -65,7 +65,7 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
   const flat = (fromY: number): number | null => (opts.ground !== undefined && fromY >= opts.ground - 0.05 ? opts.ground : null);
   const blockers: CreatureBlocker[] = (opts.objects ?? []).map((o, i) => ({
     guid: 0x70000000 + i, worldX: BX + o.x, worldY: o.z, worldZ: BY + o.y, collisionRadius: 0,
-    setupId: o.setup, quat: { w: 1, x: 0, y: 0, z: 0 }, scale: 1, physicsState: o.state,
+    setupId: o.setup, quat: { w: 1, x: 0, y: 0, z: 0 }, scale: o.scale ?? 1, physicsState: o.state,
   }));
   const register = blockers.length
     ? (collider: unknown) => {
@@ -83,8 +83,10 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
   const sv: MovementServices = {
     ...(nav.surface ? { ...nav.services(), edgeSlide: opts.edgeSlide ?? true } : dungeonSv), creatureObstacles: register,
   };
+  const creature = (guid: number): boolean => !!opts.objects?.[guid - 0x70000000]?.creature;
   const objects = {
-    isCreature: () => false,
+    isCreature: creature,
+    canMove: creature,
     blocker: (guid: number) => blockers.find((b) => b.guid === guid) ?? null,
     physics: (id: number) => objectPhysics()(id),
   };

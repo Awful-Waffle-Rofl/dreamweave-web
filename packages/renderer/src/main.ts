@@ -484,7 +484,7 @@ import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
 import { serverMoveBodyStep, wireServerTurnGate, type MoveToDrive } from './player/ServerMoveBody.js';
 import { stepPlayerMovement, stepMoveToMotion, CREATURE_OBSTACLE_RANGE, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { AirFlight, playerAirEnvironment, plannedFlight, takeOffNormal, type AirEnvironment, type AirObjects, type AirPose } from './player/AirborneFrame.js';
-import { addCreatureObstacles } from './world/CreatureCollision.js';
+import { addCreatureObstacles, canObjectMove } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity } from './player/JumpLaunch.js';
 import { initialSlopeContact, resolveSlopeContact, type Vec3 as SlideVec3 } from './player/SteepSlide.js';
 import { landingGroundVelocity, type GroundVelocity } from './player/LandingCoast.js';
@@ -4507,6 +4507,7 @@ async function main() {
   const airFlight = new AirFlight();
   const airObjects: AirObjects = {
     isCreature: (guid) => ((serverObjectManager?.getObject(guid)?.itemType ?? 0) & ItemType.Creature) !== 0,
+    canMove: (guid) => canObjectMove(serverObjectManager?.getObject(guid)),
     blocker: (guid, x, z) => serverObjectManager?.getBlocker(guid, x, z, CREATURE_OBSTACLE_RANGE) ?? null,
     physics: objectPhysics,
   };

@@ -289,7 +289,7 @@ describe('AirFlight', () => {
     const drop = (creature: boolean) => {
       const col = collider();
       col.addSphereObstacle('creature:7:sph0' as never, O, 1, O, 1);
-      const env = { ...outdoors(col), objects: { isCreature: (g: number) => creature && g === 7, blocker: () => null, physics: () => null } };
+      const env = { ...outdoors(col), objects: { isCreature: (g: number) => creature && g === 7, canMove: () => creature, blocker: () => null, physics: () => null } };
       const flight = new AirFlight();
       fly(flight, env, pose(0.3, 0, 3, 0, 0, 0));
       return flight.held!.support;

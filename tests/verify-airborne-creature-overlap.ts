@@ -1,0 +1,393 @@
+/**
+ * A jump that starts against a creature (world/AirborneBody.standingIn). Retail's sweep refuses every step that ends
+ * overlapping a sphere, so a body that starts one inside a creature, or a hair inside its reach as the ground movement
+ * leaves it, does nothing. Here such an object is an upright wall: up and down free, away and along free, only the
+ * part of a step that would go deeper taken out.
+ *
+ * The shapes are the Setups' own, copied from the portal dat. The last block walks the body in over the dat shapes
+ * through the frame loop's offline copy (tests/_harness/liveFrames.ts).
+ */
+import { existsSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
+import type { CreateObjectData } from '@ac/network';
+import { AIR_STEP_S, AirFlight, plannedFlight, type AirEnvironment, type AirPose } from '../packages/renderer/src/player/AirborneFrame.js';
+import type { MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
+import { stepAirborneBody, takeOffBody, type AirWorld } from '../packages/renderer/src/world/AirborneBody.js';
+import { addCreatureObstacles, canObjectMove, type CreatureBlocker } from '../packages/renderer/src/world/CreatureCollision.js';
+import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
+import type { ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
+import { DAT_PATHS } from './_harness/dat.js';
+import { liveFramesOver } from './_harness/liveFrames.js';
+import { makeSom } from './_harness/somFixture.js';
+
+const O = 1000;
+const UP = { x: 0, y: 1, z: 0 };
+const R = 0.47999998927116394;
+
+const model = (more: Partial<ObjectPhysicsModel>): ObjectPhysicsModel =>
+  ({ parts: [], hasPhysicsBSP: false, cylSpheres: [], spheres: [], sortingSphere: { origin: { x: 0, y: 0, z: 0 }, radius: 1 }, ...more });
+const ball = (z: number, radius: number) => ({ origin: { x: 0, y: 0, z }, radius });
+
+/** `reach`: how far apart, across, a body and the shape overlap at all. */
+const SHAPES = {
+  // 0x02000001, the Dread Mu-miyah's (two spheres), at its weenie's scale.
+  mumiyah: { setup: 0x02000001, scale: 1.25, reach: 0.6 + R, model: model({ spheres: [ball(0.4749999940395355, R), ball(1.350000023841858, R)] }) },
+  // 0x020007DD, the Drudge Slinker's (two small spheres).
+  drudge: { setup: 0x020007dd, scale: 1, reach: 0.436 + R, model: model({ spheres: [ball(0.4325000047683716, 0.4359999895095825), ball(1.090000033378601, 0.4359999895095825)] }) },
+  // 0x02000E6C (one large sphere).
+  large: { setup: 0x02000e6c, scale: 1, reach: 2 + R, model: model({ spheres: [ball(2.009999990463257, 2)] }) },
+  // 0x020011AA (a cylinder, off the object's own origin).
+  cylinder: { setup: 0x020011aa, scale: 1, reach: 0.5 + R, model: model({ cylSpheres: [{ origin: { x: -0.06521009653806686, y: -0.25538399815559387, z: 0 }, radius: 0.5, height: 2.368000030517578 }] }) },
+  // 0x02001786, a crystal (one 0.1 m sphere on the floor).
+  small: { setup: 0x02001786, scale: 1, reach: 0.1 + R, model: model({ spheres: [{ origin: { x: 0, y: 0.1599999964237213, z: 0.004999999888241291 }, radius: 0.10000000149011612 }] }) },
+  // 0x020002EE, the lifestone.
+  lifestone: { setup: 0x020002ee, scale: 1, reach: 1.503999948501587 + R, model: model({ spheres: [ball(1.503999948501587, 1.503999948501587)] }) },
+};
+type Shape = keyof typeof SHAPES;
+
+/** The shape's upright axis, across, from the object's own position (world x, z). */
+const axis = (shape: Shape): { x: number; z: number } => {
+  const m = SHAPES[shape].model, o = (m.cylSpheres[0] ?? m.spheres[0]).origin;
+  return { x: o.x * SHAPES[shape].scale, z: o.y * SHAPES[shape].scale };
+};
+
+/** A server object at (x, z) from the middle of the world, feet on the ground. */
+interface Thing { shape: Shape; x: number; z: number; moves?: boolean }
+
+const physics = (setup: number): ObjectPhysicsModel | null => Object.values(SHAPES).find((s) => s.setup === setup)?.model ?? null;
+
+/** Flat ground at height 0 with `things()` standing on it, as main.ts builds the air environment. */
+function world(things: () => Thing[]): AirEnvironment {
+  const collider = new DungeonCollision();
+  const blockers = (): CreatureBlocker[] => things().map((t, i) => ({
+    guid: i + 1, worldX: O + t.x, worldY: 0, worldZ: O + t.z, collisionRadius: 0.5, setupId: SHAPES[t.shape].setup,
+    quat: { w: 1, x: 0, y: 0, z: 0 }, scale: SHAPES[t.shape].scale, physicsState: 0x408,
+  }));
+  const moves = (guid: number): boolean => things()[guid - 1]?.moves !== false;
+  const services = {
+    dungeonCollision: null, outdoorCollision: collider,
+    terrain: { getHeightAt: () => null, getTriangleNormalAt: () => null, isWalkable: () => true },
+    water: { blockWaterTypeAt: () => null }, defaultPlayerRadius: collider.playerRadius,
+    edgeSlide: true, stepDownHeight: 1.5, slide: { slidingNormal: null },
+    creatureObstacles: () => {
+      const keys = addCreatureObstacles(collider, blockers(), physics);
+      return () => { for (const k of keys) collider.removeKey(k); };
+    },
+  } as unknown as MovementServices;
+  return {
+    inDungeon: false, collider, terrain: () => ({ height: 0, normal: UP }), openSea: null, services,
+    objects: { isCreature: (g) => things()[g - 1]?.shape !== 'lifestone', canMove: moves, blocker: (g) => blockers()[g - 1] ?? null, physics },
+  };
+}
+
+interface Flown { rise: number; x: number; z: number; landed: boolean; /** Nearest the feet came to `around`. */ nearest: number }
+
+type Launch = { vx: number; vz: number; up?: number };
+
+/** A jump from (x0, z0) at `fps` through AirFlight, as the frame loop flies it. */
+function jump(
+  env: AirEnvironment, from: { x: number; z: number }, v: Launch, fps = 60, each?: (frame: number) => void, around = { x: 0, z: 0 },
+): Flown {
+  const flight = new AirFlight();
+  let p: AirPose = { x: O + from.x, z: O + from.z, feetY: 0, vx: v.vx, vy: v.up ?? 4.75, vz: v.vz, cell: 0 };
+  flight.takeOff(p, UP, env);
+  let rise = 0, nearest = Infinity;
+  for (let f = 0; f < 3 * fps; f++) {
+    each?.(f);
+    const r = flight.step(p, 1 / fps, env);
+    rise = Math.max(rise, r.touchdown?.feetY ?? r.feetY);
+    const at = r.touchdown ?? r;
+    nearest = Math.min(nearest, Math.hypot(at.x - O - around.x, at.z - O - around.z));
+    p = { ...p, x: r.x, z: r.z, feetY: r.feetY, vx: r.vx, vy: r.vy, vz: r.vz };
+    if (r.touchdown) return { rise, x: r.touchdown.x - O - from.x, z: r.touchdown.z - O - from.z, landed: true, nearest };
+  }
+  return { rise, x: p.x - O - from.x, z: p.z - O - from.z, landed: false, nearest };
+}
+
+/** The same jump through stepAirborneBody alone, a step a frame. */
+function swept(
+  env: AirEnvironment, from: { x: number; z: number }, v: Launch, fps = 60, _each?: (frame: number) => void, around = { x: 0, z: 0 },
+): Flown {
+  const guid = (key: unknown): number => Number(String(key).split(':')[1]);
+  const air: AirWorld = {
+    collider: env.collider, terrain: env.terrain, openSea: null, creatures: env.services.creatureObstacles,
+    isCreature: (key) => env.objects!.isCreature(guid(key)), canMove: (key) => env.objects!.canMove(guid(key)),
+  };
+  let body = takeOffBody({ x: O + from.x, y: 0, z: O + from.z }, { x: v.vx, y: v.up ?? 4.75, z: v.vz }, UP,
+    { slidingNormal: null }, 0, env.collider.bodySphereLayout);
+  let rise = 0, nearest = Infinity;
+  for (let f = 0; f < 3 * fps; f++) {
+    const r = stepAirborneBody(body, 1 / fps, air);
+    body = r.body;
+    rise = Math.max(rise, body.y);
+    nearest = Math.min(nearest, Math.hypot(body.x - O - around.x, body.z - O - around.z));
+    if (r.landed) return { rise, x: body.x - O - from.x, z: body.z - O - from.z, landed: true, nearest };
+  }
+  return { rise, x: body.x - O - from.x, z: body.z - O - from.z, landed: false, nearest };
+}
+
+/** The four jumps from (-d, 0), the object at the middle: `into` runs at it. */
+const JUMPS: Record<'up' | 'away' | 'along' | 'into' | 'walkInto', Launch> = {
+  up: { vx: 0, vz: 0 }, away: { vx: -8, vz: 0 }, along: { vx: 0, vz: 8 }, into: { vx: 8, vz: 0 }, walkInto: { vx: 3, vz: 0 },
+};
+const FULL = 1.1;
+const FLY = [['AirFlight', jump], ['stepAirborneBody', swept]] as const;
+
+function expectFree(shape: Shape, d: number, fps: number, fly: typeof jump): void {
+  const env = world(() => [{ shape, x: 0, z: 0 }]);
+  const from = { x: -d, z: 0 };
+  const at = `${shape} from ${d} at ${fps}`;
+  for (const [name, v] of Object.entries(JUMPS)) {
+    const round = axis(shape);
+    const got = fly(env, from, v, fps, undefined, round);
+    expect(got.rise, `${at} ${name} rise`).toBeGreaterThan(FULL);
+    expect(got.landed, `${at} ${name} lands`).toBe(true);
+    // Never deeper than it started (it may slide round the object, and from there carry on past).
+    const start = Math.hypot(from.x - round.x, from.z - round.z);
+    // The crystal is a few centimetres high: the jump clears it and goes on over.
+    if (shape !== 'small') expect(got.nearest, `${at} ${name} no deeper`).toBeGreaterThanOrEqual(Math.min(start, SHAPES[shape].reach) - 0.01);
+    else if (name === 'into') expect(got.x, `${at} into goes over`).toBeGreaterThan(6.5);
+    if (name === 'up') expect(Math.hypot(got.x, got.z), `${at} up stays put`).toBeLessThan(0.05);
+    if (name === 'away') expect(got.x, `${at} away goes`).toBeLessThan(-6.5);
+    if (name === 'along') expect(got.z, `${at} along goes`).toBeGreaterThan(6.5);
+  }
+}
+
+describe('a jump that starts inside a creature', () => {
+  for (const [how, fly] of FLY) {
+    for (const fps of [30, 60, 144]) {
+      it(`goes up, away and along, and never deeper (${how}, ${fps} fps)`, () => {
+        for (const d of [0.2, 0.6, 1.0]) expectFree('mumiyah', d, fps, fly);
+        for (const shape of ['drudge', 'large', 'cylinder'] as const) expectFree(shape, 0.2, fps, fly);
+        expectFree('drudge', 0.5, fps, fly);
+        expectFree('large', 1.4, fps, fly);
+        expectFree('cylinder', 0.5, fps, fly);
+        expectFree('small', 0.3, fps, fly);
+      });
+    }
+  }
+
+  it('is the jump retail makes from 1.6 m, clear of it: nothing of the rule applies', () => {
+    // Retail's physics (the jump replay harness) on the same jumps: rise 0.58 and 0.29 back, 0.79 and 0.31 on.
+    const env = world(() => [{ shape: 'mumiyah', x: 0, z: 0 }]);
+    const into = jump(env, { x: -1.6, z: 0 }, JUMPS.into, 30);
+    expect(into.rise).toBeCloseTo(0.58, 1);
+    expect(into.x).toBeCloseTo(-0.29, 1);
+    const walked = jump(env, { x: -1.6, z: 0 }, JUMPS.walkInto, 30);
+    expect(walked.rise).toBeCloseTo(0.79, 1);
+    expect(walked.x).toBeCloseTo(0.31, 1);
+  });
+});
+
+describe('a jump from where the ground movement stops the body against an object', () => {
+  // A hair inside the reach across, no sphere overlapping yet: the first step rises into the bulge.
+  const STOPPED: Array<[Shape, number, boolean]> = [['mumiyah', 1.075, true], ['large', 2.4, true], ['lifestone', 1.982, false]];
+  for (const [shape, d, moves] of STOPPED) {
+    for (const [how, fly] of FLY) {
+      it(`goes its full height against the ${shape} (${how})`, () => {
+        const env = world(() => [{ shape, x: 0, z: 0, moves }]);
+        for (const fps of [30, 60, 144]) {
+          for (const name of ['up', 'away', 'along'] as const) {
+            const got = fly(env, { x: -d, z: 0 }, JUMPS[name], fps);
+            expect(got.rise, `${name} at ${fps}`).toBeGreaterThan(FULL);
+          }
+          expect(fly(env, { x: -d, z: 0 }, JUMPS.into, fps).rise, `into at ${fps}`).toBeGreaterThan(FULL);
+        }
+      });
+    }
+  }
+
+  it('leaves a lifestone a lifestone: a body inside one mid-air is not let through it', () => {
+    const env = world(() => [{ shape: 'lifestone', x: 0, z: 0, moves: false }]);
+    // From inside it, which the ground movement cannot do: retail's refusal stands for a fixed object's overlap, until
+    // the refused take-off makes it a wall.
+    const flight = new AirFlight();
+    const p: AirPose = { x: O - 1, z: O, feetY: 0.5, vx: 0, vy: 0, vz: 0, cell: 0 };
+    const r = flight.step(p, AIR_STEP_S, env);
+    const again = flight.step({ ...p, feetY: r.feetY, vy: r.vy }, AIR_STEP_S, env);
+    expect(again.feetY).toBeCloseTo(0.5, 2);
+    const moving = world(() => [{ shape: 'lifestone', x: 0, z: 0 }]);
+    const f2 = new AirFlight();
+    const r2 = f2.step(p, AIR_STEP_S, moving);
+    expect(f2.step({ ...p, feetY: r2.feetY, vy: r2.vy }, AIR_STEP_S, moving).feetY).toBeLessThan(0.49);
+  });
+});
+
+describe('several creatures around the body', () => {
+  const ring = (n: number, d: number): Thing[] =>
+    Array.from({ length: n }, (_, i) => ({ shape: 'mumiyah' as const, x: d * Math.cos((2 * Math.PI * i) / n), z: d * Math.sin((2 * Math.PI * i) / n) }));
+  for (const n of [2, 4]) {
+    for (const d of [0.6, 1.075]) {
+      it(`${n} of them ${d} m away: the jump goes its full height and stays between them`, () => {
+        const env = world(() => ring(n, d));
+        for (const [, fly] of FLY) {
+          for (const fps of [30, 60, 144]) {
+            for (const name of ['up', 'into', 'along'] as const) {
+              const got = fly(env, { x: 0, z: 0 }, JUMPS[name], fps);
+              expect(got.rise, `${name} at ${fps}`).toBeGreaterThan(FULL);
+              if (name === 'up') expect(Math.hypot(got.x, got.z)).toBeLessThan(0.05);
+            }
+          }
+        }
+      });
+    }
+  }
+});
+
+describe('a creature that moves into the body in mid-air', () => {
+  for (const fps of [30, 60, 144]) {
+    it(`does not end the flight (${fps} fps)`, () => {
+      let at = 5;
+      const env = world(() => [{ shape: 'mumiyah', x: at, z: 0 }]);
+      // A tenth of a second in, on the way up, it stands 0.6 m beside the body.
+      const got = jump(env, { x: 0, z: 0 }, { vx: 0, vz: 3 }, fps, (f) => { if (f === Math.round(fps / 10)) at = 0.6; });
+      expect(got.rise).toBeGreaterThan(FULL);
+      expect(got.landed).toBe(true);
+      expect(got.z).toBeGreaterThan(2.6);
+    });
+  }
+});
+
+describe('coming down on a creature from above', () => {
+  it('is as it was: the rule starts only where the body already is inside', () => {
+    for (const shape of ['mumiyah', 'drudge', 'large', 'cylinder'] as const) {
+      for (const vx of [0, 3]) {
+        const drop = (moves: boolean): string => {
+          const env = world(() => [{ shape, x: 0, z: 0, moves }]);
+          const flight = new AirFlight();
+          let p: AirPose = { x: O - (vx ? 2.6 : 0.3), z: O, feetY: 6, vx, vy: 0, vz: 0, cell: 0 };
+          const path: number[] = [];
+          for (let i = 0; i < 90; i++) {
+            const r = flight.step(p, AIR_STEP_S, env);
+            path.push(r.x - O, r.feetY);
+            if (r.touchdown) break;
+            p = { ...p, x: r.x, z: r.z, feetY: r.feetY, vx: r.vx, vy: r.vy, vz: r.vz };
+          }
+          return path.map((v) => v.toFixed(6)).join();
+        };
+        // `moves` false is the sweep without the rule (no take-off here).
+        expect(drop(true), `${shape} ${vx}`).toBe(drop(false));
+      }
+    }
+  });
+});
+
+describe('another player', () => {
+  const ME = 0x50000001, OTHER = 0x50000002;
+  /** One jump from 0.6 m inside another player, the world's obstacles being the object manager's own. */
+  function past(myFlags: number, theirFlags: number): Flown {
+    const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.68, height: 1.835, spheres: SHAPES.mumiyah.model.spheres, cylSpheres: [] }) }, numParts: 1 });
+    som.setPlayerGuid(ME);
+    som.setPlayerDescFlags(myFlags);
+    som.createObject({
+      guid: OTHER, name: 'Other', weenieClassId: 1, itemType: ItemType.Creature, setupId: 0x02000001, motionTableId: 0,
+      position: { landblock: 0xa9b40017, x: 60, y: 60, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 },
+      physicsState: PhysicsState.Gravity, objectDescFlags: ObjectDescriptionFlag.Player | theirFlags,
+      timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1], subPalettes: [], textureChanges: [], animPartChanges: [], objScale: 1,
+    } as unknown as CreateObjectData);
+    const other = som.getObject(OTHER)!;
+    const collider = new DungeonCollision();
+    const services = {
+      creatureObstacles: () => {
+        const keys = addCreatureObstacles(collider, som.getBlockersNear(other.worldX, other.worldZ, 30),
+          () => SHAPES.mumiyah.model);
+        return () => { for (const k of keys) collider.removeKey(k); };
+      },
+      slide: { slidingNormal: null },
+    } as unknown as MovementServices;
+    const env: AirEnvironment = {
+      inDungeon: false, collider, terrain: () => ({ height: other.worldY, normal: UP }), openSea: null, services,
+      objects: { isCreature: () => true, canMove: (g) => canObjectMove(som.getObject(g)), blocker: () => null, physics },
+    };
+    const flight = new AirFlight();
+    let p: AirPose = { x: other.worldX - 0.6, z: other.worldZ, feetY: other.worldY, vx: 8, vy: 4.75, vz: 0, cell: 0 };
+    const x0 = p.x;
+    flight.takeOff(p, UP, env);
+    for (let f = 0; f < 120; f++) {
+      const r = flight.step(p, AIR_STEP_S, env);
+      if (r.touchdown) return { rise: 0, x: r.touchdown.x - x0, z: 0, landed: true, nearest: 0 };
+      p = { ...p, x: r.x, z: r.z, feetY: r.feetY, vx: r.vx, vy: r.vy, vz: r.vz };
+    }
+    return { rise: 0, x: p.x - x0, z: 0, landed: false, nearest: 0 };
+  }
+
+  it('who is not PK does not stop a player who is not PK; two PKs stop each other', () => {
+    expect(past(0, 0).x).toBeGreaterThan(6.5);
+    const pk = ObjectDescriptionFlag.PlayerKiller;
+    const stopped = past(pk, pk);
+    expect(stopped.landed).toBe(true);
+    expect(Math.abs(stopped.x)).toBeLessThan(0.05);
+  });
+});
+
+describe('what can move', () => {
+  it('a creature and a player can, and so can anything not stuck; a lifestone, a chest and a door cannot', () => {
+    const stuck = ObjectDescriptionFlag.Stuck;
+    expect(canObjectMove({ itemType: ItemType.Creature, objectDescFlags: stuck })).toBe(true);
+    expect(canObjectMove({ itemType: ItemType.Misc, objectDescFlags: 0 })).toBe(true);
+    expect(canObjectMove({ itemType: ItemType.Misc, objectDescFlags: stuck })).toBe(false);
+    expect(canObjectMove(undefined)).toBe(false);
+  });
+});
+
+describe('a planned flight next to a creature', () => {
+  it('is the live one, frame for frame', () => {
+    for (const fps of [30, 60, 144]) {
+      for (const d of [0.6, 1.075, 1.6]) {
+        for (const [name, v] of Object.entries(JUMPS)) {
+          const env = world(() => [{ shape: 'mumiyah', x: 0, z: 0 }]);
+          const planned = plannedFlight({
+            env, toWorld: (x, y) => ({ x: O + x, z: O + y }), toGlobal: (x, z) => ({ x: x - O, y: z - O }),
+            ground: () => 0, own: (fn) => fn(),
+          });
+          const live = new AirFlight();
+          let s = { x: -d, y: 0, z: 0, vx: v.vx, vy: v.vz, vz: 4.75, takeOff: true };
+          let p: AirPose = { x: O - d, z: O, feetY: 0, vx: v.vx, vy: 4.75, vz: v.vz, cell: 0 };
+          live.takeOff(p, UP, env);
+          for (let f = 0; f < 3 * fps; f++) {
+            const a = planned.air(s, 1 / fps);
+            const b = live.step(p, 1 / fps, env);
+            expect([a.x, a.y, a.z], `${name} from ${d} at ${fps}, frame ${f}`).toEqual([b.x - O, b.z - O, b.feetY]);
+            if (a.touch || b.touchdown) break;
+            s = { x: a.x, y: a.y, z: a.z, vx: a.vx, vy: a.vy, vz: a.vz, takeOff: false };
+            p = { ...p, x: b.x, z: b.z, feetY: b.feetY, vx: b.vx, vy: b.vy, vz: b.vz };
+          }
+        }
+      }
+    }
+  });
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.portal))('walked into with the grounded step, then jumped from', () => {
+  const THINGS = {
+    mumiyah: { setup: 0x02000001, scale: 1.25, state: 0x408, creature: true },
+    large: { setup: 0x02000e6c, state: 0x408, creature: true },
+    cylinder: { setup: 0x020011aa, state: 0x408, creature: true },
+    lifestone: { setup: 0x020002ee, state: 0x408 },
+    chest: { setup: 0x0200007c, state: 0x418 },
+    door: { setup: 0x0200024f, state: 0x10008 },
+  };
+  const ground = () => ({ col: new DungeonCollision(), stepDown: 1.5 }) as never;
+
+  for (const [name, thing] of Object.entries(THINGS)) {
+    it(`${name}: up, away and along go their full height`, () => {
+      const objects = [{ ...thing, x: 30, y: 30, z: 10 }];
+      // Fast and slow frames, head on and a little off: where the walk stops differs by a few centimetres.
+      for (const [fps, speed, off] of [[60, 4, 0], [60, 1.3, 0], [60, 4, 0.4], [30, 4, 0], [144, 4, 0.2]]) {
+        let at = { x: 26, y: 30 + off, z: 10 }, best = Infinity;
+        liveFramesOver(ground(), 0, at, {
+          objects, ground: 10, walk: { vx: speed, vy: 0 }, seconds: 5 / speed + 0.3, dt: 1 / fps,
+          onFrame: (f) => {
+            const d = Math.hypot(f.x - 30, f.y - 30);
+            if (d < best - 1e-3) { best = d; at = { x: f.x, y: f.y, z: f.z }; }
+          },
+        });
+        for (const [jumped, vx, vy] of [['up', 0, 0], ['away', -8, 0], ['along', 0, 8]] as const) {
+          const r = liveFramesOver(ground(), 0, at, { objects, ground: 10, jump: { vx, vy, up: 4.75 }, dt: 1 / fps });
+          expect(r.peak - 10, `${jumped}, ${fps} fps, ${speed} m/s, ${off} off, stopped ${best.toFixed(3)}`).toBeGreaterThan(FULL);
+        }
+      }
+    }, 30_000);
+  }
+});

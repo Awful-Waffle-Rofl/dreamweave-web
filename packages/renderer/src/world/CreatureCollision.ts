@@ -12,7 +12,7 @@
  *    object with neither is walk-through. NOT the Setup's bounding Radius —
  *    that is PartArray.GetRadius, the melee/use distance term.
  */
-import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
+import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { CollisionKey, DungeonCollision } from './DungeonCollision.js';
 import { addObjectCollision, type AcQuat, type AcVec3, type ObjectPhysicsModel } from './ObjectCollision.js';
 
@@ -91,6 +91,15 @@ export function blocksLocalPlayer(obj: { physicsState: number; objectDescFlags: 
     return bothPk || bothPkl;
   }
   return true;
+}
+
+/**
+ * Whether an object can move: a creature or player, or anything the server has not stuck where it is (a lifestone, a
+ * chest and a door are stuck). A jump that starts inside one treats it as a wall (world/AirborneBody.standingIn).
+ */
+export function canObjectMove(obj: { itemType: number; objectDescFlags: number } | undefined): boolean {
+  if (!obj) return false;
+  return (obj.itemType & ItemType.Creature) !== 0 || (obj.objectDescFlags & ObjectDescriptionFlag.Stuck) === 0;
 }
 
 /** A blocking object near the player — a creature, a closed door, a chest — posed for collision (ServerObjectManager.getBlockersNear). */

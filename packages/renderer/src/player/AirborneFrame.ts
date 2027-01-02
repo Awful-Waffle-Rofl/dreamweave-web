@@ -41,6 +41,8 @@ export interface AirPose {
 export interface AirObjects {
   /** A monster, NPC or player: its sphere blocks but is never landed on (CSphere::intersects_sphere @ 00537a80). */
   isCreature(guid: number): boolean;
+  /** It can move (world/CreatureCollision.canObjectMove): a jump that starts inside one has it as a wall. */
+  canMove(guid: number): boolean;
   /** The object as it stops the body now, near (x, z); null when it is gone, out of the world or ethereal. */
   blocker(guid: number, x: number, z: number): CreatureBlocker | null;
   physics(setupId: number): ObjectPhysicsModel | null;
@@ -154,6 +156,10 @@ function airWorld(env: AirEnvironment): AirWorld {
     isCreature: (key) => {
       const guid = guidOf(key);
       return guid !== null && (env.objects?.isCreature(guid) ?? false);
+    },
+    canMove: (key) => {
+      const guid = guidOf(key);
+      return guid !== null && (env.objects?.canMove(guid) ?? false);
     },
   };
 }
