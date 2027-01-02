@@ -200,8 +200,8 @@ describe('a jump from where the ground movement stops the body against an object
 
   it('leaves a lifestone a lifestone: a body inside one mid-air is not let through it', () => {
     const env = world(() => [{ shape: 'lifestone', x: 0, z: 0, moves: false }]);
-    // From inside it, which the ground movement cannot do: retail's refusal stands for a fixed object's overlap, until
-    // the refused take-off makes it a wall.
+    // Mid-air, no take-off: retail's refusal stands for a fixed object's overlap (only a refused take-off makes it a
+    // wall), so the body hangs where it is; a moving one lets it fall out.
     const flight = new AirFlight();
     const p: AirPose = { x: O - 1, z: O, feetY: 0.5, vx: 0, vy: 0, vz: 0, cell: 0 };
     const r = flight.step(p, AIR_STEP_S, env);
