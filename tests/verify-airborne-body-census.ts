@@ -34,10 +34,10 @@ const spotOf = (l: Launch): Spot => ({
 });
 
 /**
- * Launches this stops and retail's run does not: 6 of 564. In all six retail's placement moved the body before the
- * jump; from the same start (within 5 cm) there is none.
+ * Launches this stops and retail's run does not: 4 of 564. In all four retail's placement moved the body before the
+ * jump (ca9b4-19 by 0.8 m, onto a lower tread; ours flies two steps from the higher one and meets a face).
  */
-const OURS_ONLY: string[] = ['c1d2-30-r-4.5', 'c1d2-39-r-4.5', 'c1d2-43-r-9', 'c286-40-r-4.5', 'c286-42-r-9', 'ca9b4-44-r-4.5'];
+const OURS_ONLY: string[] = ['c1d2-30-r-4.5', 'c1d2-39-r-4.5', 'c286-42-r-9', 'ca9b4-19-r-4.5'];
 /** Walk-in jumps retail makes (0.5 m) and this does not: 14 of 288, at six spots. Causes not traced. */
 const LOST: string[] = [
   'c1d2-19-walk-s-4.5', 'c1d2-19-walk-s-9', 'c1d2-19-walk-r-4.5', 'c1d2-19-walk-r-9', 'c1d2-39-walk-r-4.5',

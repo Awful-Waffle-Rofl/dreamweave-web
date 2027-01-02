@@ -353,6 +353,34 @@ describe('stepAirborneBody', () => {
   const LAYOUT = { radius: 0.48, heights: [0.475, 1.35] };
   const STILL = { slidingNormal: null };
 
+  /** A jamb's face square to +x at x = 0.1, from 0.5 m to the side on: within reach of the body, never in its way. */
+  const jamb = (from: number, to: number): PhysicsPolygon =>
+    quad([[0.1, 0.5, from], [0.1, 2, from], [0.1, 2, to], [0.1, 0.5, to]], [-1, 0, 0]);
+
+  // Breaks when the wall is taken before the first step is flown: the run stops at a face it would have passed.
+  it('runs a jump past a jamb beside it', () => {
+    const s = stepAirborneBody({ ...takeOff(4.5), vx: 8 }, 1 / HZ, world(collider(floor(), jamb(-1, 4))));
+    expect(s.body.x - O).toBeCloseTo(8 / HZ, 6);
+  });
+
+  // Breaks the same way: the low rail ahead is within reach at take-off, and the jump is over it.
+  it('runs a jump over a low rail it clears', () => {
+    const rail = quad([[0.5, -9, -1], [0.5, 9, -1], [0.5, 9, 0.2], [0.5, -9, 0.2]], [-1, 0, 0]);
+    const s = stepAirborneBody({ ...takeOff(6), vx: 8 }, 1 / HZ, world(collider(floor(), rail)));
+    expect(s.body.x - O).toBeCloseTo(8 / HZ, 6);
+  });
+
+  // Breaks when a body walking off, still in contact with its floor, is given the jamb's sliding normal.
+  it('walks off a ledge past a jamb beside it and falls', () => {
+    const top = quad([[-3, -9, 3], [0, -9, 3], [0, 9, 3], [-3, 9, 3]], [0, 0, 1]);
+    const off = takeOffBody({ x: O, y: 3, z: O }, { x: 4, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }, STILL, 0, LAYOUT);
+    const steps = fly(world(collider(top, jamb(2, 5))), off, () => false, 10);
+    const last = steps[steps.length - 1];
+    expect(last.body.x - O).toBeGreaterThan(1);
+    expect(last.body.y).toBeLessThan(2.9);
+    expect(last.landed).toBeNull();
+  });
+
   // Breaks when either sign of CSphere::step_sphere_down's walk_interp is turned: the contact is lost on the way down.
   it('keeps its contact stepping down the flank of a sphere', () => {
     const col = collider();

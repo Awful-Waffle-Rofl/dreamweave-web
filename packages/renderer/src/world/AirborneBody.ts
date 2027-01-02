@@ -33,8 +33,8 @@ export type AirPlane = Vec3 & { d: number };
  * OnWalkable; CPhysicsObj::get_object_info @ 00511cc0 passes the rest on), all from the ground movement:
  * - `contact`: the floor plane the body stands on (walkable). It is what marks a take-off: a velocity leaving the plane
  *   drops the contact, and a first step that gets nowhere moves the body out of the faces it was left in.
- * - `slide`: the sliding normal of the last ground move, null if it had none; a take-off pressed against a wall it is
- *   running into takes the wall's.
+ * - `slide`: the sliding normal of the last ground move, null if it had none; a jump whose first step gets nowhere
+ *   takes that of the wall it is pressed against and running into.
  * - `cell`: the body's env cell; `stationary` 0.
  * After that, pass on the `body` of the step before.
  */
@@ -57,6 +57,9 @@ export interface AirBody {
 /**
  * The body to hand to the first air step of a jump (three.js axes): the ground path's feet, the launch velocity, the
  * normal of the floor it stands on, the ground move's slide state and env cell, and the collider's body spheres.
+ *
+ * The contact plane's `d` describes the plane touching the foot sphere where it is drawn, not the floor's own plane:
+ * do not read the ground's height from it.
  */
 export function takeOffBody(
   feet: Vec3, velocity: Vec3, floorNormal: Vec3, slide: SlideState, cell: number,
@@ -992,7 +995,7 @@ export function stepAirborneBody(body: AirBody, dt: number, world: AirWorld): Ai
   const c = body.contact;
   // A walkable contact on the way in means a take-off (a flight that touched a walkable has ended).
   const takeOff = !!c && c.y >= FLOOR_WALKABLE_Z;
-  const start = (): Sweep => {
+  const start = (pressed = false): Sweep => {
     const s = sweepOf(body, Math.min(1, dt / RETAIL_STEP_S), world);
     // CPhysicsObj::check_contact @ 0050f5b0: a body moving away from its face is not in contact with it (the plane is
     // still the last known one).
@@ -1000,7 +1003,8 @@ export function stepAirborneBody(body: AirBody, dt: number, world: AirWorld): Ai
       s.lastKnown = s.contact;
       s.contact = null;
     }
-    if (takeOff && !s.sliding && (vx !== 0 || vz !== 0)) {
+    // Only for a jump (its contact dropped just above) flown again: a face merely within reach must not stop a move.
+    if (pressed && !s.contact && !s.sliding && (vx !== 0 || vz !== 0)) {
       const wall = pressedWall(s, vx, vz);
       if (wall) { s.slideX = wall.x; s.slideY = wall.y; s.sliding = true; }
     }
@@ -1013,9 +1017,10 @@ export function stepAirborneBody(body: AirBody, dt: number, world: AirWorld): Ai
   try {
     s = start();
     ran = airTransition(s, dx, dy, dz);
-    // Only a take-off whose first step gets nowhere is moved out of the faces it was left in, and flown again.
+    // Only a take-off whose first step gets nowhere is flown again: a jump takes the sliding normal of the wall it
+    // runs into, and the body is moved out of the faces it was left in.
     if (takeOff && ran && s.refused) {
-      s = start();
+      s = start(true);
       clearStart(s);
       ran = airTransition(s, dx, dy, dz);
     }
