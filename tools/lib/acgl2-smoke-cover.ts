@@ -161,9 +161,9 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
         height: worst(c[2]![1]! - c[0]![1]! - H),
         width: worst(Math.hypot(ex, ez) - size[1]),
         style: worst(size[0] - styleHeight),
-        // the direction of the card and its lean per metre of height: what holds for a plant of another size too
+        // the direction of the card, and its lean at the card's own height: both hold for a plant of another size too
         facing: worst(ex / wide - Math.cos(yaw), ez / wide - Math.sin(yaw)),
-        lean: worst((c[2]![0]! - c[0]![0]!) / tall - lean[0], (c[2]![2]! - c[0]![2]!) / tall - lean[1]),
+        lean: worst(c[2]![0]! - c[0]![0]! - lean[0] * tall, c[2]![2]! - c[0]![2]! - lean[1] * tall),
         colour: worst(c[0]![3]! - rg[0], c[0]![4]! - rg[1], c[0]![5]! - ba[0]),
         light: worst(c[0]![6]! - rec[r + 12]!, c[0]![7]! - rec[r + 13]!, c[0]![8]! - rec[r + 14]!),
         fade: worst(c[0]![9]! - Math.min(1, 2 * rec[r + 15]!)),
@@ -214,6 +214,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
     }
     // the counts of this green scene (grass and patchy grass, one column of mossy rock): look 9 plants as many as look 8 draws. The control thins the capture's green plants by a tenth.
     const cardPlants = Array.from({ length: points }, (_, i) => quad[0]![i * CARD_FLOATS + 9]!).filter((fade) => fade > 0).length;
+    if (!receive) { // the control, once: with the receiver the program would need the shadow map bound
     const thinned = { ...coverPlaceSource(receive), name: 'grassPlace' as const };
     const own = 'rule == 1.0 ? keep : dens';
     if (!thinned.vertex.includes(own)) throw new Error('the capture does not hold the density of a green plant');
@@ -233,6 +234,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
     thinSet.dispose();
     results.push({ name: `${tag}: as many plants on green as the card program, within 3 percent`, samples: [], ok: cardPlants > 100 && Math.abs(drawn / cardPlants - 1) < 0.03, note: `${drawn} against ${cardPlants}` });
     results.push({ name: `${tag}: control - with the green density a tenth lower the counts are more than 3 percent apart`, samples: [], ok: fewer > 0 && Math.abs(fewer / cardPlants - 1) > 0.03, note: `${fewer} against ${cardPlants}` });
+    }
     const note = `${drawn} plants, ${empty} empty, of ${points}; worst ${Object.entries(worst).map(([k, v]) => `${k} ${v.toExponential(1)}`).join(', ')}`;
     results.push({ name: `${tag}: a plant in exactly the places where the card program draws one`, samples: [], ok: disagree === 0, note: `${disagree} disagree` });
     results.push({ name: `${tag}: control - plants and empty points both, on slopes and in leaning clumps`, samples: [], ok: drawn > 100 && empty > 50 && sloped > 30 && leaning > 10 && swapped > 0 && drawn - swapped > 100, note: `${drawn} plants (${swapped} swapped for another kind), ${empty} empty, ${sloped} sloped, ${leaning} leaning` });

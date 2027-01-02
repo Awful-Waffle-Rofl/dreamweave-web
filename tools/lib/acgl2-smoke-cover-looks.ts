@@ -105,8 +105,8 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
     a.invalidateGlState();
   };
 
-  /** The records of one ground, with or without the house, plant height knob `heightM`. */
-  const capture = (g: CoverGround, house: boolean, heightM: number): { f: Float32Array; u: Uint32Array; fail: string | null } => {
+  /** The records of one ground, with or without the house, plant height knob `heightM`. `mutate`: a control's change of the capture's vertex text. */
+  const capture = (g: CoverGround, house: boolean, heightM: number, mutate?: (vertex: string) => string): { f: Float32Array; u: Uint32Array; fail: string | null } => {
     // the cells' packed layers (world-geom packCellLayers): t0 = (type and flags, overlays, overlay 3 | road layer + 1, base layer + 1), t1 = (alphas, alpha 3 | road alpha, ..)
     const full = g.road === 'full', edge = g.road === 'edge';
     for (let c = 0; c < 64; c++) {
@@ -118,12 +118,13 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_BLOCKS_PER_ROW * CELL_TEXELS_PER_BLOCK, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, cellData);
     a.invalidateGlState();
     // at a road's edge every other vertex column is road, so each cell has road bits
-    const heights = Array.from({ length: 81 }, (_, i) => 10 + (g.slope ?? 0) * 24 * Math.floor(i / 9));
+    // without a land height table a height is its number * 2 m, and the columns are 24 m apart
+    const heights = Array.from({ length: 81 }, (_, i) => 10 + (g.slope ?? 0) * 12 * Math.floor(i / 9));
     const block = { heights, terrain: Array.from({ length: 81 }, (_, i) => ((g.blend && Math.floor(i / 9) % 2 === 1 ? 1 : g.type) << 2) | (full || (edge && Math.floor(i / 9) % 2 === 0) ? 1 : 0)) };
     const src: GrassTerrainSource = { grassTerrain: () => block, grassBuildingCell: (bx, by, cx, cy) => house && bx === BX && by === BY && cx === 4 && cy === 4, grassGeneration: () => 1, grassBlockSlot: () => 0 };
     const input = grassInputForStyle(9, { ...GRASS_DEFAULTS, timeSec: 0 });
     input.radiusM = 40; input.density = 2; input.wind = 0; input.heightM = heightM;
-    const set = new ProgramSet(gl, a.caps, grassProgramSources(grassProgramsNeeded(input), false));
+    const set = new ProgramSet(gl, a.caps, grassProgramSources(grassProgramsNeeded(input), false).map((p) => (mutate && p.name === 'grassPlace' ? { ...p, vertex: mutate(p.vertex) } : p)));
     const fail = set.finish();
     if (fail !== null) { set.dispose(); return { f: new Float32Array(0), u: new Uint32Array(0), fail }; }
     const pass = new GrassPass({ gl, cache: a.cache, executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); bindLand(); } });
@@ -154,6 +155,12 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
   a.invalidateGlState();
   };
   return { capture, bindLand, dispose };
+}
+
+/** `text` with the one place `at` matches replaced; a control whose text has moved fails loudly. */
+function replaced(text: string, at: RegExp, by: string): string {
+  if (text.match(new RegExp(at.source, 'g'))?.length !== 1) throw new Error(`the capture does not hold ${at.source} once`);
+  return text.replace(at, by);
 }
 
 export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: Executor, errors: string[]): LookResult[] {
@@ -192,10 +199,24 @@ export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: E
         let worst = 0, off = 0;
         for (let r = 0; r < f.length; r += 16) {
           if (!(f[r + 3]! > 0)) continue;
-          const d = Math.abs(f[r + 1]! - (10 + g.slope * (96 + f[r]!) - 30));
+          const d = Math.abs(f[r + 1]! - (20 + g.slope * (96 + f[r]!) - 30));
           worst = Math.max(worst, d); if (d > 1e-3) off++;
         }
         out.push({ name: `ground cover planting, ${g.name}: every record stands at the terrain's height at its own place, moved or not`, samples: [], ok: fail === null && plants > 100 && off === 0, note: `${off} of ${plants} off, worst ${worst.toFixed(4)} m` });
+      }
+      if (g.slope !== undefined) {
+        // the control: the move not cut back, height and slope taken at the old cell's edge
+        const uncut = capture(g, true, GRASS_DEFAULTS.heightM, (v) => replaced(replaced(v, /\n {4}shove = \(clamp\(fr \+ shove[^\n]*/, ''), /fr \+= shove \/ 24\.0;/, 'fr = clamp(fr + shove / 24.0, 0.0, 1.0);'));
+        let off = 0;
+        for (let r = 0; r < uncut.f.length; r += 16) if (uncut.f[r + 3]! > 0 && Math.abs(uncut.f[r + 1]! - (20 + g.slope * (96 + uncut.f[r]!) - 30)) > 1e-3) off++;
+        out.push({ name: `ground cover planting, ${g.name}: control - with the move not cut back to the cell, records stand off the terrain`, samples: [], ok: uncut.fail === null && off > 10, note: `${uncut.fail ?? ''}${off} off` });
+      }
+      if (g.name === 'marsh') {
+        // the control: the capture's green gate taken out
+        const open = capture(g, true, GRASS_DEFAULTS.heightM, (v) => replaced(v, /\n {4}if \(!\([^\n]*\)\) return;/, ''));
+        let other = 0;
+        for (let r = 0; r < open.f.length; r += 16) if (open.f[r + 3]! > 0 && ((open.u[r + 11]! & 255) !== K.blades || open.u[r + 11]! >>> COVER_META.layerShift !== PLANT_PICTURES.short.first + 1)) other++;
+        out.push({ name: 'ground cover planting, marsh: control - with the green gate out of the capture, marsh grows other plants and the case sees them', samples: [], ok: open.fail === null && other > 10, note: `${open.fail ?? ''}${other}` });
       }
       if (g.name === 'road\'s edge on green') {
         const stony = (held.get(K.gravel) ?? 0) + (held.get(K.stone) ?? 0), share = stony / Math.max(plants, 1);

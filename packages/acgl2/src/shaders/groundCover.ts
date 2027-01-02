@@ -74,6 +74,7 @@ ${GLSL_CARD_ROOT}${GLSL_CARD_NEAR}  // What the land draws here, and today's den
   if (mixed || !plain) {
     vec2 dc;
     drawnGround(cell.z, cell.w, fr, u01(gHash(h0 ^ 0x2f6b1c9du)), vNear.w, ty, layer, ro, dc);
+    if (!mixed) ro = 0.0; // a road comes with road vertices: a cell without them keeps today's grass whatever its layers hold
     if (road <= ${f(GRASS_ROAD_CUTOFF)}) keep = plain ? vSW.y : dc.x >= 0.0 ? dc.x * grassCoverGate(dc.y) : ${GLSL_GRASS_BILINEAR};
   } else keep = vSW.y;
   float a = u01(gHash(h0 ^ 0x1f83d9abu)), b = u01(gHash(h0 ^ 0x5be0cd19u)), c = u01(gHash(h0 ^ 0x9b05688cu));
@@ -99,7 +100,7 @@ ${GLSL_CARD_ROOT}${GLSL_CARD_NEAR}  // What the land draws here, and today's den
       float l = dot(textureLod(u_terr, vec3(vec2(q.x, 1.0 - q.y) * k, layer), 1.0).rgb, vec3(0.34));
       if (l < best) { best = l; shove = o; }
     }
-    shove = (clamp(fr + shove / ${f(GRASS_CELL_M)}, 0.0, 1.0) - fr) * ${f(GRASS_CELL_M)}; // never past the cell's edge: height and slope are this cell's
+    shove = (clamp(fr + shove / ${f(GRASS_CELL_M)}, 0.0005, 0.9995) - fr) * ${f(GRASS_CELL_M)}; // never onto or past the cell's edge: height and slope are this cell's, and no gravel on a house's wall line
     relCam += shove;
     vec2 to = clamp(wl + shove, vec2(0.0), vec2(${f(GRASS_CELL_M * GRASS_WIN_CELLS - 0.001)})); // the step may cross into a house's cell: nothing there either
     if (g_cell[int(to.x / ${f(GRASS_CELL_M)}) + int(to.y / ${f(GRASS_CELL_M)}) * ${GRASS_WIN_CELLS}].y > 0.5) { emitNothing(); return; }

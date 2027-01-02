@@ -172,11 +172,13 @@ describe('the drawn ground is read with today\'s own text', () => {
     const v = coverPlaceSource(false).vertex;
     expect(count(v, 'if (mixed || !plain) {')).toBe(1);
     expect(count(v, 'keep = grassGroundKeep(')).toBe(0);
+    expect(count(v, 'if (!mixed) ro = 0.0;')).toBe(1); // and a cell without road vertices gets no road: today's density there
   });
 
   it('the move of a road point is cut back to its own cell before it is applied, and the building cell is asked after it', () => {
     const v = coverPlaceSource(false).vertex, cut = v.indexOf('shove = (clamp(fr + shove'), moved = v.indexOf('relCam += shove'), house = v.indexOf('].y > 0.5) { emitNothing(); return; }', moved);
     expect(cut).toBeGreaterThan(0);
+    expect(v.slice(cut, moved)).toContain('0.0005, 0.9995'); // strictly inside, so no point lands on a house's wall line
     expect(moved).toBeGreaterThan(cut);
     expect(house).toBeGreaterThan(moved);
   });
