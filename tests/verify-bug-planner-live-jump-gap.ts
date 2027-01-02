@@ -122,18 +122,33 @@ describe.skipIf(!DATS)('BUG.planner-live-jump-gap — the planner flies the live
     });
   }
 
-  it('over the pit the planner flies the live body\'s flight, and at retail\'s 30 Hz step both come to rest on the −6 floor\'s edge', () => {
-    // v 3, power 0.1. Retail's physics (ACE's port, replayed 2027-01-01) lands this at (87.14, −67.60, −6.00). Our sweep
-    // does the same at a 1/30 s step. At the render's 60 Hz step the sphere passes under that edge (an open step-length
-    // difference of world/AirborneBody.ts, not of the planner): planner and live still agree.
+  it('over the pit the planner flies the live body\'s flight: both come to rest on the −6 floor\'s edge, as retail\'s does', () => {
+    // v 3, power 0.1. Retail's physics (ACE's port, replayed 2027-01-01) lands this at (87.14, −67.60, −6.00). A sweep
+    // stepped once a drawn frame passed under that edge at 60 and 144 Hz.
     const up = getJumpVelocity(0, 112, 0.1);
     const l = plan(LEAP_FROM, LEAP_DIR, 3, up)!;
     const r = live(LEAP_FROM, LEAP_DIR, 3, up);
     expect(Math.abs(l.z - r.rest.z)).toBeLessThan(0.05);
     expect(Math.hypot(l.x - BX - r.rest.x, l.y - BY - r.rest.y)).toBeLessThan(0.05);
-    const retailStep = live(LEAP_FROM, LEAP_DIR, 3, up, { dt: 1 / 30 });
-    expect(retailStep.rest.z).toBeCloseTo(-6, 1);
-    expect(Math.hypot(retailStep.rest.touch!.x - 87.14, retailStep.rest.touch!.y + 67.6)).toBeLessThan(0.05);
+    for (const dt of [1 / 30, 1 / 60, 1 / 144]) {
+      const at = live(LEAP_FROM, LEAP_DIR, 3, up, { dt });
+      expect(at.rest.z).toBeCloseTo(-6, 1);
+      expect(Math.hypot(at.rest.touch!.x - 87.14, at.rest.touch!.y + 67.6)).toBeLessThan(0.05);
+    }
+  });
+
+  it('the planned flight is the live one at 30, 60 and 144 frames a second and at uneven ones: the same touchdown to a micrometre', () => {
+    const uneven = [0.004, 0.021, 0.0167, 0.033, 0.0069, 0.05, 0.0111, 0.0021];
+    const frames: Array<[string, LiveFrameOptions['dt']]> = [['30', 1 / 30], ['60', 1 / 60], ['144', 1 / 144], ['uneven', (f) => uneven[f % uneven.length]]];
+    for (const [at, dir] of [[FLAT_FROM, FLAT_DIR], [LEAP_FROM, LEAP_DIR]] as const) for (const v of SPEEDS) for (const p of POWERS) {
+      const up = getJumpVelocity(0, 112, p);
+      const l = plan(at, dir, v, up)!;
+      for (const [name, dt] of frames) {
+        const t = live(at, dir, v, up, { dt }).rest.touch!;
+        const off = Math.hypot(l.touch.x - BX - t.x, l.touch.y - BY - t.y, l.touch.z - t.z);
+        expect(off, `v ${v} power ${p} at ${name}: planned z ${l.touch.z.toFixed(2)}, live z ${t.z.toFixed(2)}`).toBeLessThan(1e-6);
+      }
+    }
   });
 
   it('the leap itself crosses where retail\'s does, and a higher one meets the wall over the far doorway and drops into the pit', () => {
@@ -166,8 +181,8 @@ describe.skipIf(!DATS)('BUG.planner-live-jump-gap — the planner flies the live
   });
 
   it('a touchdown on the far lip\'s edge (the body\'s sphere on it, its middle over the pit) is no planned landing', () => {
-    // v 6.5, power 0.7 comes to rest on the far lip's edge, below its floor (live and planned).
-    const up = getJumpVelocity(0, 112, 0.7);
+    // v 6.5, power 0.65 comes to rest on the far lip's edge, below its floor (live and planned).
+    const up = getJumpVelocity(0, 112, 0.65);
     const l = plan(LEAP_FROM, LEAP_DIR, 6.5, up)!;
     expect(l.touch.z).toBeLessThan(-0.05);
     expect(l.touch.z).toBeGreaterThan(-0.5);

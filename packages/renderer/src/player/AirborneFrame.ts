@@ -1,17 +1,24 @@
 /**
- * The local player's body from take-off to landing, one physics substep at a time: world/AirborneBody.ts's 3-D sweep,
- * what a landing leaves behind (the rest of the substep as grounded coast, the held contact) and the state carried
- * between steps. The frame loop (main.ts), the agent's jump planner (`plannedFlight`) and the frame loop's offline
- * copy (tests/_harness/liveFrames.ts) all run this, so they cannot drift apart.
+ * The local player's body from take-off to landing: world/AirborneBody.ts's 3-D sweep, what a landing leaves behind
+ * (the rest of the frame as grounded coast, the held contact) and the state carried between steps. The frame loop
+ * (main.ts), the agent's jump planner (`plannedFlight`) and the frame loop's offline copy (tests/_harness/liveFrames.ts)
+ * all run this, so they cannot drift apart.
  *
- * The body moves ONCE per substep: nothing else may move an airborne body, and no sideways slide, floor search or
- * vertical step runs for it afterwards. A server MoveTo does nothing off the ground (MoveToManager::UseTime
+ * The sweep runs in steps of exactly 1/30 s from the launch, as retail's physics does (CPhysics::UseTime @ 00509950),
+ * whatever the frame rate: a step's length decides which edges and faces it touches, so a step per drawn frame made the
+ * same jump end differently at 30, 60 and 144 Hz. A step is flown at the START of its interval and the body travels
+ * from the last position to the new one over it, so there is no lag and every reader sees a smooth path; a body in the
+ * air cannot be steered, so flying it early changes nothing. What the step ended on (a landing, a hit's response) takes
+ * effect when the travelled time reaches it. A caller that moves the body or rewrites its velocity discards the step
+ * and starts a new interval from there.
+ *
+ * Nothing else may move an airborne body, and no sideways slide, floor search or vertical step runs for it. A server MoveTo does nothing off the ground (MoveToManager::UseTime
  * @ 0052a780), and stepMoveToMotion, which carries the sticky step, leaves an airborne body where it is.
  *
  * Axes are three.js (y up) except `plannedFlight`'s, which are the agent's (z up).
  */
 import { LandWaterType } from '@ac/shared';
-import { stepAirborneBody, takeOffBody, type AirBody, type AirSupport, type AirWorld } from '../world/AirborneBody.js';
+import { stepAirborneBody, takeOffBody, type AirBody, type AirStep, type AirSupport, type AirWorld } from '../world/AirborneBody.js';
 import { DungeonCollision, type CollisionKey, type TerrainLandingSource } from '../world/DungeonCollision.js';
 import { addCreatureObstacles, type CreatureBlocker } from '../world/CreatureCollision.js';
 import type { ObjectPhysicsModel } from '../world/ObjectCollision.js';
@@ -20,14 +27,14 @@ import type { FlightBody, FlightState } from '../agent/jumpPlan.js';
 import { heldGround, holdContact, type HeldContact, type HeldGround } from './HeldContact.js';
 import { landingGroundVelocity, type GroundVelocity } from './LandingCoast.js';
 import { stepPlayerMovement, type MovementServices } from './OutdoorMovement.js';
-import type { Vec3 } from './SteepSlide.js';
+import { SLIDE_GRAVITY, type Vec3 } from './SteepSlide.js';
 
 /** The airborne body as the frame loop keeps it. */
 export interface AirPose {
   x: number; z: number; feetY: number;
   vx: number; vy: number; vz: number;
-  /** The env cell the body is in (0 outdoors): read when a flight starts. */
-  cell: number;
+  /** The env cell the body is in (0 outdoors): read only when a flight starts. */
+  readonly cell: number;
 }
 
 /** What the sweep and the held contact ask about server objects. */
@@ -98,13 +105,13 @@ export interface AirResult {
   vx: number; vy: number; vz: number;
   /** Null while the body stays in the air (sliding down a steep roof included). */
   touchdown: Touchdown | null;
-  /** Vertical speed before the response on any hit or landing this step, 0 for none. */
+  /** The hardest vertical speed (lowest) before the response of any hit or landing this call reached, 0 for none. */
   impactVy: number;
   /** After a touchdown: the velocity left on the standing body (player/LandingCoast.ts). */
   groundVelocity: GroundVelocity | null;
-  /** The part of the step's move the coast asked for after a touchdown (the draw smoother skips it). */
+  /** The part of the call's move the coast asked for after a touchdown (the draw smoother skips it). */
   coastMoved: { x: number; z: number } | null;
-  /** The part of the step spent in the air, s. */
+  /** The part of `dt` spent in the air, s. */
   airSeconds: number;
 }
 
@@ -115,6 +122,21 @@ const FLOOR_Z = 0.66417;
 const ON_TERRAIN_M = 0.05;
 /** The pose the frame loop gives back is the one this wrote within this (rounding of base + offset). */
 const SAME = 1e-6;
+/** The length of every air step, s: retail's physics step (CPhysics::UseTime @ 00509950). */
+export const AIR_STEP_S = 1 / 30;
+/** An interval with less than this left of it has been travelled, s (rounding of summed frame times). */
+const TIME_EPS = 1e-9;
+
+/** One interval of a flight: the body at its start, the step flown from there and how far along it the body is. */
+interface Leg {
+  from: AirBody;
+  /** Null until the time in the air reaches this interval. */
+  step: AirStep | null;
+  /** The interval's length, s: a step, or less when a touchdown ends it. */
+  span: number;
+  /** The part of it travelled, s. */
+  t: number;
+}
 
 function guidOf(key: CollisionKey): number | null {
   const m = /^creature:(\d+):/.exec(String(key));
@@ -135,58 +157,92 @@ function airWorld(env: AirEnvironment): AirWorld {
 }
 
 export class AirFlight {
-  /** The sweep's own state (contact, sliding normal, stop count, cell); null until a flight's first step. */
-  private body: AirBody | null = null;
+  /** The interval the body travels; null on the ground and before a walk-off's or an arrival's first step. */
+  private leg: Leg | null = null;
+  /** The pose last handed out: what the caller gives back when nothing else moved the body. */
+  private at: Omit<AirPose, 'cell'> | null = null;
   /** What the last landing left holding the body up (player/HeldContact.ts). */
   held: HeldContact | null = null;
 
   /** A teleport, a server correction, a walk-off: whatever was carried belongs to a body that is no more. */
   reset(): void {
-    this.body = null;
+    this.leg = null;
+    this.at = null;
     this.held = null;
   }
 
   /**
-   * A jump from the ground: `floorNormal` is that of the floor the body stands on (`takeOffNormal`). The first air
-   * step is the next call of `step`.
+   * A jump from the ground: `floorNormal` is that of the floor the body stands on (`takeOffNormal`). The first interval
+   * starts here; the first air step is the next call of `step`.
    */
   takeOff(pose: AirPose, floorNormal: Vec3, env: AirEnvironment): void {
-    this.body = takeOffBody(
+    this.start(takeOffBody(
       { x: pose.x, y: pose.feetY, z: pose.z }, { x: pose.vx, y: pose.vy, z: pose.vz }, floorNormal,
       env.services.slide ?? { slidingNormal: null }, pose.cell, env.collider.bodySphereLayout,
-    );
+    ));
     this.held = null;
   }
 
-  /** One physics substep of an airborne body. */
+  /** `dt` seconds of an airborne body: along its interval, through as many as the time reaches. */
   step(pose: AirPose, dt: number, env: AirEnvironment): AirResult {
-    // No landscape under an outdoor body: its block is not loaded, and retail moves nothing without its cell.
-    if (!env.inDungeon && env.terrain && !env.terrain(pose.x, pose.z)) {
-      return {
-        x: pose.x, z: pose.z, feetY: pose.feetY, vx: pose.vx, vy: pose.vy, vz: pose.vz,
-        touchdown: null, impactVy: 0, groundVelocity: null, coastMoved: null, airSeconds: 0,
-      };
-    }
-    const r = stepAirborneBody(this.bodyFor(pose, env), dt, airWorld(env));
-    const b = r.body;
-    const slide = env.services.slide;
-    if (slide) slide.slidingNormal = b.slide.slidingNormal;
     const out: AirResult = {
-      x: b.x, z: b.z, feetY: b.y, vx: b.vx, vy: b.vy, vz: b.vz,
-      touchdown: null, impactVy: r.impactVy, groundVelocity: null, coastMoved: null, airSeconds: dt - r.unusedSeconds,
+      x: pose.x, z: pose.z, feetY: pose.feetY, vx: pose.vx, vy: pose.vy, vz: pose.vz,
+      touchdown: null, impactVy: 0, groundVelocity: null, coastMoved: null, airSeconds: 0,
     };
-    if (!r.landed && !r.slope) {
-      this.body = b;
+    let leg = this.legFor(pose, env);
+    // No landscape under an outdoor body: its block is not loaded, and retail moves nothing without its cell. The step
+    // ahead was flown without that block: it is flown again when the block is there.
+    if (!env.inDungeon && env.terrain && !env.terrain(pose.x, pose.z)) {
+      if (leg.step) this.start(midway(leg));
       return out;
     }
-    this.body = null;
+    let left = dt;
+    while (left > TIME_EPS) {
+      if (!leg.step) {
+        leg.step = stepAirborneBody(leg.from, AIR_STEP_S, airWorld(env));
+        leg.span = AIR_STEP_S - leg.step.unusedSeconds;
+      }
+      const ahead = leg.span - leg.t;
+      if (left < ahead - TIME_EPS) {
+        leg.t += left;
+        left = 0;
+        break;
+      }
+      left = Math.max(0, left - ahead);
+      const r = leg.step, b = r.body;
+      const slide = env.services.slide;
+      if (slide) slide.slidingNormal = b.slide.slidingNormal;
+      if (r.impactVy !== 0) out.impactVy = out.impactVy === 0 ? r.impactVy : Math.min(out.impactVy, r.impactVy);
+      if (r.landed || r.slope) return this.touchDown(out, r, left, dt - left, env);
+      leg = this.start(b);
+    }
+    const now = leg.step ? midway(leg) : leg.from;
+    out.x = now.x; out.z = now.z; out.feetY = now.y;
+    out.vx = now.vx; out.vy = now.vy; out.vz = now.vz;
+    out.airSeconds = dt;
+    this.at = { x: now.x, z: now.z, feetY: now.y, vx: now.vx, vy: now.vy, vz: now.vz };
+    return out;
+  }
+
+  private start(from: AirBody): Leg {
+    this.at = { x: from.x, z: from.z, feetY: from.y, vx: from.vx, vy: from.vy, vz: from.vz };
+    return this.leg = { from, step: null, span: AIR_STEP_S, t: 0 };
+  }
+
+  private touchDown(out: AirResult, r: AirStep, left: number, airSeconds: number, env: AirEnvironment): AirResult {
+    const b = r.body;
+    this.leg = null;
+    this.at = null;
+    out.x = b.x; out.z = b.z; out.feetY = b.y;
+    out.vx = b.vx; out.vy = b.vy; out.vz = b.vz;
+    out.airSeconds = airSeconds;
     out.touchdown = {
       x: b.x, z: b.z, feetY: b.y, impactVy: r.impactVy,
       slide: r.landed ? null : { x: b.vx, y: b.vy, z: b.vz },
     };
     // The floor search after a landing starts at the landed height: no step up is pending from before the flight.
     env.collider.lastStepUp = 0;
-    if (r.landed) this.land(out, r.landed.support, r.unusedSeconds, env);
+    if (r.landed) this.land(out, r.landed.support, left, env);
     return out;
   }
 
@@ -221,22 +277,26 @@ export class AirFlight {
     return r;
   }
 
-  private bodyFor(pose: AirPose, env: AirEnvironment): AirBody {
-    const b = this.body;
-    // The frame loop's variables are the truth: x / z may be eased by a server correction, and anything else it
-    // wrote (a correction with velocity, a walk-off, a fall from an arrival) is a new flight in free fall.
-    if (b && Math.abs(b.y - pose.feetY) < SAME && Math.abs(b.vx - pose.vx) < SAME && Math.abs(b.vy - pose.vy) < SAME
-      && Math.abs(b.vz - pose.vz) < SAME) return { ...b, x: pose.x, z: pose.z };
+  private legFor(pose: AirPose, env: AirEnvironment): Leg {
+    const a = this.at;
+    // The frame loop's variables are the truth. The pose this handed out: the flight goes on. Only x / z moved (eased by
+    // a server correction): the same flight, its step flown again from there. Anything else it wrote (a correction with
+    // velocity, a walk-off, a fall from an arrival) is a new flight in free fall.
+    if (this.leg && a && Math.abs(a.feetY - pose.feetY) < SAME && Math.abs(a.vx - pose.vx) < SAME
+      && Math.abs(a.vy - pose.vy) < SAME && Math.abs(a.vz - pose.vz) < SAME) {
+      if (Math.abs(a.x - pose.x) < SAME && Math.abs(a.z - pose.z) < SAME) return this.leg;
+      return this.start({ ...midway(this.leg), x: pose.x, z: pose.z });
+    }
     this.held = null;
     const n = env.services.slide?.slidingNormal;
-    return {
+    return this.start({
       x: pose.x, y: pose.feetY, z: pose.z, vx: pose.vx, vy: pose.vy, vz: pose.vz,
       // No contact plane: a walk-off has left its floor, and an arrival or a correction never stood on one.
       contact: null, slide: { slidingNormal: n ? { x: n.x, z: n.z } : null }, stationary: 0, blocked: 0, cell: pose.cell,
-    };
+    });
   }
 
-  /** Stand the body where it touched down and run what is left of the step as its landing coast. */
+  /** Stand the body where it touched down and run what is left of the call as its landing coast. */
   private land(out: AirResult, support: AirSupport, unused: number, env: AirEnvironment): void {
     const at = support.kind === 'object' ? this.objectPosition(support.key, out, env) : null;
     this.held = holdContact({ x: out.x, y: out.feetY, z: out.z }, support, at);
@@ -261,6 +321,21 @@ export class AirFlight {
     const b = guid === null ? null : env.objects?.blocker(guid, near.x, near.z) ?? null;
     return b ? { x: b.worldX, y: b.worldY, z: b.worldZ } : null;
   }
+}
+
+/**
+ * The body part way along its interval: on the line to where the step ends, with the launch's velocity and the gravity
+ * so far (the step's response to a hit comes at its end).
+ */
+function midway({ from, step, span, t }: Leg): AirBody {
+  if (!step || !(t > 0)) return from;
+  const k = span > 0 ? Math.min(1, t / span) : 1;
+  const to = step.body;
+  return {
+    ...from,
+    x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, z: from.z + (to.z - from.z) * k,
+    vy: from.vy + SLIDE_GRAVITY * t,
+  };
 }
 
 /**
@@ -300,7 +375,8 @@ export function plannedFlight(host: PlannedFlightHost): FlightBody {
       const w = host.toWorld(state.x, state.y);
       const pose: AirPose = {
         x: w.x, z: w.z, feetY: state.z, vx: state.vx, vy: state.vz, vz: state.vy,
-        cell: env.collider.findCellContaining(w.x, w.z, state.z + env.collider.lowerSphereHeight),
+        // A search of the cells: asked for only where a flight starts.
+        get cell() { return env.collider.findCellContaining(w.x, w.z, state.z + env.collider.lowerSphereHeight); },
       };
       if (state.takeOff) flight.takeOff(pose, takeOffNormal(env, flight, w.x, w.z, state.z), env);
       const r = flight.step(pose, dt, env);

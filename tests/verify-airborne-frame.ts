@@ -10,7 +10,7 @@ import { gunzipSync } from 'node:zlib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { LandWaterType, makePlane, type PhysicsPolygon } from '@ac/shared';
 import {
-  AirFlight, plannedFlight, playerAirEnvironment, takeOffNormal, type AirEnvironment, type AirPose, type AirResult,
+  AIR_STEP_S, AirFlight, plannedFlight, playerAirEnvironment, takeOffNormal, type AirEnvironment, type AirPose, type AirResult,
 } from '../packages/renderer/src/player/AirborneFrame.js';
 import type { MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
 import { stepAirborneBody, takeOffBody, type AirBody, type AirStep } from '../packages/renderer/src/world/AirborneBody.js';
@@ -115,8 +115,8 @@ describe('AirFlight', () => {
       stationary: 0, blocked: 0, cell: 0,
     };
     let s: AirStep | null = null;
-    for (let i = 0; i < results.length; i++) {
-      s = stepAirborneBody(body, DT, { collider: env.collider, terrain: steep, openSea: null, isCreature: () => false });
+    for (let t = 0; t < results.length * DT; t += AIR_STEP_S) {
+      s = stepAirborneBody(body, AIR_STEP_S, { collider: env.collider, terrain: steep, openSea: null, isCreature: () => false });
       body = s.body;
     }
     expect(s!.slope).not.toBeNull();
@@ -150,6 +150,93 @@ describe('AirFlight', () => {
     expect(fly(false).z).toBeLessThan(0.1);
   });
 
+  // A jump that meets a roof, a wall and a floor 3 m down: every step's length counts.
+  const room = (): AirEnvironment => outdoors(collider(
+    quad([[-5, -9, 2.6], [20, -9, 4.1], [20, 9, 4.1], [-5, 9, 2.6]], [0.06, 0, -1]),
+    quad([[4, -9, -1], [4, 9, -1], [4, 9, 9], [4, -9, 9]], [-1, 0, 0]),
+  ), level(-3));
+  const uneven = [0.004, 0.021, 0.0167, 0.033, 0.0069, 0.05, 0.0111, 0.0021];
+  const rates: Array<[string, (f: number) => number]> = [
+    ['30 Hz', () => 1 / 30], ['60 Hz', () => 1 / 60], ['144 Hz', () => 1 / 144], ['uneven', (f) => uneven[f % uneven.length]],
+  ];
+  /** One jump in `room` at a frame rate: its touchdown, when it was, and every frame on the way. */
+  const jumpAt = (frame: (f: number) => number) => {
+    const env = room();
+    const flight = new AirFlight();
+    let p = pose(0, 0, 0, 5, 7, 0.4);
+    flight.takeOff(p, { x: 0, y: 1, z: 0 }, env);
+    const frames: Array<{ dt: number; r: AirResult }> = [];
+    for (let f = 0, t = 0; t < 6; f++) {
+      const dt = frame(f);
+      t += dt;
+      const r = flight.step(p, dt, env);
+      frames.push({ dt, r });
+      if (r.touchdown) break;
+      p = next(p, r);
+    }
+    return { frames, touch: frames[frames.length - 1].r.touchdown, airtime: frames.reduce((a, f) => a + f.r.airSeconds, 0) };
+  };
+
+  it('the same jump is the same flight at 30, 60 and 144 frames a second and at uneven ones, hits and all', () => {
+    const at30 = jumpAt(rates[0][1]);
+    expect(at30.touch).not.toBeNull();
+    expect(at30.frames.filter((f) => f.r.impactVy !== 0).length, 'it meets the roof, the wall and the floor').toBeGreaterThan(2);
+    for (const [name, frame] of rates) {
+      const j = jumpAt(frame);
+      expect(j.touch, name).toEqual(at30.touch);
+      expect(j.airtime, name).toBeCloseTo(at30.airtime, 9);
+    }
+  });
+
+  it('between two steps the body travels on: no frame stands still and none covers more than its own time', () => {
+    // The step that meets the roof stands still (a refused step, as retail's): every frame before it is the arc's.
+    const free = jumpAt(rates[0][1]).frames.findIndex((f) => f.r.impactVy !== 0) * AIR_STEP_S;
+    expect(free).toBeGreaterThan(0.1);
+    for (const [name, frame] of rates) {
+      const { frames } = jumpAt(frame);
+      let x = O, y = 0, t = 0;
+      for (const { dt, r } of frames) {
+        if ((t += dt) > free + 1e-9) break;
+        expect(r.x - x, name).toBeCloseTo(5 * dt, 9);
+        expect(r.feetY - y, name).toBeGreaterThan(4 * dt);
+        expect(r.feetY - y, name).toBeLessThan(7 * dt);
+        x = r.x; y = r.feetY;
+      }
+    }
+  });
+
+  it('a touchdown counts when the body gets there, not when the step that finds it is flown', () => {
+    // Falling at 3 m/s from 0.09 m: the step lands within its 1/30 s; 144 Hz frames are 7 ms.
+    const env = outdoors(collider());
+    const flight = new AirFlight();
+    let p = pose(0, 0, 0.09, 0, -3, 0);
+    const heights: number[] = [];
+    for (let f = 0; f < 10; f++) {
+      const r = flight.step(p, 1 / 144, env);
+      if (r.touchdown) break;
+      heights.push(r.feetY);
+      p = next(p, r);
+    }
+    expect(heights.length).toBeGreaterThan(2);
+    for (let i = 1; i < heights.length; i++) expect(heights[i]).toBeLessThan(heights[i - 1]);
+    expect(heights[heights.length - 1]).toBeGreaterThan(0.005);
+  });
+
+  it('a correction that moves the body sideways part way along a step throws that step away', () => {
+    // Running at a wall 1 m off; the correction puts the body past the wall's end, where nothing is in the way.
+    const wall = quad([[1, -9, -1], [1, 1, -1], [1, 1, 9], [1, -9, 9]], [-1, 0, 0]);
+    const env = outdoors(collider(wall), level(-50));
+    const flight = new AirFlight();
+    let p = pose(0.5, 0, 0, 6, 0, 0);
+    p = next(p, flight.step(p, 1 / 144, env));
+    const r = flight.step({ ...p, z: O + 3 }, 1 / 30, env);
+    expect(r.x - p.x).toBeCloseTo(6 / 30, 6);
+    expect(r.z).toBe(O + 3);
+    // The control: uncorrected, the wall stops it.
+    const held = new AirFlight().step(pose(0.5, 0, 0, 6, 0, 0), 1 / 30, env);
+    expect(held.x - O).toBeLessThan(0.53);
+  });
+
   it('holds a body whose landscape is not loaded', () => {
     const env = outdoors(collider(), () => null);
     const start = pose(0, 0, 3, 1, 1, 1);
@@ -166,7 +253,8 @@ describe('AirFlight', () => {
     expect(a.feetY).toBeGreaterThan(0);
     // A server correction put the body 20 m up with a new velocity.
     const b = flight.step(pose(0, 0, 20, 2, 0, 0), DT, env);
-    expect(b.feetY).toBeCloseTo(20 - 4.9 * DT * DT, 4);
+    // (Part way along its first step: on the line to where that step ends.)
+    expect(b.feetY).toBeCloseTo(20 - 4.9 * AIR_STEP_S * DT, 6);
     expect(b.vx).toBeCloseTo(2, 6);
     // Eased sideways by a small correction, the same flight goes on from where it is put.
     const c = flight.step({ ...next(pose(0, 0, 20, 2, 0, 0), b), x: b.x + 0.5 }, DT, env);
@@ -241,7 +329,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('t
         : [];
       let sweep: Case['sweep'] = null;
       if (midAir) {
-        const f = flyJump(w, { name: j.name, cell: j.cell, x: sx, y: sy, z: sz, vx, vy, vz, seconds: 6, objects: j.objects }, DT);
+        const f = flyJump(w, { name: j.name, cell: j.cell, x: sx, y: sy, z: sz, vx, vy, vz, seconds: 6, objects: j.objects }, AIR_STEP_S);
         const p = f.path[f.path.length - 1];
         if (f.landed || f.last.slope) sweep = { x: p.x, y: p.y, z: p.z - w.restFloat };
       } else try {
@@ -251,8 +339,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('t
         const normal = takeOffNormal(env, flight, feet.x, feet.z, feet.y);
         const cell = col.findCellContaining(feet.x, feet.z, feet.y + col.lowerSphereHeight);
         let body = takeOffBody(feet, { x: vx, y: vz, z: vy }, normal, { slidingNormal: null }, cell, col.bodySphereLayout);
-        for (let i = 0; i < 360; i++) {
-          const s = stepAirborneBody(body, DT, { ...w.air, terrain: env.terrain });
+        for (let i = 0; i < 180; i++) {
+          const s = stepAirborneBody(body, AIR_STEP_S, { ...w.air, terrain: env.terrain });
           body = s.body;
           if (s.landed || s.slope) { sweep = { x: body.x - w.bx, y: body.z - w.by, z: body.y }; break; }
         }

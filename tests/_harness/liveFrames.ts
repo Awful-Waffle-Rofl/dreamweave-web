@@ -41,8 +41,8 @@ export interface LiveFrameOptions {
   edgeSlide?: boolean;
   /** A landing keeps the jump's velocity and coasts (player/LandingCoast.ts, as main.ts does since 0cff3b710). */
   coast?: boolean;
-  /** The frame's seconds (default 1/60: main.ts at 60 Hz). */
-  dt?: number;
+  /** The frame's seconds (default 1/60: main.ts at 60 Hz), or each frame's. */
+  dt?: number | ((frame: number) => number);
   /** A flat floor at this height wherever the cells have none (dungeonNav's `ground`): open level ground. */
   ground?: number;
   /** Server objects standing there (landblock-local, AC axes), as the live client registers them for a step. */
@@ -60,7 +60,7 @@ export interface LiveFrameOptions {
 export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: number; y: number; z: number }, opts: LiveFrameOptions): LiveRun {
   const col = nav.col;
   const BX = ((landblock >>> 24) & 0xff) * 192, BY = ((landblock >>> 16) & 0xff) * 192;
-  const dt = opts.dt ?? 1 / 60;
+  const dtOf = typeof opts.dt === 'function' ? opts.dt : () => (opts.dt as number | undefined) ?? 1 / 60;
   const stepDown = nav.stepDown;
   const flat = (fromY: number): number | null => (opts.ground !== undefined && fromY >= opts.ground - 0.05 ? opts.ground : null);
   const blockers: CreatureBlocker[] = (opts.objects ?? []).map((o, i) => ({
@@ -111,11 +111,13 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
     airborne = true; fell = true; vy = opts.jump.up; vx = opts.jump.vx; vz = opts.jump.vy; prevGrounded = null;
     if (!opts.midAir) flight.takeOff(pose(), takeOffNormal(env, flight, x, z, at.z), env);
   }
-  let maxX = -Infinity, minX = Infinity, maxY = -Infinity, minY = Infinity, peak = at.z, landedAt = -1, landed = false;
+  let maxX = -Infinity, minX = Infinity, maxY = -Infinity, minY = Infinity, peak = at.z, landedAt = -1, landedTime = 0, landed = false;
   let touch: LiveRun['touch'] = null, worstImpact = 0;
-  const total = Math.round((opts.seconds ?? 6) / dt);
-  let f = 0;
-  for (; f < total; f++) {
+  const total = opts.seconds ?? 6;
+  let f = 0, time = 0;
+  for (; time < total - 1e-6; f++) {
+    const dt = dtOf(f);
+    time += dt;
     const px = x, pz = z;
     let touchedDownAt: { x: number; z: number } | null = null;
     // The physics substep (one per frame here).
@@ -127,7 +129,7 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
       if (!t) {
         offY = air.feetY - baseY; vx = air.vx; vy = air.vy; vz = air.vz;
       } else {
-        airborne = false; landed = true; landedAt = f;
+        airborne = false; landed = true; landedAt = f; landedTime = time;
         touch ??= { x: t.x - BX, y: t.z - BY, z: t.feetY, impactVy: t.impactVy };
         touchedDownAt = { x: t.x, z: t.z };
         gv = opts.coast ? air.groundVelocity : null;
@@ -177,8 +179,8 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
     maxY = Math.max(maxY, z - BY); minY = Math.min(minY, z - BY);
     const c = col.findCellContaining(x, z, feet + col.lowerSphereHeight, cell);
     if (c) cell = c;
-    opts.onFrame?.({ t: (f + 1) * dt * 1000, x: x - BX, y: z - BY, z: feet, cell: c >>> 0, onGround: !airborne });
-    if (landed && !airborne && (f - landedAt) * dt > (opts.coast ? 1.5 : 0.5)) break;
+    opts.onFrame?.({ t: time * 1000, x: x - BX, y: z - BY, z: feet, cell: c >>> 0, onGround: !airborne });
+    if (landed && !airborne && time - landedTime > (opts.coast ? 1.5 : 0.5)) break;
   }
   const feet = airborne ? baseY + offY : lastGround;
   return {
