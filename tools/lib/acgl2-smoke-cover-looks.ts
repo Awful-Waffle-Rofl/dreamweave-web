@@ -62,10 +62,10 @@ const PICTURES_OF: Readonly<Record<number, readonly PlantPicture[]>> = {
 const HOUSE = [0, 24] as const;
 
 /**
- * The small scene of the planting cases: one block of land every cell of which is the same ground, read through hand made land textures. `capture` runs GrassPass over it and returns the records, camera
+ * The small scene of the planting cases: one block of land every cell of which is the same ground, read through hand made land textures (`noisy`: every texel its own, for the walking cases). `capture` runs GrassPass over it and returns the records, camera
  * relative (the camera 20 m over the ground). The contact sheet of a review draws them too.
  */
-export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Executor, errors: string[]) {
+export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Executor, errors: string[], noisy = false) {
   const canvas = gl.canvas as HTMLCanvasElement;
   const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
   const BX = 100, BY = 100, eye = [BX * 192 + 96, 30, BY * 192 + 96];
@@ -87,16 +87,25 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
   const cells = texture(TEX_UNIT_CELLS, gl.TEXTURE_2D, () => {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, CELL_BLOCKS_PER_ROW * CELL_TEXELS_PER_BLOCK, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, cellData); nearest(gl.TEXTURE_2D);
   });
+  // deterministic noise
+  let seed = 0x2545f491;
+  const random = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed >>> 24; };
+  // layer 0 the soft edge's opacity, layer 1 the blend's (half); noisy: opaque or clear texel by texel
   const alpha = texture(TEX_UNIT_ALPHA, gl.TEXTURE_2D_ARRAY, () => {
-    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 204, 0, 0, 0, 128])); nearest(gl.TEXTURE_2D_ARRAY);
+    const side = noisy ? 64 : 1, d = new Uint8Array(side * side * 2 * 4);
+    for (let i = 0; i < side * side * 2; i++) d[i * 4 + 3] = i < side * side ? 204 : noisy ? (random() < 128 ? 0 : 255) : 128;
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, side, side, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, d); nearest(gl.TEXTURE_2D_ARRAY);
   });
-  // layer 0 the ground, layer 1 the road: light stones with a dark quarter, so the road step has a joint to find
+  // layer 0 the ground, layer 1 the road: light stones with a dark quarter, so the road step has a joint to find; noisy: grey noise, so that some of the eight places are nearly as dark as others
   const terr = texture(TEX_UNIT_TERRAIN, gl.TEXTURE_2D_ARRAY, () => {
-    const side = 16, d = new Uint8Array(side * side * 2 * 4);
-    for (let i = 0; i < side * side * 2; i++) { const road = i >= side * side, dark = road && (i % side) < 4; d.set(road ? (dark ? [40, 36, 30, 255] : [170, 160, 140, 255]) : [130, 112, 92, 255], i * 4); }
+    const side = noisy ? 64 : 16, d = new Uint8Array(side * side * 2 * 4);
+    for (let i = 0; i < side * side * 2; i++) {
+      const road = i >= side * side, dark = road && (i % side) < 4, n = 60 + (random() >> 1);
+      d.set(noisy ? [n, n, n, 255] : road ? (dark ? [40, 36, 30, 255] : [170, 160, 140, 255]) : [130, 112, 92, 255], i * 4);
+    }
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, side, side, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);
     gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, noisy ? gl.NEAREST_MIPMAP_NEAREST : gl.LINEAR_MIPMAP_NEAREST);
   });
   const bindLand = (): void => {
     for (const [unit, target, t] of [[TEX_UNIT_BLOCKS, gl.TEXTURE_2D, blocks], [TEX_UNIT_CELLS, gl.TEXTURE_2D, cells], [TEX_UNIT_ALPHA, gl.TEXTURE_2D_ARRAY, alpha], [TEX_UNIT_TERRAIN, gl.TEXTURE_2D_ARRAY, terr]] as const) {
@@ -105,12 +114,13 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
     a.invalidateGlState();
   };
 
-  /** The records of one ground, with or without the house, plant height knob `heightM`. `mutate`: a control's change of the capture's vertex text. */
-  const capture = (g: CoverGround, house: boolean, heightM: number, mutate?: (vertex: string) => string): { f: Float32Array; u: Uint32Array; fail: string | null } => {
+  interface Records { f: Float32Array; u: Uint32Array; fail: string | null }
+  /** The land of one ground and a GrassPass over it; `shoot` captures from a camera and reads the records back, camera relative. `mutate`: a control's change of the capture's vertex text. */
+  const prepare = (g: CoverGround, house: boolean, heightM: number, radiusM: number, mutate?: (vertex: string) => string): { fail: string | null; shoot: (from: number[]) => Records; dispose: () => void } => {
     // the cells' packed layers (world-geom packCellLayers): t0 = (type and flags, overlays, overlay 3 | road layer + 1, base layer + 1), t1 = (alphas, alpha 3 | road alpha, ..)
     const full = g.road === 'full', edge = g.road === 'edge';
     for (let c = 0; c < 64; c++) {
-      cellData.set([g.type | (full ? 1 << 5 : 0) | (edge ? 1 << 9 : 0), 0, g.road === 'none' ? 0 : 2 << 16, 1, 0, edge ? 1 << 16 : 0, 0, 0], c * 8);
+      cellData.set([g.type | (full ? 1 << 5 : 0) | (edge ? 1 << 9 : 0), 0, g.road === 'none' ? 0 : 2 << 16, 1, 0, edge ? (noisy ? 2 : 1) << 16 : 0, 0, 0], c * 8);
       // blend: overlay 0 is grass (type 1, texture layer 0) through alpha layer 1, opacity 0.498
       if (g.blend) cellData.set([g.type | (1 << 6), 1, 0, (1 << 16) | 1, 2, 0, 0, 0], c * 8);
     }
@@ -123,30 +133,39 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
     const block = { heights, terrain: Array.from({ length: 81 }, (_, i) => ((g.blend && Math.floor(i / 9) % 2 === 1 ? 1 : g.type) << 2) | (full || (edge && Math.floor(i / 9) % 2 === 0) ? 1 : 0)) };
     const src: GrassTerrainSource = { grassTerrain: () => block, grassBuildingCell: (bx, by, cx, cy) => house && bx === BX && by === BY && cx === 4 && cy === 4, grassGeneration: () => 1, grassBlockSlot: () => 0 };
     const input = grassInputForStyle(9, { ...GRASS_DEFAULTS, timeSec: 0 });
-    input.radiusM = 40; input.density = 2; input.wind = 0; input.heightM = heightM;
+    input.radiusM = radiusM; input.density = 2; input.wind = 0; input.heightM = heightM;
+    if (radiusM < 40) input.farDensity = 1; // the walking cases: no plant ends inside the radius by the far thinning
     const set = new ProgramSet(gl, a.caps, grassProgramSources(grassProgramsNeeded(input), false).map((p) => (mutate && p.name === 'grassPlace' ? { ...p, vertex: mutate(p.vertex) } : p)));
     const fail = set.finish();
-    if (fail !== null) { set.dispose(); return { f: new Float32Array(0), u: new Uint32Array(0), fail }; }
+    if (fail !== null) { set.dispose(); return { fail, shoot: () => ({ f: new Float32Array(0), u: new Uint32Array(0), fail }), dispose: () => {} }; }
     const pass = new GrassPass({ gl, cache: a.cache, executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); bindLand(); } });
-    a.invalidateGlState();
-    for (let i = 0; i < 64 && pass.stage(input, eye, src) === 0; i++);
-    const points = pass.stage(input, eye, src);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, 64, 64); a.invalidateGlState();
-    // x and z to screen at 48 m to the edge, so the whole lattice is in view
-    a.ubos!.update({ ...frameBase, proj: [1 / 48, 0, 0, 0, 0, 0, -1 / 64, 0, 0, 1 / 48, 0, 0, 0, 0, 0, 1] } as never, [0, 0, 0], 1, eye);
-    a.lightTable.reset(eye); a.lights!.update(a.lightTable);
-    pass.draw(0);
-    const bytes = new ArrayBuffer(points * COVER_POINT_BYTES);
-    a.cache.bindVertexArray((pass as unknown as { capture: { vao: WebGLVertexArrayObject } }).capture.vao);
-    const buffer = gl.getVertexAttrib(0, gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) as WebGLBuffer;
-    a.cache.bindVertexArray(null);
-    gl.bindBuffer(gl.COPY_READ_BUFFER, buffer);
-    gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, new Uint8Array(bytes));
-    gl.bindBuffer(gl.COPY_READ_BUFFER, null);
-    pass.dispose(); set.dispose();
-    a.invalidateGlState();
-    err(`ground cover planting, ${g.name}`);
-    return { f: new Float32Array(bytes), u: new Uint32Array(bytes), fail: null };
+    const shoot = (from: number[]): Records => {
+      a.invalidateGlState();
+      for (let i = 0; i < 64 && pass.stage(input, from, src) === 0; i++);
+      const points = pass.stage(input, from, src);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, 64, 64); a.invalidateGlState();
+      // x and z to screen at 48 m to the edge, so the whole lattice is in view
+      a.ubos!.update({ ...frameBase, proj: [1 / 48, 0, 0, 0, 0, 0, -1 / 64, 0, 0, 1 / 48, 0, 0, 0, 0, 0, 1] } as never, [0, 0, 0], 1, from);
+      a.lightTable.reset(from); a.lights!.update(a.lightTable);
+      pass.draw(0);
+      const bytes = new ArrayBuffer(points * COVER_POINT_BYTES);
+      a.cache.bindVertexArray((pass as unknown as { capture: { vao: WebGLVertexArrayObject } }).capture.vao);
+      const buffer = gl.getVertexAttrib(0, gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) as WebGLBuffer;
+      a.cache.bindVertexArray(null);
+      gl.bindBuffer(gl.COPY_READ_BUFFER, buffer);
+      gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, new Uint8Array(bytes));
+      gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+      a.invalidateGlState();
+      err(`ground cover planting, ${g.name}`);
+      return { f: new Float32Array(bytes), u: new Uint32Array(bytes), fail: null };
+    };
+    return { fail: null, shoot, dispose: () => { pass.dispose(); set.dispose(); a.invalidateGlState(); } };
+  };
+  /** The records of one ground, with or without the house, plant height knob `heightM`. `mutate`: a control's change of the capture's vertex text. */
+  const capture = (g: CoverGround, house: boolean, heightM: number, mutate?: (vertex: string) => string): Records => {
+    const p = prepare(g, house, heightM, 40, mutate), records = p.shoot(eye);
+    p.dispose();
+    return records;
   };
 
   const dispose = (): void => {
@@ -154,7 +173,7 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
   a.invalidateGlState();
   };
-  return { capture, bindLand, dispose };
+  return { capture, prepare, bindLand, dispose, eye };
 }
 
 /** `text` with the one place `at` matches replaced; a control whose text has moved fails loudly. */
@@ -166,7 +185,7 @@ function replaced(text: string, at: RegExp, by: string): string {
 export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: Executor, errors: string[]): LookResult[] {
   const canvas = gl.canvas as HTMLCanvasElement;
   const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
-  return [...plantingCases(), ...blendCases(), ...slopeFollowCases(), ...driftCases(), ...drawCases()];
+  return [...plantingCases(), ...blendCases(), ...walkingCases(), ...slopeFollowCases(), ...driftCases(), ...drawCases()];
 
   function plantingCases(): LookResult[] {
     const out: LookResult[] = [];
@@ -260,6 +279,52 @@ export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: E
       }
       out.push({ name: `ground cover planting, green and ${name}: every plant on ground drawn as ${name} is today's tuft`, samples: [], ok: fail === null && wrong === 0 && onOther > 50, note: `${fail ?? ''}${wrong} wrong of ${onOther}` });
       out.push({ name: `ground cover planting, green and ${name}: control - ground drawn as grass grows the green plants, nearest a ${name} vertex too`, samples: [], ok: fail === null && swaps > 5, note: `${swaps}` });
+    }
+    scene.dispose();
+    return out;
+  }
+
+  /**
+   * The camera walks over noisy land in steps of 0.13 m, as a running character's lattice centre does. Every plant is known by its own hash: none may move, change its kind, size or picture, or come and
+   * go well inside the radius. Nothing the capture decides may turn on the last bits of the camera relative position.
+   */
+  function walkingCases(): LookResult[] {
+    const STEPS = 200, RADIUS = 28, out: LookResult[] = [];
+    const scene = coverScene(gl, a, executor, errors, true);
+    const grounds: CoverGround[] = [
+      { name: 'a road over noisy stones', type: 1, road: 'full', may: [], must: [] },
+      { name: 'green blended with patchy dirt', type: 8, road: 'none', may: [], must: [], blend: true },
+      { name: 'bare rock with a road\'s edge', type: 13, road: 'edge', may: [], must: [] },
+    ];
+    for (const g of grounds) {
+      const p = scene.prepare(g, false, GRASS_DEFAULTS.heightM, RADIUS);
+      const known = new Map<number, { x: number; y: number; z: number; meta: number; size: number; tall: number }>();
+      const moved = new Set<number>(), changed = new Set<number>(), flickered = new Set<number>();
+      let worst = 0, biggest = 0;
+      for (let step = 0; step < STEPS && p.fail === null; step++) {
+        const eye = [scene.eye[0]! + step * 0.092, scene.eye[1]!, scene.eye[2]! + step * 0.092];
+        const { f, u } = p.shoot(eye);
+        const seen = new Set<number>();
+        for (let r = 0; r < f.length; r += 16) {
+          if (!(f[r + 3]! > 0)) continue;
+          const id = u[r + 4]!, now = { x: eye[0]! + f[r]!, y: eye[1]! + f[r + 1]!, z: eye[2]! + f[r + 2]!, meta: u[r + 11]!, size: u[r + 7]!, tall: f[r + 15]! > 0.999 ? f[r + 3]! : 0 };
+          seen.add(id);
+          const was = known.get(id);
+          if (!was) {
+            known.set(id, now);
+            if (step > 0 && Math.hypot(f[r]!, f[r + 2]!) < RADIUS * 0.6) flickered.add(id);
+            continue;
+          }
+          const far = Math.hypot(now.x - was.x, now.y - was.y, now.z - was.z);
+          worst = Math.max(worst, far);
+          if (far > 0.01) moved.add(id);
+          if (now.meta !== was.meta || now.size !== was.size || (now.tall > 0 && was.tall > 0 && Math.abs(now.tall - was.tall) > 1e-3)) changed.add(id);
+        }
+        for (const [id, k] of known) if (!seen.has(id) && Math.hypot(k.x - eye[0]!, k.z - eye[2]!) < RADIUS * 0.6) flickered.add(id);
+        biggest = Math.max(biggest, seen.size);
+      }
+      p.dispose();
+      out.push({ name: `ground cover walking, ${g.name}: no plant moves more than 1 cm, changes, or comes and goes`, samples: [], ok: p.fail === null && biggest > 500 && moved.size === 0 && changed.size === 0 && flickered.size === 0, note: `${p.fail ?? ''}${moved.size} moved, ${changed.size} changed, ${flickered.size} came or went, of ${known.size} plants (${biggest} at once); worst move ${worst.toFixed(4)} m` });
     }
     scene.dispose();
     return out;
