@@ -90,6 +90,11 @@ card the corners of plants that are not there.
 
 The owner picks looks and cost limits. The choice among these is mine.
 
+Outcome of P1 (2027-01-01): approach 2 is the final design and the list is dropped. Measured while running, the list saved almost nothing over pictures only except on sand, and it missed the processor bar.
+Every lattice point is still captured each frame; no tiles, lists or read backs are built. Graphics time for the whole grass pass on an RX 570, list against pictures only: green 0.51 / 0.52 ms,
+road 0.52 / 0.48, rock 0.30 / 0.36, sand 0.14 / 0.40. Processor time while running on green rose by 0.103 ms with the list, against a bar of 0.1 ms. The two tables, the diagrams and the tests in this
+document that speak of planted tiles and the list describe approach 1 and are not built.
+
 ## Design
 
 Where it sits: the same switch, the same place in the frame, the same rules for when it is on.
@@ -154,12 +159,12 @@ Each step is its own pull request and useful alone. All go out in one release.
 | ID | Item | Kind | Repo | Tier | Deps | Est |
 |---|---|---|---|---|---|---|
 | D1 | Design and approval | design | - | orchestrator | - | 30m-1h |
-| P1 | Prove the list while running: real tiles, moving camera, both cards. Decides approach 1 or 2 | live-check | dreamweave-web | orchestrator | D1 | 1h30-3h |
+| P1 | Prove the list while running: real tiles, moving camera, both cards. Done: the list is dropped, approach 2 | live-check | dreamweave-web | orchestrator | D1 | 1h30-3h |
 | W1 | Today's grass drawn with pictures, each plant worked out once. Same plants, same places. Includes capture support in the program code | implement | dreamweave-web | engineer | D1 | 2h-4h |
 | R1 | Review W1 | review | dreamweave-web | code-reviewer | W1 | 20m-40m |
 | W2 | The looks in the table: planting rules, gravel, stones, brush, height limit | implement | dreamweave-web | engineer | W1 | 1h-2h |
 | R2 | Review W2 | review | dreamweave-web | code-reviewer | W2 | 20m-40m |
-| W3 | Planted tiles and the list. Only if P1 passes | implement | dreamweave-web | engineer | P1, W2 | 1h30-3h |
+| W3 | Planted tiles and the list. Dropped after P1 | implement | dreamweave-web | engineer | P1, W2 | 1h30-3h |
 | R3 | Review W3 | review | dreamweave-web | code-reviewer | W3 | 20m-40m |
 | G1 | Final check in the game: cost, running, night, relog, stills for the owner | live-check | dreamweave-web | orchestrator | W3, or W2 if P1 failed | 1h-2h30 |
 | L1 | Land | land | dreamweave-web | orchestrator | G1 | 20m-40m |
@@ -171,6 +176,8 @@ Estimates are agent time. An implement item in this repo has a median of 42 minu
 - **P1, list:** on the RX 570, running in a straight line for 60 s on green and on sand, no frame spends more than 1 ms on list work, mean processor time rises by no more than 0.1 ms against today, and
   graphics time at the five spots is at or below today's grass. If any of these fails, W3 is dropped and the build becomes approach 2. Rock and sand would then cost up to about 0.1 ms more than
   today, so the owner is asked at that point: accept that, or leave those two grounds as they are. Green and road go ahead either way.
+  Result: dropped (the processor bar was missed, 0.103 ms against 0.1, and the graphics saving was small except on sand). The build is approach 2. Rock and sand are each switched off by one value
+  (`COVER_GROUNDS` in `shaders/coverPlants.ts`), so the owner can still leave either as it is.
 - **W1:** on the RX 570 at least 0.3 ms cheaper than style 8 on green. Side by side with style 8 at noon, dusk and night, the same plants stand in the same places; blade shapes may differ.
 - **G1:** every ground at or below today's grass on the RX 570, and not measurably dearer on the RTX 4060. (If P1 failed and the owner accepted the extra, rock and sand may be up to 0.1 ms dearer.) A recorded run shows no popping that style 8 does not show. The owner sees stills and the clip before release.
 

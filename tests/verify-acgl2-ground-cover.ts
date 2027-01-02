@@ -13,16 +13,17 @@ import { CoverCapture } from '../packages/acgl2/src/grass/CoverCapture.js';
 import { GrassPass } from '../packages/acgl2/src/grass/GrassPass.js';
 import { PLANT_BAKE_PER_FRAME } from '../packages/acgl2/src/grass/PlantPictures.js';
 import {
-  GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_PROGRAM_BITS, GRASS_PROGRAM_ORDER, GRASS_STYLES, grassInputForStyle, grassProgramsOfMask, type GrassFieldApi, type GrassInput,
-  type GrassStyleDef, type GrassTerrainSource,
+  GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_PROGRAM_BITS, GRASS_PROGRAM_ORDER, GRASS_STYLES, GRASS_VTX_VEC4, grassInputForStyle, grassProgramsOfMask, type GrassFieldApi, type GrassInput, type GrassStyleDef, type GrassTerrainSource, grassDensityOfType,
 } from '../packages/acgl2/src/grass/contract.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
-import { GLSL_COVER_NARROW, COVER_ATTRIBS, COVER_FEEDBACK, COVER_POINT_BYTES, coverPlaceSource } from '../packages/acgl2/src/shaders/groundCover.js';
+import { GLSL_COVER_NARROW, COVER_ATTRIBS, COVER_FEEDBACK, COVER_KIND, COVER_MOVE_M, COVER_POINT_BYTES, coverDrawSource, coverPlaceSource } from '../packages/acgl2/src/shaders/groundCover.js';
 import {
-  GLSL_CARD_CORNER, GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE, GLSL_CARD_SEED, GLSL_CARD_SWAY, GRASS_S, grassCardColour, grassCardLight, grassCardPlant, grassCardVertex,
+  GLSL_CARD_CORNER, GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE, GLSL_CARD_NEAR, GLSL_CARD_ROOT, GLSL_CARD_SEED, GLSL_CARD_SLOPE, GLSL_CARD_SWAY, GLSL_CARD_YAW, GRASS_S, grassCardColour,
+  grassCardLight, grassCardPlant, grassCardVertex, grassCoverPlace,
 } from '../packages/acgl2/src/shaders/grassStyles.js';
 import { grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
-import { PLANT_LAYERS } from '../packages/acgl2/src/shaders/plantPictures.js';
+import { PLANT_LAYERS, PLANT_PICTURES } from '../packages/acgl2/src/shaders/plantPictures.js';
+import { COVER_GRAVEL_WIDTH_M } from '../packages/acgl2/src/shaders/coverPlants.js';
 import { createGrassRecord } from '@ac/world-geom/records/grass.js';
 import { GrassHost } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -34,24 +35,40 @@ import { glslFunction } from './_harness/glslEval.ts';
 const count = (text: string, part: string): number => text.split(part).length - 1;
 
 describe('the plant the capture works out is the card program\'s own text', () => {
-  it('the placement takes the lattice index as its one parameter', () => {
-    const card = grassCardPlant('gl_InstanceID'), capture = grassCardPlant('gl_VertexID');
+  it('the placement takes the lattice index as its one parameter; the capture\'s is the same up to the window read, but for the second thinning number', () => {
+    const card = grassCardPlant('gl_InstanceID'), asVertex = grassCardPlant('gl_VertexID'), capture = grassCoverPlace();
     expect(count(card, 'gl_InstanceID')).toBe(2);
-    expect(capture).toBe(card.split('gl_InstanceID').join('gl_VertexID'));
+    expect(asVertex).toBe(card.split('gl_InstanceID').join('gl_VertexID'));
     // it is the whole placement, from the hash to the ground under the point
     for (const part of ['uint h0 = gHash2(wt);', 'rel += varyPoint(', 'grassGroundKeep(', 'float grow = grassGrow(dist, endD, band);', 'vec3 nrm = ', 'vec4 vNear = ']) expect(count(card, part), part).toBe(1);
+    // take the capture's two additions out and swap its gate back: what is left is the card's text up to the road weight
+    const added = /  float rr = u01\(gHash\(h0 \^ 0x6d2b79f5u\)\);\n  bool extra = [^\n]*\n/;
+    expect(added.test(capture)).toBe(true);
+    // and it keeps the move into the patch, so that it can decide from the lattice's own numbers
+    const kept = /  vec2 mv = vec2\(0\.0\);[^\n]*\n/;
+    expect(kept.test(capture)).toBe(true);
+    const plain = capture.replace(added, '').replace('(extra ? min(rnd, rr) : rnd)', 'rnd').replace(kept, '').replace('mv = varyPoint(', 'rel += varyPoint(').replace('    rel += mv;\n', '');
+    // the text is the card's up to the window position; then the capture places its cell its own way, and reads the cell and the road as the card does
+    const upTo = 'vec2 cf = wl / 24.0;\n';
+    const parts = (t: string): [string, string] => { expect(t.indexOf(upTo)).toBeGreaterThan(0); return [t.slice(0, t.indexOf(upTo) + upTo.length), t.slice(t.indexOf('  vec4 cell = '))]; };
+    const [head, tail] = parts(plain), [cardHead, cardTail] = parts(asVertex);
+    expect(head).toBe(cardHead);
+    expect(head.length + tail.length).toBeGreaterThan(1500);
+    expect(cardTail.startsWith(tail.replace(/\bsf\./g, 'fr.'))).toBe(true);
   });
 
   for (const receive of [false, true]) {
     it(`placement, height, lean, light and colour are in both programs (receiver ${receive ? 'on' : 'off'})`, () => {
       const card = grassCardVertex(receive), capture = coverPlaceSource(receive).vertex;
       expect(count(card, grassCardPlant('gl_InstanceID'))).toBe(1);
-      expect(count(capture, grassCardPlant('gl_VertexID'))).toBe(1);
+      expect(count(capture, grassCoverPlace())).toBe(1);
       expect(capture).not.toContain('gl_InstanceID');
-      for (const part of [GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE]) {
+      // the slope's triangle and the nearest vertex are decisions: the capture takes them at the stable place
+      const stable = (part: string): string => (part === GLSL_CARD_SLOPE ? part.replace('cell.x, fr)', 'cell.x, sf)') : part === GLSL_CARD_NEAR ? part.replace(/\bfr\./g, 'sf.') : part);
+      for (const part of [GLSL_CARD_ROOT, GLSL_CARD_SLOPE, GLSL_CARD_NEAR, GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE]) {
         expect(part.length).toBeGreaterThan(20);
         expect(count(card, part), part).toBe(1);
-        expect(count(capture, part), part).toBe(1);
+        expect(count(capture, stable(part)), part).toBe(1);
       }
       expect(count(card, grassCardLight(receive, 'v_light'))).toBe(1);
       expect(count(capture, grassCardLight(receive, 'light'))).toBe(1);
@@ -257,11 +274,19 @@ describe('look 9, ground cover', () => {
 
   it('walks a card\'s corners, turns, sways and seeds it with the card program\'s own text', () => {
     const card = grassCardVertex(false), draw = grassProgramSources(['grassCover'])[1]!.vertex;
-    for (const part of [GLSL_CARD_CORNER, GLSL_CARD_SWAY, GLSL_CARD_SEED]) {
+    for (const [part, times] of [[GLSL_CARD_CORNER, 1], [GLSL_CARD_SWAY, 1], [GLSL_CARD_SEED, 3]] as const) { // the seed: cards, stones and gravel
       expect(part.length).toBeGreaterThan(20);
       expect(count(card, part), part).toBe(1);
-      expect(count(draw, part), part).toBe(1);
+      expect(count(draw, part), part).toBe(times);
     }
+    expect(count(GLSL_CARD_CORNER, GLSL_CARD_YAW)).toBe(1);
+    expect(count(draw, GLSL_CARD_YAW)).toBe(2); // the cards' corners and the solids
+  });
+
+  it('tilts the base of every card but today\'s tuft along the ground\'s slope (the corners are read back by acgl2-smoke-cover-looks.ts)', () => {
+    const v = coverDrawSource().vertex, line = `if (kind != ${COVER_KIND.blades}u || layer0 != ${PLANT_PICTURES.short.first}.0) pos.y += dot(unpackHalf2x16(a_p1.z), right * ((uu - 0.5) * W));`;
+    expect(v.split(line).length - 1).toBe(1);
+    expect(v.indexOf('vec3 still = pos;')).toBeGreaterThan(v.indexOf(line));
   });
 
   it('narrows a far card from 0.75 to 1.25 times the far distance', () => {
@@ -295,6 +320,8 @@ function passRig() {
   const field: GrassFieldApi = { data: new Float32Array(GRASS_BLOCK_FLOATS), originVx: 5, originVz: 7, rebuilds: 0, update: () => true, updateCell: () => true };
   const executor = { applyPipeline: (p: { program: { handle: WebGLProgram } }) => { cache.useProgram(p.program.handle); } } as never;
   const pass = new GrassPass({ gl: fake.gl, cache, executor, field, program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame() {} });
+  /** Every window vertex of one terrain type and road flag, as the next repack finds it. */
+  const vertices = (type: number, road: number): void => { for (let v = 0; v < GRASS_VTX_VEC4; v++) { field.data[v * 4 + 1] = grassDensityOfType(type); field.data[v * 4 + 2] = road; field.data[v * 4 + 3] = type; } };
   const handle = (name: string): unknown => set.programs.get(name as never)!.handle;
   const run = (style: number): { instances: number; draws: number; from: number } => {
     const from = fake.log.length;
@@ -306,7 +333,7 @@ function passRig() {
   /** The program current at call `at` of the log. */
   const programAt = (at: number): unknown => fake.log.slice(0, at).filter((c) => c.name === 'useProgram').at(-1)?.args[0] ?? null;
   const indexes = (name: string, from: number): number[] => fake.log.flatMap((c, i) => (i >= from && c.name === name ? [i] : []));
-  return { fake, cache, pass, run, handle, programAt, indexes };
+  return { fake, cache, pass, run, handle, programAt, indexes, vertices, field };
 }
 
 describe('GrassPass drawing ground cover', () => {
@@ -351,6 +378,59 @@ describe('GrassPass drawing ground cover', () => {
     expect((vecs[0]!.args[1] as Float32Array)[GRASS_S.coverFar]).toBe(26);
   });
 
+  it('tells the capture whether the window holds road, bare rock or sand, worked out when the window is packed', () => {
+    const r = passRig();
+    for (let i = 0; i < BAKE_STAGES; i++) r.run(COVER);
+    const told = (from: number): number => {
+      const calls = r.fake.log.slice(from).filter((c) => c.name === 'uniform4fv' && (c.args[0] as { name?: string; program: unknown } | null)?.name === 'u_gS' && (c.args[0] as { program: unknown }).program === r.handle('grassPlace'));
+      expect(calls).toHaveLength(1);
+      return (calls[0]!.args[1] as Float32Array)[GRASS_S.coverExtra]!;
+    };
+    r.vertices(1, 0);
+    expect(told(r.run(COVER).from)).toBe(0); // grass alone: today's gates, nothing more read
+    r.vertices(1, 1);
+    expect(told(r.run(COVER).from)).toBe(1); // a road
+    r.vertices(13, 0);
+    expect(told(r.run(COVER).from)).toBe(1); // bare rock
+    r.vertices(15, 1);
+    expect(told(r.run(COVER).from)).toBe(1); // a road over snow: the window is read, and the rule gives it nothing
+  });
+
+  it('where nothing can grow (an all snow window) nothing is captured or drawn once the pictures are made, and one plantable vertex brings both back', () => {
+    const r = passRig();
+    r.vertices(15, 0);
+    let baked = 0;
+    for (let i = 0; i < BAKE_STAGES; i++) baked += r.fake.count('drawArrays', r.run(COVER).from);
+    expect(baked).toBeGreaterThan(0); // the pictures are made all the same
+    const empty = (): void => {
+      r.vertices(15, 0);
+      const out = r.run(COVER);
+      expect([out.instances, out.draws]).toEqual([0, 0]);
+      expect(r.fake.count('beginTransformFeedback', out.from) + r.fake.count('drawArrays', out.from) + r.fake.count('drawArraysInstanced', out.from)).toBe(0);
+    };
+    empty();
+    // one grass, road, rock or sand vertex
+    for (const [type, road, density] of [[1, 0, 1], [15, 1, 0], [13, 0, 0], [10, 0, 0]] as const) {
+      empty();
+      r.field.data[40 * 4 + 1] = density; r.field.data[40 * 4 + 2] = road; r.field.data[40 * 4 + 3] = type;
+      const back = r.run(COVER);
+      expect(back.draws, `type ${type} road ${road}`).toBe(1);
+      expect(r.fake.count('beginTransformFeedback', back.from), `type ${type} road ${road}`).toBe(1);
+      expect(r.fake.count('drawArraysInstanced', back.from), `type ${type} road ${road}`).toBe(1);
+    }
+  });
+
+  it('the view test\'s reach covers the largest patch a road point can move to', () => {
+    const vertex = coverPlaceSource(false).vertex;
+    expect(vertex).toContain(`d = ${COVER_MOVE_M.min} + ${COVER_MOVE_M.span} * u01(gHash(h0 ^ uint(i + 901)))`);
+    expect(vertex).toContain(`size = vec2(0.1, ${COVER_GRAVEL_WIDTH_M.base} + ${COVER_GRAVEL_WIDTH_M.span} * b)`);
+    const largest = COVER_MOVE_M.min + COVER_MOVE_M.span + (COVER_GRAVEL_WIDTH_M.base + COVER_GRAVEL_WIDTH_M.span) * Math.SQRT1_2;
+    const reach = GRASS_STYLES[COVER]!.cardWidthM + 3 * GRASS_STYLES[COVER]!.heightM;
+    expect(largest).toBeCloseTo(1.35, 2);
+    expect(reach).toBeCloseTo(1.54, 2);
+    expect(largest).toBeLessThan(reach);
+  });
+
   it('look 8 still draws with the card program and no capture, and no picture is drawn for it', () => {
     const r = passRig();
     const out = r.run(8);
@@ -386,8 +466,11 @@ describe('GrassPass drawing ground cover', () => {
 
 // ---- through the core --------------------------------------------------------------------------------------------------------------------------------------------------------
 
+/** One flat block of grass, for every block of the core's world (which has none loaded: nothing grows where nothing is, and then ground cover captures nothing). */
+const MEADOW = { heights: new Array<number>(81).fill(1), terrain: new Array<number>(81).fill(1 << 2) };
 function session() {
   const r = rig();
+  r.w.grassTerrain = () => MEADOW;
   const target = { framebuffer: null, width: 640, height: 480 } as never;
   const run = (style: number | null): number => {
     const from = r.fake.log.length;

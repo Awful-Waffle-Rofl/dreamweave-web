@@ -110,6 +110,7 @@ describe('what the renderer hands the GL', () => {
     it(`style ${style ?? 'none'}: at the grass draw the world's Lights block is on its binding point with the lamp in it, and the grass programs read that point`, () => {
       const g = style === undefined ? { ...GRASS_DEFAULTS, timeSec: 1 } : grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 1 });
       const r = rig();
+      r.w.grassTerrain = () => ({ heights: new Array<number>(81).fill(1), terrain: new Array<number>(81).fill(1 << 2) }); // the rig has no block loaded, where ground cover draws nothing
       r.a.glow.setBlock(1, new Float64Array([...LAMP, 1, 0.6, 0.3, 9]));
       for (let i = 0; i < 4 + BAKE_FRAMES; i++) one(r, g, 0.8);
       const start = r.fake.log.length;

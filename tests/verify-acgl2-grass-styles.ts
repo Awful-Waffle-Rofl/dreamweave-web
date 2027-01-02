@@ -284,8 +284,11 @@ describe('GrassPass with a style: what the GL receives', () => {
 // ---- Acgl2: lazy compile ------------------------------------------------------------------------------------------------------------------------------------------------
 
 const TARGET = (samples?: number) => ({ framebuffer: null, width: 640, height: 480, ...(samples === undefined ? {} : { samples }) }) as never;
+/** One flat block of grass, for every block of the core's world (which has none loaded: nothing grows where nothing is, and then ground cover captures nothing). */
+const MEADOW = { heights: new Array<number>(81).fill(1), terrain: new Array<number>(81).fill(1 << 2) };
 function session(samples?: number) {
   const r = rig({}, {});
+  r.w.grassTerrain = () => MEADOW;
   const run = (extra: Record<string, unknown> = {}, cam: [number, number, number] = [30, 5, 20]) => {
     const from = r.fake.log.length;
     r.a.beginFrame({ ...frame(cam), ...extra });
@@ -335,6 +338,7 @@ describe('Acgl2: a grass frame compiles only the programs it draws with', () => 
     const marker = grassBladeVertex().split('\n').find((l) => l.trim().length > 24 && !others.includes(l))!;
     expect(marker).toBeDefined();
     const r = rig({}, { failLinkContaining: marker });
+    r.w.grassTerrain = () => MEADOW;
     const run = (extra: Record<string, unknown>) => { r.a.beginFrame({ ...frame([30, 5, 20]), ...extra }); r.a.drawOpaque(TARGET()); r.a.drawAlpha(TARGET()); };
     for (let i = 0; i < 3 + BAKE_FRAMES; i++) run({ grass: inputOf(GRASS_DEFAULT_STYLE) });
     expect(r.a.grassProgramFailure).toBeNull();
@@ -452,7 +456,7 @@ describe('the styled shader text', () => {
     }
   });
   it('the u_gS slot layout is pinned (the pass writes these slots, the shaders read them: GRASS_S is the one definition)', () => {
-    expect(GRASS_S).toEqual({ alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3, curve: 4, tipFade: 5, heightVar: 6, jitter: 7, patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11, k0: 12, k1: 13, k2: 14, k3: 15, coverFar: 15, varyHeight: 8, varyPeriod: 9, varyShift: 10, varyPull: 11 });
+    expect(GRASS_S).toEqual({ alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3, curve: 4, tipFade: 5, heightVar: 6, jitter: 7, patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11, k0: 12, k1: 13, k2: 14, k3: 15, coverFar: 15, coverExtra: 14, varyHeight: 8, varyPeriod: 9, varyShift: 10, varyPull: 11 });
   });
 });
 

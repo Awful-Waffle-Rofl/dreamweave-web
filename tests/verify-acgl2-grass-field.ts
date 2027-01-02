@@ -34,7 +34,7 @@ describe('GrassField window', () => {
     expect(f.data[wv(80, 80)]).toBe(TABLE[0]); // world (80, 80) = block 10 col 0 row 0
     expect(f.data[wv(80, 80) + 1]).toBe(1);
     expect(f.data[wv(83, 83)]).toBe(TABLE[3 * 10 + 3]); // world (83, 83) = col 3 row 3
-    expect(Array.from(f.data.subarray(wv(79, 83), wv(79, 83) + 4))).toEqual([0, 0, 0, 0]); // world vx 79 is block 9: unloaded
+    expect(Array.from(f.data.subarray(wv(79, 83), wv(79, 83) + 4))).toEqual([0, 0, 0, -1]); // world vx 79 is block 9: unloaded, so of no terrain type (0 is one: bare rock)
     // Block 9 loads: its col 8 is world vx 80, a vertex block 10 also holds as col 0. Both loaded: both exist, the window shows a loaded one; world vx 79 is block 9 col 7.
     src.put(9, 10, block((c, r) => 100 + c * 10 + r, () => byteOf(GRASSLAND), TABLE));
     f.update(camX, camZ, src);

@@ -135,6 +135,7 @@ describe('what the renderer hands the GL', () => {
   /** Frames until the grass has linked and drew; returns the rig. */
   function ready(g: GrassInput, withReceiver = true): Rg {
     const r = rig();
+    r.w.grassTerrain = () => ({ heights: new Array<number>(81).fill(1), terrain: new Array<number>(81).fill(1 << 2) }); // the rig has no block loaded, where ground cover draws nothing
     for (let i = 0; i < 4 + BAKE_FRAMES; i++) one(r, g, withReceiver);
     expect(r.a.grassStats?.instances ?? 0).toBeGreaterThan(0);
     return r;

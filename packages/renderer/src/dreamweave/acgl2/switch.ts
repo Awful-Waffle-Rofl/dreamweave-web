@@ -175,7 +175,7 @@ export interface Acgl2Knobs {
   stopAfter: 'none' | 'sky' | 'opaque' | 'main';
   /** The server-object feed (A3.3): see Acgl2ObjectKnobs. */
   objects: Acgl2ObjectKnobs;
-  /** GPU bisect (H5): while acgl2 draws sky pass 0, its opaque pass and its alpha pass (NOT sky pass 1, which runs after the three main pass), `discard` turns RASTERIZER_DISCARD on (vertex work only, no fragments) and `scissor` clips to one pixel (setup and clipping, almost no fragments). A measurement arm, never a look. */
+  /** GPU bisect (H5): while acgl2 draws sky pass 0, its opaque pass and its alpha pass (NOT sky pass 1, which runs after the three main pass), `discard` turns RASTERIZER_DISCARD on (vertex work only, no fragments) and `scissor` clips to one pixel (setup and clipping, almost no fragments). A measurement arm, never a look. With ground cover on, `discard` ends at the grass: its capture turns the discard off when it is done, so what is drawn after it is rasterised again; measure that arm with the grass off. */
   gpuProbe: 'none' | 'discard' | 'scissor';
   /**
    * The post chain's diagnostics switch (F1): `target` draws the world through the chain's offscreen target with no stage (the resolve and the composite alone), `identity` adds the built-in identity stage

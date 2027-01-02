@@ -104,11 +104,8 @@ const OVERLAY = `float grassOverlayOpacity(uint layerPlus1, int rot, vec2 ab) {
  * (g_cell.z). (-1, -1) when the block has no cell layers (the land's legacy path: its block-offset side is 0), and the caller falls back to the vertex densities. The cell, fraction, packed words and
  * rotations are read exactly as the `land` fragment reads them (shaders/land.ts main): same texel addressing, same bit fields.
  */
-const GROUND = `vec2 grassGround(float slot1, float cellXY, vec2 fr) {
-  int blk = int(slot1 + 0.5) - 1;
-  int side = int(blockOffset(blk).w + 0.5);
-  if (side == 0) return vec2(-1.0);
-  int cxy = int(cellXY + 0.5);
+/** The cell read of `grassGround` and `drawnGround`: the packed layers at the point, the overlays' opacities `bOp`, and the road's (`roadFull`, `rOp`). Needs blk and side; declares ci, ab, t0, t1, h. */
+const CELL_READ = `  int cxy = int(cellXY + 0.5);
   vec2 p = (vec2(float(cxy & 7), float(cxy >> 3)) + fr) * 24.0 / (192.0 / float(side));
   ivec2 ci = clamp(ivec2(floor(p)), ivec2(0), ivec2(side - 1));
   vec2 ab = clamp(p - vec2(ci), 0.0, 1.0);
@@ -134,9 +131,45 @@ const GROUND = `vec2 grassGround(float slot1, float cellXY, vec2 fr) {
       }
     }
   }
-  return grassGroundBlend(float(h & 31u), vec3(float(landBlendType(t0, 0)), float(landBlendType(t0, 1)), float(landBlendType(t0, 2))), bOp, roadFull, rOp);
+`;
+/** The land composite on grass weights of what CELL_READ found. */
+const BLEND_CALL = `grassGroundBlend(float(h & 31u), vec3(float(landBlendType(t0, 0)), float(landBlendType(t0, 1)), float(landBlendType(t0, 2))), bOp, roadFull, rOp)`;
+const GROUND = `vec2 grassGround(float slot1, float cellXY, vec2 fr) {
+  int blk = int(slot1 + 0.5) - 1;
+  int side = int(blockOffset(blk).w + 0.5);
+  if (side == 0) return vec2(-1.0);
+${CELL_READ}  return ${BLEND_CALL};
 }
 `;
+
+/**
+ * `drawnGround(slot1, cellXY, fr, pick, vType, ty, layer, ro, dc)`: WHAT the land draws at that point, from the same read as `grassGround` (ground cover, shaders/groundCover.ts). `ty` is the land type picked
+ * at the point before any road (`pick` 0..1 chooses across a blend, by the overlays' opacities; a full-road cell keeps `vType`, the nearest corner's), `layer` its texture layer in the terrain array (the road's
+ * where the road is drawn, `ro` above 0.8; -1 = unknown), `ro` the drawn road's opacity and `dc` what `grassGround` returns. Without cell layers: `vType`, -1, 0 and (-1, -1).
+ */
+export const GLSL_DRAWN_GROUND = `void drawnGround(float slot1, float cellXY, vec2 fr, float pick, float vType, out float ty, out float layer, out float ro, out vec2 dc) {
+  ty = vType; layer = -1.0; ro = 0.0; dc = vec2(-1.0);
+  if (slot1 < 0.5) return;
+  int blk = int(slot1 + 0.5) - 1;
+  int side = int(blockOffset(blk).w + 0.5);
+  if (side == 0) return;
+${CELL_READ}  dc = ${BLEND_CALL};
+  ro = max(roadFull, max(rOp.x, rOp.y));
+  if (roadFull > 0.5) { layer = float(t0.z >> 16) - 1.0; return; }
+  ty = float(h & 31u); layer = float(t0.w & 0xffffu) - 1.0;
+  for (int i = 2; i >= 0; i--) {
+    if (pick < smoothstep(0.3, 0.7, bOp[i])) { ty = float(landBlendType(t0, i)); layer = float(landBlendTex(t0, i)) - 1.0; break; }
+  }
+  if (ro > 0.8) layer = float(t0.z >> 16) - 1.0;
+}
+`;
+
+/** The vertex densities' bilinear mix, the fallback of a cell with no layers. */
+export const GLSL_GRASS_BILINEAR = `mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.x), fr.y)`;
+/** A cell of one terrain type all over and no road: its density is the vertex density. */
+export const GLSL_GRASS_PLAIN = `vSW.w == vSE.w && vSW.w == vNW.w && vSW.w == vNE.w && vSW.z + vSE.z + vNW.z + vNE.z == 0.0`;
+/** The density of a blend cell from the land composite's (density, cover) in `g`. */
+export const grassGatedDensity = (g: string): string => `${g}.x * grassCoverGate(${g}.y)`;
 
 /**
  * `grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr)`: the probability scale of a blade at the fraction `fr` of the window cell whose corner vertices are vSW.. (g_vtx: x height, y density, z road, w type) and
@@ -144,13 +177,13 @@ const GROUND = `vec2 grassGround(float slot1, float cellXY, vec2 fr) {
  * (cell.z 0) or no layers keeps the old bilinear vertex density.
  */
 const KEEP = `float grassGroundKeep(vec4 vSW, vec4 vSE, vec4 vNW, vec4 vNE, vec4 cell, vec2 fr) {
-  bool plain = vSW.w == vSE.w && vSW.w == vNW.w && vSW.w == vNE.w && vSW.z + vSE.z + vNW.z + vNE.z == 0.0;
+  bool plain = ${GLSL_GRASS_PLAIN};
   if (plain) return vSW.y;
   if (cell.z > 0.5) {
     vec2 g = grassGround(cell.z, cell.w, fr);
-    if (g.x >= 0.0) return g.x * grassCoverGate(g.y);
+    if (g.x >= 0.0) return ${grassGatedDensity('g')};
   }
-  return mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.x), fr.y);
+  return ${GLSL_GRASS_BILINEAR};
 }
 `;
 

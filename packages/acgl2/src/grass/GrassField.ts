@@ -70,7 +70,7 @@ export class GrassField implements GrassFieldApi {
     return true;
   }
 
-  /** Read world vertex (vx, vz) from the block that owns it, or (on a shared edge) the neighbour that is loaded. An unloaded vertex is flat, bare, no road, and returns false. */
+  /** Read world vertex (vx, vz) from the block that owns it, or (on a shared edge) the neighbour that is loaded. An unloaded vertex is flat, bare, no road, of no terrain type (-1), and returns false. */
   private packVertex(src: GrassTerrainSource, vx: number, vz: number, o: number): boolean {
     const d = this.data;
     const bx0 = Math.floor(vx / BV), bz0 = Math.floor(vz / BV);
@@ -99,7 +99,7 @@ export class GrassField implements GrassFieldApi {
         return true;
       }
     }
-    d[o] = 0; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = 0;
+    d[o] = 0; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = -1; // not 0, which is a terrain type (bare rock's list holds it)
     return false;
   }
 
