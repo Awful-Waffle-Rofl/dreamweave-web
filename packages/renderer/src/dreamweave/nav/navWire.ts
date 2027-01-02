@@ -33,6 +33,16 @@ export enum NavOp { Subscribe = 0, Start = 1, Stop = 2, StartGuide = 3 }
 /** The indicator of a StartGuide (a kill task's route) and of its answers. */
 export const KILL_TASK_NAV_INDICATOR = 6;
 
+/** A bend of the walk to a step's place: a full outdoor cell id and landblock-local metres. A bend has no height. */
+export interface NavVia {
+  readonly cell: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** The one list of every step with a straight walk. */
+export const NO_VIAS: readonly NavVia[] = Object.freeze([]);
+
 export interface NavStep {
   kind: NavStepKind;
   /** NavStepFlag bits. */
@@ -52,6 +62,11 @@ export interface NavStep {
   toY: number;
   toZ: number;
   label: string;
+  /**
+   * The bends of the walk to this step's place, in walking order, without either end: previous landing -> vias -> cell/x/y.
+   * The parser always sets it (NO_VIAS for a straight walk); absent only in a step built by hand.
+   */
+  vias?: readonly NavVia[];
 }
 
 export interface NavRouteMsg {
@@ -80,6 +95,12 @@ const MAX_STEPS = 16;
 const MAX_INDICATOR = 5;
 /** The longest guide id a StartGuide carries, in UTF-8 bytes. */
 export const MAX_GUIDE_ID_BYTES = 48;
+/** The most bends one step carries. */
+export const MAX_VIAS = 16;
+/** A via: cell u32, x f32, y f32. */
+const VIA_BYTES = 12;
+/** Outdoor (land) cells are 1 to 64 in the low word; 0x100 and up are indoor. */
+const MAX_OUTDOOR_CELL = 0x40;
 const KIND_NAMES: Record<number, NavRouteMsg['kind']> = { 0: 'snapshot', 1: 'cleared', 2: 'disabled', 3: 'pending' };
 
 const bad = (reason: NavWireErrorReason, detail: string): { ok: false; error: NavWireError } => ({ ok: false, error: { reason, detail } });
@@ -137,6 +158,7 @@ function parse(bytes: Uint8Array): NavRouteParse {
     } catch {
       return bad('utf8', `entry ${i}: invalid UTF-8`);
     }
+    const vias = parseVias(dv, labelAt + 2 + labelLen, end);
     steps.push({
       kind: stepKind,
       flags: dv.getUint8(start + 1),
@@ -151,10 +173,32 @@ function parse(bytes: Uint8Array): NavRouteParse {
       toY: dv.getFloat32(start + 32, true),
       toZ: dv.getFloat32(start + 36, true),
       label,
+      vias,
     });
     pos = end; // skips any unknown trailing bytes inside the entry
   }
   return { ok: true, msg: { kind, indicator, serverNowUnix, current, reason, requestId, steps } };
+}
+
+/**
+ * The optional block after the label, inside the entry: viaCount u8, then viaCount times cell u32, x f32, y f32. Anything off
+ * (no block, a count of 0 or over 16, a block the entry cannot hold, a number that is not finite, a cell that is not outdoor)
+ * means no vias for this step: never an error for the route. Bytes after the block are a later version's.
+ */
+function parseVias(dv: DataView, at: number, end: number): readonly NavVia[] {
+  if (at >= end) return NO_VIAS;
+  const count = dv.getUint8(at);
+  if (count < 1 || count > MAX_VIAS || at + 1 + count * VIA_BYTES > end) return NO_VIAS;
+  const vias: NavVia[] = [];
+  for (let i = 0, pos = at + 1; i < count; i++, pos += VIA_BYTES) {
+    const cell = dv.getUint32(pos, true) >>> 0;
+    const x = dv.getFloat32(pos + 4, true);
+    const y = dv.getFloat32(pos + 8, true);
+    const low = cell & 0xffff;
+    if (low < 1 || low > MAX_OUTDOOR_CELL || !Number.isFinite(x) || !Number.isFinite(y)) return NO_VIAS;
+    vias.push({ cell, x, y });
+  }
+  return vias;
 }
 
 /** Whether a StartGuide can carry `guideId`: 1 to 48 bytes of UTF-8. */

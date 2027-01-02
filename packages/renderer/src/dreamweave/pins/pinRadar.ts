@@ -99,7 +99,7 @@ function appendTargetDot(
   const dx = landblockX(pin.cellId) * 192 + pin.x - viewer.x;
   const dz = viewer.z - (landblockY(pin.cellId) * 192 + pin.y);
   const d = t.dot;
-  const metres = Math.round(Math.hypot(dx, pin.z - viewer.y, dz));
+  const metres = Math.round(Math.hypot(dx, pin.z - viewer.y, dz) + (pin.beyondM ?? 0));
   if (t.metres !== metres) { t.metres = metres; d.label = formatPinDistance(metres); }
   d.dx = dx; d.dz = dz;
   d.name = pin.label;
@@ -125,7 +125,7 @@ export function appendNavRadarDot(
   const dx = landblockX(w.cell) * 192 + w.x - viewer.x;
   const dz = viewer.z - (landblockY(w.cell) * 192 + w.y);
   const d = navDot ??= { dx: 0, dz: 0, dy: 0, color: NAV_COLOR, guid: 0, shape: RadarBlipShape.AllegianceMember, name: '' };
-  const metres = Math.round(Math.hypot(dx, w.z - viewer.y, dz));
+  const metres = Math.round(Math.hypot(dx, w.z - viewer.y, dz) + w.beyond);
   if (navLabelMetres !== metres) { navLabelMetres = metres; d.label = formatDistance(metres); }
   d.dx = dx; d.dz = dz; d.dy = 0;
   d.color = NAV_COLOR;

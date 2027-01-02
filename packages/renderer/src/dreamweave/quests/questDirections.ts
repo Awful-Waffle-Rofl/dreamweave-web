@@ -82,11 +82,12 @@ export function legPin(w: NavWaypoint): TrackerPin {
   return {
     mode: w.dungeon ? 'indoor' : 'beam', gated: false, routeWaypoint: true, otherRealm: false,
     cellId: w.cell >>> 0, x: w.x, y: w.y, z: w.z, realmId: w.step.realm, label: w.step.label, place: '',
+    ...(w.beyond > 0 ? { beyondM: w.beyond } : {}), // only at a walk's bend
   };
 }
 
 export const samePin = (a: TrackerPin, b: TrackerPin): boolean =>
-  a.mode === b.mode && a.cellId === b.cellId && a.x === b.x && a.y === b.y && a.z === b.z && a.realmId === b.realmId && a.label === b.label;
+  a.mode === b.mode && a.cellId === b.cellId && a.x === b.x && a.y === b.y && a.z === b.z && a.realmId === b.realmId && a.label === b.label && (a.beyondM ?? 0) === (b.beyondM ?? 0);
 
 // ---------------------------------------------------------------- the local toggle
 
@@ -125,6 +126,8 @@ export class QuestDirections {
   version = 0;
   private req: DirectionsRequest | null = null;
   private lastPin: TrackerPin | null = null;
+  /** The waypoint `lastPin` was read from (legPin copies nothing else). */
+  private lastWaypoint: NavWaypoint | null = null;
   constructor(private readonly deps: QuestDirectionsDeps) {}
 
   /** Directions are on (asked for and not yet ended). Off at once when another route took over, before any sync has run. */
@@ -255,6 +258,8 @@ export class QuestDirections {
     if (nav.kind !== 'route' || nav.indicator !== QUEST_NAV_INDICATOR) return shown;
     const w = nextWaypoint(nav);
     if (!w) { this.lastPin = null; return shown; }
+    if (w === this.lastWaypoint && this.lastPin) return this.lastPin; // a frame builds nothing while the marker stays
+    this.lastWaypoint = w;
     const next = legPin(w);
     if (this.lastPin && samePin(this.lastPin, next)) return this.lastPin;
     this.lastPin = next;

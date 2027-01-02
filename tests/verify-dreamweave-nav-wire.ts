@@ -53,15 +53,15 @@ describe('nav v1: parse goldens', () => {
       steps: [
         {
           kind: NavStepKind.Recall, flags: NavStepFlag.NoWaypoint | NavStepFlag.ToIndoor, cell: 0xa9b4001c, x: 100.5, y: 50.25, z: 12,
-          realm: 1, distance: 0, toCell: 0x00070145, toX: 70, toY: -85, toZ: 0, label: 'Recall: /dn Drift Network',
+          realm: 1, distance: 0, toCell: 0x00070145, toX: 70, toY: -85, toZ: 0, label: 'Recall: /dn Drift Network', vias: [],
         },
         {
           kind: NavStepKind.Portal, flags: NavStepFlag.Indoor, cell: 0x00070145, x: 60, y: -80, z: 0,
-          realm: 1, distance: 10, toCell: 0xa9b4001c, toX: 96, toY: 48, toZ: 12, label: 'Take Portal to Holtburg',
+          realm: 1, distance: 10, toCell: 0xa9b4001c, toX: 96, toY: 48, toZ: 12, label: 'Take Portal to Holtburg', vias: [],
         },
         {
           kind: NavStepKind.Walk, flags: 0, cell: 0xa9b4001c, x: 100.5, y: 50.25, z: 12,
-          realm: 1, distance: 4.5, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Walk to Pin 2',
+          realm: 1, distance: 4.5, toCell: 0, toX: 0, toY: 0, toZ: 0, label: 'Walk to Pin 2', vias: [],
         },
       ],
     });

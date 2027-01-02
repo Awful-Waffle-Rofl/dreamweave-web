@@ -160,9 +160,17 @@ export function airborneReferenceY(airborne: boolean, airborneBaseY: number, off
  * than 1 m above the feet is a floor over the body, not one it stands on or a
  * ramp under it. Without this, searching the floor from the feet would land a
  * high jump on the floor above.
+ *
+ * BUG.jump-false-ceiling - the floor search also answers with a floor ABOVE
+ * the height it starts from (getFloorHeight's nearest floor reaches 2 m up).
+ * The head has not met that one yet: the rise goes on until it does.
+ * `fromFeetY` is where the feet were before this frame's rise: a floor the head
+ * passed on the way is over the body too, however far a long frame took it.
  */
-export function headroomClamp(feetY: number, velocityY: number, floorAtHead: number | null, height: number): { feetY: number; velocityY: number; hit: boolean } {
-  if (velocityY <= 0 || floorAtHead === null || floorAtHead <= feetY + 1) return { feetY, velocityY, hit: false };
+export function headroomClamp(feetY: number, velocityY: number, floorAtHead: number | null, height: number, fromFeetY = feetY): { feetY: number; velocityY: number; hit: boolean } {
+  if (velocityY <= 0 || floorAtHead === null || floorAtHead > feetY + height) return { feetY, velocityY, hit: false };
+  const passedThisFrame = floorAtHead >= fromFeetY + height;
+  if (floorAtHead <= feetY + 1 && !passedThisFrame) return { feetY, velocityY, hit: false };
   return { feetY: Math.min(feetY, floorAtHead - height), velocityY: 0, hit: true };
 }
 
@@ -211,7 +219,7 @@ export function advanceAirborneFrame(
   }
   if (out.velocityY > 0 && around.floorAtHead) {
     const feet = airborneBaseY + out.offsetY;
-    const c = headroomClamp(feet, out.velocityY, around.floorAtHead(feet + around.height), around.height);
+    const c = headroomClamp(feet, out.velocityY, around.floorAtHead(feet + around.height), around.height, airborneBaseY + offsetY);
     if (c.hit) { out.offsetY = c.feetY - airborneBaseY; out.velocityY = c.velocityY; out.ceilingHit = true; }
   }
   return out;

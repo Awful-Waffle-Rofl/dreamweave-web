@@ -69,6 +69,8 @@ export class QuestDirectionMarker {
   private lastDist = NaN;
   private active = false;
   private dist = 0;
+  /** Metres of walk past the marker (TrackerPin.beyondM): shown in its distance, never in whether it hides. */
+  private beyond = 0;
   private lastRot = NaN;
   private pin: TrackerPin | null = null;
   private world: Vec3 = { x: 0, y: 0, z: 0 };
@@ -106,6 +108,7 @@ export class QuestDirectionMarker {
     const w = this.world;
     this.dist = Math.hypot(w.x - viewer.x, w.y - viewer.y, w.z - viewer.z);
     if (!questDirectionWanted(this.dist)) { this.hide(); return; }
+    this.beyond = pin!.beyondM ?? 0;
     this.active = true;
   }
 
@@ -116,7 +119,7 @@ export class QuestDirectionMarker {
     worldToViewInto(this.view, camera, w.x, w.y + QUEST_DIRECTION_LIFT, w.z);
     const pe = camera.projection;
     const p = placeDirection(this.view.x, this.view.y, this.view.z, pe[0]!, pe[5]!, width, height, this.look.inset, this.out, QUEST_DIRECTION_EDGE_INSET);
-    this.apply(p, this.dist);
+    this.apply(p, this.dist + this.beyond);
   }
 
   private ensureDom(): boolean {

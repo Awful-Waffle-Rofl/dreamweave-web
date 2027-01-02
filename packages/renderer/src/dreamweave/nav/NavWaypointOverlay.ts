@@ -133,7 +133,7 @@ export class NavWaypointOverlay {
   }
 
   private drawLabel(w: NavWaypoint, distance: number, camDist: number): void {
-    const key = quantiseNavDistance(distance);
+    const key = quantiseNavDistance(distance + w.beyond); // the metres left along the walk, not only to the marker
     if (key !== this.labelKey || w !== this.labelFor) {
       this.labelKey = key;
       this.labelFor = w;

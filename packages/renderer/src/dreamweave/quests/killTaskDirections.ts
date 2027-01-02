@@ -16,7 +16,7 @@ import { navClearedText } from './questsPinsModel.js';
 import type { KillTaskRow, KillTaskState, TrackerPin } from './questTracker.js';
 import type { NavState } from '../nav/navStore.js';
 import { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, KILL_TASK_NAV_INDICATOR, NavClearReason } from '../nav/navWire.js';
-import { nextWaypoint, routeEnd } from '../nav/navWaypoint.js';
+import { nextWaypoint, routeEnd, type NavWaypoint } from '../nav/navWaypoint.js';
 
 export interface KillTaskDirectionsDeps {
   /** The kill task rows (killTaskStore.ts). */
@@ -51,6 +51,8 @@ export class KillTaskDirections {
   private seen: NavState = NONE;
   /** The route state `leg` was read from. */
   private legFor: NavState | null = null;
+  /** The waypoint `leg` was read from: it moves on along a walk's bends while the route state does not. */
+  private legAt: NavWaypoint | null = null;
   private leg: TrackerPin | null = null;
   private lastPin: TrackerPin | null = null;
   private box: LegBoxView | null = null;
@@ -107,11 +109,15 @@ export class KillTaskDirections {
    */
   pin(): TrackerPin | null {
     const s = this.state();
-    if (s.kind === 'route' && s !== this.legFor && isKillTaskRoute(s)) {
-      this.legFor = s;
-      const w = nextWaypoint(s) ?? routeEnd(s);
-      const next = w ? legPin(w) : null;
-      if (!next || !this.leg || !samePin(this.leg, next)) this.leg = next;
+    if (s.kind === 'route' && isKillTaskRoute(s)) {
+      const at = nextWaypoint(s);
+      if (s !== this.legFor || at !== this.legAt) {
+        this.legFor = s;
+        this.legAt = at;
+        const w = at ?? routeEnd(s);
+        const next = w ? legPin(w) : null;
+        if (!next || !this.leg || !samePin(this.leg, next)) this.leg = next;
+      }
     }
     const pin = isKillTaskRoute(s) ? this.leg : null;
     if (pin !== this.lastPin) { this.lastPin = pin; this.pinVersion++; }
