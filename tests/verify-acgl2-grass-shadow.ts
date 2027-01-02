@@ -23,6 +23,11 @@ import { prePatchGrass } from './_harness/prePatchGrass.ts';
 import { preGlowGrass } from './_harness/preGlowGrass.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 import { lookOfProgram } from './_harness/acgl2Looks.ts';
+import { PLANT_BAKE_PER_FRAME } from '../packages/acgl2/src/grass/PlantPictures.js';
+import { PLANT_LAYERS } from '../packages/acgl2/src/shaders/plantPictures.js';
+
+/** The frames ground cover (the default look) takes to draw its plant pictures; it draws nothing before. */
+const BAKE_FRAMES = Math.ceil(PLANT_LAYERS / PLANT_BAKE_PER_FRAME);
 
 /** The glow edits (all four vertex stages), then the cards-in-patches edits (only the card vertex carries them): undone before every other helper. */
 const unpatched = (name: string, vertex: string): string => { const v = preGlowGrass(vertex); return name === 'grassCard' ? prePatchGrass(v) : v; };
@@ -130,7 +135,7 @@ describe('what the renderer hands the GL', () => {
   /** Frames until the grass has linked and drew; returns the rig. */
   function ready(g: GrassInput, withReceiver = true): Rg {
     const r = rig();
-    for (let i = 0; i < 4; i++) one(r, g, withReceiver);
+    for (let i = 0; i < 4 + BAKE_FRAMES; i++) one(r, g, withReceiver);
     expect(r.a.grassStats?.instances ?? 0).toBeGreaterThan(0);
     return r;
   }
@@ -291,7 +296,8 @@ describe('what the renderer hands the GL', () => {
       const g = grassInputForStyle(s, { ...GRASS_DEFAULTS, timeSec: 1 });
       g.receiveShadow = true;
       const r = ready(g);
-      for (const name of (r.a as unknown as { grassProgramNames: string[] }).grassProgramNames) {
+      for (const look of (r.a as unknown as { grassProgramNames: string[] }).grassProgramNames) {
+        const name = look === 'grassCover' ? 'grassPlace' : look; // ground cover's receiver is in its capture; the draw reads the light from the record
         const log = one(r, g, true);
         const w = shAWrites(log, handleOf(r, name), log.length);
         expect(w.length, `style ${s} ${name}`).toBeGreaterThan(0);

@@ -15,6 +15,11 @@ import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../pack
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { GLOW_LINE_ROOT, GLOW_LINE_SHELL, preGlowGrass } from './_harness/preGlowGrass.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
+import { PLANT_BAKE_PER_FRAME } from '../packages/acgl2/src/grass/PlantPictures.js';
+import { PLANT_LAYERS } from '../packages/acgl2/src/shaders/plantPictures.js';
+
+/** The frames ground cover (the default look) takes to draw its plant pictures; it draws nothing before. */
+const BAKE_FRAMES = Math.ceil(PLANT_LAYERS / PLANT_BAKE_PER_FRAME);
 
 const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'land')!;
 const count = (s: string, piece: string): number => s.split(piece).length - 1;
@@ -100,7 +105,7 @@ describe('what the renderer hands the GL', () => {
       const g = style === undefined ? { ...GRASS_DEFAULTS, timeSec: 1 } : grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 1 });
       const r = rig();
       r.a.glow.setBlock(1, new Float64Array([...LAMP, 1, 0.6, 0.3, 9]));
-      for (let i = 0; i < 4; i++) one(r, g, 0.8);
+      for (let i = 0; i < 4 + BAKE_FRAMES; i++) one(r, g, 0.8);
       const start = r.fake.log.length;
       const log = one(r, g, 0.8);
       const at = log.findIndex((c) => c.name === 'drawArraysInstanced');

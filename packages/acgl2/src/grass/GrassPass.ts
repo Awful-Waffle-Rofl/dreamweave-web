@@ -11,6 +11,9 @@
  * done in doubles here, so big world coordinates never reach float32 and a blade's hash stays the same as the camera moves. `draw` (in `drawOpaque`, after the opaque world and before the contact
  * shadows) binds the pipeline, uploads the `Grass` block only when the window changed (or after a context loss), writes the uniforms and issues the one `drawArraysInstanced`.
  *
+ * Ground cover (program `grassCover`, shaders/groundCover.ts) is three programs: `stage` first has the plant pictures drawn, a few a frame (grass/PlantPictures.ts; nothing of the look draws until they are all
+ * there); `draw` then works every plant out once into a buffer (`grassPlace`, grass/CoverCapture.ts) and draws that buffer with one instanced draw (`grassCover`). A throw in either is the owner's to catch.
+ *
  * Off = nothing: no input to `stage` (or a failed program) means `n` stays 0 and `draw` returns before it binds a program, a buffer, a VAO or any state. The owner (`Acgl2`) does not even
  * make this object until a frame asks.
  *
@@ -32,6 +35,9 @@ import { GRASS_I, GRASS_MAX_INSTANCES, GRASS_U, GRASS_VERTS_PER_BLADE } from '..
 import { GRASS_S, GRASS_W, grassBladeVerts, grassCardVerts, grassShellVerts } from '../shaders/grassStyles.js';
 import { writeAnchorRel } from '../anchorRel.js';
 import { uniformOf } from '../gl/Locations.js';
+import { PLANT_PICTURE_UNIT } from '../gl/Units.js';
+import { CoverCapture } from './CoverCapture.js';
+import { PlantPictures } from './PlantPictures.js';
 
 /** The lowest density the pass honours (blades per square metre): a knob of 0 or less would otherwise make an infinite spacing. */
 export const GRASS_MIN_DENSITY = 0.05;
@@ -40,6 +46,9 @@ export const GRASS_MIN_RADIUS_M = 1;
 /** The widest lattice side: 2 * maxHalf + 1 <= sqrt(GRASS_MAX_INSTANCES). */
 const MAX_HALF = Math.floor((Math.floor(Math.sqrt(GRASS_MAX_INSTANCES)) - 1) / 2);
 
+/** A program the pass asks its owner for: a look's own (`grassCover` is the draw of ground cover), ground cover's capture, or its picture bake. */
+export type GrassProgramName = GrassStyleProgram | 'grassPlace' | 'grassBake';
+
 export interface GrassDeps {
   gl: WebGL2RenderingContext;
   cache: GlStateCache;
@@ -47,7 +56,7 @@ export interface GrassDeps {
   /** The terrain window (GrassField, or a test's stand-in): repacked in `stage`, uploaded in `draw` when it changed. */
   field: GrassFieldApi;
   /** The linked grass program of that name (default `grass`; replaced when the context is restored), or null while it is not linked. */
-  program(name?: GrassStyleProgram): LinkedProgram | null;
+  program(name?: GrassProgramName): LinkedProgram | null;
   /** Bind the Frame block (the world's uniform buffers). */
   bindFrame(): void;
 }
@@ -83,7 +92,9 @@ const GRASS_ANY_HEIGHT_M = 100_000;
 
 const clamp01 = (v: number): number => (v > 0 ? (v < 1 ? v : 1) : 0);
 
-const progIndex = (p: GrassStyleProgram): number => (p === 'grass' ? 0 : p === 'grassBlade' ? 1 : p === 'grassCard' ? 2 : 3);
+/** Where each program the pass binds keeps its pipelines and uniform locations. Every name is listed: a new one does not compile until it has a slot of its own. (`grassBake` is bound by PlantPictures.) */
+const PROG_SLOT: Readonly<Record<Exclude<GrassProgramName, 'grassBake'>, number>> = { grass: 0, grassBlade: 1, grassCard: 2, grassShell: 3, grassCover: 4, grassPlace: 5 };
+const PROG_SLOTS = Object.keys(PROG_SLOT).length;
 
 /** One draw of a frame: its lattice (u_gI, u_g), the style uniforms (u_gW, u_gS; written only for a styled draw), and what to submit. */
 interface Layer {
@@ -126,9 +137,15 @@ export class GrassPass {
   private vao: WebGLVertexArrayObject | null = null;
   private ubo: WebGLBuffer | null = null;
   /** The pipelines by program (index) and alpha-to-coverage (0 = off, 1 = on), rebuilt only when that program's handle changes. */
-  private readonly pipes: Array<ExecPipeline | null> = [null, null, null, null, null, null, null, null];
-  private readonly pipeProg: Array<WebGLProgram | null> = [null, null, null, null, null, null, null, null];
-  private readonly locs: Array<Locs | null> = [null, null, null, null];
+  private readonly pipes: Array<ExecPipeline | null> = new Array<ExecPipeline | null>(PROG_SLOTS * 2).fill(null);
+  private readonly pipeProg: Array<WebGLProgram | null> = new Array<WebGLProgram | null>(PROG_SLOTS * 2).fill(null);
+  private readonly locs: Array<Locs | null> = new Array<Locs | null>(PROG_SLOTS).fill(null);
+  /** Ground cover's pictures and capture: made on the first frame that stages the look, kept through a look switch, freed by `dispose`. */
+  private pictures: PlantPictures | null = null;
+  private capture: CoverCapture | null = null;
+  /** The points of the capture being run, and the draw it runs (one function, made once: a closure a frame would be a per-frame allocation). */
+  private capturePoints = 0;
+  private readonly drawPoints = (): void => { const gl = this.d.gl; gl.drawArrays(gl.POINTS, 0, this.capturePoints); this.d.cache.note(); };
   /** Block uploads since creation (tests). */
   uploads = 0;
 
@@ -180,7 +197,8 @@ export class GrassPass {
     s[GRASS_S.pairs] = d.pairs; s[GRASS_S.tuftMin] = d.tuftMin; s[GRASS_S.tuftMax] = d.tuftMax;
     s[GRASS_S.curve] = d.curve; s[GRASS_S.tipFade] = clamp01(d.tipFade); s[GRASS_S.heightVar] = d.heightVar; s[GRASS_S.jitter] = d.colorJitter;
     s[GRASS_S.patchPeriod] = d.patchPeriodM; s[GRASS_S.patchLow] = d.patchLow; s[GRASS_S.patchHigh] = d.patchHigh;
-    if (d.program === 'grassCard') {
+    if (d.program === 'grassCard' || d.program === 'grassCover') {
+      if (d.program === 'grassCover') s[GRASS_S.coverFar] = d.coverFarM;
       s[GRASS_S.k0] = d.cardQuads; s[GRASS_S.k1] = d.cardWidthM; s[GRASS_S.k2] = d.cardBlades;
       s[GRASS_S.varyHeight] = d.varyHeight; s[GRASS_S.varyPeriod] = d.varyPeriodM; s[GRASS_S.varyShift] = d.varyShiftM; s[GRASS_S.varyPull] = d.varyPull; // over the patch slots, which the card program does not read
     }
@@ -230,6 +248,7 @@ export class GrassPass {
         if (d2.program !== 'grass') { this.stageStyled(this.layers[1]!, d2, null, cam, def); this.layerCount = 2; }
       }
     }
+    if (l0.prog === 'grassCover' && !this.picturesReady()) return 0; // staged, and nothing to draw: `n` stays 0 until the pictures are all there
     for (let k = 0; k < this.layerCount; k++) { const l = this.layers[k]!; this.n += l.n; if (l.soft) this.soft = true; }
     return this.n;
   }
@@ -250,9 +269,18 @@ export class GrassPass {
     this.fillLattice(l, lat, cam, Math.floor(this.ctr[0] / sp) | 0, Math.floor(this.ctr[2] / sp) | 0);
     this.fillStyle(l, d);
     l.prog = d.program; l.styled = true;
-    l.soft = d.program === 'grassCard' || d.tipFade > 0;
+    const cards = d.program === 'grassCard' || d.program === 'grassCover';
+    l.soft = cards || d.tipFade > 0;
     if (shell) { l.n = Math.max(1, Math.floor(d.shells)); l.verts = grassShellVerts(lat.side); }
-    else { l.n = lat.side * lat.side; l.verts = d.program === 'grassCard' ? grassCardVerts(d) : grassBladeVerts(d); }
+    else { l.n = lat.side * lat.side; l.verts = cards ? grassCardVerts(d) : grassBladeVerts(d); }
+  }
+
+  /** Draw some more of the plant pictures, if any are missing. True once all are there. */
+  private picturesReady(): boolean {
+    const bake = this.d.program('grassBake');
+    if (!bake) return false;
+    this.pictures ??= new PlantPictures(this.d);
+    return this.pictures.step(bake);
   }
 
   private build(): void {
@@ -265,8 +293,8 @@ export class GrassPass {
     this.dirty = true;
   }
 
-  private pipelineFor(prog: LinkedProgram, p: GrassStyleProgram, a2c: boolean): ExecPipeline {
-    const k = progIndex(p) * 2 + (a2c ? 1 : 0);
+  private pipelineFor(prog: LinkedProgram, p: keyof typeof PROG_SLOT, a2c: boolean): ExecPipeline {
+    const k = PROG_SLOT[p] * 2 + (a2c ? 1 : 0);
     const have = this.pipes[k];
     if (have && this.pipeProg[k] === prog.handle) return have;
     const gl = this.d.gl;
@@ -277,8 +305,8 @@ export class GrassPass {
       : { program: prog, blend: null, depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: false, colorWrite: true, pass: 0 };
   }
 
-  private locsFor(prog: LinkedProgram, p: GrassStyleProgram): Locs {
-    const k = progIndex(p);
+  private locsFor(prog: LinkedProgram, p: keyof typeof PROG_SLOT): Locs {
+    const k = PROG_SLOT[p];
     let c = this.locs[k] ?? null;
     if (c && c.handle === prog.handle) return c;
     const gl = this.d.gl;
@@ -308,30 +336,61 @@ export class GrassPass {
       const mode = l.soft ? (samples >= 2 ? 1 : 2) : 0;
       const a2c = mode === 1;
       if (l.soft) { this.edge = a2c ? 'a2c' : 'dither'; anyA2c = anyA2c || a2c; }
-      this.d.executor.applyPipeline(this.pipelineFor(prog, l.prog, a2c));
-      cache.bindVertexArray(this.vao);
-      cache.bindBufferBase(UBO_BINDING_GRASS, this.ubo);
-      if (this.dirty) {
-        gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.ubo);
-        gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, this.d.field.data);
-        cache.note(2);
-        this.dirty = false;
-        this.uploads++;
+      if (l.styled) l.sty[GRASS_S.alphaMode] = mode;
+      if (l.prog === 'grassCover') {
+        const place = this.d.program('grassPlace');
+        if (!place) continue;
+        this.captureCover(l, place);
+        this.d.executor.applyPipeline(this.pipelineFor(prog, l.prog, a2c));
+        cache.bindVertexArray(this.capture!.vao);
+        cache.bindTextureArray(PLANT_PICTURE_UNIT, this.pictures!.texture);
+        this.uniforms(l, this.locsFor(prog, l.prog));
+      } else {
+        this.d.executor.applyPipeline(this.pipelineFor(prog, l.prog, a2c));
+        cache.bindVertexArray(this.vao);
+        this.bindBlock();
+        this.uniforms(l, this.locsFor(prog, l.prog));
       }
-      const c = this.locsFor(prog, l.prog);
-      if (l.styled) {
-        l.sty[GRASS_S.alphaMode] = mode;
-        gl.uniform4iv(c.w, l.win);
-        gl.uniform4fv(c.s, l.sty);
-      }
-      gl.uniform4iv(c.i, l.ints);
-      gl.uniform4fv(c.g, l.uni);
-      cache.note(2);
       cache.drawArraysInstanced(l.prog === 'grassShell' ? gl.TRIANGLES : gl.TRIANGLE_STRIP, 0, l.verts, l.n);
       this.draws++;
     }
     if (anyA2c) cache.setAlphaToCoverage(false); // a state of the draw: nothing after this one asked for it
     return this.draws;
+  }
+
+  /** Bind the `Grass` block and upload the window into it if it changed. */
+  private bindBlock(): void {
+    const gl = this.d.gl, cache = this.d.cache;
+    cache.bindBufferBase(UBO_BINDING_GRASS, this.ubo);
+    if (!this.dirty) return;
+    gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.ubo);
+    gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, this.d.field.data);
+    cache.note(2);
+    this.dirty = false;
+    this.uploads++;
+  }
+
+  /** The layer's uniforms on the current program; a location the program does not have is null and GL ignores it. */
+  private uniforms(l: Layer, c: Locs): void {
+    const gl = this.d.gl;
+    if (l.styled) {
+      gl.uniform4iv(c.w, l.win);
+      gl.uniform4fv(c.s, l.sty);
+    }
+    gl.uniform4iv(c.i, l.ints);
+    gl.uniform4fv(c.g, l.uni);
+    this.d.cache.note(2);
+  }
+
+  /** Ground cover, first half: work out every plant of the lattice once into the record buffer (the rasteriser off). */
+  private captureCover(l: Layer, place: LinkedProgram): void {
+    const capture = this.capture ??= new CoverCapture(this.d);
+    capture.ensure(l.n);
+    this.d.executor.applyPipeline(this.pipelineFor(place, 'grassPlace', false));
+    this.bindBlock();
+    this.uniforms(l, this.locsFor(place, 'grassPlace'));
+    this.capturePoints = l.n;
+    capture.run(this.drawPoints);
   }
 
   /** This frame's draw is skipped on purpose (the indoor split): nothing is drawn, and the counters say so. */
@@ -340,8 +399,9 @@ export class GrassPass {
   /** The context was lost and restored: the GL objects are gone, the next draw rebuilds them and uploads the window again. */
   contextLost(): void {
     this.vao = this.ubo = null;
-    for (let k = 0; k < 8; k++) { this.pipes[k] = null; this.pipeProg[k] = null; }
-    for (let k = 0; k < 4; k++) this.locs[k] = null;
+    this.pipes.fill(null); this.pipeProg.fill(null); this.locs.fill(null);
+    this.pictures?.contextLost();
+    this.capture?.contextLost();
     this.dirty = true;
     this.n = 0; this.layerCount = 0; this.soft = false;
   }
@@ -350,6 +410,9 @@ export class GrassPass {
     const gl = this.d.gl;
     if (this.ubo) { this.d.cache.bindBufferBase(UBO_BINDING_GRASS, null); gl.deleteBuffer(this.ubo); }
     if (this.vao) { this.d.cache.bindVertexArray(null); gl.deleteVertexArray(this.vao); }
+    this.capture?.dispose();
+    this.pictures?.dispose();
+    this.capture = null; this.pictures = null;
     this.contextLost();
   }
 }

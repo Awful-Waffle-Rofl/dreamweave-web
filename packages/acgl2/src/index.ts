@@ -146,7 +146,9 @@ export * from './grass/contract.js';
 export * from './far/contract.js';
 export type { FarStats } from './far/FarScenery.js';
 export * from './rain/contract.js';
-export { GrassPass, grassLattice, GRASS_MIN_DENSITY, GRASS_MIN_RADIUS_M, type GrassDeps, type GrassLattice } from './grass/GrassPass.js';
+export { GrassPass, grassLattice, GRASS_MIN_DENSITY, GRASS_MIN_RADIUS_M, type GrassDeps, type GrassLattice, type GrassProgramName } from './grass/GrassPass.js';
+export { CoverCapture } from './grass/CoverCapture.js';
+export { COVER_FEEDBACK, COVER_POINT_BYTES, coverDrawSource, coverPlaceSource } from './shaders/groundCover.js';
 export { GRASS_VERTS_PER_BLADE, GRASS_MAX_INSTANCES, grassTerrainHeight } from './shaders/grass.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
 export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
@@ -3285,7 +3287,9 @@ export class Acgl2 {
         // the frame's receiver state when the executor binds it (Executor.programHook -> ShadowPass.armProgram: any program with a `u_shA`), then the span is left.
         const sp = this.grassRecv && gp.stats.instances > 0 ? this.shadowPass : null;
         if (sp !== null) sp.enterWorld();
-        try { gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); } finally { if (sp !== null) sp.leave(); }
+        try { gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); }
+        catch (e) { this.grassFail(`grass draw threw: ${e instanceof Error ? e.message : String(e)}`); } // like a throw in `grassFrame`: the grass is off, the frame goes on
+        finally { if (sp !== null) sp.leave(); }
       } else gp.idle();
     }
     this.contactShadows?.draw(); // Enhanced V3: the blob shadows, over everything opaque, under the alpha list; returns before any GL call when the frame carries none

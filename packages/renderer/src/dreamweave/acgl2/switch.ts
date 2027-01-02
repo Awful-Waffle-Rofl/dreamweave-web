@@ -194,8 +194,8 @@ export interface Acgl2Knobs {
    */
   grass: boolean | number | null;
   /**
-   * Look selector for the passive grass (grassHost.ts, `GRASS_STYLES` in acgl2 grass/contract.ts): `null` (absent, or anything that is not a whole number 0..8) is the shipped look, `GRASS_DEFAULT_STYLE`
-   * (procedural cards in patches); `?acgl2grassstyle=N` (an integer 0..8) selects another look for comparison. Only the programs the selected look draws with are compiled. Read every frame, so the live tool sets
+   * Look selector for the passive grass (grassHost.ts, `GRASS_STYLES` in acgl2 grass/contract.ts): `null` (absent, or anything that is not a whole number 0..9) is the shipped look, `GRASS_DEFAULT_STYLE`
+   * (ground cover: the cards in patches, drawn from plant pictures); `?acgl2grassstyle=N` (an integer 0..9) selects another look for comparison. Only the programs the selected look draws with are compiled. Read every frame, so the live tool sets
    * `__ac.acgl2.knobs.grassStyle` per shot. Only matters while grass is on.
    */
   grassStyle: number | null;

@@ -4,18 +4,24 @@
  * bottom right, top left. From those come the card's root, height, width, facing, lean, colour, light and fade, and each must equal what the capture put into its record. The uniforms of the capture
  * are read back from the card program after GrassPass staged and drew it, so both see one frame. The scene is sloped grassland of three types round the camera under a sun, a lamp and (receiver) a
  * shadow map whose west half is shadowed.
+ *
+ * Last, the draw: the same ground seen from above at 45 degrees through GrassPass, look 8 and look 9 in one pose. Look 9 takes its blades from pictures, so no pixel is compared one to one: both must
+ * cover about the same area, and mostly the same 16 pixel tiles (the same plants in the same places).
  */
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import { ProgramSet, type LinkedProgram } from '../../packages/acgl2/src/gl/ProgramSet.js';
 import { CoverCapture } from '../../packages/acgl2/src/grass/CoverCapture.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
-import { GRASS_CELL_M, GRASS_CELL_OFFSET, GRASS_DEFAULTS, GRASS_WIN_CELLS, GRASS_WIN_VERTS, grassInputForStyle, type GrassBlockTerrain, type GrassTerrainSource } from '../../packages/acgl2/src/grass/contract.js';
+import { GRASS_CELL_M, GRASS_CELL_OFFSET, GRASS_DEFAULTS, GRASS_WIN_CELLS, GRASS_WIN_VERTS, grassInputForStyle, grassProgramsNeeded, type GrassBlockTerrain, type GrassTerrainSource } from '../../packages/acgl2/src/grass/contract.js';
 import { COVER_POINT_BYTES, coverPlaceSource } from '../../packages/acgl2/src/shaders/groundCover.js';
 import { GRASS_ROOT_SINK, grassHash, grassTerrainHeight, grassTerrainSlope, grassU01 } from '../../packages/acgl2/src/shaders/grass.js';
 import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
 
 interface CoverResult { name: string; samples: never[]; ok: boolean; note?: string }
+
+/** Look 9's covered area as a share of look 8's (lowest, highest), near and far, and the share of covered tiles the two must have in common. Measured values are in the scenario notes. */
+const AREA_RATIO = { near: [0.6, 1.1], far: [0.7, 1.1] } as const, TILES_MIN = 0.85;
 
 /** Floats of one captured card vertex: v_rel 3, v_col 3, v_light 3, v_fade 1. */
 const CARD_FLOATS = 10;
@@ -128,6 +134,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       }
     } finally { if (receive) shp.leave(); }
     const words = new Uint32Array(rec.buffer);
+    const styleHeight = (gl.getUniform(card.handle, gl.getUniformLocation(card.handle, 'u_g[2]')!) as Float32Array)[0]!; // GRASS_U.height, as the card program got it
 
     /** The worst difference of each property between record `i` and the card of lattice point `j`; null when exactly one of them is empty. */
     const differences = (i: number, j: number): Record<string, number> | null => {
@@ -146,6 +153,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
         root: worst((c[0]![0]! + c[1]![0]!) / 2 - rec[r]!, (c[0]![2]! + c[1]![2]!) / 2 - rec[r + 2]!, c[0]![1]! + GRASS_ROOT_SINK - rec[r + 1]!),
         height: worst(c[2]![1]! - c[0]![1]! - H),
         width: worst(Math.hypot(ex, ez) - size[1]),
+        style: worst(size[0] - styleHeight),
         facing: worst(ex - Math.cos(yaw) * size[1], ez - Math.sin(yaw) * size[1]),
         lean: worst(c[2]![0]! - c[0]![0]! - lean[0] * H, c[2]![2]! - c[0]![2]! - lean[1] * H),
         colour: worst(c[0]![3]! - rg[0], c[0]![4]! - rg[1], c[0]![5]! - ba[0]),
@@ -154,7 +162,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       };
     };
     // metres for positions (the half floats of the lean and width are good to 2^-11 of the value), linear colour and light
-    const LIMIT: Record<string, number> = { root: 1e-4, height: 1e-4, width: 5e-4, facing: 1e-3, lean: 1e-3, colour: 1e-3, light: 1e-4, fade: 1e-4 };
+    const LIMIT: Record<string, number> = { root: 1e-4, height: 1e-4, width: 5e-4, style: 5e-4, facing: 1e-3, lean: 1e-3, colour: 1e-3, light: 1e-4, fade: 1e-4 };
 
     /** The terrain triangle under record `i`, from the window the card read: its height (camera relative) and slope per metre. */
     const terrain = (i: number): { y: number; slope: [number, number] } => {
@@ -168,7 +176,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       return { y: grassTerrainHeight(sw, nw, se, ne, split, fx, fz) - CAMY, slope: [s[0] / GRASS_CELL_M, s[1] / GRASS_CELL_M] };
     };
 
-    let drawn = 0, empty = 0, disagree = 0, shifted = 0, sloped = 0, leaning = 0, otherWords = 0, ground = 0, slopeOff = 0;
+    let drawn = 0, empty = 0, disagree = 0, shifted = 0, sloped = 0, leaning = 0, otherWords = 0, ground = 0, slopeOff = 0, nearGrow = 0;
     const worst: Record<string, number> = {};
     for (let i = 0; i < points; i++) {
       const d = differences(i, i);
@@ -176,6 +184,7 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
       const r = i * 16;
       if (rec[r + 3]! <= 0) { empty++; if (words.subarray(r, r + 16).some((w) => w !== 0)) otherWords++; continue; }
       drawn++;
+      if (Math.hypot(rec[r]!, rec[r + 2]!) < input.radiusM / 2) nearGrow = Math.max(nearGrow, rec[r + 15]!); // no anchor: the lattice centre is the camera
       for (const [k, v] of Object.entries(d)) worst[k] = Math.max(worst[k] ?? 0, v);
       const slope = halves(words[r + 6]!), want = terrain(i);
       ground = Math.max(ground, Math.abs(want.y - rec[r + 1]!));
@@ -192,7 +201,8 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
     const note = `${drawn} plants, ${empty} empty, of ${points}; worst ${Object.entries(worst).map(([k, v]) => `${k} ${v.toExponential(1)}`).join(', ')}`;
     results.push({ name: `${tag}: a plant in exactly the places where the card program draws one`, samples: [], ok: disagree === 0, note: `${disagree} disagree` });
     results.push({ name: `${tag}: control - plants and empty points both, on slopes and in leaning clumps`, samples: [], ok: drawn > 100 && empty > 50 && sloped > 30 && leaning > 10, note: `${drawn} plants, ${empty} empty, ${sloped} sloped, ${leaning} leaning` });
-    results.push({ name: `${tag}: root, height, width, facing, lean, colour, light and fade are the card program's`, samples: [], ok: drawn > 0 && Object.entries(LIMIT).every(([k, l]) => worst[k]! <= l), note });
+    results.push({ name: `${tag}: root, height, width, style height, facing, lean, colour, light and fade are the card program's`, samples: [], ok: drawn > 0 && Object.entries(LIMIT).every(([k, l]) => worst[k]! <= l), note });
+    results.push({ name: `${tag}: a plant near the centre stores a full grow (above 0.99; the card's fade saturates at 0.5 and cannot tell)`, samples: [], ok: nearGrow > 0.99, note: `${nearGrow.toFixed(4)}` });
     results.push({ name: `${tag}: control - the comparison fails against the neighbouring point`, samples: [], ok: shifted > drawn * 0.8, note: `${shifted} of ${drawn} differ` });
     results.push({ name: `${tag}: the root height and the slope are the terrain triangle's; empty records are all zero, blades carry a white accent and no kind, head or layer`, samples: [], ok: ground < 1e-4 && slopeOff < 1e-3 && otherWords === 0, note: `height ${ground.toExponential(1)}, slope ${slopeOff.toExponential(1)}, ${otherWords} other` });
     records.set(receive, rec);
@@ -208,6 +218,61 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
     }
     results.push({ name: 'ground cover capture with the shadow receiver: control - the plants under the caster are darker in the record and the others are not', samples: [], ok: darker > 30 && same > 30, note: `${darker} darker, ${same} unchanged` });
   }
+  results.push(...drawnAreaCases());
   a.dispose();
   return results;
+
+  /** Look 9 against look 8 in one pose, through GrassPass: the covered area and tiles. */
+  function drawnAreaCases(): CoverResult[] {
+    const SIZE = 256, TILE = 16, C45 = Math.SQRT1_2, K = 1 / 40;
+    canvas.width = SIZE; canvas.height = SIZE;
+    const eye = [BX * 192 + 96, 24, BY * 192 + 96];
+    // x east to screen x, z north and height to screen y (seen from above at 45 degrees), `halfM` metres to the screen edge
+    const drawLook = (style: number, halfM: number): { covered: Uint8Array; n: number; fail: string | null } => {
+      const view = [1 / halfM, 0, 0, 0, 0, C45 / halfM, -K * C45, 0, 0, C45 / halfM, K * C45, 0, 0, 0, 0, 1];
+      const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
+      input.radiusM = 16; input.density = 2; input.wind = 0;
+      const set = new ProgramSet(gl!, a.caps, grassProgramSources(grassProgramsNeeded(input), false));
+      const fail = set.finish();
+      const covered = new Uint8Array(SIZE * SIZE);
+      if (fail !== null) { set.dispose(); return { covered, n: 0, fail }; }
+      const pass = new GrassPass({ gl: gl!, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); } });
+      a.invalidateGlState(); // the scenarios above bind with raw GL: as a host does before a frame
+      for (let i = 0; i < 64 && pass.stage(input, eye, src) === 0; i++); // ground cover draws its pictures first
+      gl!.bindFramebuffer(gl!.FRAMEBUFFER, null); gl!.viewport(0, 0, SIZE, SIZE); gl!.disable(gl!.SCISSOR_TEST); gl!.colorMask(true, true, true, true);
+      gl!.depthMask(true); gl!.clearColor(0, 0, 0, 1); gl!.clearDepth(1); gl!.clear(gl!.COLOR_BUFFER_BIT | gl!.DEPTH_BUFFER_BIT);
+      a.invalidateGlState(); a.cache.resetFrame();
+      a.ubos!.update({ ...frame, view, proj: ident } as never, [0, 0, 0], 1, eye);
+      a.lightTable.reset(eye); a.lights!.update(a.lightTable);
+      pass.draw(0); // no multisample: the soft edges are dithered, the same for both looks
+      const px = new Uint8Array(SIZE * SIZE * 4);
+      gl!.readPixels(0, 0, SIZE, SIZE, gl!.RGBA, gl!.UNSIGNED_BYTE, px);
+      let n = 0;
+      for (let i = 0; i < covered.length; i++) if (px[i * 4]! + px[i * 4 + 1]! + px[i * 4 + 2]! > 0) { covered[i] = 1; n++; }
+      pass.dispose(); set.dispose();
+      err(`ground cover draw, look ${style}`);
+      return { covered, n, fail: null };
+    };
+    const tiles = (c: Uint8Array): boolean[] => {
+      const side = SIZE / TILE, out = new Array<boolean>(side * side).fill(false);
+      for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) if (c[y * SIZE + x]) out[Math.floor(y / TILE) * side + Math.floor(x / TILE)] = true;
+      return out;
+    };
+    const out: CoverResult[] = [];
+    // two scales: about 51 pixels a metre (a card 20 pixels wide, as near the player) and about 13 (a card 5 pixels wide, far off)
+    for (const [where, halfM] of [['near', 2.5], ['far', 10]] as const) {
+      const eight = drawLook(8, halfM), nine = drawLook(9, halfM);
+      const t8 = tiles(eight.covered), t9 = tiles(nine.covered);
+      const both = t8.filter((v, i) => v && t9[i]).length, either = t8.filter((v, i) => v || t9[i]).length;
+      const ratio = nine.n / Math.max(eight.n, 1), shared = both / Math.max(either, 1);
+      const note = `look 8 covers ${eight.n} of ${SIZE * SIZE} pixels, look 9 ${nine.n} (ratio ${ratio.toFixed(3)}); ${both} of ${either} covered ${TILE} px tiles in both (${shared.toFixed(3)})`;
+      const [lo, hi] = AREA_RATIO[where];
+      out.push(
+        { name: `ground cover draw ${where}: looks 8 and 9 link and draw plants once the pictures are there (pixels differ from the frame without grass)`, samples: [], ok: eight.fail === null && nine.fail === null && eight.n > 2000 && nine.n > 2000, note: `${eight.fail ?? ''} ${nine.fail ?? ''} ${note}` },
+        { name: `ground cover draw ${where}: look 9 covers ${lo} to ${hi} of the area look 8 covers in the same pose`, samples: [], ok: ratio >= lo && ratio <= hi, note },
+        { name: `ground cover draw ${where}: look 9 grows where look 8 grows (the tiles they cover)`, samples: [], ok: shared >= TILES_MIN, note },
+      );
+    }
+    return out;
+  }
 }

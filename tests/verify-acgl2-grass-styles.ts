@@ -18,14 +18,19 @@ import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts'
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 import { expectedDraws, parseStyles, quantile, shotVerdict } from '../tools/acgl2-grass-live.ts';
+import { PLANT_BAKE_PER_FRAME } from '../packages/acgl2/src/grass/PlantPictures.js';
+import { PLANT_LAYERS } from '../packages/acgl2/src/shaders/plantPictures.js';
 
-const STYLE_NAMES = ['current', 'thin blades', 'tufts', 'wispy', 'patches', 'procedural cards', 'shell fuzz', 'hybrid', 'cards in patches'];
+/** The frames ground cover (the default look) takes to draw its plant pictures; it draws nothing before. */
+const BAKE_FRAMES = Math.ceil(PLANT_LAYERS / PLANT_BAKE_PER_FRAME);
+
+const STYLE_NAMES = ['current', 'thin blades', 'tufts', 'wispy', 'patches', 'procedural cards', 'shell fuzz', 'hybrid', 'cards in patches', 'ground cover'];
 
 describe('the style table', () => {
-  it('has the nine looks in order, by name and program', () => {
-    expect(GRASS_STYLE_COUNT).toBe(9);
+  it('has the ten looks in order, by name and program', () => {
+    expect(GRASS_STYLE_COUNT).toBe(10);
     expect(GRASS_STYLES.map((s) => s.name)).toEqual(STYLE_NAMES);
-    expect(GRASS_STYLES.map((s) => s.program)).toEqual(['grass', 'grassBlade', 'grassBlade', 'grassBlade', 'grassBlade', 'grassCard', 'grassShell', 'grassShell', 'grassCard']);
+    expect(GRASS_STYLES.map((s) => s.program)).toEqual(['grass', 'grassBlade', 'grassBlade', 'grassBlade', 'grassBlade', 'grassCard', 'grassShell', 'grassShell', 'grassCard', 'grassCover']);
     expect(Object.isFrozen(GRASS_STYLES)).toBe(true);
   });
   it('style 0 is today: the table row equals GRASS_DEFAULTS, so the same tunables reach the unchanged program', () => {
@@ -54,7 +59,7 @@ describe('the style table', () => {
     expect([s[7]!.layer2Style, s[7]!.layer2Density < s[1]!.density, s[7]!.shells > 0]).toEqual([1, true, true]);
   });
   it('a style that is not a table index falls back to style 0 (and an input for it carries style 0)', () => {
-    for (const bad of [-1, 9, 99, 1.5, NaN, undefined]) expect(grassStyleDef(bad as number)).toBe(GRASS_STYLES[0]);
+    for (const bad of [-1, 10, 99, 1.5, NaN, undefined]) expect(grassStyleDef(bad as number)).toBe(GRASS_STYLES[0]);
     const g: GrassInput = { ...GRASS_DEFAULTS, timeSec: 0 };
     expect(grassInputForStyle(99, g).style).toBe(0);
   });
@@ -71,8 +76,8 @@ describe('the style table', () => {
 
 describe('?acgl2grassstyle', () => {
   const table: Array<[string, number | null]> = [
-    ['', null], ['?acgl2grassstyle', null], ['?acgl2grassstyle=', null], ['?acgl2grassstyle=x', null], ['?acgl2grassstyle=-1', null], ['?acgl2grassstyle=1.5', null], ['?acgl2grassstyle=9', null], ['?acgl2grassstyle=99', null],
-    ['?acgl2grassstyle=0', 0], ['?acgl2grassstyle=1', 1], ['?acgl2grassstyle=7', 7], ['?acgl2grassstyle= 3 ', 3], ['?acgl2grassstyle=07', 7], ['?a=1&acgl2grassstyle=5&b=2', 5], ['?acgl2grass=1', null],
+    ['', null], ['?acgl2grassstyle', null], ['?acgl2grassstyle=', null], ['?acgl2grassstyle=x', null], ['?acgl2grassstyle=-1', null], ['?acgl2grassstyle=1.5', null], ['?acgl2grassstyle=10', null], ['?acgl2grassstyle=99', null],
+    ['?acgl2grassstyle=0', 0], ['?acgl2grassstyle=1', 1], ['?acgl2grassstyle=7', 7], ['?acgl2grassstyle=9', 9], ['?acgl2grassstyle= 3 ', 3], ['?acgl2grassstyle=07', 7], ['?a=1&acgl2grassstyle=5&b=2', 5], ['?acgl2grass=1', null],
   ];
   for (const [search, want] of table) it(`${JSON.stringify(search)} -> ${String(want)}`, () => { expect(acgl2GrassStyleFromSearch(search)).toBe(want); });
   it('the handle reads it at creation, and defaults to null (no style)', () => {
@@ -96,7 +101,7 @@ describe('GrassHost with a style', () => {
     expect(plain).toBe(styled); // the one reused object
     expect(plain.style).toBe(GRASS_DEFAULT_STYLE);
     expect(plain).toEqual({ ...grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec: 2 }), radiusM: GRASS_HIGH_RADIUS_M, receiveShadow: false }); // no shadows effect in this frame: the receiver is not asked for
-    expect(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.program).toBe('grassCard');
+    expect(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.program).toBe('grassCover');
   });
   it('a style fills the tunables from its row; a numeric grass knob still overrides the density; style 0 is a style (it compiles the family, draws today\'s blades)', () => {
     const h = host();
@@ -307,30 +312,31 @@ describe('Acgl2: a grass frame compiles only the programs it draws with', () => 
   it('which programs a look draws with: its own, plus the second layer\'s (the hybrid), in a stable order; today\'s blades, an unstyled input and an out-of-range style are the `grass` program', () => {
     expect(grassProgramsNeeded({ style: 99 })).toEqual(['grass']);
     expect(grassProgramsNeeded({ style: undefined })).toEqual(['grass']);
-    expect(GRASS_STYLES.map((_, k) => grassProgramsNeeded({ style: k }))).toEqual([['grass'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassCard'], ['grassShell'], ['grassBlade', 'grassShell'], ['grassCard']]);
+    expect(GRASS_STYLES.map((_, k) => grassProgramsNeeded({ style: k }))).toEqual([['grass'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassCard'], ['grassShell'], ['grassBlade', 'grassShell'], ['grassCard'], ['grassCover']]);
   });
-  it('the shipped host input compiles exactly one grass program, grassCard, and draws it', () => {
+  it('the shipped host input compiles exactly one grass look, grassCover (its capture, draw and picture bake), and draws it', () => {
     const { r, run } = session();
     const host = new GrassHost({ record: createGrassRecord() });
     host.frame({ effects: { ...NO_EFFECTS, grass: true } }, 'high');
     const before = r.fake.created('program').length;
     const first = run({ grass: host.input(null, 1)! });
     expect(instDraws(first)).toHaveLength(0); // compiling
-    expect(r.fake.created('program').length).toBe(before + 1);
+    expect(r.fake.created('program').length).toBe(before + 3);
+    for (let i = 1; i < BAKE_FRAMES; i++) expect(instDraws(run({ grass: host.input(null, 2)! }))).toHaveLength(0); // drawing the pictures
     const second = run({ grass: host.input(null, 2)! });
     expect(instDraws(second)).toHaveLength(1);
-    expect(NAMES(r)).toEqual(['grassCard']);
-    expect(r.fake.created('program').length).toBe(before + 1);
+    expect(NAMES(r)).toEqual(['grassCover']);
+    expect(r.fake.created('program').length).toBe(before + 3);
     expect(r.a.grassStats).toMatchObject({ style: GRASS_DEFAULT_STYLE, draws: 1 });
   });
-  it('a link failure in a look nobody selected cannot turn the shipped grass off: only grassCard is built, so a failing blade program is never linked', () => {
+  it('a link failure in a look nobody selected cannot turn the shipped grass off: only grassCover is built, so a failing blade program is never linked', () => {
     // a line only the blade vertex shader has: the fake fails the link of any program whose sources contain it
-    const others = [grassVertex(), grassCardVertex(), grassShellVertex()].join('\n');
+    const others = [grassVertex(), grassCardVertex(), grassShellVertex(), ...grassProgramSources(['grassCover']).map((s) => s.vertex)].join('\n');
     const marker = grassBladeVertex().split('\n').find((l) => l.trim().length > 24 && !others.includes(l))!;
     expect(marker).toBeDefined();
     const r = rig({}, { failLinkContaining: marker });
     const run = (extra: Record<string, unknown>) => { r.a.beginFrame({ ...frame([30, 5, 20]), ...extra }); r.a.drawOpaque(TARGET()); r.a.drawAlpha(TARGET()); };
-    for (let i = 0; i < 3; i++) run({ grass: inputOf(GRASS_DEFAULT_STYLE) });
+    for (let i = 0; i < 3 + BAKE_FRAMES; i++) run({ grass: inputOf(GRASS_DEFAULT_STYLE) });
     expect(r.a.grassProgramFailure).toBeNull();
     expect(r.a.grassDrawing).toBe(true);
     // control: asking for the look whose program carries the marker does fail, and the failure path leaves the renderer alone (the grass is off, the world is not)
@@ -361,7 +367,7 @@ describe('Acgl2: a grass frame compiles only the programs it draws with', () => 
     const { r, run } = session(); // the target does not say its samples: acgl2 queries GL SAMPLES
     const SAMPLES = 0x80a9;
     const from = r.fake.log.length;
-    run({ grass: inputOf(GRASS_DEFAULT_STYLE) }); run({ grass: inputOf(GRASS_DEFAULT_STYLE) }); run({ grass: inputOf(GRASS_DEFAULT_STYLE) });
+    for (let i = 0; i < 3 + BAKE_FRAMES; i++) run({ grass: inputOf(GRASS_DEFAULT_STYLE) });
     // positive control: the grass path did query GL (once: the answer is cached per framebuffer and size), so a zero below is not "nothing asked"
     expect(r.fake.since(from).filter((c) => c.name === 'getParameter' && c.args[0] === SAMPLES)).toHaveLength(1);
     expect(r.a.grassStats!.edge).not.toBe('none');
@@ -446,7 +452,7 @@ describe('the styled shader text', () => {
     }
   });
   it('the u_gS slot layout is pinned (the pass writes these slots, the shaders read them: GRASS_S is the one definition)', () => {
-    expect(GRASS_S).toEqual({ alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3, curve: 4, tipFade: 5, heightVar: 6, jitter: 7, patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11, k0: 12, k1: 13, k2: 14, k3: 15, varyHeight: 8, varyPeriod: 9, varyShift: 10, varyPull: 11 });
+    expect(GRASS_S).toEqual({ alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3, curve: 4, tipFade: 5, heightVar: 6, jitter: 7, patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11, k0: 12, k1: 13, k2: 14, k3: 15, coverFar: 15, varyHeight: 8, varyPeriod: 9, varyShift: 10, varyPull: 11 });
   });
 });
 
@@ -456,7 +462,7 @@ describe('tools/acgl2-grass-live.ts, the styles arm', () => {
   it('parseStyles takes distinct whole numbers inside the table and refuses the rest', () => {
     expect(parseStyles('0,1,2,3,4,5,6,7')).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
     expect(parseStyles(' 3 , 1 ')).toEqual([3, 1]);
-    for (const bad of ['', '9', '-1', '1,1', 'a', '1.5']) expect(() => parseStyles(bad), bad).toThrow();
+    for (const bad of ['', '10', '-1', '1,1', 'a', '1.5']) expect(() => parseStyles(bad), bad).toThrow();
     expect(parseStyles('1,,')).toEqual([1]);
   });
   it('shotVerdict expects one draw by default and the stated number for the hybrid, and still compares the pixel share', () => {

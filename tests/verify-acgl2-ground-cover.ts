@@ -3,14 +3,33 @@
  * driven by grass/CoverCapture.ts) instead of once per corner of its cards. What is run here: the text the capture shares with the card program, the record layout, and the capture's GL state on the fake
  * context. That the capture works out the same numbers as the card program is read back from a real context (tools/lib/acgl2-smoke-cover.ts, run by tools/acgl2-gl-smoke.ts).
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { readCapabilities } from '../packages/acgl2/src/index.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
+import { linkCostOf, LINK_DEFAULT_COST_MS } from '../packages/acgl2/src/gl/LinkQueue.js';
+import { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
+import { PLANT_PICTURE_UNIT } from '../packages/acgl2/src/gl/Units.js';
 import { CoverCapture } from '../packages/acgl2/src/grass/CoverCapture.js';
-import { GRASS_PROGRAM_BITS, GRASS_PROGRAM_ORDER, grassProgramsOfMask } from '../packages/acgl2/src/grass/contract.js';
-import { COVER_ATTRIBS, COVER_FEEDBACK, COVER_POINT_BYTES, coverPlaceSource } from '../packages/acgl2/src/shaders/groundCover.js';
-import { GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE, grassCardColour, grassCardLight, grassCardPlant, grassCardVertex } from '../packages/acgl2/src/shaders/grassStyles.js';
+import { GrassPass } from '../packages/acgl2/src/grass/GrassPass.js';
+import { PLANT_BAKE_PER_FRAME } from '../packages/acgl2/src/grass/PlantPictures.js';
+import {
+  GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_PROGRAM_BITS, GRASS_PROGRAM_ORDER, GRASS_STYLES, grassInputForStyle, grassProgramsOfMask, type GrassFieldApi, type GrassInput,
+  type GrassStyleDef, type GrassTerrainSource,
+} from '../packages/acgl2/src/grass/contract.js';
+import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
+import { GLSL_COVER_NARROW, COVER_ATTRIBS, COVER_FEEDBACK, COVER_POINT_BYTES, coverPlaceSource } from '../packages/acgl2/src/shaders/groundCover.js';
+import {
+  GLSL_CARD_CORNER, GLSL_CARD_HEIGHT, GLSL_CARD_LEAN_ANGLE, GLSL_CARD_LEAN_SHARE, GLSL_CARD_SEED, GLSL_CARD_SWAY, GRASS_S, grassCardColour, grassCardLight, grassCardPlant, grassCardVertex,
+} from '../packages/acgl2/src/shaders/grassStyles.js';
+import { grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
+import { PLANT_LAYERS } from '../packages/acgl2/src/shaders/plantPictures.js';
+import { createGrassRecord } from '@ac/world-geom/records/grass.js';
+import { GrassHost } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
+import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { acgl2Programs } from '../tools/lib/glsl-check-acgl2.ts';
 import { createFakeGl, type FakeGl } from './_harness/acgl2FakeGl.ts';
+import { frame, rig } from './_harness/acgl2WorldRig.ts';
+import { glslFunction } from './_harness/glslEval.ts';
 
 const count = (text: string, part: string): number => text.split(part).length - 1;
 
@@ -206,6 +225,241 @@ describe('CoverCapture', () => {
     expect(fake.deleted('buffer')).toHaveLength(1);
   });
 });
+
+// ---- the draw ----------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+const COVER = 9;
+
+describe('look 9, ground cover', () => {
+  it('is look 8 in every placement field, drawn by its own program, with far cards narrowing past 26 m; it is the default', () => {
+    expect(GRASS_STYLES).toHaveLength(10);
+    expect(GRASS_DEFAULT_STYLE).toBe(COVER);
+    const eight = GRASS_STYLES[8]!, nine: GrassStyleDef = GRASS_STYLES[COVER]!;
+    expect(nine).toEqual({ ...eight, name: 'ground cover', summary: nine.summary, program: 'grassCover', coverFarM: 26 });
+    expect(GRASS_STYLES.slice(0, COVER).map((d) => d.coverFarM)).toEqual(Array.from({ length: 9 }, () => 0));
+  });
+
+  it('High gives it the 64 m reach; look 8 keeps its 32 m and takes 64 from the radius knob, for the paired runs', () => {
+    const host = new GrassHost({ record: createGrassRecord() });
+    host.frame({ effects: { ...NO_EFFECTS, grass: true } }, 'high');
+    const radius = (style: number | null, knob: number | null): number => host.input(null, 1, style, null, null, null, knob)!.radiusM;
+    expect([radius(null, null), radius(COVER, null), radius(8, null), radius(8, 64)]).toEqual([64, 64, 32, 64]);
+  });
+
+  it('is three programs: the capture, the draw and the pictures; only the capture depends on the receiver, and none declares u_tex (the pictures share its unit)', () => {
+    const plain = grassProgramSources(['grassCover'], false), recv = grassProgramSources(['grassCover'], true);
+    expect(plain.map((s) => s.name)).toEqual(['grassPlace', 'grassCover', 'grassBake']);
+    expect(recv.map((s) => s.vertex !== plain.find((p) => p.name === s.name)!.vertex)).toEqual([true, false, false]);
+    expect(plain.map((s) => s.fragment)).toEqual(recv.map((s) => s.fragment));
+    for (const s of [...plain, ...recv]) expect(`${s.vertex}${s.fragment}`, s.name).not.toMatch(/\bu_tex\b/);
+    expect(plain.map((s) => /\bu_plants\b/.test(s.fragment))).toEqual([false, true, false]);
+  });
+
+  it('walks a card\'s corners, turns, sways and seeds it with the card program\'s own text', () => {
+    const card = grassCardVertex(false), draw = grassProgramSources(['grassCover'])[1]!.vertex;
+    for (const part of [GLSL_CARD_CORNER, GLSL_CARD_SWAY, GLSL_CARD_SEED]) {
+      expect(part.length).toBeGreaterThan(20);
+      expect(count(card, part), part).toBe(1);
+      expect(count(draw, part), part).toBe(1);
+    }
+  });
+
+  it('narrows a far card from 0.75 to 1.25 times the far distance', () => {
+    const width = glslFunction(GLSL_COVER_NARROW) as (w: number, dist: number, far: number) => number;
+    expect([0, 19.5, 26, 32.5, 60].map((d) => +width(0.4, d, 26).toFixed(6))).toEqual([0.4, 0.4, 0.2, 0, 0]);
+    const draw = grassProgramSources(['grassCover'])[1]!.vertex;
+    expect(draw).toContain(GLSL_COVER_NARROW);
+  });
+
+  it('is costed for the link queue, graded like the cards, and in the real-compiler check with its grade twins', () => {
+    for (const name of ['grassPlace', 'grassCover', 'grassBake']) expect(linkCostOf(name), name).not.toBe(LINK_DEFAULT_COST_MS);
+    expect(['grassPlace', 'grassCover', 'grassBake'].map(hasGradeTwin)).toEqual([false, true, false]);
+    const draw = grassProgramSources(['grassCover'])[1]!;
+    expect(gradeTwinFragment(draw.fragment)).toContain('acGradeCore');
+    expect(gradeTwinVivid(draw).fragment).toContain('acGradeSelect');
+    const names = acgl2Programs().map((p) => p.name).filter((n) => n.startsWith('acgl2/full/grass') && /grass(Place|Cover)/.test(n));
+    expect(names).toEqual(expect.arrayContaining(['acgl2/full/grassPlace', 'acgl2/full/grassPlace+receive', 'acgl2/full/grassCover', 'acgl2/full/grassCover+grade', 'acgl2/full/grassCover+vivid']));
+    expect(acgl2Programs().some((p) => p.name === 'acgl2/grassBake')).toBe(true);
+  });
+});
+
+// ---- GrassPass over the real programs on the fake context ----------------------------------------------------------------------------------------------------------------------
+
+const BAKE_STAGES = Math.ceil(PLANT_LAYERS / PLANT_BAKE_PER_FRAME);
+
+function passRig() {
+  const fake = createFakeGl();
+  const cache = new GlStateCache(fake.gl);
+  const set = new ProgramSet(fake.gl, readCapabilities(fake.gl), grassProgramSources(['grassCard', 'grassShell', 'grassCover']));
+  expect(set.finish()).toBeNull();
+  const field: GrassFieldApi = { data: new Float32Array(GRASS_BLOCK_FLOATS), originVx: 5, originVz: 7, rebuilds: 0, update: () => true, updateCell: () => true };
+  const executor = { applyPipeline: (p: { program: { handle: WebGLProgram } }) => { cache.useProgram(p.program.handle); } } as never;
+  const pass = new GrassPass({ gl: fake.gl, cache, executor, field, program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame() {} });
+  const handle = (name: string): unknown => set.programs.get(name as never)!.handle;
+  const run = (style: number): { instances: number; draws: number; from: number } => {
+    const from = fake.log.length;
+    const input: GrassInput = { ...GRASS_DEFAULTS, timeSec: 3 };
+    grassInputForStyle(style, input);
+    const instances = pass.stage(input, [10, 5, 20], {} as GrassTerrainSource);
+    return { instances, draws: pass.draw(4), from };
+  };
+  /** The program current at call `at` of the log. */
+  const programAt = (at: number): unknown => fake.log.slice(0, at).filter((c) => c.name === 'useProgram').at(-1)?.args[0] ?? null;
+  const indexes = (name: string, from: number): number[] => fake.log.flatMap((c, i) => (i >= from && c.name === name ? [i] : []));
+  return { fake, cache, pass, run, handle, programAt, indexes };
+}
+
+describe('GrassPass drawing ground cover', () => {
+  it('draws the pictures a few a frame and nothing of the look until they are all there', () => {
+    const r = passRig();
+    for (let i = 1; i < BAKE_STAGES; i++) {
+      const out = r.run(COVER);
+      expect([out.instances, out.draws], `stage ${i}`).toEqual([0, 0]);
+      expect(r.fake.count('beginTransformFeedback', out.from) + r.fake.count('drawArraysInstanced', out.from)).toBe(0);
+      expect(r.fake.count('drawArrays', out.from)).toBeGreaterThan(0); // pictures being drawn
+    }
+    const done = r.run(COVER);
+    expect(done.draws).toBe(1);
+    expect(done.instances).toBeGreaterThan(0);
+  });
+
+  it('captures the whole lattice with the rasteriser off, then makes one instanced draw of 18 vertices by the same count, and leaves no feedback object, discard or buffer bound', () => {
+    const r = passRig();
+    for (let i = 0; i < BAKE_STAGES; i++) r.run(COVER);
+    const out = r.run(COVER);
+    const gl = r.fake.gl as unknown as { POINTS: number; TRIANGLE_STRIP: number };
+    const points = r.indexes('drawArrays', out.from), instanced = r.indexes('drawArraysInstanced', out.from);
+    expect(points.map((i) => r.fake.log[i]!.args)).toEqual([[gl.POINTS, 0, out.instances]]);
+    expect(instanced.map((i) => r.fake.log[i]!.args)).toEqual([[gl.TRIANGLE_STRIP, 0, 18, out.instances]]);
+    const at = stateAt(r.fake, points[0]!);
+    expect([at.discard, at.active, at.vao]).toEqual([true, true, null]);
+    expect(r.programAt(points[0]!)).toBe(r.handle('grassPlace'));
+    expect(r.programAt(instanced[0]!)).toBe(r.handle('grassCover'));
+    const drawState = stateAt(r.fake, instanced[0]!);
+    expect([drawState.discard, drawState.active, drawState.feedbackObject, drawState.feedbackBuffer]).toEqual([false, false, null, null]);
+    expect(drawState.vao).not.toBeNull();
+    const side = Math.sqrt(out.instances);
+    expect(side).toBe(Math.round(side));
+    const end = stateAt(r.fake);
+    expect([end.feedbackObject, end.feedbackBuffer, end.discard, end.active]).toEqual([null, null, false, false]);
+    // the draw reads the pictures from their unit, and is told where far cards start to narrow
+    const unit = (r.fake.gl as unknown as { TEXTURE0: number }).TEXTURE0 + PLANT_PICTURE_UNIT;
+    const boundOn = (upTo: number): unknown => { let u = -1, t: unknown = null; for (const c of r.fake.log.slice(0, upTo)) { if (c.name === 'activeTexture') u = c.args[0] as number; if (c.name === 'bindTexture' && u === unit) t = c.args[1]; } return t; };
+    expect(boundOn(instanced[0]!)).toBe(r.fake.textures[0]);
+    const vecs = r.fake.log.slice(out.from, instanced[0]!).filter((c) => c.name === 'uniform4fv' && (c.args[0] as { name?: string } | null)?.name === 'u_gS' && (c.args[0] as { program: unknown }).program === r.handle('grassCover'));
+    expect(vecs).toHaveLength(1);
+    expect((vecs[0]!.args[1] as Float32Array)[GRASS_S.coverFar]).toBe(26);
+  });
+
+  it('look 8 still draws with the card program and no capture, and no picture is drawn for it', () => {
+    const r = passRig();
+    const out = r.run(8);
+    expect(out.draws).toBe(1);
+    expect(r.fake.count('beginTransformFeedback')).toBe(0);
+    expect(r.fake.textures).toHaveLength(0);
+    expect(r.programAt(r.indexes('drawArraysInstanced', out.from)[0]!)).toBe(r.handle('grassCard'));
+  });
+
+  it('every look keeps its own program when the looks change back and forth', () => {
+    const r = passRig();
+    for (let i = 0; i < BAKE_STAGES; i++) r.run(COVER);
+    for (const [style, name] of [[6, 'grassShell'], [COVER, 'grassCover'], [8, 'grassCard'], [COVER, 'grassCover']] as const) {
+      const out = r.run(style);
+      expect(r.programAt(r.indexes('drawArraysInstanced', out.from)[0]!), `look ${style}`).toBe(r.handle(name));
+    }
+  });
+
+  it('a lost context in the middle of the pictures draws every one again; dispose frees the pictures and the capture', () => {
+    const r = passRig();
+    r.run(COVER); r.run(COVER);
+    r.pass.contextLost();
+    for (let i = 1; i < BAKE_STAGES; i++) expect(r.run(COVER).draws, `stage ${i}`).toBe(0);
+    expect(r.run(COVER).draws).toBe(1);
+    r.pass.contextLost(); // after the capture exists
+    for (let i = 0; i < BAKE_STAGES; i++) r.run(COVER);
+    expect(r.fake.created('transformFeedback')).toHaveLength(2);
+    r.pass.dispose();
+    expect(r.fake.deleted('transformFeedback')).toEqual([r.fake.created('transformFeedback')[1]]);
+    expect(r.fake.deleted('texture')).toEqual([r.fake.textures.at(-1)]);
+  });
+});
+
+// ---- through the core --------------------------------------------------------------------------------------------------------------------------------------------------------
+
+function session() {
+  const r = rig();
+  const target = { framebuffer: null, width: 640, height: 480 } as never;
+  const run = (style: number | null): number => {
+    const from = r.fake.log.length;
+    let grass: GrassInput | null = null;
+    if (style !== null) { grass = { ...GRASS_DEFAULTS, timeSec: 1 }; grassInputForStyle(style, grass); }
+    r.a.beginFrame({ ...frame([30, 5, 20]), grass }); r.a.drawOpaque(target); r.a.drawAlpha(target);
+    return from;
+  };
+  const drawing = (style: number): void => { for (let i = 0; i < BAKE_STAGES + 3; i++) run(style); expect(r.a.grassStats?.instances ?? 0).toBeGreaterThan(0); };
+  return { r, run, drawing };
+}
+
+describe('ground cover through the core', () => {
+  for (const [what, method] of [['the capture', 'beginTransformFeedback'], ['a picture', 'framebufferTextureLayer']] as const) {
+    it(`a throw in ${what} turns the grass off once, frees what it had, and the world draws on`, () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const s = session();
+        s.run(null); s.run(null);
+        const world = s.run(null);
+        const worldDraws = s.r.fake.count('drawElements', world) + s.r.fake.count('drawElementsInstanced', world);
+        if (method === 'beginTransformFeedback') s.drawing(COVER);
+        else s.run(COVER); // the programs compile; the next frame draws pictures
+        (s.r.fake.gl as unknown as Record<string, () => never>)[method] = () => { throw new Error('boom'); };
+        s.run(COVER); s.run(COVER);
+        const after = s.run(COVER);
+        expect(warn.mock.calls.filter((c) => String(c[0]).includes('grass disabled'))).toHaveLength(1);
+        expect(s.r.a.grassProgramFailure).toContain('boom');
+        expect(s.r.a.grassDrawing).toBe(false);
+        expect(s.r.a.health.ok).toBe(true);
+        expect(s.r.fake.count('drawElements', after) + s.r.fake.count('drawElementsInstanced', after)).toBe(worldDraws);
+        expect(s.r.fake.count('drawArraysInstanced', after)).toBe(0);
+        const state = stateAt(s.r.fake);
+        expect([state.feedbackObject, state.feedbackBuffer, state.discard, state.active]).toEqual([null, null, false, false]);
+        expect(s.r.fake.deleted('transformFeedback')).toHaveLength(s.r.fake.created('transformFeedback').length);
+      } finally { warn.mockRestore(); }
+    });
+  }
+
+  it('frames that stop asking free the pictures and the capture, and asking again starts over; so does a restored context', () => {
+    const s = session();
+    s.drawing(COVER);
+    const plants = s.r.fake.textures.at(-1)!;
+    s.run(null);
+    expect(s.r.fake.deleted('transformFeedback')).toHaveLength(1);
+    expect(s.r.fake.deleted('texture')).toContain(plants);
+    s.drawing(COVER);
+    expect(s.r.fake.created('transformFeedback')).toHaveLength(2);
+    s.r.a.restoreContext();
+    s.drawing(COVER);
+    expect(s.r.fake.created('transformFeedback')).toHaveLength(3);
+    const last = s.run(COVER);
+    expect(s.r.fake.count('beginTransformFeedback', last)).toBe(1);
+    expect(s.r.fake.count('drawArraysInstanced', last)).toBe(1);
+  });
+
+  it('GL calls a settled frame adds over the frame without grass: look 9 costs no more than this', () => {
+    const calls = (style: number | null): number => {
+      const s = session();
+      for (let i = 0; i < BAKE_STAGES + 5; i++) s.run(style);
+      const from = s.run(style);
+      return s.r.fake.log.length - from;
+    };
+    const off = calls(null), cards = calls(8), cover = calls(COVER);
+    console.log(`GL calls a frame: no grass ${off}, look 8 +${cards - off}, look 9 +${cover - off}`);
+    expect(cover - off).toBeLessThanOrEqual(LOOK_9_CALLS);
+    expect(cards).toBeGreaterThan(off);
+  });
+});
+
+/** The capture (program, block, uniforms, feedback object and buffer, rasteriser off, begin, draw, end, unbind) and the draw; look 8 is the draw alone. */
+const LOOK_9_CALLS = 22;
 
 describe('the programs', () => {
   it('ground cover is a style program of its own with its own bit', () => {

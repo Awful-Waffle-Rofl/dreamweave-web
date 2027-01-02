@@ -7,7 +7,7 @@ import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources, swayProgramSou
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../../packages/acgl2/src/shaders/gradeInline.js';
 import { plantBakeSource } from '../../packages/acgl2/src/shaders/plantPictures.js';
 import { farProgramSources } from '../../packages/acgl2/src/shaders/far.js';
-import { coverPlaceSource } from '../../packages/acgl2/src/shaders/groundCover.js';
+import { coverDrawSource, coverPlaceSource } from '../../packages/acgl2/src/shaders/groundCover.js';
 import { rainProgramSources } from '../../packages/acgl2/src/shaders/rain.js';
 import { softProgramSources } from '../../packages/acgl2/src/shaders/softDepth.js';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
@@ -42,6 +42,8 @@ export function acgl2Programs(): GlslProgram[] {
     for (const s of grassProgramSources(GRASS_ALL_PROGRAMS, true)) out.push(glslProgram(`acgl2/${v.id}/${s.name}+receive`, s));
     // ground cover's capture program (transform feedback), without and with the receiver's five taps
     for (const receive of [false, true]) out.push(glslProgram(`acgl2/${v.id}/grassPlace${receive ? '+receive' : ''}`, coverPlaceSource(receive)));
+    // ground cover's draw program, with the grade twins it has like the other grass programs
+    pushWithTwins(out, `acgl2/${v.id}/grassCover`, coverDrawSource());
     // far scenery (the Distant Trees box, on in High): its own ProgramSet, so a compile error would only show as no far trees
     for (const p of farProgramSources(v.params)) pushWithTwins(out, `acgl2/${v.id}/${p.name}`, p);
     // falling rain drops: likewise its own ProgramSet, so a compile error would only show as the sheets staying

@@ -7,7 +7,7 @@
  *                (quadratic bend along its facing), and its normal is bent across the width (a vertex on the left edge lights as if it faced left, the right edge right, the middle straight up) so a
  *                blade does not light as a flat slab. Colour = the ground tone of the nearest terrain vertex with a per-blade value / hue jitter, darker and cooler at the root, lighter and yellower at the tip.
  *   grassCard    style 5. One lattice point = `cardQuads` vertical quads crossed at equal angles; the FRAGMENT shader draws `cardBlades` thin blades per quad analytically (no texture: all 16 units are
- *                taken), alpha tested. Style 8 (the shipped look) is style 5's cards moved into patches and clumps (GLSL_GRASS_VARY, behind `u_gS` varyHeight > 0).
+ *                taken), alpha tested. Style 8 is style 5's cards moved into patches and clumps (GLSL_GRASS_VARY, behind `u_gS` varyHeight > 0); style 9, the shipped look, is 8's plants through shaders/groundCover.ts.
  *   grassShell   styles 6 and 7. `shells` copies of the terrain, shell k lifted k * shellStepM over the ground. One instance = one shell, the vertex id walks a world-snapped grid of quads (24 / gridM
  *                per terrain cell, so every quad lies inside one cell and its diagonal is the cell's own), heights from the same exact triangle function as the blades. A hashed per-pixel strand mask
  *                thins with shell height; the shells fade out earlier with height and distance.
@@ -38,6 +38,8 @@ export const GRASS_S = {
   varyHeight: 8, varyPeriod: 9, varyShift: 10, varyPull: 11,
   /** cards: quads, width m, blades per quad; shells: shell count, lift per shell m, strand edge m. */
   k0: 12, k1: 13, k2: 14, k3: 15,
+  /** ground cover: the distance in metres past which a plant's second and third card narrow away (0 = never). The card program reads no k3, so they share the index. */
+  coverFar: 15,
 } as const;
 /** The components of `uniform ivec4 u_gW`. */
 export const GRASS_W = { originVx: 0, originVz: 1, minY: 2, maxY: 3 } as const;
@@ -402,6 +404,9 @@ const RESOLVE_ALPHA = `  float mode = ${gs(GRASS_S.alphaMode)};
   else if (a <= 0.0) discard;
 `;
 
+/** The card fragment's soft-edge resolve of the coverage `a` by `u_gS` alphaMode; the declarations before its `in`s; and the colour, haze and fog functions after them. */
+export { RESOLVE_ALPHA as GLSL_CARD_RESOLVE, FRAG_HEADER as GLSL_CARD_FRAGMENT_HEAD, FRAG_LIB as GLSL_CARD_FRAGMENT_LIB };
+
 const FRAG_HEADER = `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}uniform vec4 u_gS[4];
 `;
 const FRAG_LIB = `${GLSL_COLOR_FUNCS}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${GLSL_DETAIL_FADE}`;
@@ -470,6 +475,28 @@ export function grassCardColour(out: string): string {
 `;
 }
 
+// ---- the card's per-CORNER text: how a card is walked, turned, swayed and seeded, shared with the ground-cover draw (shaders/groundCover.ts) --------------------------------
+
+/** Which of the crossed quads (`q`) and which of its corners (`lv`) a vertex of the strip is, and the quad's facing `right` (needs `h0`). */
+export const GLSL_CARD_CORNER = `  int quads = int(${gs(GRASS_S.k0)} + 0.5);
+  int stride = 6;
+  int q = gl_VertexID / stride;
+  int lv = gl_VertexID % stride;
+  if (lv == 5) { q += 1; lv = 0; } else if (lv == 4) { lv = 3; }
+  if (q >= quads) { q = quads - 1; lv = 3; }
+  float yaw = 6.2831853 * u01(gHash(h0 ^ 0x2c1b3c6du)) + float(q) * 3.14159265 / float(quads);
+  vec2 right = vec2(cos(yaw), sin(yaw));
+`;
+/** The corner across (`uu`) and up (`vv`) the quad. */
+export const GLSL_CARD_ACROSS = `  float uu = float(lv & 1), vv = float(lv >> 1);
+`;
+/** The wind on `pos` (needs `vv`, `H`, `h0`). */
+export const GLSL_CARD_SWAY = `  pos += swayCore(vv * H, H, u01(gHash(h0 ^ 0x9e3779b9u)), ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
+`;
+/** The quad's own seed into `v_seed` (needs `h0`, `q`). */
+export const GLSL_CARD_SEED = `  v_seed = gHash(h0 ^ (0x7f4a7c15u * uint(q + 1)));
+`;
+
 export function grassCardVertex(receive = false): string {
   return `${grassCardHeader(receive)}out vec3 v_col;
 out vec3 v_light;
@@ -479,28 +506,17 @@ flat out float v_fade;
 out vec2 v_uv;
 flat out uint v_seed;
 ${EMIT_NOTHING.replace('v_fade = 0.0;', 'v_fade = 0.0; v_uv = vec2(0.0); v_seed = 0u;')}${GLSL_GRASS_VARY}${GLSL_GRASS_OFFSCREEN}void main() {
-${grassCardPlant('gl_InstanceID')}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
-  int stride = 6;
-  int q = gl_VertexID / stride;
-  int lv = gl_VertexID % stride;
-  if (lv == 5) { q += 1; lv = 0; } else if (lv == 4) { lv = 3; }
-  if (q >= quads) { q = quads - 1; lv = 3; }
-  float yaw = 6.2831853 * u01(gHash(h0 ^ 0x2c1b3c6du)) + float(q) * 3.14159265 / float(quads);
-  vec2 right = vec2(cos(yaw), sin(yaw));
-${GLSL_CARD_HEIGHT}${GLSL_CARD_WIDTH}  float uu = float(lv & 1), vv = float(lv >> 1);
-  vec2 horiz = relCam + right * ((uu - 0.5) * W);
+${grassCardPlant('gl_InstanceID')}${GLSL_CARD_CORNER}${GLSL_CARD_HEIGHT}${GLSL_CARD_WIDTH}${GLSL_CARD_ACROSS}  vec2 horiz = relCam + right * ((uu - 0.5) * W);
   if (hv > 0.0) { // a clump leans one way
     float la = ${GLSL_CARD_LEAN_ANGLE};
     horiz += vec2(cos(la), sin(la)) * (vv * H * ${GLSL_CARD_LEAN_SHARE});
   }
   vec3 pos = vec3(horiz.x, gy - ${gu(GRASS_U.camY)} - ${f(GRASS_ROOT_SINK)} + vv * H, horiz.y);
-  pos += swayCore(vv * H, H, u01(gHash(h0 ^ 0x9e3779b9u)), ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
-  gl_Position = u_viewProj * vec4(pos, 1.0);
+${GLSL_CARD_SWAY}  gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w); v_fogRel = vec4(pos, 1.0);
 ${grassCardLight(receive, 'v_light')}  v_rel = pos;
   v_uv = vec2(uu, vv);
-  v_seed = gHash(h0 ^ (0x7f4a7c15u * uint(q + 1)));
-  v_fade = min(1.0, grow * ${f(GRASS_FADE_SOLID)});
+${GLSL_CARD_SEED}  v_fade = min(1.0, grow * ${f(GRASS_FADE_SOLID)});
 ${grassCardColour('v_col')}}
 `;
 }
