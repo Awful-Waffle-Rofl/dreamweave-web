@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { makePlane, type PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision, type CollisionKey } from '../packages/renderer/src/world/DungeonCollision.js';
-import { COURSE_RANGE, courseOf, installMissileCourse, MissileCourse, missileCourseStats } from '../packages/renderer/src/dreamweave/world/missileCourse.js';
+import { COURSE_RANGE, courseOf, installMissileCourse, MissileCourse, missileCourseStats, sweepScenery } from '../packages/renderer/src/dreamweave/world/missileCourse.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { DAT_PATHS } from './_harness/dat.js';
 
@@ -276,6 +276,42 @@ describe('missile course', () => {
     expect(t.wrong).toEqual([]);
   });
 
+  it('lists what only a move inside the lateral tolerance reaches', () => {
+    const c = new DungeonCollision(), course = new MissileCourse(), t = tally();
+    // 2 cm past reach of the line itself: only a move that has drifted toward it meets it.
+    c.addCylinderObstacle('sc:1:graze', OX + 10, OY + 20 + 1 + 0.3 + 0.02, 1);
+    const move = (x: number, z: number, x1: number, z1: number) => compare(c, course, { x: OX + x, y: 1, z: OY + z }, { x: OX + x1, y: 1, z: OY + z1 }, 0.3, t);
+    move(2, 20, 3, 20);
+    move(3, 20, 4, 20.04);
+    let hit: Answer = null;
+    for (let x = 4; x < 12 && !hit; x++) hit = move(x, 20.04, x + 1, 20.04);
+    expect(hit).not.toBeNull();
+    expect(t.wrong).toEqual([]);
+  });
+
+  it('a remove and an add between two moves (same count) lists again', () => {
+    const c = new DungeonCollision(), course = new MissileCourse(), t = tally();
+    c.addCylinderObstacle('sc:1:old', OX + 30, OY + 60, 1);
+    compare(c, course, { x: OX + 4, y: 1, z: OY + 20 }, { x: OX + 5, y: 1, z: OY + 20 }, 0.3, t);
+    c.removeKey('sc:1:old');
+    c.addCylinderObstacle('sc:1:new', OX + 6, OY + 20, 0.5);
+    expect(compare(c, course, { x: OX + 5, y: 1, z: OY + 20 }, { x: OX + 6, y: 1, z: OY + 20 }, 0.3, t)).not.toBeNull();
+    expect(t.wrong).toEqual([]);
+  });
+
+  it('a sweep goes through the course when there is one, and straight to the collider when not', () => {
+    const c = new DungeonCollision(), course = new MissileCourse();
+    c.addCylinderObstacle('sc:1:tree', OX + 5, OY + 20, 0.5);
+    const from = { x: OX + 4, y: 1, z: OY + 20 }, to = { x: OX + 5, y: 1, z: OY + 20 };
+    const want = c.sweepSphere(from, to, 0.3);
+    expect(want).not.toBeNull();
+    const before = { ...missileCourseStats };
+    expect(sweepScenery(c, undefined, from, to, 0.3)).toEqual(want);
+    expect(missileCourseStats).toEqual(before);
+    expect(sweepScenery(c, course, from, to, 0.3)).toEqual(want);
+    expect(missileCourseStats.answered - before.answered).toBe(1);
+  });
+
   it('a curving path stops listing for a while instead of listing every move', () => {
     const c = world(5), course = new MissileCourse(), t = tally();
     const at = missileCourseStats.built;
@@ -311,6 +347,25 @@ describe('missile course', () => {
     expect(pass(90).hint).toBe(0); // another grid cell: sweepSphere never asks
     expect(pass(85).hit).not.toBeNull();
     expect(pass(85).hint).toBe(0);
+    expect(t.wrong).toEqual([]);
+  });
+
+  // Three overlapping rooms, one move of three steps. From no hint the scope tests leave room 0, then room 2, and the wall
+  // (of no cell) ends the third step before any room is tested. A listed sweep that gives up there must put the hint back:
+  // from room 2 the same move ends in room 1.
+  it('puts the cell hint back when it hands a move to sweepSphere part way', () => {
+    const c = new DungeonCollision(), t = tally();
+    c.addGfxObjCollision('other:wall', gfx(boxFaces(0.05, 2, 0, 4)), { x: 101.75, y: 100, z: 0 }, yaw(0), OX, OY);
+    const floor = () => [quad([[-0.1, -0.1, 0.1], [0.1, -0.1, 0.1], [0.1, 0.1, 0.1], [-0.1, 0.1, 0.1]])];
+    const room = (i: number, x: number, half: number, neighbors: number[]) =>
+      c.addCell(CELL(i), cellStruct(half, 3, 6, floor()), { origin: { x, y: 100, z: 0 }, orientation: yaw(0) } as never, [], neighbors.map(CELL));
+    room(0, 97.75, 3, [2]); // x 94.75 .. 100.75: the first step
+    room(1, 101, 0.75, [2]); // 100.25 .. 101.75: all three
+    room(2, 101, 0.25, [1]); // 100.75 .. 101.25: the second
+    const fallbacks = missileCourseStats.fallbacks;
+    expect(compare(c, new MissileCourse(), { x: OX + 100, y: 2, z: OY + 100 }, { x: OX + 101.5, y: 2, z: OY + 100 }, 0.5, t)).not.toBeNull();
+    expect(missileCourseStats.fallbacks - fallbacks).toBe(1);
+    expect(hintOf(c).lastShellCell).toBe(CELL(2));
     expect(t.wrong).toEqual([]);
   });
 

@@ -212,7 +212,7 @@ import { gpuParticlesReport, setGpuParticlesOverride } from './dreamweave/perf/g
 import { offCameraPoseOn, offCameraPoseOverride, offCameraPoseStats, setOffCameraPoseOverride } from './dreamweave/perf/offCameraPose.js';
 import { cellBoundsOn, cellBoundsOverride, setCellBoundsOverride } from './dreamweave/perf/cellBounds.js';
 import { installCrowdShapes } from './dreamweave/world/standingCollision.js';
-import { installMissileCourse, missileCourseStats } from './dreamweave/world/missileCourse.js';
+import { installMissileCourse, missileCourseStats, sweepScenery } from './dreamweave/world/missileCourse.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { Acgl2FeedHub, fileIdOfBlockKey } from './dreamweave/acgl2/feed.js';
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
@@ -11082,8 +11082,7 @@ async function main() {
       const toAc = (h: { t: number; normal: { x: number; y: number; z: number } } | null) =>
         h ? { t: h.t, normal: { x: h.normal.x, y: h.normal.z, z: h.normal.y } } : null;
       const inside = playerInDungeon && dungeonCollision;
-      const collider = inside ? dungeonCollision! : outdoorCollision;
-      const objects = toAc(course ? course.sweep(collider, f3, t3, radius) : collider.sweepSphere(f3, t3, radius));
+      const objects = toAc(sweepScenery(inside ? dungeonCollision! : outdoorCollision, course, f3, t3, radius));
       if (inside) return objects;
       const ground = sweepHeightfield(from, to, radius,
         (x, y) => terrainCollision.getHeightAt(x, y),

@@ -36,6 +36,11 @@ export const missileCourseStats = { built: 0, answered: 0, fallbacks: 0 };
 /** ServerObjectManager.missileEnvironmentSweep: a MissileSweep that may be given the missile's course. */
 export type EnvironmentSweep = (from: V3, to: V3, radius: number, course?: MissileCourse) => MissileContact | null;
 
+/** A missile's sweep of the buildings and scenery (THREE axes): its course's answer when it has one, else the collider's; the same either way. */
+export function sweepScenery(collider: DungeonCollision, course: MissileCourse | undefined, from: V3, to: V3, radius: number): ReturnType<DungeonCollision['sweepSphere']> {
+  return course ? course.sweep(collider, from, to, radius) : collider.sweepSphere(from, to, radius);
+}
+
 /** The length of the line listed at a time (m). */
 export const COURSE_RANGE = 100;
 /** How far off the line a move may end and still be answered by the course (m). */

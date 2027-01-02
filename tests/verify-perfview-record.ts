@@ -8,9 +8,10 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  FrameRecorder, RECORDINGS_KEPT, REC_MARK, REC_PASSES, countScene, recordedDispatch, recorderMarks,
+  FrameRecorder, RECORDINGS_KEPT, REC_MARK, REC_PASSES, countScene, pageSwitches, recordedDispatch, recorderMarks,
   type RecorderDeps, type Recording, type SceneObject,
 } from '../packages/renderer/src/dreamweave/perf/frameRecorder.js';
+import { missileCourseOn } from '../packages/renderer/src/dreamweave/world/missileCourse.js';
 import { perfViewChatHandled, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.js';
 import { FRAME_PHASES, HandlerMeter, PHASE, FramePhaseTimer } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { WorldReporter } from '../packages/renderer/src/telemetry/WorldReporter.js';
@@ -306,6 +307,12 @@ describe('/perfview record: the numbers', () => {
     expect(set.format).toBe('dwperf-set-1');
     expect(set.recordings).toHaveLength(10);
     expect(set.recordings[0].label).toBe('rec3');
+  });
+});
+
+describe('/perfview record: the switches it stores', () => {
+  it('names the missile course switch', () => {
+    expect(pageSwitches().missilecourse).toBe(missileCourseOn());
   });
 });
 
