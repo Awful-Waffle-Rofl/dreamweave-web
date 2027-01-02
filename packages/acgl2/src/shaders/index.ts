@@ -22,6 +22,7 @@ export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'parti
   | 'grassPlace' | 'grassCover' | 'grassBake' // ground cover: the capture (shaders/groundCover.ts), its draw, and the plant pictures
   | 'far' | 'farBake' | 'farResolve' // far scenery (shaders/far.ts), a set of its own
   | 'rain' // falling rain drops (shaders/rain.ts), a set of its own
+  | 'grassBake' | 'grassCover' // ground cover: the plant pictures' bake (shaders/plantPictures.ts) and the draw that reads them
   | 'meshSoft' | 'meshMultiSoft' | 'meshSwaySoft' | 'meshMultiSwaySoft' | 'cellSoft' | 'cellMultiSoft' | 'particleSoft' | 'markerSoft'; // the last eight: the soft glow variants (shaders/softDepth.ts)
 
 export interface ProgramSource {

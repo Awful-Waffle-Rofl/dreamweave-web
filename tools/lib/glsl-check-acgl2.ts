@@ -5,6 +5,7 @@
  */
 import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../../packages/acgl2/src/shaders/gradeInline.js';
+import { plantBakeSource } from '../../packages/acgl2/src/shaders/plantPictures.js';
 import { farProgramSources } from '../../packages/acgl2/src/shaders/far.js';
 import { coverPlaceSource } from '../../packages/acgl2/src/shaders/groundCover.js';
 import { rainProgramSources } from '../../packages/acgl2/src/shaders/rain.js';
@@ -53,6 +54,9 @@ export function acgl2Programs(): GlslProgram[] {
     const particle = programSources({ ...v.params, particleGpu: true }).filter((s) => s.name === 'particle');
     for (const s of [...particle, ...softProgramSources(particle)]) pushWithTwins(out, `acgl2/${v.id}/particleGpu/${s.name}`, s);
   }
+  // the ground cover's plant picture bake: no variant, and its pictures would stay empty if it did not compile
+  const bake = plantBakeSource();
+  out.push({ name: `acgl2/${bake.name}`, vertex: bake.vertex, fragment: bake.fragment });
   return out;
 }
 
