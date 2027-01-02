@@ -1130,14 +1130,12 @@ describe('a dungeon under ordinary land: its exit leads outdoors in the same lan
   const inside = indoor(0x8954, 60, 40, -12, 0x041d);
   const out = indoor(0x8954, 100, 100, 20, 0x003b);
 
-  it('the exit on the final walk asks for a new route, on foot and on Auto Play', () => {
-    for (const autoPlay of [false, true]) {
-      const s = held([walk(findX)], { autoPlay });
-      s.position(inside);
-      teleport(s, out);
-      expect([autoPlay, asked(s), s.route.kind]).toEqual([autoPlay, 1, 'pending']);
-      expect(s.last.reason).toBe('teleport');
-    }
+  it.each([['on foot', false], ['on Auto Play', true]])('the exit on the final walk asks for a new route %s', (_, autoPlay) => {
+    const s = held([walk(findX)], { autoPlay });
+    s.position(inside);
+    teleport(s, out);
+    expect([asked(s), s.route.kind]).toEqual([1, 'pending']);
+    expect(s.last.reason).toBe('teleport');
   });
 
   it('a hop to another room of that dungeon keeps the route', () => {
@@ -1167,6 +1165,28 @@ describe('a dungeon under ordinary land: its exit leads outdoors in the same lan
     expect(s.route.kind).toBe('route');
     s.position(findX);
     expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('a pin that vanishes while the player is on the land over the target keeps the route', () => {
+    // 20 m off: too far to arrive on foot, near enough for a vanished pin to count as reached.
+    const near = { ...findX, x: findX.x + 20 };
+    const over = held([walk(findX)], { pin: pinAt(findX) });
+    over.position({ ...near, cell: out.cell });
+    over.pin(null);
+    expect(over.route.kind).toBe('route');
+    const below = held([walk(findX)], { pin: pinAt(findX) });
+    below.position(near);
+    below.pin(null);
+    expect(below.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
+  });
+
+  it('a jump whose landing names an outdoor cell is landed anywhere in that landblock', () => {
+    const drop = indoor(0x8954, 100, 100, -12, 0x003b);
+    for (const cell of [0x003b, 0x0416]) {
+      const s = held([step(NavStepKind.Portal, portalAt, drop, NavStepFlag.ToIndoor), walk(findX)]);
+      teleport(s, { ...drop, cell: ((0x8954 << 16) | cell) >>> 0 });
+      expect([cell, s.current, asked(s)]).toEqual([cell, 1, 0]);
+    }
   });
 
   it('a dungeon place that names an outdoor cell needs only its landblock', () => {

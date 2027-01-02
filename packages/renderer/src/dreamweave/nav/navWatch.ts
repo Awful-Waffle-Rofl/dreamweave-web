@@ -196,7 +196,8 @@ const landingOf = (s: NavStep): WatchPos => ({ cell: s.toCell, x: s.toX, y: s.to
 /**
  * `at` is still in the dungeon of `place`: the same landblock, and not out on its land while the place is an interior cell (a
  * closed-off room under ordinary land is a dungeon, and its exit can lead outdoors in the same landblock). Some dungeon data names
- * an outdoor cell: for such a place the landblock alone decides.
+ * an outdoor cell: for such a place the landblock alone decides. Known limit: another interior cell of the same landblock counts
+ * as inside, because the cell id cannot tell two closed-off groups of rooms apart.
  */
 const inDungeonOf = (at: WatchPos, place: { readonly cell: number }): boolean =>
   landblock(at.cell) === landblock(place.cell) && (isIndoorCell(at.cell) || !isIndoorCell(place.cell));
