@@ -42,13 +42,14 @@ function collider(...polys: PhysicsPolygon[]): DungeonCollision {
   return col;
 }
 
-const world = (col: DungeonCollision, more: Partial<AirWorld> = {}): AirWorld => ({ collider: col, terrain: null, openSea: null, ...more });
+const world = (col: DungeonCollision, more: Partial<AirWorld> = {}): AirWorld =>
+  ({ collider: col, terrain: null, openSea: null, isCreature: () => false, ...more });
 
 /** A body with its feet at (x, y, height) from the origin, moving (vx, vy, up) in AC axes. */
 function body(x: number, y: number, height: number, vx: number, vy: number, up: number, more: Partial<AirBody> = {}): AirBody {
   return {
     x: O + x, y: height, z: O + y, vx, vy: up, vz: vy,
-    contact: null, slide: { slidingNormal: null }, stationary: 0, ...more,
+    contact: null, slide: { slidingNormal: null }, stationary: 0, cell: 0, ...more,
   };
 }
 
@@ -202,5 +203,99 @@ describe('stepAirborneBody', () => {
     fly(world(col), body(0, 0, 0, 1, 0, 8), hitSomething);
     expect(col.lastStepUp).toBe(0.25);
     expect(col.collisionNormal).toBe(normal);
+  });
+
+  /** A floor at height 0, and a wall across x = 0.6 facing back. */
+  const floor = (): PhysicsPolygon => quad([[-9, -9, 0], [9, -9, 0], [9, 9, 0], [-9, 9, 0]], [0, 0, 1]);
+  const wall = (): PhysicsPolygon => quad([[0.6, -9, -1], [0.6, 9, -1], [0.6, 9, 4], [0.6, -9, 4]], [-1, 0, 0]);
+
+  // Breaks without the walkable `break` in airTransition.
+  it.each([
+    ['a long frame', 0.8, 3, -15, 0.1, false],
+    ['a fast fall', 0.1, 6, -20, 1 / 30, false],
+    ['a fast fall into a wall', 0.1, 6, -20, 1 / 30, true],
+  ])('a landing before the last sub-step ends the sweep: %s', (_, height, vx, up, dt, walled) => {
+    const w = world(collider(floor(), ...(walled ? [wall()] : [])));
+    const s = stepAirborneBody(body(0, 0, height, vx, 0, up), dt, w);
+    expect(s.landed).not.toBeNull();
+    expect(s.body.y).toBeCloseTo(0, 2);
+    expect(s.body.vx).toBeCloseTo(vx, 6);
+    expect(s.unusedSeconds).toBeGreaterThan(0);
+    expect(s.unusedSeconds).toBeLessThan(dt);
+  });
+
+  // Breaks without `if (walkable && vy < 0) vy = 0`, and with impactVy taken only when there is a hit normal.
+  it('a landing reports the speed it came down at and keeps only the run', () => {
+    const s = fly(world(collider(floor())), body(0, 0, 0.5, 2, 0, -3), landed, 20).at(-1)!;
+    expect(s.impactVy).toBeLessThan(-3);
+    expect(s.body.vy).toBe(0);
+    expect(s.body.vx).toBeCloseTo(2, 6);
+    expect(s.hit).toBeNull();
+  });
+
+  // Breaks with `share` fixed at 1.
+  it('counts the time gone nowhere, not the steps, at a high frame rate', () => {
+    // The head sphere is already into the ceiling: every step is refused.
+    const w = world(collider(quad([[-5, -5, 1.7], [5, -5, 1.7], [5, 5, 1.7], [-5, 5, 1.7]], [0, 0, -1])));
+    let b = body(0, 0, 0, 2, 0, 5);
+    const seen: [number, boolean][] = [];
+    for (let i = 0; i < 8; i++) { b = stepAirborneBody(b, 1 / 120, w).body; seen.push([b.stationary, b.vx !== 0]); }
+    // Four frames to a retail step: the velocity stops after two steps' time, as at 30 Hz.
+    expect(seen).toEqual([[0, true], [0, true], [0, true], [1, true], [1, true], [1, true], [1, true], [2, false]]);
+  });
+
+  // Breaks with the contact mode off (`s.hadContact = false`): the body bounces off the face instead of running down it.
+  it('runs down a steep face it is in contact with, and lands at its foot', () => {
+    const across = Math.sqrt(1 - 0.5 * 0.5);
+    const slope = quad([[0, -9, 0], [-9 * 0.5 / across, -9, 9], [-9 * 0.5 / across, 9, 9], [0, 9, 0]], [across, 0, 0.5]);
+    const steps = fly(world(collider(floor(), slope)), body(-1.2, 0, 3.4, 0, 0, -1), landed, 90);
+    const first = steps.findIndex((s) => s.body.contact !== null);
+    expect(first).toBeGreaterThanOrEqual(0);
+    const down = steps.slice(first, -1);
+    expect(down.length).toBeGreaterThan(3);
+    for (const s of down) expect(s.body.contact!.y).toBeCloseTo(0.5, 6);
+    expect(steps.at(-1)!.landed!.normal.y).toBeCloseTo(1, 6);
+  });
+
+  // Breaks without the check_contact block in stepAirborneBody: the body would run along the plane it is leaving.
+  it('drops a contact it is moving away from', () => {
+    const contact = { x: 0.8, y: 0.6, z: 0, d: -(0.8 * O) };
+    const s = stepAirborneBody(body(0.5, 0, 2, 3, 0, 1, { contact }), 1 / HZ, world(collider()));
+    expect(s.body.contact).toBeNull();
+    expect(s.body.y).toBeGreaterThan(2);
+    expect(s.body.vx).toBeCloseTo(3, 6);
+  });
+
+  // Breaks with `slope` always null.
+  it('hands steep terrain over instead of landing on it', () => {
+    const n = { x: -Math.sqrt(1 - 0.4 * 0.4), y: 0.4, z: 0 };
+    const terrain = (x: number): { height: number; normal: typeof n } => ({ height: ((x - O) * -n.x) / n.y, normal: n });
+    const s = fly(world(collider(), { terrain }), body(0, 0, 1, 0, 0, -2), (q) => q.slope !== null, 30).at(-1)!;
+    expect(s.slope).not.toBeNull();
+    expect(s.slope!.y).toBeCloseTo(0.4, 6);
+    expect(s.landed).toBeNull();
+    expect(s.body.contact).toBeNull();
+    expect(s.impactVy).toBeLessThan(0);
+  });
+
+  // Breaks without the restore in DungeonCollision.bodySources.
+  it('leaves the room and the cell hint of the player alone', () => {
+    const room = quad([[-5, -5, 0], [5, -5, 0], [5, 5, 0], [-5, 5, 0]], [0, 0, 1]);
+    // The fifth vertex is the room's height, for its bounds.
+    const vertices = new Map([...room.vertices, { x: 0, y: 0, z: 5 }].map((v, i) => [i, { origin: v }]));
+    const col = new DungeonCollision();
+    col.addCell(0x00000100, {
+      physicsBSP: { rootNode: { type: 'LEAF', solid: 0, sphere: { origin: { x: 0, y: 0, z: 0 }, radius: 100 }, inPolys: [0] } },
+      physicsPolygons: new Map([[0, { vertexIndices: [0, 1, 2, 3] }]]),
+      vertexArray: { vertices },
+      cellBSP: { rootNode: { type: 'LEAF', solid: 0 } },
+    } as never, { origin: { x: O, y: O, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } } as never);
+    const player = col as unknown as { bodyCell: number; lastShellCell: number };
+    player.bodyCell = 0x00000155;
+    player.lastShellCell = 0x00000177;
+    const s = fly(world(col), body(0, 0, 0.5, 0, 0, -2, { cell: 0x00000100 }), landed, 20).at(-1)!;
+    expect(s.landed).not.toBeNull();
+    expect(s.body.cell).toBe(0x00000100);
+    expect([player.bodyCell, player.lastShellCell]).toEqual([0x00000155, 0x00000177]);
   });
 });

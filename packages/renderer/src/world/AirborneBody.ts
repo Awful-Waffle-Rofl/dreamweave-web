@@ -3,8 +3,8 @@
  * over the ported collision tests, then CPhysicsObj::handle_all_collisions @ 00514780 for the velocity. A hit on
  * the way up, against a wall and on the way down are the same mechanism, so none of them can be lost to another.
  *
- * Free flight only: a body in contact with a face it cannot stand on (a steep roof, an object's side) keeps that
- * plane and projects its move onto it, but the step down and the slide of retail's contact mode are not here.
+ * A body in contact with a face it cannot stand on (a steep roof, an object's side) is in retail's contact mode: its
+ * move runs along that plane, it steps up or slides on what it hits, and steps down 0.04 m to stay on the face.
  *
  * Pure: nothing of the collider's player state (lastStepUp, collisionNormal, the cell hint) is written.
  *
@@ -23,16 +23,23 @@ import {
 import { bounceVelocity, MAX_VELOCITY, SLIDE_GRAVITY, STATIONARY_STUCK_FRAMES, type Vec3 } from '../player/SteepSlide.js';
 import type { MovementCreatureObstacles, SlideState } from '../player/OutdoorMovement.js';
 
+/** A contact plane: unit normal n and d with n . p + d = 0 on it. */
+export type AirPlane = Vec3 & { d: number };
+
 export interface AirBody {
   /** Feet, three.js world (y = height). */
   x: number; y: number; z: number;
   vx: number; vy: number; vz: number;
-  /** The plane the body is in contact with (three.js normal); null = free flight. */
-  contact: Vec3 | null;
+  /** The plane the body is in contact with (three.js world); null = free flight. */
+  contact: AirPlane | null;
   /** The sliding normal, horizontal (three.js x, z). */
   slide: SlideState;
-  /** COLLISIONINFO::frames_stationary_fall. */
+  /** COLLISIONINFO::frames_stationary_fall: `blocked` in whole steps, at most 3. */
   stationary: 0 | 1 | 2 | 3;
+  /** How long the body has gone nowhere, in retail steps of 1/30 s; `stationary` when absent. */
+  blocked?: number;
+  /** The env cell the body is in, 0 outdoors: tested first, and what scopes what it can touch. */
+  cell: number;
 }
 
 export type AirSupport =
@@ -42,10 +49,20 @@ export interface AirStep {
   body: AirBody;
   /** Set when the step ended on a walkable plane (N.up >= FloorZ). */
   landed: { normal: Vec3; support: AirSupport } | null;
-  /** Vertical speed before the collision response; 0 when nothing was hit. */
+  /**
+   * Set when the step ended on terrain too steep to stand on (its normal): the flight is over and the terrain slide
+   * takes the body. The returned velocity has had the collision response already; do not bounce it again.
+   */
+  slope: Vec3 | null;
+  /** Vertical speed before the response, on every hit and every landing; 0 when there was neither. */
   impactVy: number;
-  /** The collision normal the response used (three.js), or null. */
+  /** The collision normal the response used (three.js), or null (retail leaves it empty on a building landing). */
   hit: Vec3 | null;
+  /**
+   * The part of `dt` left when the body touched a walkable and the sweep ended there, for the caller to run as grounded
+   * movement; 0 when the whole step was used.
+   */
+  unusedSeconds: number;
 }
 
 export interface AirWorld {
@@ -59,9 +76,8 @@ export interface AirWorld {
   /**
    * True for a sphere shape that belongs to a creature: it blocks but is not landed on (CSphere::intersects_sphere
    * @ 00537a80). Every server object's key starts with `creature:`, lifestones too, so the key alone cannot tell.
-   * Without it every sphere can be landed on.
    */
-  isCreature?: ((key: CollisionKey) => boolean) | null;
+  isCreature: (key: CollisionKey) => boolean;
 }
 
 /** ACE PhysicsGlobals.EPSILON. */
@@ -75,15 +91,23 @@ const LANDING_Z = 0.0871557;
 const TERRAIN_BELOW_REACH_M = 0.5;
 /** Creatures registered within this of the start, past the length of the move, m. */
 const CREATURE_REACH_M = 6;
+/** The step up and step down of a body that is in contact but not on a walkable. */
+const CONTACT_STEP_M = 0.04;
+/** Retail's physics step: the unit the blocked time is counted in. */
+const RETAIL_STEP_S = 1 / 30;
 /** Slack past the body radius for the BSP source query, m. */
 const SOURCE_REACH_SLACK_M = 0.1;
-/** transitional_insert and insert_into_cell each try three times. */
-const INSERT_PASSES = 9;
+/** transitional_insert's tries for a move, a step down and a placement (insert_into_cell's are the same number). */
+const MOVE_TRIES = 3;
+const STEP_DOWN_TRIES = 5;
 
-const enum State { Ok = 1, Collided = 2, Adjusted = 3 }
+const enum State { Ok = 1, Collided = 2, Adjusted = 3, Slid = 4 }
 
 type V = { x: number; y: number; z: number };
 type Quat = { w: number; x: number; y: number; z: number };
+
+/** A contact plane inside the sweep, with what made it. */
+interface Plane extends AirPlane { support: AirSupport; terrain: boolean }
 
 /** One sweep's mutable state (AC axes, retail heights). */
 interface Sweep {
@@ -95,24 +119,37 @@ interface Sweep {
   x: number; y: number; z: number;
   /** The position being tried. */
   cx: number; cy: number; cz: number;
-  /** COLLISIONINFO contact plane of this step. */
-  contact: V | null;
-  support: AirSupport;
+  /** COLLISIONINFO contact plane of this step, and the last step's (last_known_contact_plane). */
+  contact: Plane | null;
+  lastKnown: Plane | null;
   /** ObjectInfo state Contact at the start of the step: the previous step left a contact plane. */
   hadContact: boolean;
   /** Collision normal: once set it stays for the whole transition. */
   normal: V | null;
   /** Sliding normal, horizontal (AC x, y). */
   slideX: number; slideY: number; sliding: boolean;
-  stationary: 0 | 1 | 2 | 3;
-  /** SPHEREPATH collide / walk_interp / step_up_normal / backup position. */
+  blocked: number;
+  /** This frame's share of a retail step. */
+  share: number;
+  /** OBJECTINFO::kill_velocity ran. */
+  killed: boolean;
+  /** SPHEREPATH collide / step_up_normal / backup position. */
   collide: boolean;
-  walkInterp: number;
   collideNormal: V;
   bx: number; by: number; bz: number;
+  /** SPHEREPATH step_down, step_down_amt, step_up, walk_interp. */
+  stepDown: boolean;
+  stepDownAmt: number;
+  stepUp: boolean;
+  walkInterp: number;
+  /** SPHEREPATH neg_poly_hit: the negated normal of a polygon touched but not run into; and neg_step_up. */
+  negHit: V | null;
+  negStepUp: boolean;
   sources: BodySources;
   /** The env cell the body is in (0: outdoors), tested first; found again from the last one each step. */
   cell: number;
+  /** The fraction of the move not run because a walkable ended it. */
+  unused: number;
 }
 
 const SOURCES = createBodySources();
@@ -179,6 +216,23 @@ function bodyPolyHit(bsp: CollisionBSPNode, sphere: CollisionSphere, movement: V
   return touched;
 }
 
+const length = (v: V): number => Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+const zero = (): V => ({ x: 0, y: 0, z: 0 });
+const WORLD_SUPPORT: AirSupport = { kind: 'world' };
+
+/** The plane with unit normal (nx, ny, nz) through (px, py, pz). */
+function plane(nx: number, ny: number, nz: number, px: number, py: number, pz: number, support: AirSupport, terrain = false): Plane {
+  return { x: nx, y: ny, z: nz, d: -(nx * px + ny * py + nz * pz), support, terrain };
+}
+
+/** `poly`'s plane in the world. */
+function polyPlane(cell: BodyBsp, poly: PhysicsPolygon): Plane {
+  const n = worldNormal(cell, poly.plane.normal);
+  const v = poly.vertices[0];
+  const p = rotateInto(cell.quat, false, v.x * cell.scale, v.y * cell.scale, v.z * cell.scale, zero());
+  return plane(n.x, n.y, n.z, p.x + cell.origin.x + cell.blockOffsetX, p.y + cell.origin.y + cell.blockOffsetY, p.z + cell.origin.z, WORLD_SUPPORT);
+}
+
 /** OBJECTINFO::validate_walkable @ 0050d010 against the land cell under the check position. */
 function hitTerrain(s: Sweep, placement: boolean): State {
   const terrain = s.world.terrain;
@@ -187,20 +241,47 @@ function hitTerrain(s: Sweep, placement: boolean): State {
   const t = terrain(s.cx, s.cy);
   if (!t) return State.Ok;
   const nz = t.normal.y;
-  const bottom = s.cz + s.heights[0] - s.radius;
-  const dist = (bottom - t.height) * nz + (t.waterDepth ?? 0);
+  const dist = (s.cz + s.heights[0] - s.radius - t.height) * nz + (t.waterDepth ?? 0);
   if (dist > EPSILON) return State.Ok;
   const before = terrain(s.x, s.y);
   if (before && s.z + s.heights[0] - s.radius - before.height <= -TERRAIN_BELOW_REACH_M) return State.Ok;
-  const n = { x: t.normal.x, y: t.normal.z, z: nz };
-  s.contact = n;
-  s.support = { kind: 'world' };
-  if (!s.hadContact && !placement) s.normal = n;
-  if (dist < -EPSILON) { s.cz -= dist / nz; return State.Adjusted; }
-  return State.Ok;
+  s.contact = plane(t.normal.x, t.normal.z, nz, s.cx, s.cy, t.height, WORLD_SUPPORT, true);
+  if (!s.hadContact && !placement && !s.stepDown) s.normal = { x: t.normal.x, y: t.normal.z, z: nz };
+  if (dist >= -EPSILON) return State.Ok;
+  if (s.stepDown) {
+    const interp = (1 + dist / nz / (s.stepDownAmt * s.walkInterp)) * s.walkInterp;
+    if (interp >= s.walkInterp || interp < -0.1) return State.Collided;
+    s.walkInterp = interp;
+  }
+  s.cz -= dist / nz;
+  return State.Adjusted;
 }
 
-/** One BSP source: CEnvCell / CBuildingObj / part-BSP collision. */
+/** BSPTREE::step_sphere_down @ 0053a210: set the foot sphere down on a face within the step. */
+function stepDownBsp(s: Sweep, cell: BodyBsp): State {
+  const k = 1 / cell.scale;
+  toLocal(cell, s.cx, s.cy, s.cz + s.heights[0], LOCAL);
+  const up = rotateInto(cell.quat, true, 0, 0, 1, zero());
+  const drop = s.stepDownAmt * s.walkInterp * k;
+  return restOnWalkable(s, cell, s.radius * k, { x: -up.x * drop, y: -up.y * drop, z: -up.z * drop }, up,
+    s.stepDown ? LANDING_Z : 0);
+}
+
+/** find_walkable from the foot sphere at LOCAL along `movement`: move it there and take that face's plane. */
+function restOnWalkable(s: Sweep, cell: BodyBsp, radius: number, movement: V, up: V, allowance: number): State {
+  const path: WalkablePath = { walkInterp: s.walkInterp, walkableAllowance: allowance };
+  const valid: CollisionSphere = { center: { x: LOCAL.x, y: LOCAL.y, z: LOCAL.z }, radius };
+  const poly = findWalkable(cell.bsp, path, valid, movement, up);
+  if (!poly) return State.Ok;
+  const d = rotateInto(cell.quat, false,
+    (valid.center.x - LOCAL.x) * cell.scale, (valid.center.y - LOCAL.y) * cell.scale, (valid.center.z - LOCAL.z) * cell.scale, zero());
+  s.cx += d.x; s.cy += d.y; s.cz += d.z;
+  s.walkInterp = path.walkInterp;
+  s.contact = polyPlane(cell, poly);
+  return State.Adjusted;
+}
+
+/** One BSP source: CEnvCell / CBuildingObj / part-BSP collision (BSPTREE::find_collisions @ 0053a440). */
 function hitBsp(s: Sweep, cell: BodyBsp, placement: boolean): State {
   const k = 1 / cell.scale;
   if (placement) {
@@ -213,32 +294,40 @@ function hitBsp(s: Sweep, cell: BodyBsp, placement: boolean): State {
     }
     return State.Ok;
   }
+  if (s.stepDown) return stepDownBsp(s, cell);
   toLocal(cell, s.cx, s.cy, s.cz + s.heights[0], LOCAL);
   toLocal(cell, s.x, s.y, s.z + s.heights[0], LOCAL_CUR);
   MOVE.x = LOCAL.x - LOCAL_CUR.x; MOVE.y = LOCAL.y - LOCAL_CUR.y; MOVE.z = LOCAL.z - LOCAL_CUR.z;
   SPHERE.center = LOCAL; SPHERE.radius = s.radius * k;
-  if (!s.collide) {
+  // The retry after a foot hit: set the sphere down on a walkable it overlaps.
+  if (s.collide) return restOnWalkable(s, cell, SPHERE.radius, MOVE, rotateInto(cell.quat, true, 0, 0, 1, zero()), LANDING_Z);
+  if (!s.hadContact) {
     const foot = bodyPolyHit(cell.bsp, SPHERE, MOVE);
     if (foot) return setCollide(s, worldNormal(cell, foot.plane.normal));
     toLocal(cell, s.cx, s.cy, s.cz + s.heights[1], LOCAL);
-    SPHERE.radius = s.radius * k;
     const head = bodyPolyHit(cell.bsp, SPHERE, MOVE);
     if (head) { s.normal = worldNormal(cell, head.plane.normal); return State.Collided; }
     return State.Ok;
   }
-  // The retry after a foot hit: set the sphere down on a walkable it overlaps.
-  const path: WalkablePath = { walkInterp: s.walkInterp, walkableAllowance: LANDING_Z };
-  const valid: CollisionSphere = { center: { x: LOCAL.x, y: LOCAL.y, z: LOCAL.z }, radius: SPHERE.radius };
-  const poly = findWalkable(cell.bsp, path, valid, MOVE, rotateInto(cell.quat, true, 0, 0, 1, { x: 0, y: 0, z: 0 }));
-  if (!poly) return State.Ok;
-  const d = rotateInto(cell.quat, false,
-    (valid.center.x - LOCAL.x) * cell.scale, (valid.center.y - LOCAL.y) * cell.scale, (valid.center.z - LOCAL.z) * cell.scale,
-    { x: 0, y: 0, z: 0 });
-  s.cx += d.x; s.cy += d.y; s.cz += d.z;
-  s.walkInterp = path.walkInterp;
-  s.contact = worldNormal(cell, poly.plane.normal);
-  s.support = { kind: 'world' };
-  return State.Adjusted;
+  // In contact: the foot steps up onto what it runs into, the head slides off it, and a polygon only touched is
+  // remembered for after every source has passed.
+  const foot = findAnyPolyHit(cell.bsp, SPHERE, MOVE);
+  if (foot) return stepUpOrSlide(s, worldNormal(cell, foot.plane.normal));
+  touched = null;
+  touchWalk(cell.bsp, SPHERE);
+  const footTouched = touched as PhysicsPolygon | null;
+  toLocal(cell, s.cx, s.cy, s.cz + s.heights[1], LOCAL);
+  const head = findAnyPolyHit(cell.bsp, SPHERE, MOVE);
+  if (head) return slideSphere(s, 0, worldNormal(cell, head.plane.normal));
+  touched = null;
+  touchWalk(cell.bsp, SPHERE);
+  const hit = (touched as PhysicsPolygon | null) ?? footTouched;
+  if (hit) {
+    const n = worldNormal(cell, hit.plane.normal);
+    s.negHit = { x: -n.x, y: -n.y, z: -n.z };
+    s.negStepUp = hit === footTouched;
+  }
+  return State.Ok;
 }
 
 /** SPHEREPATH::set_collide @ 005378a0: remember the spot and try again looking for a walkable. */
@@ -250,30 +339,129 @@ function setCollide(s: Sweep, normal: V): State {
   return State.Adjusted;
 }
 
-const length = (v: V): number => Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+/** The slide along the crease of the obstacle's normal `n` and the contact plane, for body sphere `i`. */
+function slideAlong(s: Sweep, i: number, n: V, againstPlane: (p: Plane) => boolean): State | null {
+  const p = s.contact ?? s.lastKnown;
+  if (!p) return State.Collided;
+  const mx = s.cx - s.x, my = s.cy - s.y, mz = s.cz - s.z;
+  const dx = n.y * p.z - n.z * p.y, dy = n.z * p.x - n.x * p.z, dz = n.x * p.y - n.y * p.x;
+  const d2 = dx * dx + dy * dy + dz * dz;
+  if (d2 >= EPSILON) {
+    const k = (dx * mx + dy * my + dz * mz) / d2;
+    const px = dx * k, py = dy * k, pz = dz * k;
+    if (px * px + py * py + pz * pz < EPSILON) return State.Collided;
+    s.cx += px - mx; s.cy += py - my; s.cz += pz - mz;
+    return State.Slid;
+  }
+  if (againstPlane(p)) return null;
+  const into = mx * n.x + my * n.y + mz * n.z;
+  s.cx -= n.x * into; s.cy -= n.y * into; s.cz -= n.z * into;
+  return State.Slid;
+}
 
-/** CSphere::intersects_sphere @ 00537a80, free flight. A creature's sphere blocks but is never landed on. */
+function unit(v: V): V | null {
+  const l = length(v);
+  return l < EPSILON ? null : { x: v.x / l, y: v.y / l, z: v.z / l };
+}
+
+/** CSphere::slide_sphere @ 00537440: slide body sphere `i` off a polygon or a cylinder with normal `normal`. */
+function slideSphere(s: Sweep, i: number, normal: V): State {
+  if (normal.x === 0 && normal.y === 0 && normal.z === 0) {
+    s.cx += (s.x - s.cx) * 0.5; s.cy += (s.y - s.cy) * 0.5; s.cz += (s.z - s.cz) * 0.5;
+    return State.Adjusted;
+  }
+  s.normal = unit(normal) ?? zero();
+  const state = slideAlong(s, i, normal, (p) => p.x * normal.x + p.y * normal.y + p.z * normal.z < 0);
+  if (state !== null) return state;
+  // The obstacle faces away from the contact plane: nowhere to slide.
+  const back = unit({ x: s.x - s.cx, y: s.y - s.cy, z: s.z - s.cz });
+  if (back) s.normal = back;
+  return State.Collided;
+}
+
+/** CSphere::slide_sphere @ 00536f40: slide off a sphere object centred at `o`; `disp` is the check sphere from it. */
+function slideOffObject(s: Sweep, i: number, o: SphereObstacle, disp: V): State {
+  const n = unit({ x: s.x - o.x, y: s.y - o.z, z: s.z + s.heights[i] - o.y });
+  if (!n) return State.Collided;
+  s.normal = n;
+  return slideAlong(s, i, n, (p) => p.x * disp.x + p.y * disp.y + p.z * disp.z < 0) ?? State.Collided;
+}
+
+/** SPHEREPATH::step_up_slide @ 0050c3b0, after a step up that found nothing. */
+function stepUpOrSlide(s: Sweep, normal: V): State {
+  if (stepUp(s)) return State.Ok;
+  s.contact = null;
+  return slideSphere(s, 0, normal);
+}
+
+/** CTransition::step_up @ 0050b610 for a body off a walkable: CONTACT_STEP_M, any face above LandingZ. */
+function stepUp(s: Sweep): boolean {
+  const x = s.cx, y = s.cy, z = s.cz;
+  s.contact = null;
+  s.stepUp = true;
+  const ok = stepDown(s);
+  s.stepUp = false;
+  if (!ok) { s.cx = x; s.cy = y; s.cz = z; }
+  return ok;
+}
+
+/** CTransition::step_down @ 0050b2a0: lower (not during a step up), find a face, and check the body fits there. */
+function stepDown(s: Sweep): boolean {
+  s.negHit = null;
+  s.stepDown = true;
+  s.stepDownAmt = CONTACT_STEP_M;
+  s.walkInterp = 1;
+  if (!s.stepUp) s.cz -= CONTACT_STEP_M;
+  const state = transitionalInsert(s, STEP_DOWN_TRIES, false);
+  s.stepDown = false;
+  const found = s.contact as Plane | null;
+  if (state !== State.Ok || !found || found.z < LANDING_Z) return false;
+  const clear = transitionalInsert(s, 1, true) === State.Ok;
+  s.contact = found;
+  return clear;
+}
+
+/**
+ * CSphere::intersects_sphere @ 00537a80. A creature's sphere blocks, but is neither landed on nor stepped down to.
+ */
 function hitSphere(s: Sweep, o: SphereObstacle, key: CollisionKey, placement: boolean): State {
   const sum = o.radius + s.radius - EPSILON;
   // Obstacles are three.js world: (x, height y, z).
   const fx = s.cx - o.x, fy = s.cy - o.z, fz = s.cz + s.heights[0] - o.y;
   const hz = s.cz + s.heights[1] - o.y;
-  const headSum = o.radius + s.radius - EPSILON;
   const foot = fx * fx + fy * fy + fz * fz <= sum * sum;
-  const head = fx * fx + fy * fy + hz * hz <= headSum * headSum;
+  const head = fx * fx + fy * fy + hz * hz <= sum * sum;
   if (!foot && !head) return State.Ok;
   if (placement) return State.Collided;
+  if (s.stepDown) {
+    // CSphere::step_sphere_down @ 00536d20.
+    if (s.world.isCreature(key)) return State.Ok;
+    const drop = s.stepDownAmt * s.walkInterp;
+    const r = sum + EPSILON;
+    const t = (Math.sqrt(r * r - (fx * fx + fy * fy)) - fz) / -drop;
+    const interp = (1 - t) * s.walkInterp;
+    if (!(interp < s.walkInterp && interp >= -0.1)) return State.Collided;
+    const lift = -drop * t;
+    const n = { x: fx / r, y: fy / r, z: (fz + lift) / r };
+    if (n.z <= LANDING_Z) return State.Ok;
+    s.contact = plane(n.x, n.y, n.z, o.x + n.x * o.radius, o.z + n.y * o.radius, o.y + n.z * o.radius, { kind: 'object', key });
+    s.walkInterp = interp;
+    s.cz += lift;
+    return State.Adjusted;
+  }
   if (!s.collide) {
-    const h = foot ? s.heights[0] : s.heights[1];
-    const n = { x: s.x - o.x, y: s.y - o.z, z: s.z + h - o.y };
-    const l = length(n);
-    if (l < EPSILON) return State.Collided;
-    n.x /= l; n.y /= l; n.z /= l;
+    if (s.hadContact) {
+      if (!foot) return slideOffObject(s, 1, o, { x: fx, y: fy, z: hz });
+      if (s.sources.stepUpHeight < sum + EPSILON - fz) return slideOffObject(s, 0, o, { x: fx, y: fy, z: fz });
+      return stepUpOrSlide(s, { x: s.x - o.x, y: s.y - o.z, z: s.z + s.heights[0] - o.y });
+    }
+    const n = unit({ x: s.x - o.x, y: s.y - o.z, z: s.z + (foot ? s.heights[0] : s.heights[1]) - o.y });
+    if (!n) return State.Collided;
     if (foot) return setCollide(s, n);
     s.normal = n;
     return State.Collided;
   }
-  if (s.world.isCreature?.(key)) return State.Ok;
+  if (s.world.isCreature(key)) return State.Ok;
   // Back along the step to where the foot sphere first touches, and rest on the tangent plane there.
   const mx = s.x - s.cx, my = s.y - s.cy, mz = s.z - s.cz;
   const a = mx * mx + my * my + mz * mz;
@@ -287,8 +475,9 @@ function hitSphere(s: Sweep, o: SphereObstacle, key: CollisionKey, placement: bo
   if (!(interp < s.walkInterp) || interp < -0.1) return State.Collided;
   const n = { x: (fx + mx * t) / r, y: (fy + my * t) / r, z: (fz + mz * t) / r };
   if (n.z <= LANDING_Z) return State.Ok;
-  s.contact = n;
-  s.support = { kind: 'object', key };
+  // Retail takes the plane from the sphere before it moves it back.
+  s.contact = plane(n.x, n.y, n.z, s.cx - n.x * s.radius, s.cy - n.y * s.radius, s.cz + s.heights[0] - n.z * s.radius,
+    { kind: 'object', key });
   s.walkInterp = interp;
   s.cx += mx * t; s.cy += my * t; s.cz += mz * t;
   return State.Adjusted;
@@ -304,7 +493,7 @@ function cylinderNormal(s: Sweep, o: CylinderObstacle, h: number, sum: number, c
   return { x: 0, y: 0, z: checkZ - kz <= 0 ? 1 : -1 };
 }
 
-/** CCylSphere::intersects_sphere @ 0053b440, free flight. */
+/** CCylSphere::intersects_sphere @ 0053b440. */
 function hitCylinder(s: Sweep, o: CylinderObstacle, key: CollisionKey, placement: boolean): State {
   const height = o.topY - o.bottomY;
   const sum = o.radius - EPSILON + s.radius;
@@ -315,7 +504,25 @@ function hitCylinder(s: Sweep, o: CylinderObstacle, key: CollisionKey, placement
   const head = across && Math.abs(height / 2 - hz) <= s.radius - EPSILON + height / 2;
   if (!foot && !head) return State.Ok;
   if (placement) return State.Collided;
+  if (s.stepDown) {
+    // CCylSphere::step_sphere_down @ 0053a9b0.
+    const drop = s.stepDownAmt * s.walkInterp;
+    const lift = height + s.radius - fz;
+    const interp = (1 + lift / drop) * s.walkInterp;
+    if (!(interp < s.walkInterp && interp >= -0.1)) return State.Collided;
+    s.contact = plane(0, 0, 1, s.cx, s.cy, s.cz + s.heights[0] + lift - s.radius, { kind: 'object', key });
+    s.walkInterp = interp;
+    s.cz += lift;
+    return State.Adjusted;
+  }
   if (!s.collide) {
+    if (s.hadContact) {
+      const i = foot ? 0 : 1;
+      const z = foot ? fz : hz;
+      const n = cylinderNormal(s, o, s.heights[i], sum, z);
+      if (!foot || s.sources.stepUpHeight < s.radius + height - fz) return slideSphere(s, i, n);
+      return stepUpOrSlide(s, n);
+    }
     if (foot) return setCollide(s, cylinderNormal(s, o, s.heights[0], sum, fz));
     s.normal = cylinderNormal(s, o, s.heights[1], sum, hz);
     return State.Collided;
@@ -328,16 +535,19 @@ function hitCylinder(s: Sweep, o: CylinderObstacle, key: CollisionKey, placement
   if (sum * sum < ox * ox + oy * oy) return State.Ok;
   const interp = (1 - t) * s.walkInterp;
   if (interp >= s.walkInterp || interp < -0.1) return State.Collided;
-  s.contact = { x: 0, y: 0, z: 1 };
-  s.support = { kind: 'object', key };
-  s.walkInterp = interp;
   s.cx += mx * t; s.cy += my * t; s.cz += mz * t;
+  s.contact = plane(0, 0, 1, s.cx, s.cy, s.cz + s.heights[0] - s.radius, { kind: 'object', key });
+  s.walkInterp = interp;
   return State.Adjusted;
 }
 
 /**
- * Every source once, in order, stopping at the first that does not pass. Retail tests the body's current cell first:
- * the landscape for a body outdoors, the env cell (before the land cells it also reaches) for one indoors.
+ * Every source once, in order, stopping at the first that does not pass: the landscape first for a body outdoors, the
+ * env cell first and the landscape last for one indoors, as retail tests the body's current cell first.
+ *
+ * Retail goes cell by cell, the body's first (env or terrain, then building, then that cell's objects). Here all part
+ * meshes come first, then all spheres, then all cylinders: when two sources in different cells block in one step, the
+ * other one's normal can win, and a foot hit on an object can lose the step's landing retry to a wall.
  */
 function collidePass(s: Sweep, placement: boolean): State {
   let state = s.cell ? State.Ok : hitTerrain(s, placement);
@@ -358,37 +568,66 @@ function collidePass(s: Sweep, placement: boolean): State {
   return s.cell ? hitTerrain(s, placement) : State.Ok;
 }
 
-function retryPass(s: Sweep, placement: boolean): State {
-  let state = State.Ok;
-  for (let i = 0; i < INSERT_PASSES; i++) {
-    state = collidePass(s, placement);
-    if (state !== State.Adjusted) break;
-  }
-  return state;
-}
-
 function querySources(s: Sweep): void {
   s.cell = s.col.findCellContaining(s.x, s.y, s.z + s.heights[0], s.cell);
   s.col.bodySources(s.cx, s.cy, s.cz, s.radius + SOURCE_REACH_SLACK_M, s.sources, s.cell);
 }
 
-/** CTransition::transitional_insert @ 0050b6f0: collide, then after a foot hit accept a landing or back out. */
-function insertBody(s: Sweep): State {
-  querySources(s);
+/** insert_into_cell and check_other_cells: every source, again while one of them moves the check position. */
+function insertPasses(s: Sweep, tries: number, placement: boolean): State {
+  let state = State.Ok;
+  for (let i = 0; i < tries; i++) {
+    state = collidePass(s, placement);
+    if (state === State.Slid) s.contact = null;
+    else if (state !== State.Adjusted) break;
+  }
+  return state;
+}
+
+/**
+ * CTransition::transitional_insert @ 0050b6f0: collide; after a foot hit in free flight accept a landing or back out;
+ * in contact, handle a touched polygon, and step down to stay on the face.
+ */
+function transitionalInsert(s: Sweep, tries: number, placement: boolean): State {
+  let state = State.Ok;
+  for (let i = 0; i < tries; i++) {
+    state = insertPasses(s, tries, placement);
+    if (state === State.Collided) { s.negHit = null; return state; }
+    if (state !== State.Ok) { s.negHit = null; continue; }
+    if (placement) return state;
+    if (s.collide) return landOrBackOut(s, tries);
+    const neg = s.negHit;
+    if (neg && !s.stepDown && !s.stepUp) {
+      s.negHit = null;
+      state = s.negStepUp ? stepUpOrSlide(s, neg) : slideSphere(s, 0, neg);
+      continue;
+    }
+    if (s.contact || !s.hadContact || s.stepDown) return state;
+    // The face is gone from under the body: look for it a step down, else let it go.
+    const x = s.cx, y = s.cy, z = s.cz;
+    if (stepDown(s)) return State.Ok;
+    s.cx = x; s.cy = y; s.cz = z;
+    s.contact = null;
+    return State.Ok;
+  }
+  return state;
+}
+
+/** The retry after a free-flight foot hit found what it could: a landing the body fits in, else back out. */
+function landOrBackOut(s: Sweep, tries: number): State {
   s.collide = false;
-  let state = retryPass(s, false);
-  if (state !== State.Ok || !s.collide) return state;
-  s.collide = false;
-  if (s.contact) {
-    const contact = s.contact, support = s.support, normal = s.normal;
+  const found = s.contact;
+  if (found) {
+    const normal = s.normal;
     querySources(s);
-    const clear = retryPass(s, true) === State.Ok;
-    s.contact = contact; s.support = support; s.normal = normal;
+    const clear = transitionalInsert(s, tries, true) === State.Ok;
+    s.contact = found; s.normal = normal;
     if (clear) return State.Ok;
   }
   s.cx = s.bx; s.cy = s.by; s.cz = s.bz;
   s.contact = null;
-  s.normal = s.collideNormal;
+  // A body that had a contact plane is stopped instead, with no normal of the face's own.
+  if (s.lastKnown) { s.killed = true; s.lastKnown = null; } else s.normal = s.collideNormal;
   return State.Collided;
 }
 
@@ -423,6 +662,16 @@ function adjustOffset(s: Sweep, o: V): V {
   return o;
 }
 
+/** adjust_offset's last part: how far up a body whose foot sphere has sunk under the contact plane is put first. */
+function planeLift(s: Sweep): number {
+  const p = s.contact;
+  if (!p || p.z <= EPSILON) return 0;
+  const dist = s.x * p.x + s.y * p.y + (s.z + s.heights[0]) * p.z + p.d;
+  if (dist >= s.radius - EPSILON) return 0;
+  const lift = (s.radius - dist) / p.z;
+  return Math.abs(lift) < s.radius ? lift : 0;
+}
+
 /** CTransition::validate_transition @ 0050aa70: accept or refuse the step, then the sliding normal and the stop count. */
 function validateTransition(s: Sweep, state: State): void {
   let moved = false;
@@ -430,6 +679,12 @@ function validateTransition(s: Sweep, state: State): void {
     moved = Math.abs(s.cx - s.x) > EPSILON || Math.abs(s.cy - s.y) > EPSILON || Math.abs(s.cz - s.z) > EPSILON;
     if (moved) { s.x = s.cx; s.y = s.cy; s.z = s.cz; }
   } else {
+    const p = s.lastKnown;
+    if (p) {
+      // A refused step of a body in contact stops it, and it keeps the face it still touches.
+      s.killed = true;
+      if (Math.abs(s.x * p.x + s.y * p.y + (s.z + s.heights[0]) * p.z + p.d) < s.radius + EPSILON) s.contact = p;
+    }
     s.normal ??= AC_UP;
   }
   if (s.normal) {
@@ -437,14 +692,17 @@ function validateTransition(s: Sweep, state: State): void {
     s.sliding = l > EPSILON;
     if (s.sliding) { s.slideX = s.normal.x / l; s.slideY = s.normal.y / l; }
   }
-  if (moved) { s.stationary = 0; return; }
-  s.stationary = Math.min(STATIONARY_STUCK_FRAMES, s.stationary + 1) as Sweep['stationary'];
-  if (s.stationary < STATIONARY_STUCK_FRAMES) return;
-  // The third step that goes nowhere stands the body on a level plane.
-  s.contact = AC_UP;
-  s.support = { kind: 'wedged' };
+  if (moved) { s.blocked = 0; return; }
+  s.blocked = Math.min(STATIONARY_STUCK_FRAMES, s.blocked + s.share);
+  if (stationary(s.blocked) < STATIONARY_STUCK_FRAMES) return;
+  // Going nowhere for three retail steps stands the body on a level plane.
+  s.contact = plane(0, 0, 1, s.x, s.y, s.z + s.heights[0] - s.radius, { kind: 'wedged' });
   if (!s.hadContact) s.normal = AC_UP;
 }
+
+const stationary = (blocked: number): 0 | 1 | 2 | 3 => Math.min(STATIONARY_STUCK_FRAMES, Math.floor(blocked + 1e-6)) as 0 | 1 | 2 | 3;
+
+const onWalkable = (s: Sweep): boolean => !!s.contact && s.contact.z >= FLOOR_WALKABLE_Z;
 
 /**
  * CTransition::find_transitional_position @ 0050bdf0 over one move. False when there was nothing to move, or the
@@ -459,13 +717,20 @@ function airTransition(s: Sweep, dx: number, dy: number, dz: number): boolean {
   for (let i = 0; i < n; i++) {
     o.x = dx / n; o.y = dy / n; o.z = dz / n;
     adjustOffset(s, o);
+    const lift = planeLift(s);
     if (o.x * o.x + o.y * o.y + o.z * o.z < EPSILON * EPSILON) return i > 0;
+    s.lastKnown = i === 0 ? s.contact ?? s.lastKnown : s.contact;
     s.hadContact = s.contact !== null;
     s.sliding = false;
     s.contact = null;
-    s.cx = s.x + o.x; s.cy = s.y + o.y; s.cz = s.z + o.z;
-    validateTransition(s, insertBody(s));
-    if (s.stationary !== 0) break;
+    s.cx = s.x + o.x; s.cy = s.y + o.y; s.cz = s.z + o.z + lift;
+    querySources(s);
+    s.collide = false;
+    s.negHit = null;
+    validateTransition(s, transitionalInsert(s, MOVE_TRIES, false));
+    // A walkable ends the flight: the rest of the move is grounded. A steeper contact is contact mode and goes on.
+    if (onWalkable(s)) { s.unused = (n - 1 - i) / n; break; }
+    if (s.blocked > 0) break;
   }
   return true;
 }
@@ -487,19 +752,31 @@ export function stepAirborneBody(body: AirBody, dt: number, world: AirWorld): Ai
 
   const layout = col.bodySphereLayout;
   const restFloat = Math.max(0, layout.radius - layout.heights[0]);
+  const c = body.contact;
   const s: Sweep = {
     col, world,
     radius: layout.radius, heights: layout.heights,
     x: body.x, y: body.z, z: body.y + restFloat, cx: 0, cy: 0, cz: 0,
-    contact: body.contact ? { x: body.contact.x, y: body.contact.z, z: body.contact.y } : null,
-    support: { kind: 'world' }, hadContact: false, normal: null,
+    // A contact plane is a surface in the world: the rest height does not enter it.
+    contact: c ? { x: c.x, y: c.z, z: c.y, d: c.d, support: WORLD_SUPPORT, terrain: false } : null,
+    lastKnown: null, hadContact: false, normal: null,
     slideX: body.slide.slidingNormal?.x ?? 0, slideY: body.slide.slidingNormal?.z ?? 0,
     sliding: body.slide.slidingNormal !== null,
-    stationary: body.stationary,
-    collide: false, walkInterp: 1, collideNormal: AC_UP, bx: 0, by: 0, bz: 0,
+    // A frame longer than a retail step still counts as one: a single hitch must not wedge a body.
+    blocked: body.blocked ?? body.stationary, share: Math.min(1, dt / RETAIL_STEP_S),
+    killed: false,
+    collide: false, collideNormal: AC_UP, bx: 0, by: 0, bz: 0,
+    stepDown: false, stepDownAmt: 0, stepUp: false, walkInterp: 1, negHit: null, negStepUp: false,
     sources: SOURCES,
-    cell: 0,
+    cell: (body.cell & 0xffff) >= 0x100 ? body.cell >>> 0 : 0, unused: 0,
   };
+
+  // CPhysicsObj::check_contact @ 0050f5b0: a body moving away from its face is not in contact with it (the plane is
+  // still the last known one).
+  if (s.contact && vx * s.contact.x + vz * s.contact.y + vy * s.contact.z > EPSILON) {
+    s.lastKnown = s.contact;
+    s.contact = null;
+  }
 
   const release = world.creatures?.(col, body.x, body.z, Math.sqrt(dx * dx + dy * dy + dz * dz) + CREATURE_REACH_M);
   let ran: boolean;
@@ -510,22 +787,31 @@ export function stepAirborneBody(body: AirBody, dt: number, world: AirWorld): Ai
   }
 
   // CPhysicsObj::handle_all_collisions @ 00514780.
+  const end = s.contact as Plane | null;
+  const walkable = !!end && end.z >= FLOOR_WALKABLE_Z;
+  const slope = end && end.terrain && !walkable ? { x: end.x, y: end.z, z: end.y } : null;
   const hit = ran && s.normal ? { x: s.normal.x, y: s.normal.z, z: s.normal.y } : null;
-  const impactVy = hit ? vy : 0;
-  if (ran && s.stationary >= 2) { vx = 0; vy = 0; vz = 0; }
+  const impactVy = hit || walkable || slope ? vy : 0;
+  if (ran && (s.killed || stationary(s.blocked) >= 2)) { vx = 0; vy = 0; vz = 0; }
   else if (hit) ({ x: vx, y: vy, z: vz } = bounceVelocity({ x: vx, y: vy, z: vz }, hit));
+  // A body on a walkable falls no further; its run carries into the landing coast.
+  if (walkable && vy < 0) vy = 0;
 
-  const contact = s.contact ? { x: s.contact.x, y: s.contact.z, z: s.contact.y } : null;
+  const contact = end && !slope ? { x: end.x, y: end.z, z: end.y, d: end.d } : null;
   return {
     body: {
       x: s.x, y: s.z - restFloat, z: s.y,
       vx, vy, vz,
       contact,
       slide: !ran ? body.slide : { slidingNormal: s.sliding ? { x: s.slideX, z: s.slideY } : null },
-      stationary: s.stationary,
+      stationary: stationary(s.blocked),
+      blocked: s.blocked,
+      cell: ran ? col.findCellContaining(s.x, s.y, s.z + s.heights[0], s.cell) : s.cell,
     },
-    landed: contact && contact.y >= FLOOR_WALKABLE_Z ? { normal: contact, support: s.support } : null,
+    landed: walkable ? { normal: { x: end.x, y: end.z, z: end.y }, support: end.support } : null,
+    slope,
     impactVy,
     hit,
+    unusedSeconds: s.unused * dt,
   };
 }

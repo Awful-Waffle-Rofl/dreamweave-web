@@ -511,10 +511,12 @@ export interface BodySources {
   land: boolean;
   /** SPHEREPATH::hits_interior_cell, computed only when a building shell is among the sources. */
   interior: boolean;
+  /** The body's step up height (an obstacle taller than this is slid along, not stepped onto). */
+  stepUpHeight: number;
 }
 
 export function createBodySources(): BodySources {
-  return { bsps: [], spheres: [], sphereKeys: [], cylinders: [], cylinderKeys: [], land: true, interior: false };
+  return { bsps: [], spheres: [], sphereKeys: [], cylinders: [], cylinderKeys: [], land: true, interior: false, stepUpHeight: 0 };
 }
 
 /** The terrain under (x, z) (three.js world): height, Y-up plane normal, wade depth. */
@@ -2236,19 +2238,29 @@ export class DungeonCollision {
   /**
    * The sources in scope of the player's body spheres with the feet at (x, feetY, z) (three.js world: feetY is height),
    * for a caller that runs its own tests over them (AirborneBody). BSPs within `reach` of the spot, obstacles within
-   * `reach` past their own radius, in registration order, except that the BSPs of the env cell `first` (the body's
+   * `reach` past their own radius, in registration order, except that the BSPs of the env cell `cell` (the body's
    * current cell: CTransition::transitional_insert @ 0050b6f0 tests it before the others) come first, then those of
-   * the cells its portals lead to. Fills and returns `out`. Reads only: the scope lookup's cell hint is put back, so
-   * no later query of the player's differs for this one having run.
+   * the cells its portals lead to. Fills and returns `out`. The scope is that of `cell` (0: outdoors), not of the
+   * room the player is in, and the player's cell and cell hint are put back: reads only.
    */
-  bodySources(x: number, z: number, feetY: number, reach: number, out: BodySources, first = 0): BodySources {
-    const savedShell = this.lastShellCell;
-    if (first) this.lastShellCell = first;
+  bodySources(x: number, z: number, feetY: number, reach: number, out: BodySources, cell = 0): BodySources {
+    const bodyCell = this.bodyCell, shellCell = this.lastShellCell;
+    // The scope is the simulated body's, whatever room the player is in.
+    this.bodyCell = this.lastShellCell = cell;
+    try {
+      return this.sourcesFor(x, z, feetY, reach, out, cell);
+    } finally {
+      this.bodyCell = bodyCell;
+      this.lastShellCell = shellCell;
+    }
+  }
+
+  private sourcesFor(x: number, z: number, feetY: number, reach: number, out: BodySources, first: number): BodySources {
     const scope = this.scopeFor(this.bodySphereHeights.map((h) => ({ x, y: z, z: feetY + h })), this.bodySphereRadius, this.bodyCell);
-    this.lastShellCell = savedShell;
     out.bsps.length = out.spheres.length = out.sphereKeys.length = out.cylinders.length = out.cylinderKeys.length = 0;
     out.land = scope.land;
     out.interior = false;
+    out.stepUpHeight = this.stepUpHeight;
     let building = false;
     for (const cell of this.cellsNear(x, z, reach)) {
       if (scoped(cell) && !this.inScope(cell, scope)) continue;

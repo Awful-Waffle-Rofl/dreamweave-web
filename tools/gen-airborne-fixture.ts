@@ -16,6 +16,11 @@ interface Tick { s: string; i: number; x: number; y: number; z: number; vx: numb
 const PER_FAMILY: [RegExp, number][] = [[/^ceil-/, 5], [/^roof-steep-/, 4], [/^roof-walk-/, 3], [/^stone-/, 3]];
 /** Recorded with a start that was moved, so the flight is not the scenario's. */
 const LEFT_OUT = new Set(['roof-steep-a9b4-6', 'roof-steep-a9b4-19']);
+/** Also taken: every jump the replay test names (it differs from the recording), so that it is pinned there. */
+const ALSO = [
+  'ceil-0286-13', 'ceil-0286-19', 'ceil-a9b4-3',
+  'roof-steep-a9b4-9', 'roof-steep-a9b4-16', 'roof-steep-c6a9-1', 'roof-steep-c6a9-13',
+];
 const EVERY = 3;
 
 const [batchPath, resultsPath, outArg] = process.argv.slice(2);
@@ -47,7 +52,8 @@ for (const s of batch) {
 const at = (t: Tick): [number, number, number, number] => [t.i, t.x, t.y, t.z];
 const jumps = [...families].flatMap(([family, all]) => {
   const want = Math.min(all.length, PER_FAMILY.find(([re]) => re.test(family))?.[1] ?? 0);
-  return Array.from({ length: want }, (_, k) => all[Math.floor((k * all.length) / want)]).map((s) => {
+  const spread = Array.from({ length: want }, (_, k) => all[Math.floor((k * all.length) / want)]);
+  return [...spread, ...all.filter((s) => ALSO.includes(s.name) && !spread.includes(s))].map((s) => {
     const r = ticks.get(s.name)!;
     const down = r.find((t) => t.i > 0 && t.walkable);
     const end = down ?? r[r.length - 1];
@@ -72,4 +78,6 @@ gz.writeUInt32LE(0, 4);
 gz[9] = 255;
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, gz);
+const absent = ALSO.filter((n) => !jumps.some((j) => j.name === n));
+if (absent.length) throw new Error(`named jumps not in the recording: ${absent.join(', ')}`);
 console.log(`${jumps.length} jumps of ${families.size} families, ${gz.length} bytes -> ${out}`);
