@@ -1579,6 +1579,29 @@ describe('walk_to drops and jumps (AGENT.walk-drops-jumps)', () => {
     host.key = (code: string, down: boolean) => { if (code === 'KeyW' && down && host.keys.has('Space')) return; key(code, down); };
   };
 
+  it('a drop that a portal has since opened under is not taken, and the trace says it was a drop', async () => {
+    host.floors = (x, y) => (inX(x) && y > 0 && y < 60 ? (y < 30 ? [94, 88] : [88]) : []);
+    host.add({ guid: 0x80000066, name: 'Pit Chest', x: 80, y: 45, z: 88 });
+    const lines: string[] = [];
+    let opened = false;
+    const log = vi.spyOn(console, 'log').mockImplementation((m: unknown) => {
+      lines.push(String(m));
+      if (opened || !/walk search found .*drop /.test(String(m))) return;
+      opened = true;
+      // A portal the whole width of the ledge's lip: every way down crosses it.
+      for (let x = 70; x <= 90; x += 2) host.add({ guid: 0x80000100 + x, name: 'Portal', x, y: 31, z: 88, itemType: 0x10000, objectDescFlags: 0x40000 });
+    });
+    const p = api.walkTo('Pit Chest', { within: 1.5, timeoutMs: 20_000 });
+    run(api, host, 30_000);
+    await p;
+    log.mockRestore();
+    const trace = lines.join('\n');
+    expect(opened, trace).toBe(true);
+    expect(trace).toMatch(/walk: the drop from \([0-9.]+, [0-9.]+\) would go through a portal or an NPC from where you stand; not dropping, searching again/);
+    expect(trace).not.toMatch(/the leap from/);
+    expect(host.launches, trace).toHaveLength(0);
+  });
+
   it('a drop that comes down on its own take-off from three spots along the edge ends the walk, saying the drop didn\'t happen', async () => {
     host.floors = (x, y) => (inX(x) && y > 0 && y < 60 ? (y < 30 ? [94, 88] : [88]) : []);
     host.add({ guid: 0x80000065, name: 'Straw Drudge', x: 80, y: 45, z: 88 });

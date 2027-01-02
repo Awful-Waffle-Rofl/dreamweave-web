@@ -14076,8 +14076,11 @@ export class AgentApi {
           const avoid = jumpAvoid();
           const spec = kit ? takeoffJump(kit, here, j.spec, fallBudget(me.s.health), rule && ((rest) => rule(here, rest) !== null), (to, via) => !flightCrossesDisk(via, to, avoid)) : j.spec.onward ? null : j.spec;
           if (!spec) {
-            // The leap as planned does not take the route on from here: not jumped. Searched again, from another take-off.
-            this.trace(`walk: the leap from (${here.x.toFixed(1)}, ${here.y.toFixed(1)}) does not hold from where you stand; not jumping, searching again`);
+            // The jump as planned is not taken from here (a leap: it does not take the route on; any jump: it would go through
+            // a portal or an NPC): searched again, from another take-off.
+            const from = `(${here.x.toFixed(1)}, ${here.y.toFixed(1)})`;
+            this.trace(j.spec.onward ? `walk: the leap from ${from} does not hold from where you stand; not jumping, searching again`
+              : `walk: the ${isDrop(j.spec) ? 'drop' : 'jump'} from ${from} would go through a portal or an NPC from where you stand; not ${isDrop(j.spec) ? 'dropping' : 'jumping'}, searching again`);
             if (route[0]?.leap !== undefined) refusedLeap = route[0];
             refusals.push({ x: j.spec.from.x, y: j.spec.from.y, z: j.spec.from.z, leg: route[0] ? aimKey(route[0]) : '' });
             release(); jumping = null; legs = []; planLegs();

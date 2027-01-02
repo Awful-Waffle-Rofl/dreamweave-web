@@ -491,7 +491,7 @@ const TAKEOFF_SLOPS: readonly number[] = [-TAKEOFF_SLOP_M, TAKEOFF_SLOP_M];
 export type LegAccept = (to: NavPoint, via: NavPoint) => boolean;
 
 /** Whether every leg of a flight from `from` is accepted: each straight stretch of it, then the coast. */
-function legsAccepted(from: NavPoint, l: Landing, accept: LegAccept): boolean {
+function legsAccepted(from: NavPoint, l: NavPoint & Pick<Landing, 'bends' | 'touch'>, accept: LegAccept): boolean {
   const legs = [from, ...l.bends, l.touch, l];
   return legs.every((q, i) => i === 0 || accept(q, legs[i - 1]));
 }
@@ -509,14 +509,16 @@ function jumpHolds(kit: JumpKit, from: NavPoint, u: { x: number; y: number }, po
  * plan as it was. A leap planned under the route rule (`onward`) is never flown unchecked: it is taken only as a jump
  * that, with its variations, comes to rest where `passes` accepts from here (the planned one, else one re-aimed); null
  * otherwise. `accept` is jumpOptions': a jump re-aimed from here is asked leg by leg as the plan was, and a plan that now
- * flies through a disk (an NPC walked into it since, or the body stands a little aside) is not jumped.
+ * flies through a disk (an NPC walked into it since, or the body stands a little aside) is not jumped: one not flown from
+ * here (it comes down nowhere) is asked along the legs it was planned on.
  */
 export function takeoffJump(kit: JumpKit, here: NavPoint, planned: JumpSpec, maxDamage: number, passes: ((rest: NavPoint) => boolean) | null, accept?: LegAccept): JumpSpec | null {
   if (!planned.onward) {
     const aimed = reaimJump(kit, here, planned, maxDamage, accept);
     if (aimed || !accept) return aimed ?? planned;
-    const as = flyJump(kit, here, planned.dir, planned.power, planned.walk, planned.mode ?? 'F');
-    return !as || legsAccepted(here, as, accept) ? planned : null;
+    // A flight from here that comes down nowhere says nothing of where it goes: the plan's own legs are asked.
+    const as = flyJump(kit, here, planned.dir, planned.power, planned.walk, planned.mode ?? 'F') ?? { ...planned.to, bends: [], touch: planned.touch ?? planned.to };
+    return legsAccepted(here, as, accept) ? planned : null;
   }
   if (!passes) return null;
   const mode = planned.mode ?? 'F';

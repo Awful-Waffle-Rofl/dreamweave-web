@@ -238,7 +238,7 @@ describe('a leap is aimed at its own point', () => {
   const ruleLike = (passes: (a: NavPoint, b: NavPoint) => boolean): ReturnType<typeof makeLeapAdvance> =>
     Object.assign((a: NavPoint, b: NavPoint) => (passes(a, b) ? 0 : null), { key: 'test', aim: rule.aim });
 
-  it('the lowest arcs that reach are flown first, at every point, before any higher one', () => {
+  it('the lowest arcs that reach are flown first at a point, before any higher one', () => {
     const { r, flown } = counted(kitOf(rects), rule);
     expect(r.status).toBe('found');
     // A charge below 0.45 comes down short of the far lip, 5 m off, and so does every walk.
@@ -271,7 +271,7 @@ describe('a leap is aimed at its own point', () => {
     expect(flown[26]).toBe(0.02);
   });
 
-  it('the higher arcs and the grid\'s own ways come after every point\'s lowest, and are not lost', () => {
+  it('the higher arcs and the grid\'s own ways are put off, and not lost', () => {
     // Only a full charge's landing counts, 13 m out: the last of the arcs.
     const far = counted(kitOf([NEAR, [5, 40, -20, 20]]), ruleLike((_a, b) => b.x > 10.5));
     expect(far.r.status).toBe('found');
@@ -411,5 +411,63 @@ describe('the check again from where the body stands', () => {
     expect(takeoffJump(kit, at(-0.7, 0), planned(), MAX_DAMAGE, null)).toBeNull();
     const spec = takeoffJump(kit, at(-0.7, 0), planned(), MAX_DAMAGE, anywhereAcross)!;
     expect(takeoffJump(kit, at(-0.7, 0), planned(), MAX_DAMAGE, (rest) => Math.abs(rest.x - spec.to.x) < 1e-6)).toBeNull();
+  });
+});
+
+/** The live page's cost of the search's work, ms: a flight and a probe of the walk on a slow PC (verify-agent-leap-advance-dat). */
+const FLIGHT_MS = 14, PROBE_MS = 1.5;
+/** The walker's share of a 100 ms frame for a standing search, and the most it stands at one indoors (AgentApi), ms. */
+const SLICE_MS = 25, WALL_MS = 6000;
+
+/**
+ * A leap's search as the walker runs it on a slow page: a step a tick, the next tick 100 ms later or when its work is done.
+ * `ms`: how long the walker stood.
+ */
+function onSlowPage(probe: NavProbe, kit: JumpKit, aim: LeapRoutePoint, passes: (rest: NavPoint) => boolean) {
+  let page = 0, work = 0, table = 26; // the first look at every charge's launch flies nothing
+  const advance = Object.assign((_a: NavPoint, b: NavPoint) => (passes(b) ? 0 : null), { key: 'slow page', aim: { x: aim.x, y: aim.y, within: aim.leap! + 3.5 } });
+  const s = new PathSearch((a, b) => { work += PROBE_MS; return probe(a, b); }, { x: -10, y: 0, z: 0 }, aim as NavPoint, { within: 0.6, spacing: 1, margin: 35, maxNodes: 6000, jumps: {
+    kit: { ...kit, launch: (p, w) => { if (table > 0) table--; else work += FLIGHT_MS; return kit.launch(p, w); } }, maxDamage: MAX_DAMAGE, advance,
+  } });
+  for (;;) {
+    work = 0;
+    const r = s.step(SLICE_MS, () => page + work);
+    page += Math.max(100, work);
+    if (r) return { r, ms: page };
+  }
+}
+
+describe('a large near floor does not keep the put-off jumps past the walker\'s wall', () => {
+  // 480 m² to stand on, a 5 m gap, and a far side.
+  const floor: Rect = [-20, 0, -12, 12];
+  const far: Rect[] = [floor, [5, 40, -15, 15]];
+  const aim: LeapRoutePoint = { x: 6.5, y: 0, z: 0, leap: 5 };
+  // A 1.2 m rail on the far lip: only a body above it crosses.
+  const railed: Rect[] = [floor, [5, 20, -12, 12]];
+  const rail: JumpKit = { ...kitOf(railed), airStep: (f, dx, dy) => (f.x < 5 && f.x + dx >= 5 && f.z < 1.2 ? { x: 4.99, y: f.y + dy } : { x: f.x + dx, y: f.y + dy }) };
+
+  it.each([
+    ['only a high arc reaches', far, kitOf(far), (b: NavPoint) => b.x > 10.6 && Math.abs(b.z) < 0.5],
+    ['only a side heading lands it', far, kitOf(far), (b: NavPoint) => b.x > 5 && b.y < -2.5],
+    ['a 1.2 m rail on the far lip', railed, rail, (b: NavPoint) => b.x > 5 && Math.abs(b.z) < 0.5],
+  ])('%s: found inside 6 s', (_name, rects, kit, passes) => {
+    const { r, ms } = onSlowPage(probeOf(rects), kit, aim, passes);
+    expect(r.status).toBe('found');
+    expect(ms).toBeLessThan(WALL_MS);
+  });
+});
+
+describe('a planned jump whose flight from here comes down nowhere', () => {
+  // No floor at all off the two sides: a flight that misses them never lands.
+  const wide: Rect[] = [[-10, 0, -6, 6], [5, 30, -6, 6]];
+  const kit: JumpKit = { ...kitOf(wide), floor: (x, y, fromZ) => (inside(wide, x, y) && fromZ >= -0.05 ? 0 : null) };
+  const hop = jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1 })[0];
+  const clearOf = (x: number, y: number) => (to: NavPoint, via: NavPoint): boolean => !flightCrossesDisk(via, to, [{ x, y, z: 0, r: 1 }]);
+
+  it('is asked along the legs it was planned on: refused through a disk, taken clear of it', () => {
+    const here = at(-8.5, 0);
+    expect(reaimJump(kit, here, hop, MAX_DAMAGE)).toBeNull();
+    expect(takeoffJump(kit, here, hop, MAX_DAMAGE, null, clearOf(-6, 0))).toBeNull();
+    expect(takeoffJump(kit, here, hop, MAX_DAMAGE, null, clearOf(-6, 5))).toBe(hop);
   });
 });

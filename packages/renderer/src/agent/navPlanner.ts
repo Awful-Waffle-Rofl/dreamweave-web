@@ -131,7 +131,7 @@ export type PlanResult =
   | { status: 'found'; path: NavStep[]; expanded: number; jumps: number }
   | { status: 'none'; expanded: number; nearest: NavPoint | null; boxed: boolean; enclosed: boolean; area: number };
 
-/** A leap is tried from a point at its near lip with this many of its lowest arcs; the higher ones wait for every other point's turn. */
+/** A leap is tried from a point at its near lip with this many of its lowest arcs; the higher ones are put off (PathSearch.LATER_EVERY). */
 export const LEAP_FIRST_ARCS = 3;
 /**
  * The far lip on a fan heading against the one on the line to the leap's point, at the least: a lip 45 degrees to the
@@ -213,8 +213,15 @@ export class PathSearch {
   private aimedFlights = 0;
   /** A leap's search: the jumps still to be tried from the node last expanded, one try a turn, so that a step's budget holds (a node's flights together take up to a second). */
   private ways: NodeTries | null = null;
-  /** A leap's search: the jumps put off until every point was tried with its likeliest ones, in the points' order. */
+  /** A leap's search: the jumps put off while points are still tried with their likeliest ones, in the points' order. */
   private readonly later: NodeTries[] = [];
+  /** Points expanded while `later` held a point's jumps, since the last one was taken (LATER_EVERY). */
+  private waited = 0;
+  /**
+   * A leap's search takes one point's put-off jumps after this many more points: left until every point was expanded, a
+   * large floor on the near side kept them past the walker's 6 s.
+   */
+  static readonly LATER_EVERY: number = 8;
   /** Every charge and pace of a leap with its launch, filled at the first take-off. */
   private charges: Array<{ power: number; walk: boolean; forward: number; up: number }> | null = null;
   private boxed = false;
@@ -293,6 +300,7 @@ export class PathSearch {
     if (this.done) return this.done;
     const t0 = now();
     for (;;) {
+      if (!this.ways && this.waited >= PathSearch.LATER_EVERY) { this.ways = this.later.shift() ?? null; this.waited = 0; }
       if (!this.ways && (!this.open.size || this.expanded > this.maxNodes) && !(this.ways = this.later.shift() ?? null)) break;
       if (now() - t0 > budgetMs) return null;
       if (this.ways) {
@@ -313,6 +321,7 @@ export class PathSearch {
         return (this.done = { status: 'found', path, expanded: this.expanded, jumps: path.filter((q) => q.jump).length });
       }
       if (++this.expanded > this.maxNodes) continue;
+      if (this.later.length) this.waited++;
       const [i, j] = this.ijb(k);
       const stuck: Array<[number, number]> = [];
       for (const [di, dj] of DIRS) {
