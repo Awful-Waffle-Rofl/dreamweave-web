@@ -1243,6 +1243,7 @@ describe('the peak in the drive\'s record', () => {
     const io: JumpDriveIO = {
       key: (code, down) => { if (code === 'Space') { spaceDown = down; if (down) pressAt = -2; } },
       cancelCharge: () => undefined,
+      releaseAt: () => null,
       paceShift: () => false,
       state: (now): JumpControllerState => {
         if (spaceDown && pressAt === -2) pressAt = now;

@@ -421,7 +421,7 @@ import { ClosedDoorGates, closedDoorOn } from './dreamweave/world/closedDoorGate
 import { gfxObjLocalBox } from '@ac/world-geom/figureBounds.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING, resolvedPlacementFrameId } from './models/SetupModelGroup.js';
-import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
+import { DungeonCollision, type CollisionMoveState, type TerrainLandingSource } from './world/DungeonCollision.js';
 import { populateDungeonCollision, type DungeonCollisionSources } from './world/DungeonCollisionBuild.js';
 import { arrivalMode, confirmSurfaceArrival } from './world/arrivalMode.js';
 import { objectRingPoint, type RingPoint } from './world/objectRingPoint.js';
@@ -446,7 +446,7 @@ import { StaticScriptDriver, staticScriptStartBudget } from './world/StaticScrip
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { StaticAnchorRecords } from './world/StaticAnchorRecords.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
-import { losesContact, resolveArrival, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
+import { losesContact, resolveArrival, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
 import { ClothingTables } from './models/ClothingTables.js';
 import { AppearanceManager } from './models/AppearanceManager.js';
 import { CharacterModelBuilder } from './models/CharacterModelBuilder.js';
@@ -482,10 +482,11 @@ import { dropDeletedOwnedItem, releaseOwnedItem } from './player/deletedOwnedIte
 import { orderSidePacks } from './player/sidePackOrder.js';
 import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
 import { serverMoveBodyStep, wireServerTurnGate, type MoveToDrive } from './player/ServerMoveBody.js';
-import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
-import { addCreatureObstacles } from './world/CreatureCollision.js';
+import { stepPlayerMovement, stepMoveToMotion, CREATURE_OBSTACLE_RANGE, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
+import { AirFlight, playerAirEnvironment, plannedFlight, takeOffNormal, type AirEnvironment, type AirObjects, type AirPose } from './player/AirborneFrame.js';
+import { addCreatureObstacles, canObjectMove } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity } from './player/JumpLaunch.js';
-import { bounceVelocity, initialSlopeContact, resolveSlopeContact, type Vec3 as SlideVec3 } from './player/SteepSlide.js';
+import { initialSlopeContact, resolveSlopeContact, type Vec3 as SlideVec3 } from './player/SteepSlide.js';
 import { landingGroundVelocity, type GroundVelocity } from './player/LandingCoast.js';
 import { WORLD_SELECT_EVENT, isWorldSelectPress, releaseChatFocus, selectionAfterFind } from './controllers/WorldSelectPress.js';
 import { escapeAction } from './controllers/EscapeAction.js';
@@ -2896,11 +2897,12 @@ async function main() {
   // RECON.transition-stepup-stepdown-port.c.a — a step up outside every
   // EnvCell lands on the land cell's terrain polygon (CLandCell::
   // find_env_collisions), wading depth included.
-  outdoorCollision.setTerrainLanding((x, z) => {
+  const outdoorTerrainLanding: TerrainLandingSource = (x, z) => {
     const height = terrainCollision.getHeightAt(x, z);
     const normal = height === null ? null : terrainCollision.getTriangleNormalAt(x, z);
     return height === null || !normal ? null : { height, normal, waterDepth: waterMap.waterDepthAt(x, z) };
-  });
+  };
+  outdoorCollision.setTerrainLanding(outdoorTerrainLanding);
 
   // ── Landblock object loading ────────────────────────────────────
   // DEBT.main-ts-extractions — statics / interior cells / building exteriors
@@ -4472,13 +4474,6 @@ async function main() {
       landReachable: surfaceLandReachable,
     }, x, z, groundY, TerrainCollision.ACE_FLOOR_Z);
   }
-  // FAITHFUL.596 — ACE PhysicsGlobals.cs:13: Gravity = -9.8f, integrated as-is
-  // (PhysicsObj.cs:2080 Acceleration=(0,0,Gravity); :1858 Velocity += Accel*q).
-  // Pre-fix this was -19.6 (mislabeled "ACE gravity constant") — that's 2g,
-  // the factor in the LAUNCH formula sqrt(height * 19.6) (WeenieObject.cs:95,
-  // = sqrt(2·g·h)). Integrating with 2g made peak height = v0²/(2·2g) = h/2:
-  // every jump reached exactly half its intended height with √2-shorter airtime.
-  const GRAVITY = -9.8;        // ACE PhysicsGlobals.Gravity (m/s²)
   // FAITHFUL.596 — verification telemetry for acDebug.jumpStats(): peak
   // height + airtime of the in-flight/last jump, so the g=-9.8 integration
   // can be checked in-game against the launch formula's intended height.
@@ -4508,6 +4503,20 @@ async function main() {
   let airborneBaseY = 0;
   // Walk-off detection state — thresholds + decisions in world/fallPhysics.ts.
   let prevGroundedFeetY: number | null = null;
+  // The airborne body (player/AirborneFrame.ts): the 3-D sweep's carried state, and what a landing leaves holding it up.
+  const airFlight = new AirFlight();
+  const airObjects: AirObjects = {
+    isCreature: (guid) => ((serverObjectManager?.getObject(guid)?.itemType ?? 0) & ItemType.Creature) !== 0,
+    canMove: (guid) => canObjectMove(serverObjectManager?.getObject(guid)),
+    blocker: (guid, x, z) => serverObjectManager?.getBlocker(guid, x, z, CREATURE_OBSTACLE_RANGE) ?? null,
+    physics: objectPhysics,
+  };
+  const airEnvironment = (inDungeon = playerInDungeon, services: MovementServices = movementServices): AirEnvironment =>
+    playerAirEnvironment({ inDungeon, dungeonCollision, outdoorCollision, terrain: outdoorTerrainLanding, dungeonFloorY, services, objects: airObjects });
+  const airPose = (): AirPose => ({
+    x: playerWorldX, z: playerWorldZ, feetY: airborneBaseY + playerWorldY,
+    vx: jumpVelocityX, vy: jumpVelocityY, vz: jumpVelocityZ, cell: playerInDungeon ? dungeonLandblockId : currentSurfaceCellId,
+  });
   // Outdoor teleport arrival height awaiting ground resolution (GAP.7) —
   // if it turns out to be above the terrain, the arrival becomes a fall.
   let pendingTeleportArrivalZ: number | null = null;
@@ -6772,6 +6781,7 @@ async function main() {
     // GAP.7 — teleports arrive grounded; clear fall state so the next frame
     // doesn't misread the elevation change as walking off a cliff.
     isPlayerAirborne = false;
+    airFlight.reset();
     animController?.onLanded();
     playerWorldY = 0;
     jumpVelocityY = 0;
@@ -7057,6 +7067,7 @@ async function main() {
           jumpVelocityZ = 0;
           groundVelocity = null;
         }
+        airFlight.reset();
         slopeContact = initialSlopeContact(); // the next frame re-reads the contact plane
         prevGroundedFeetY = null; // GAP.7 — re-seed walk-off tracking post-snap
         if (playerInDungeon) {
@@ -7266,6 +7277,7 @@ async function main() {
     lastFloorAwareGroundY = 0;
     // Jump/vertical state.
     isPlayerAirborne = false;
+    airFlight.reset();
     playerWorldY = 0;
     jumpVelocityY = 0;
     jumpVelocityX = 0;
@@ -20228,12 +20240,6 @@ async function main() {
           if (height === null) return null;
           return { sea: waterMap.blockWaterTypeAt(x, y) === LandWaterType.EntirelyWater, steep: !terrainCollision.isWalkable(x, y), wade: waterMap.waterDepthAt(x, y), height };
         },
-        // BUG.jump-through-ceiling — the rise the live frame stops under a ceiling (advanceAirborneFrame).
-        navCeiling: (x, y, fromZ, toZ) => {
-          const { inDungeon, toWorld } = agentNav();
-          const w = toWorld(x, y);
-          return (inDungeon ? dungeonCollision : outdoorCollision)?.riseLimit(w.x, w.z, fromZ, toZ) ?? null;
-        },
         navAirStep: (from, dx, dy) => {
           const { inDungeon, toWorld, toGlobal, services } = agentNav();
           const a = toWorld(from.x, from.y);
@@ -20244,36 +20250,18 @@ async function main() {
           return toGlobal(step.x, step.z);
         },
         // BUG.planner-live-jump-gap — one planned flight in the frame loop's own physics: one set of collision services
-        // (one sliding normal, as movementServices.slide across frames), the airborne step and the landing's coast
-        // (stepPlayerMovement's groundVelocity) the frame loop runs, and its ground (bodyGroundY).
+        // (one sliding normal, as movementServices.slide across frames) and the frame loop's own flight
+        // (player/AirborneFrame.ts) and ground (bodyGroundY).
         navFlight: () => {
           const { inDungeon, toWorld, toGlobal, services } = agentNav();
           const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
           // The flight's own last-move results (DungeonCollision.withMoveState): the player's are never touched.
           const st: CollisionMoveState = { lastStepUp: 0, collisionNormal: null, lastShellCell: 0 };
-          const own = <T>(fn: () => T): T => collision.withMoveState(st, fn);
-          return {
-            air: (from, dx, dy) => own(() => {
-              const a = toWorld(from.x, from.y);
-              const step = stepPlayerMovement({ x: a.x, z: a.z, floorY: from.z, inDungeon, airborne: true, jumpVelocityX: dx, jumpVelocityZ: dy, slideVelocity: null }, 0, 0, 1, services);
-              return toGlobal(step.x, step.z);
-            }),
-            coast: (from, v, dt) => own(() => {
-              const a = toWorld(from.x, from.y);
-              const step = stepPlayerMovement(
-                { x: a.x, z: a.z, floorY: from.z, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null, groundVelocity: { x: v.x, z: v.y } },
-                0, 0, dt, services,
-              );
-              const g = toGlobal(step.x, step.z);
-              const nv = step.groundVelocity;
-              return { x: g.x, y: g.y, v: nv ? { x: nv.x, y: nv.z } : null };
-            }),
-            ground: (px, py, x, y, feetZ, lastGround) => own(() => {
-              const a = toWorld(px, py), b = toWorld(x, y);
-              return bodyGroundY(inDungeon, a.x, a.z, b.x, b.z, floorSearchFromY(null, feetZ, collision.lastStepUp), lastGround);
-            }),
-            stepDown: playerStepDownHeight,
-          };
+          return plannedFlight({
+            env: airEnvironment(inDungeon, services), toWorld, toGlobal,
+            ground: (fromX, fromZ, toX, toZ, floorFromY, lastGround) => bodyGroundY(inDungeon, fromX, fromZ, toX, toZ, floorFromY, lastGround),
+            own: (fn) => collision.withMoveState(st, fn),
+          });
         },
         jumpLaunch: (power, walk, mode) => {
           // As the jump release does (the frame loop's triggerJump branch): the Jump skill's current
@@ -20305,6 +20293,7 @@ async function main() {
           chargeEnd: animController?.lastChargeEnd ?? null,
         }),
         cancelJumpCharge: () => animController?.cancelJumpCharge('agent'),
+        releaseJumpAt: (power, nowMs) => animController?.releaseJumpAt(power, nowMs / 1000) ?? null,
         // The string wire names the server family (EraProfiles.string16WireFor): ACE / ClassicACE read
         // UTF-8, GDLE-family servers (the AC1999 server, GDL-Classic, GDLE) Windows-1252; their fall damage differs.
         fallServer: () => (getString16Wire() === 'ace' ? 'ace' : 'gdle'),
@@ -22921,7 +22910,7 @@ async function main() {
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
     // AUTO-PLAY.jump-drive: EVERY frame (the tick above is 10 Hz), before this frame reads the jump key's release below, so a
-    // release the drive makes is launched by the frame that made it, at the power this frame's own clock gives (jumpPowerAt(now)).
+    // release the drive makes is launched by the frame that made it, at the power the bar read when it was made (releaseJumpAt).
     agentJumpFrame?.(now);
     autoPlay?.tick({ teleporting: teleportBusy.value || gameUI.worldHiddenByPortalSpace });
     rynthWorld?.frame(now); // DreamWeave RynthLink: after auto-play's zone is invalidated, before the jump key's release is read below
@@ -23006,6 +22995,8 @@ async function main() {
       const inputTimeYaw = cameraController.playerYaw;
       // The landing coast's share of this frame's move (not the sequence's steps: the draw lag skips it).
       let frameCoastX = 0, frameCoastZ = 0;
+      // Where this frame's flight touched down: the floor search follows the move from there, not from mid-air.
+      let touchedDownAt: { x: number; z: number } | null = null;
 
       for (const stepDt of physSteps) {
         // Save camera position before update to compute movement delta
@@ -23015,10 +23006,71 @@ async function main() {
         // Update camera (applies keyboard turning + movement to camera)
         cameraController.update(stepDt);
 
-        // DEBT.main-ts-extractions — the substep's movement (jump momentum /
-        // dungeon + outdoor wall-slide / GAP.5 slope / GAP.6 water / creature
-        // push) is player/OutdoorMovement.stepPlayerMovement. The airborne
-        // step is now collided too (ACE: every transition — LandCell.cs:54-58).
+        // A body in the air moves as ONE 3-D sweep (player/AirborneFrame.ts over world/AirborneBody.ts): it is all
+        // the movement, floor search and gravity such a body gets. Held keys move nothing.
+        if (isPlayerAirborne) {
+          const air = airFlight.step(airPose(), stepDt, airEnvironment());
+          camPos.x = prevCamX;
+          camPos.z = prevCamZ;
+          // FAITHFUL.596 verification telemetry — peak height + airtime for acDebug.jumpStats() (peak must equal the
+          // launch formula's h).
+          jumpTelemetry.peakY = Math.max(jumpTelemetry.peakY, air.feetY - airborneBaseY);
+          jumpTelemetry.airtime += air.airSeconds;
+          const touch = air.touchdown;
+          if (!touch) {
+            playerWorldX = air.x;
+            playerWorldZ = air.z;
+            playerWorldY = air.feetY - airborneBaseY;
+            jumpVelocityX = air.vx;
+            jumpVelocityY = air.vy;
+            jumpVelocityZ = air.vz;
+            continue;
+          }
+          // AUTO-PLAY.jump-drive: the touchdown's frame, place and vertical speed, for the agent's jump record.
+          playerWorldX = touch.x;
+          playerWorldZ = touch.z;
+          jumpTouchdownRecord = { seq: ++jumpRecordSeq, t: now, at: agentBodyPoint(touch.feetY), impactVz: touch.impactVy };
+          touchedDownAt = { x: touch.x, z: touch.z };
+          // The rest of the step has already run as coast.
+          playerWorldX = air.x;
+          playerWorldZ = air.z;
+          if (air.coastMoved) { frameCoastX += air.coastMoved.x; frameCoastZ += air.coastMoved.z; }
+          // RECON.transition-stepup-stepdown-port.a — landing on a terrain face it cannot stand on keeps the body off
+          // a walkable: contact without OnWalkable (no HitGround, Falling holds), and the slide carries it down with
+          // the velocity the collision response left.
+          slopeContact = touch.slide ? { velocity: touch.slide, stationaryFrames: 0, stuck: false } : initialSlopeContact();
+          // BUG.remote-running-jump-snapback — HitGround keeps the horizontal velocity (CMotionInterp::HitGround
+          // @ 00528ac0 sets none); friction takes it away over the next ~second (LandingCoast.ts).
+          groundVelocity = air.groundVelocity;
+          lastFloorAwareGroundY = touch.feetY;
+          prevGroundedFeetY = touch.feetY;
+          playerWorldY = 0;
+          jumpVelocityY = 0;
+          jumpVelocityX = 0;
+          jumpVelocityZ = 0;
+          isPlayerAirborne = false;
+          jumpTelemetry.last = {
+            peakY: jumpTelemetry.peakY,
+            airtime: jumpTelemetry.airtime,
+            launchHeight: jumpTelemetry.launchHeight,
+          };
+          jumpTelemetry.peakY = 0;
+          jumpTelemetry.airtime = 0;
+          if (animController && !touch.slide) animController.onLanded();
+          // BUG.invented-landing-dust-footstep — retail landing makes no
+          // client-side dust or thud: CPhysicsObj::set_on_walkable @ 00511310
+          // → MovementManager::HitGround → CMotionInterp::HitGround
+          // @ 00528ac0 only drops the link animations and re-applies the
+          // current motion; any landing sound/particle would be a hook of
+          // the resulting animation (the human motion table 0x09000001's
+          // Falling → Ready links carry none, and its sound table 0x20000001
+          // has no Footstep entries).
+          continue;
+        }
+
+        // DEBT.main-ts-extractions — the substep's movement (dungeon +
+        // outdoor wall-slide / GAP.5 slope / GAP.6 water / creature
+        // push) is player/OutdoorMovement.stepPlayerMovement.
         const step = stepPlayerMovement(
           {
             // In the air the body collides where it is (airborneReferenceY), not on the floor below.
@@ -23082,9 +23134,10 @@ async function main() {
             physDt,
             state: {
               x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
-              inDungeon: playerInDungeon, airborne: isPlayerAirborne,
+              // A body that flew this frame has had its move, the frame it lands included.
+              inDungeon: playerInDungeon, airborne: frameStartAirborne,
               jumpVelocityX, jumpVelocityZ,
-              slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
+              slideVelocity: frameStartAirborne ? null : slopeContact.velocity,
             },
             steps: physSteps,
             services: movementServices,
@@ -23111,9 +23164,9 @@ async function main() {
           const slid = stepMoveToMotion(
             {
               x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
-              inDungeon: playerInDungeon, airborne: isPlayerAirborne,
+              inDungeon: playerInDungeon, airborne: frameStartAirborne,
               jumpVelocityX, jumpVelocityZ,
-              slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
+              slideVelocity: frameStartAirborne ? null : slopeContact.velocity,
             },
             move.moveYaw, move.speed, physSteps, movementServices,
           );
@@ -23155,8 +23208,22 @@ async function main() {
       // a body inside a cell with no floor under it drops to the walkable
       // below instead of standing on the arrival height (interiorGroundY).
       // bodyGroundY: the agent's jump planner flies with the same function.
-      playerGroundY = bodyGroundY(playerInDungeon, prePhysicsPlayerX, prePhysicsPlayerZ, playerWorldX, playerWorldZ, floorFromY, lastFloorAwareGroundY);
-      const groundY = playerGroundY ?? 0;
+      // A body still in the air follows no floor (the sweep is what it lands on); one that just landed on something
+      // the search does not see is held there (player/HeldContact.ts).
+      let supportWent = false;
+      const flying = isPlayerAirborne && pendingTeleportArrivalZ === null;
+      const floorFrom = touchedDownAt ?? { x: prePhysicsPlayerX, z: prePhysicsPlayerZ };
+      if (flying) {
+        playerGroundY = null;
+      } else if (airFlight.held) {
+        const held = airFlight.ground(playerWorldX, playerWorldZ, airEnvironment(),
+          () => bodyGroundY(playerInDungeon, floorFrom.x, floorFrom.z, playerWorldX, playerWorldZ, floorFromY, lastFloorAwareGroundY));
+        playerGroundY = held.ground;
+        supportWent = held.fell;
+      } else {
+        playerGroundY = bodyGroundY(playerInDungeon, floorFrom.x, floorFrom.z, playerWorldX, playerWorldZ, floorFromY, lastFloorAwareGroundY);
+      }
+      const groundY = flying ? airborneBaseY + playerWorldY : playerGroundY ?? 0;
       lastFloorAwareGroundY = groundY;
 
       // GAP.7 — resolve a teleport that arrived in mid-air: once ground data
@@ -23167,6 +23234,7 @@ async function main() {
       if (arrival === 'fall' || arrival === 'grounded') {
         if (arrival === 'fall') {
           isPlayerAirborne = true;
+          airFlight.reset();
           airborneBaseY = pendingTeleportArrivalZ as number;
           playerWorldY = 0;
           jumpVelocityY = 0;
@@ -23225,9 +23293,10 @@ async function main() {
       // keeps Contact however fast it descends — including the frame it
       // reaches walkable ground.
       if (!isPlayerAirborne && !frameWasSlide
-        && losesContact(prevGroundedFeetY, playerGroundY, playerStepDownHeight)) {
+        && (supportWent || losesContact(prevGroundedFeetY, playerGroundY, playerStepDownHeight))) {
         isPlayerAirborne = true;
-        airborneBaseY = prevGroundedFeetY as number;
+        airFlight.reset();
+        airborneBaseY = prevGroundedFeetY ?? groundY;
         playerWorldY = 0;
         jumpVelocityY = 0; // fell, didn't jump — no upward velocity
         // A frame that integrated nothing (a dropped or gate-held frame) carries no velocity.
@@ -23314,6 +23383,9 @@ async function main() {
           playerWorldY = 0;
           airborneBaseY = groundY; // GAP.7 — jump launches from current ground
           isPlayerAirborne = true;
+          // The flight starts here, in contact with the floor it leaves; its first step is the next frame's.
+          const env = airEnvironment();
+          airFlight.takeOff(airPose(), takeOffNormal(env, airFlight, playerWorldX, playerWorldZ, groundY), env);
           // Deduct stamina — actual burden-scaled cost. Return value is
           // intentionally unused: ACE never gates the jump on insufficient
           // stamina (Player.cs:883-894's only check is commented out in
@@ -23372,86 +23444,6 @@ async function main() {
         } else if (jumpBarShown) {
           gameUI.hidePowerBar();
           jumpBarShown = false;
-        }
-      }
-
-      // Apply gravity and update vertical position while airborne
-      if (isPlayerAirborne) {
-        // FAITHFUL.596 — ACE-exact kinematic step, PhysicsObj.cs:1854-1858:
-        // position += Velocity*quantum + Acceleration*0.5*quantum², THEN
-        // Velocity += Acceleration*quantum (exact for constant gravity).
-        // BUG.flow-movement-outdoor-jump-height — stepped per physics chunk
-        // with a contact check after each (update_object's MaxQuantum loop),
-        // not once across the whole frame: a long frame no longer skips the
-        // apex and lands the jump before the feet ever leave the ground.
-        // GAP.7: landing is against the ABSOLUTE ground height under the
-        // current position, so a jump off a cliff keeps falling until the
-        // feet reach the lower terrain (reported to ACE as not-in-contact,
-        // arming HandleFallingDamage server-side).
-        // BUG.jump-through-ceiling — the rise collides too (advanceAirborneFrame): the head meets the
-        // room's ceiling (or the floor of the storey above) and the jump stops rising there, instead of
-        // carrying the body up through it, over the walls and out of every cell.
-        const riseCollision = playerInDungeon ? dungeonCollision : outdoorCollision;
-        const bodyHeight = riseCollision?.playerHeight ?? DungeonCollision.PLAYER_HEIGHT;
-        const air = advanceAirborneFrame(airborneBaseY, playerWorldY, jumpVelocityY, physSteps, groundY, GRAVITY, {
-          riseLimit: riseCollision ? (from, to) => riseCollision.riseLimit(playerWorldX, playerWorldZ, from, to) : null,
-          // The storey over the head, as the body's own cell sees it: from a
-          // room under the ground no land-cell floor (the statue pedestal's
-          // lid) or terrain is over it (outdoorGroundY's bodyFeetY).
-          floorAtHead: (headY) => (playerInDungeon
-            ? movementServices.dungeonGroundAt?.(playerWorldX, playerWorldZ, headY)
-            : outdoorGroundY(outdoorGroundSources, playerWorldX, playerWorldZ, headY, { bodyFeetY: headY - bodyHeight })) ?? null,
-          height: bodyHeight,
-        });
-        playerWorldY = air.offsetY;
-        jumpVelocityY = air.velocityY;
-        // FAITHFUL.596 verification telemetry — peak height + airtime of the
-        // current jump for acDebug.jumpStats() (peak must equal the launch
-        // formula's h).
-        jumpTelemetry.peakY = Math.max(jumpTelemetry.peakY, air.peakY);
-        jumpTelemetry.airtime += air.airtime;
-        if (air.landed) {
-          // AUTO-PLAY.jump-drive: the touchdown's frame, place and vertical speed, for the agent's jump record.
-          jumpTouchdownRecord = { seq: ++jumpRecordSeq, t: now, at: agentBodyPoint(airborneBaseY + playerWorldY), impactVz: air.impactVelocityY };
-          // RECON.transition-stepup-stepdown-port.a — landing on a terrain
-          // face it cannot stand on keeps the body off a walkable: contact
-          // without OnWalkable (no HitGround, Falling holds), its velocity
-          // bounced off the face (handle_all_collisions), and the slide
-          // carries it down.
-          const steep = playerInDungeon ? null : unwalkableTerrainContact(playerWorldX, playerWorldZ, groundY);
-          slopeContact = steep
-            ? {
-              velocity: bounceVelocity({ x: jumpVelocityX, y: air.impactVelocityY, z: jumpVelocityZ }, steep),
-              stationaryFrames: 0,
-              stuck: false,
-            }
-            : initialSlopeContact();
-          // BUG.remote-running-jump-snapback — HitGround keeps the horizontal
-          // velocity (CMotionInterp::HitGround @ 00528ac0 sets none); friction
-          // takes it away over the next ~second (LandingCoast.ts). Onto a face
-          // it cannot stand on, the slide carries it instead.
-          groundVelocity = steep ? null : landingGroundVelocity(jumpVelocityX, jumpVelocityZ);
-          playerWorldY = 0;
-          jumpVelocityY = 0;
-          jumpVelocityX = 0;
-          jumpVelocityZ = 0;
-          isPlayerAirborne = false;
-          jumpTelemetry.last = {
-            peakY: jumpTelemetry.peakY,
-            airtime: jumpTelemetry.airtime,
-            launchHeight: jumpTelemetry.launchHeight,
-          };
-          jumpTelemetry.peakY = 0;
-          jumpTelemetry.airtime = 0;
-          if (animController && !steep) animController.onLanded();
-          // BUG.invented-landing-dust-footstep — retail landing makes no
-          // client-side dust or thud: CPhysicsObj::set_on_walkable @ 00511310
-          // → MovementManager::HitGround → CMotionInterp::HitGround
-          // @ 00528ac0 only drops the link animations and re-applies the
-          // current motion; any landing sound/particle would be a hook of
-          // the resulting animation (the human motion table 0x09000001's
-          // Falling → Ready links carry none, and its sound table 0x20000001
-          // has no Footstep entries).
         }
       }
 

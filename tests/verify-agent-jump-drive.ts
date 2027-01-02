@@ -5,7 +5,7 @@
  * release frame, CharacterAnimController.jumpPowerAt) depended on the frame rate, and a W that landed before the frame that saw
  * the press made the charge a running one. These tests run the REAL CameraController and CharacterAnimController in main.ts's
  * frame order (the agent's hook, then the jump release, then update) on a simulated clock at 16, 100 and 250 ms frames:
- *   - the release is on the first frame whose own power bar has reached the target (within one frame's worth), and the old
+ *   - the release is on the first frame whose own power bar has reached the target, at the target itself, and the old
  *     timer path, run through the same rig, does not hold the same property;
  *   - a charge that is not a standing one is cancelled and made again, and the direction keys go down only after a standing one;
  *   - the jump has landed when the body is down and still, so a body still falling when the old timer would have ended it is
@@ -75,6 +75,7 @@ function rig(o: { frameMs: number; stance?: number; runRate?: number; runIsDefau
       airborne: cac.airborne, body: { ...body }, launch, touchdown, chargeEnd: cac.lastChargeEnd,
     }),
     cancelCharge: () => { cancelled.push(t); cac.cancelJumpCharge('agent'); },
+    releaseAt: (power, now) => cac.releaseJumpAt(power, now / 1000),
     paceShift: (walk) => walk === cc.runIsDefault,
   };
   const skill = o.jumpSkill ?? 100;
@@ -218,6 +219,98 @@ describe('the release is the controller\'s own power bar, at any frame rate', ()
     expect(r.launches).toHaveLength(1);
     expect(r.launches[0].local.x).toBeGreaterThan(0);
     expect(r.launches[0].local.y).toBeGreaterThan(0);
+  });
+});
+
+describe('the power launched is the one asked for, whatever the frame rate', () => {
+  const FULL = { normal: 1000, dual: 800 };
+  /** One driven jump; `frameMs` gives each frame its length, told whether the charge runs. */
+  const jump = (target: number, frameMs: (charging: boolean) => number, stance?: number) => {
+    const o = { frameMs: 16, ...(stance === undefined ? {} : { stance }) };
+    const r = rig(o);
+    const d = new JumpDrive(r.io, { mode: { dir: 'F', pace: 'run' }, power: target, ceilingMs: 30_000 }, 1);
+    for (let i = 0; i < 4000 && !d.done; i++) {
+      o.frameMs = frameMs(r.cac.jumpCharging);
+      r.frame((now) => d.frame(now));
+    }
+    return { r, d };
+  };
+  const rates: Array<[string, () => (charging: boolean) => number]> = [
+    ...[144, 60, 30, 15, 10].map((hz): [string, () => () => number] => [`${hz} frames a second`, () => () => 1000 / hz]),
+    ['60 a second with one 150 ms hitch in the charge', () => {
+      let hitched = false;
+      return (charging) => (charging && !hitched ? ((hitched = true), 150) : 1000 / 60);
+    }],
+  ];
+
+  it.each(rates)('%s: the launch, its record and the drive\'s record all carry the planned power', (_name, frames) => {
+    for (const [stance, full] of [[undefined, FULL.normal], [MotionStance.DualWieldCombat, FULL.dual]] as const) {
+      for (const target of [0.02, 0.05, 0.1, 0.45, 1]) {
+        const { r, d } = jump(target, frames(), stance);
+        expect(d.record.outcome).toBe('landed');
+        expect(r.launches).toHaveLength(1);
+        const power = d.record.launch!.power;
+        expect(power, `target ${target}`).toBeCloseTo(target, 12);
+        expect(d.record.powerAtRelease).toBe(power);
+        expect(d.record.powerUsed).toBe(power);
+        expect(d.record.launch!.standing).toBe(true);
+        expect(d.record.launch!.local.z).toBe(getJumpVelocity(0, 100, power));
+        // Never ahead of the bar: the key was down at least as long as the power takes.
+        expect(d.record.releaseFrameAt! - d.record.pressFrameAt!).toBeGreaterThanOrEqual(target * full - 1e-6);
+      }
+    }
+  });
+
+  it('a player\'s own release is read off the bar of the frame that sees it, as ever', () => {
+    const r = rig({ frameMs: 100 });
+    const none = (): void => {};
+    r.cc.simulateKeyDown('Space', 'player');
+    for (let i = 0; i < 4; i++) r.frame(none);
+    const start = r.cac.jumpChargeStartMs!;
+    r.cc.simulateKeyUp('Space', 'player');
+    r.frame(none);
+    expect(r.launches[0].power).toBeCloseTo((r.now() - start) / 1000, 9);
+    expect(r.launches[0].power).toBeCloseTo(0.4, 9);
+  });
+
+  it('a release set while the player still holds the key is void: their own release counts, off the bar', () => {
+    const r = rig({ frameMs: 100 });
+    r.cc.simulateKeyDown('Space', 'player');
+    for (let i = 0; i < 4; i++) r.frame(() => {});
+    r.frame((now) => { expect(r.io.releaseAt(0.2, now)).toBe(0.2); });
+    expect(r.launches).toHaveLength(0);
+    r.cc.simulateKeyUp('Space', 'player');
+    r.frame(() => {});
+    expect(r.launches[0].power).toBeCloseTo(0.5, 9);
+  });
+
+  it('a release before the charge has begun launches nothing and leaves nothing behind for the next charge', () => {
+    const r = rig({ frameMs: 100 });
+    r.frame((now) => { expect(r.io.releaseAt(0.7, now)).toBeNull(); });
+    r.cc.simulateKeyDown('Space', 'player');
+    for (let i = 0; i < 3; i++) r.frame(() => {});
+    r.cc.simulateKeyUp('Space', 'player');
+    r.frame(() => {});
+    expect(r.launches).toHaveLength(1);
+    expect(r.launches[0].power).toBeCloseTo(0.3, 9);
+  });
+
+  it('a release never launches more than the bar has reached, and a cancelled one is forgotten', () => {
+    const r = rig({ frameMs: 100 });
+    r.cc.simulateKeyDown('Space', 'agent');
+    for (let i = 0; i < 3; i++) r.frame(() => {});
+    r.frame((now) => { expect(r.io.releaseAt(0.9, now)).toBeCloseTo(0.3, 9); r.cc.simulateKeyUp('Space', 'agent'); });
+    expect(r.launches[0].power).toBeCloseTo(0.3, 9);
+    const again = rig({ frameMs: 100 });
+    again.cc.simulateKeyDown('Space', 'agent');
+    for (let i = 0; i < 6; i++) again.frame(() => {});
+    again.frame((now) => { again.io.releaseAt(0.1, now); again.cac.cancelJumpCharge('agent'); again.cc.simulateKeyUp('Space', 'agent'); });
+    expect(again.launches).toHaveLength(0);
+    again.cc.simulateKeyDown('Space', 'agent');
+    for (let i = 0; i < 3; i++) again.frame(() => {});
+    again.cc.simulateKeyUp('Space', 'agent');
+    again.frame(() => {});
+    expect(again.launches[0].power).toBeCloseTo(0.3, 9);
   });
 });
 
@@ -789,6 +882,7 @@ describe('the drive reads state from the host at the frame time given', () => {
       key: (c, d) => { keys.push([c, d]); },
       state: () => script[Math.min(n++, script.length - 1)],
       cancelCharge: () => {},
+      releaseAt: () => null,
       paceShift: () => false,
     };
     const d = new JumpDrive(io, { mode: { dir: 'F', pace: 'run' }, power: 0.4, ceilingMs: 10_000 }, 1);
@@ -813,7 +907,7 @@ describe('a charge that ends: only a release or a launch is a jump', () => {
       { charging: true, standing: true, power: 0.1, chargeStartMs: 5, airborne: false, body: at },
       { charging: false, standing: false, power: 0.37, airborne: false, body: at, ...end },
     ];
-    const io: JumpDriveIO = { key: () => {}, state: () => script[Math.min(n++, script.length - 1)]!, cancelCharge: () => {}, paceShift: () => false };
+    const io: JumpDriveIO = { key: () => {}, state: () => script[Math.min(n++, script.length - 1)]!, cancelCharge: () => {}, releaseAt: () => null, paceShift: () => false };
     const d = new JumpDrive(io, { mode: { dir: 'F', pace: 'run' }, power: 0.4, ceilingMs: 10_000, maxAttempts }, 1);
     for (let t = 0; t < 4; t++) d.frame(t * 100);
     return d;

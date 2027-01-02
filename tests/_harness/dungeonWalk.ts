@@ -60,6 +60,10 @@ export class DungeonHost extends FakeHost {
    * Use toggles the door at once from anywhere.
    */
   private readonly serverMoveTo: boolean;
+  /** The rendered frames' length, ms (default 60 a second), or each frame's own. */
+  frameMs: number | ((frame: number) => number) = FRAME_MS;
+  private frameDue = 0;
+  private frameN = 0;
   private pendingUse: { guid: number; at: number } | null = null;
   /** Every door Use the server carried out (toggled the door), in order: `guid open|shut`. */
   readonly doorToggles: string[] = [];
@@ -177,7 +181,8 @@ export class DungeonHost extends FakeHost {
   override get navProbe(): AgentHost['navProbe'] { return this.nav.probe; }
   override get navFloor(): AgentHost['navFloor'] { return (x, y, z) => this.nav.kit.floor(x, y, z); }
   override get navAirStep(): AgentHost['navAirStep'] { return (f, dx, dy) => this.nav.kit.airStep(f, dx, dy); }
-  override get navCeiling(): AgentHost['navCeiling'] { return (x, y, a, b) => this.nav.kit.ceiling?.(x, y, a, b) ?? null; }
+  /** main.ts navFlight: the planner flies what the body flies (launchDungeonJump); without it it plans with jumpPlan's point body. */
+  get navFlight(): AgentHost['navFlight'] { return () => this.nav.kit.flight!(); }
   override get jumpLaunch(): AgentHost['jumpLaunch'] { return (p, w) => ({ ...this.nav.kit.launch(p, w), chargeSeconds: this.nav.kit.chargeSeconds }); }
   override route = (fc: number, f: unknown, tc: number, t: { x: number; y: number; z: number }, o?: Parameters<AgentHost['route']>[4]): ReturnType<AgentHost['route']> =>
     findRouteViaOutside(this.graph, fc, f as { x: number; y: number; z: number }, tc, t, o);
@@ -196,13 +201,14 @@ export class DungeonHost extends FakeHost {
 
   /**
    * The release a frame launches (the jump controller read Space up): a standing long jump at the held forward key's speed,
-   * flown through the real collision. The charge is the controller's own (frames at 60 Hz, the power bar read on the frame that
-   * releases), not the page tick's: a 625 ms hold read as 700 ms flew a charge the planner never checked (BUG.planner-live-jump-gap).
+   * flown through the real collision. The charge is the controller's own (frames at `frameMs`, the power the drive released
+   * at), not the page tick's: a 625 ms hold read as 700 ms flew a charge the planner never checked (BUG.planner-live-jump-gap).
    */
   protected override inAir(): boolean { return this.flight !== null; }
   protected override bodyPoint(): { x: number; y: number; z: number } { return { x: this.bx + this.me.x, y: this.by + this.me.y, z: this.me.z }; }
   override get jumpState(): AgentHost['jumpState'] { return (t) => this.jc.state(t); }
   override get cancelJumpCharge(): AgentHost['cancelJumpCharge'] { return () => this.jc.cancel(); }
+  override get releaseJumpAt(): AgentHost['releaseJumpAt'] { return (p, t) => this.jc.releaseAt(p, t); }
   private launchDungeonJump(power: number): { local: { x: number; y: number; z: number } } {
     const walk = this.keys.has('ShiftLeft');
     const l = this.nav.kit.launch(power, walk);
@@ -228,12 +234,20 @@ export class DungeonHost extends FakeHost {
   /** W held: the body moves along its facing at run (walk with Shift) speed through the real collision. */
   override physics(dtMs: number): void {
     this.serverUseStep();
-    // Rendered frames at 60 Hz through this tick: the agent's hook (its jump drive), then the controller's release and update.
-    const frames = Math.max(1, Math.round(dtMs / FRAME_MS));
-    for (let k = 1; k <= frames; k++) {
-      const tk = this.t - dtMs + (k * dtMs) / frames;
+    // Rendered frames through this tick: the agent's hook (its jump drive), then the controller's release and update.
+    const at = (tk: number): void => {
       this.frameCb?.(tk);
       this.jc.frame(tk, (power) => this.launchDungeonJump(power));
+    };
+    if (this.frameMs === FRAME_MS) {
+      const frames = Math.max(1, Math.round(dtMs / FRAME_MS));
+      for (let k = 1; k <= frames; k++) at(this.t - dtMs + (k * dtMs) / frames);
+    } else {
+      if (this.frameDue <= this.t - dtMs - 1000) this.frameDue = this.t - dtMs;
+      for (; this.frameDue <= this.t; this.frameN++) {
+        at(this.frameDue);
+        this.frameDue += typeof this.frameMs === 'function' ? this.frameMs(this.frameN) : this.frameMs;
+      }
     }
     if (this.flight) {
       if (this.t >= this.flight.until) {

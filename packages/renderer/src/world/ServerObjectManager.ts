@@ -1353,17 +1353,24 @@ export class ServerObjectManager {
    */
   getBlockersNear(wx: number, wz: number, range: number): CreatureBlocker[] {
     const result: CreatureBlocker[] = [];
-    const r2 = range * range;
-    for (const obj of this.objects.values()) {
-      if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
-      if (this.projectiles.has(obj.guid)) continue;
-      if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
-      if (!blocksLocalPlayer(obj, this.localDescFlags)) continue;
-      const dx = obj.worldX - wx, dz = obj.worldZ - wz;
-      if (dx * dx + dz * dz > r2) continue;
-      result.push(this.blockerOf(obj));
-    }
+    for (const obj of this.objects.values()) if (this.blocksPlayerNear(obj, wx, wz, range)) result.push(this.blockerOf(obj));
     return result;
+  }
+
+  /** One object as {@link getBlockersNear} gives it, or null when that would leave it out: the object a landing stands on. */
+  getBlocker(guid: number, wx: number, wz: number, range: number): CreatureBlocker | null {
+    const obj = this.objects.get(guid);
+    return obj && this.blocksPlayerNear(obj, wx, wz, range) ? this.blockerOf(obj) : null;
+  }
+
+  /** getBlockersNear's filters, for one object. */
+  private blocksPlayerNear(obj: ServerObject, wx: number, wz: number, range: number): boolean {
+    if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) return false;
+    if (this.projectiles.has(obj.guid)) return false;
+    if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) return false;
+    if (!blocksLocalPlayer(obj, this.localDescFlags)) return false;
+    const dx = obj.worldX - wx, dz = obj.worldZ - wz;
+    return dx * dx + dz * dz <= range * range;
   }
 
   /**

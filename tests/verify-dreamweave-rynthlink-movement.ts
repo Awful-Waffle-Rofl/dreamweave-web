@@ -43,7 +43,7 @@ function rig(o: { runIsDefault?: boolean } = {}) {
     stopMoving: () => { w.stops++; cc.stopMoving('agent'); },
     setYaw: agentYawHost(cc).setYaw,
     runIsDefault: () => cc.runIsDefault,
-    jump: { state: (now) => fake.state(now), cancelCharge: () => fake.cancel() },
+    jump: { state: (now) => fake.state(now), cancelCharge: () => fake.cancel(), releaseAt: (power, now) => fake.releaseAt(power, now) },
     gate: () => w.gate,
     dead: () => w.dead,
     onFaced: () => { w.faced++; },

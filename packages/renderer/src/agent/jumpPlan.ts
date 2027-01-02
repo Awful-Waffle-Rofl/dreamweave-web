@@ -20,12 +20,10 @@
  * ClientCombatSystem::GetJumpPowerLevel @ 0056b050). The host supplies the
  * launch for the player's own skill and load (AgentHost.jumpLaunch).
  *
- * The flight is the client's too: each 1/30 s the body's momentum moves it
- * through the collision world as an airborne transition (the host's
- * airStep: OutdoorMovement.stepPlayerMovement, airborne, with the body at
- * its feet height), gravity −9.8 integrated exactly (ACE PhysicsObj.cs:1854
- * UpdatePositionInternal; MovementSystem.integrateAirborneStep), and it
- * lands on the first walkable its feet reach (fallPhysics.hasLanded).
+ * The flight is the client's too: frame by frame through the host's
+ * navFlight, which runs the same code as the player's own jump
+ * (player/AirborneFrame.ts over world/AirborneBody.ts: one 3-D sweep, so a
+ * ceiling, a wall and the floor are one mechanism).
  *
  * Fall damage is the server's, and the two server families differ
  * (AGENT.fall-damage-per-era, 2026-10-16). Both bill the landing's
@@ -52,28 +50,45 @@
  */
 import type { NavPoint } from './navPlanner.js';
 import type { JumpDir } from './jumpCalc.js';
-import { advanceAirborneFrame, losesContact, PLAYER_STEP_DOWN_HEIGHT } from '../world/fallPhysics.js';
+import { losesContact, PLAYER_STEP_DOWN_HEIGHT } from '../world/fallPhysics.js';
 import { coastQuantum, landingGroundVelocity } from '../player/LandingCoast.js';
 
+/** A flying body between two frames. Agent global metres and m/s, z up; z = feet. */
+export interface FlightState {
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  /** The first frame of a jump: the body leaves the floor it stands on (a fall off an edge does not). */
+  takeOff?: boolean;
+}
+
+/** One airborne frame's outcome. */
+export interface FlightStep extends FlightState {
+  /** Where the feet came down, on the frame that ends the flight; null while it stays in the air. */
+  touch: NavPoint | null;
+  /** That frame only: the ground under the body at its end, after what was left of the frame ran as coast. */
+  ground: number | null;
+  /** It came down on terrain too steep to stand on, and slides away. */
+  slid: boolean;
+  /** Vertical speed into whatever was hit this frame (floor, wall or roof), 0 for none. */
+  impact: number;
+  /** The velocity the landing left on the standing body. */
+  coast: { x: number; y: number } | null;
+}
+
 /**
- * BUG.planner-live-jump-gap — one flight's body in the client's own frame physics, with one set of collision services
- * (one sliding normal kept from frame to frame, as the live frame's movementServices.slide is). Agent global metres.
+ * BUG.planner-live-jump-gap — one flight's body in the client's own frame physics (player/AirborneFrame.plannedFlight),
+ * with one set of collision services (one sliding normal kept from frame to frame, as the live frame's
+ * movementServices.slide is).
  */
 export interface FlightBody {
-  /** One airborne transition (stepPlayerMovement, airborne): the body with its feet at `from.z` moved by (dx, dy). */
-  air(from: NavPoint, dx: number, dy: number): { x: number; y: number };
+  /** One airborne frame of `dt` s. */
+  air(body: FlightState, dt: number): FlightStep;
   /**
-   * One grounded quantum of the landing's coast (stepPlayerMovement with groundVelocity: calc_friction, the collided
-   * move, the edge slide, a wall's bounce): the body standing at `from` carrying `v` (m/s) for `dt` s; where it ends
-   * and the velocity left (null: stopped).
+   * One grounded frame of the landing's coast (calc_friction, the collided move, the edge slide, a wall's bounce): the
+   * body standing at `from` carrying `v` (m/s) for `dt` s; where it ends, the ground found under it (null: none) and
+   * the velocity left (null: stopped).
    */
-  coast(from: NavPoint, v: { x: number; y: number }, dt: number): { x: number; y: number; v: { x: number; y: number } | null };
-  /**
-   * The live frame's ground under the body that moved from (px, py) to (x, y) with its feet at `feetZ` (main.ts
-   * bodyGroundY: interiorGroundY indoors, traceGroundAlongPath outdoors, searched from the feet plus the step's
-   * step-up), `lastGround` the frame before's; null when there is none.
-   */
-  ground(px: number, py: number, x: number, y: number, feetZ: number, lastGround: number): number | null;
+  coast(from: NavPoint, v: { x: number; y: number }, dt: number): { x: number; y: number; z: number | null; v: { x: number; y: number } | null };
   /** The body's StepDownHeight: a coast that finds its floor more than this below leaves the ground (losesContact). */
   stepDown: number;
 }
@@ -93,16 +108,9 @@ export interface JumpKit {
   /** Seconds of holding the jump key to charge it fully (ATTACK_POWERUP_TIME; 0.8 s in dual wield). */
   chargeSeconds: number;
   /**
-   * BUG.jump-through-ceiling — the highest feet height a body rising at (x, y) from `fromZ` toward `toZ` reaches
-   * before its head meets a ceiling (DungeonCollision.riseLimit), or null when nothing stops it. Absent: no ceilings.
-   */
-  ceiling?(x: number, y: number, fromZ: number, toZ: number): number | null;
-  /** The body's height (Setup 0x02000001: 1.835 m), for the floor above its head (fallPhysics.headroomClamp). */
-  bodyHeight?: number;
-  /**
    * BUG.planner-live-jump-gap — a fresh body for one flight in the live frame's physics (the host's navFlight). Absent:
-   * one built from `airStep` and `floor` (a fresh sliding normal each step, the floor under a point, a coast that
-   * meets no walls).
+   * one built from `airStep` and `floor` (a point body: a fresh sliding normal each step, the floor under a point, a
+   * coast that meets no walls; the tests' floor plans).
    */
   flight?(): FlightBody;
   /** The server's fall-damage formula (ACE's when absent). */
@@ -139,7 +147,7 @@ export interface JumpSpec {
   onward?: boolean;
 }
 
-/** The human body's height, m (DungeonCollision.PLAYER_HEIGHT, Setup 0x02000001). */
+/** The human body's height, m (DungeonCollision.PLAYER_HEIGHT, Setup 0x02000001): the point body's head. */
 const BODY_HEIGHT = 1.835;
 /** ACE PhysicsGlobals.Gravity. */
 export const GRAVITY = 9.8;
@@ -221,81 +229,105 @@ export interface Landing extends NavPoint {
   t: number;
   /** Where the feet first met a walkable. */
   touch: NavPoint;
+  /** Where a wall turned the body before that: between these the flight is a straight line seen from above. */
+  bends: NavPoint[];
   /** Seconds from the launch until the coast stopped. */
   settle: number;
 }
 
-/** The flight's time step: one physics quantum of the client at 60 frames a second (main.ts's usual frame). */
+/**
+ * The frame the flight is driven in: main.ts's usual one, 60 a second, which is the rate its landing coast runs at. In the
+ * air the length does not matter: the flight body steps at 1/30 s by itself (player/AirborneFrame.ts AIR_STEP_S), as the
+ * player's own jump does at every frame rate.
+ */
 const FLIGHT_DT = 1 / 60;
 
-/** A flight body from a kit's point hooks (no host navFlight): airStep, floor, the coast moved by airStep from the feet. */
+/**
+ * A flight body from a kit's point hooks (no host navFlight): airStep sideways, gravity integrated exactly (ACE
+ * PhysicsObj.cs:1854 UpdatePositionInternal), the floor under a point, a floor over the head stopping the rise; the
+ * coast moved by airStep from the feet.
+ */
 function pointFlightBody(kit: Pick<JumpKit, 'floor' | 'airStep'>): FlightBody {
   return {
-    air: (from, dx, dy) => kit.airStep(from, dx, dy),
+    air: (s, dt) => {
+      const m = kit.airStep({ x: s.x, y: s.y, z: s.z }, s.vx * dt, s.vy * dt);
+      let z = s.z + s.vz * dt - (GRAVITY / 2) * dt * dt;
+      let vz = s.vz - GRAVITY * dt;
+      const over = vz > 0 ? kit.floor(m.x, m.y, z + BODY_HEIGHT) : null;
+      if (over !== null && over > s.z + BODY_HEIGHT / 2 && over < z + BODY_HEIGHT) { z = over - BODY_HEIGHT; vz = 0; }
+      const ground = kit.floor(m.x, m.y, s.z);
+      const landed = ground !== null && z <= ground;
+      return {
+        x: m.x, y: m.y, z: landed ? ground : z,
+        vx: landed ? 0 : s.vx, vy: landed ? 0 : s.vy, vz: landed ? 0 : vz,
+        touch: landed ? { x: m.x, y: m.y, z: ground } : null,
+        ground: landed ? ground : null,
+        slid: false,
+        impact: landed ? vz : 0,
+        coast: landed && (s.vx || s.vy) ? { x: s.vx, y: s.vy } : null,
+      };
+    },
     coast: (from, v, dt) => {
       const q = coastQuantum({ x: v.x, z: v.y }, dt);
       const to = q.dx || q.dz ? kit.airStep(from, q.dx, q.dz) : from;
-      return { x: to.x, y: to.y, v: q.velocity ? { x: q.velocity.x, y: q.velocity.z } : null };
+      return { x: to.x, y: to.y, z: kit.floor(to.x, to.y, from.z), v: q.velocity ? { x: q.velocity.x, y: q.velocity.z } : null };
     },
-    ground: (_px, _py, x, y, feetZ) => kit.floor(x, y, feetZ),
     stepDown: PLAYER_STEP_DOWN_HEIGHT,
   };
 }
 
 /**
  * Fly the body from `from` (standing, feet at from.z) with launch velocity (vx, vy, vz), frame by frame in main.ts's
- * order (BUG.planner-live-jump-gap; tests/_harness/liveFrames.ts is the same order over real cells): the collided
- * airborne step, the frame's ground under the body, the vertical step with the ceiling check (advanceAirborneFrame,
- * the function the frame loop calls); on the landing the jump's velocity kept as a coast (landingGroundVelocity) that
- * friction stops (calc_friction), the body falling again when the coast carries it off its floor. Returns where it
- * comes to rest, or null when it never does within `maxSeconds` or falls more than `maxFall` metres.
+ * order (BUG.planner-live-jump-gap; tests/_harness/liveFrames.ts is the same order over real cells): the airborne
+ * sweep while it is in the air; after the landing the coast that friction stops (calc_friction), the body falling
+ * again when the coast carries it off its floor. Returns where it comes to rest, or null when it never does within
+ * `maxSeconds`, falls more than `maxFall` metres or comes down on terrain it cannot stand on. The billed speed is the
+ * hardest hit on the way, walls and roofs included: the server reports falling damage on any environment hit.
  */
-export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'bodyHeight' | 'ceiling' | 'flight'>, from: NavPoint, vx: number, vy: number, vz: number, opts: { maxSeconds?: number; maxFall?: number } = {}): Landing | null {
+export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'flight'>, from: NavPoint, vx: number, vy: number, vz: number, opts: { maxSeconds?: number; maxFall?: number } = {}): Landing | null {
   const maxT = opts.maxSeconds ?? 6;
   const maxFall = opts.maxFall ?? 60;
-  const height = kit.bodyHeight ?? BODY_HEIGHT;
   const body = kit.flight ? kit.flight() : pointFlightBody(kit);
   const dt = FLIGHT_DT;
+  let flying: FlightState | null = { x: from.x, y: from.y, z: from.z, vx, vy, vz, takeOff: true };
   let x = from.x, y = from.y, t = 0;
-  let airborne = true, baseZ = from.z, off = 0, v = vz, hx = vx, hy = vy;
   let lastGround = from.z;
   let coast: { x: number; y: number } | null = null;
   let touch: NavPoint | null = null, touchT = 0, worst = 0;
+  const bends: NavPoint[] = [];
   while (t < maxT) {
-    const feet = airborne ? baseZ + off : lastGround;
-    let moved: { x: number; y: number };
-    if (airborne) moved = body.air({ x, y, z: feet }, hx * dt, hy * dt);
-    else if (coast) { const c = body.coast({ x, y, z: feet }, coast, dt); moved = c; coast = c.v; }
-    else moved = { x, y };
+    const px = x, py = y;
+    let ground: number | null = lastGround;
     t += dt;
-    const g = body.ground(x, y, moved.x, moved.y, feet, lastGround);
-    if (!airborne) {
-      if (g === null || losesContact(lastGround, g, body.stepDown)) {
-        // The coast carried the body off its floor: it falls from there with what it carried (losesContact).
-        airborne = true; baseZ = lastGround; off = 0; v = 0;
-        hx = (moved.x - x) / dt; hy = (moved.y - y) / dt; coast = null;
-      } else lastGround = g;
-    } else if (g !== null) lastGround = g;
-    if (airborne) {
-      const mx = moved.x, my = moved.y;
-      const air = advanceAirborneFrame(baseZ, off, v, [dt], g ?? -Infinity, -GRAVITY, {
-        riseLimit: kit.ceiling ? (a, b) => kit.ceiling!(mx, my, a, b) : null,
-        floorAtHead: (headZ) => kit.floor(mx, my, headZ),
-        height,
-      });
-      off = air.offsetY; v = air.velocityY;
-      if (air.landed) {
-        airborne = false; off = 0;
-        worst = Math.min(worst, air.impactVelocityY);
-        if (!touch) { touch = { x: mx, y: my, z: g! }; touchT = t; }
-        const kept = landingGroundVelocity(hx, hy);
-        coast = kept ? { x: kept.x, y: kept.z } : null;
-        hx = 0; hy = 0;
+    if (flying) {
+      const r: FlightStep = body.air(flying, dt);
+      worst = Math.min(worst, r.impact);
+      x = r.x; y = r.y;
+      if (r.slid) return null;
+      if (!r.touch) {
+        const off = Math.abs(r.vx - flying.vx) + Math.abs(r.vy - flying.vy) + Math.abs(x - px - flying.vx * dt) + Math.abs(y - py - flying.vy * dt);
+        if (!touch && off > 1e-6) bends.push({ x, y, z: r.z });
+        flying = r;
+        if (from.z - r.z > maxFall) return null;
+        continue;
       }
+      flying = null;
+      coast = r.coast;
+      lastGround = r.touch.z;
+      ground = r.ground;
+      if (!touch) { touch = r.touch; touchT = t; }
+    } else if (coast) {
+      const c = body.coast({ x, y, z: lastGround }, coast, dt);
+      x = c.x; y = c.y; ground = c.z; coast = c.v;
     }
-    x = moved.x; y = moved.y;
-    if (!airborne && !coast && touch) return { x, y, z: lastGround, vz: worst, t: touchT, touch, settle: t };
-    if (airborne && from.z - (baseZ + off) > maxFall) return null;
+    if (ground === null || losesContact(lastGround, ground, body.stepDown)) {
+      // The coast carried the body off its floor: it falls from there with what it carried (losesContact).
+      flying = { x, y, z: lastGround, vx: (x - px) / dt, vy: (y - py) / dt, vz: 0 };
+      coast = null;
+      continue;
+    }
+    lastGround = ground;
+    if (!coast && touch) return { x, y, z: lastGround, vz: worst, t: touchT, touch, bends, settle: t };
   }
   return null;
 }
@@ -406,14 +438,24 @@ export function judgeLanding(kit: Pick<JumpKit, 'floor'> | null, planTouch: NavP
   return { rule: bounded ? 'surface' : 'point', onTarget, errH, errZ, slideM };
 }
 
-/** The charge powers tried, gentlest first. A press shorter than ~0.15 s can't fit the forward key in after the charge starts. */
+/** The charge powers tried, gentlest first. */
 const POWERS = [0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1];
+/**
+ * The charges tried for a route's leap: from a tap up, in small steps. What a leap needs is a low arc: one that goes
+ * under the top of the far doorway and still reaches its floor, which for a strong jumper is a tap (Jump 15230 rises
+ * 3.1 m at 0.15, into the wall over a 3 m doorway; 0.4 m at 0.02) and for others a window about 0.1 wide. The jump drive
+ * holds the direction keys on the frame that sees the charge and releases at the exact power (jumpDrive.ts), so a tap
+ * launches at the run like any other.
+ */
+export const LEAP_POWERS: readonly number[] = [0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.45, 0.6, 0.75, 0.9, 1];
+/** The headings a leap is tried at, degrees from the line to its point past the far lip, the line itself first. */
+export const LEAP_FAN_DEG: readonly number[] = [0, 4, -4, 8, -8];
 /**
  * A jump must land the same way from this far (m) short of or past its take-off along the jump (BUG.planner-live-jump-gap):
  * the walk's body stands within about this of the planned spot when it jumps. Mountain Keep's 7.1 m leap planned for
  * Arcanist from (89.6, −64.5) came down on the far lip's edge from where her body really stood, and into the pit.
  */
-const TAKEOFF_SLOP_M = 0.15;
+export const TAKEOFF_SLOP_M = 0.15;
 /**
  * The speed a launch carries along the travel direction (the horizontal vector's length), and the direction to FACE for
  * it to travel `u`: the launch vector is `forward` ahead and `side` to the right of the facing, so the facing is `u`
@@ -428,9 +470,6 @@ function launchAlong(l: { forward: number; side?: number }, u: { x: number; y: n
   return { speed, extra: { mode: dir, facing: { x: u.x * c - u.y * sn, y: u.x * sn + u.y * c } } };
 }
 
-/** A jump must land the same way when the key is held a frame or two longer or shorter. */
-const POWER_SLOP = 0.05;
-
 /** One flight of a jump from `from` along unit `u`, taken off `shift` m farther along (never into a wall it stands against). */
 function flyJump(kit: JumpKit, from: NavPoint, u: { x: number; y: number }, power: number, walk: boolean, mode: JumpDir, shift = 0): Landing | null {
   const l = kit.launch(power, walk, mode);
@@ -440,30 +479,68 @@ function flyJump(kit: JumpKit, from: NavPoint, u: { x: number; y: number }, powe
   return simulateFlight(kit, at, u.x * speed, u.y * speed, l.up);
 }
 
-/** The variations a jump must hold under: the charge a little short or long, the take-off a little short of or past the spot. */
-const slops = (power: number): Array<[number, number]> => ([[power - POWER_SLOP, 0], [power + POWER_SLOP, 0], [power, -TAKEOFF_SLOP_M], [power, TAKEOFF_SLOP_M]] as Array<[number, number]>).filter(([p]) => p > 0 && p <= 1);
+/**
+ * The variations a jump must hold under: the take-off a little short of or past the spot. None for the charge: the drive
+ * releases at the planned power itself (jumpDrive.ts `releaseAt`), and the launch reads that number through the same skill,
+ * load and formula as the plan, whatever the frame rate. The allowance of 0.05 there was made up for a release read off
+ * the next frame's bar: three frames at 60 a second, half a frame at 10.
+ */
+const TAKEOFF_SLOPS: readonly number[] = [-TAKEOFF_SLOP_M, TAKEOFF_SLOP_M];
+
+/** Whether the caller takes a leg of a flight, to `to` from `via` (jumpOptions' `accept`). */
+export type LegAccept = (to: NavPoint, via: NavPoint) => boolean;
+
+/** Whether every leg of a flight from `from` is accepted: each straight stretch of it, then the coast. */
+function legsAccepted(from: NavPoint, l: NavPoint & Pick<Landing, 'bends' | 'touch'>, accept: LegAccept): boolean {
+  const legs = [from, ...l.bends, l.touch, l];
+  return legs.every((q, i) => i === 0 || accept(q, legs[i - 1]));
+}
 
 /** Whether every variation of the jump comes to rest where `passes` accepts, within the damage budget. */
 function jumpHolds(kit: JumpKit, from: NavPoint, u: { x: number; y: number }, power: number, walk: boolean, mode: JumpDir, maxDamage: number, passes: (rest: NavPoint) => boolean): boolean {
-  return slops(power).every(([p, shift]) => {
-    const o = flyJump(kit, from, u, p, walk, mode, shift);
+  return TAKEOFF_SLOPS.every((shift) => {
+    const o = flyJump(kit, from, u, power, walk, mode, shift);
     return !!o && expectedFallDamage(o.vz, kit.fall) <= maxDamage && passes(o);
   });
 }
 
 /**
  * The jump to take now that the body stands at `here` for `planned`: re-aimed from exactly here (reaimJump), else the
- * plan as it was. A leap planned under the route rule (`onward`) is never flown unchecked: it is taken only when the
- * re-aim finds a charge and that jump and its variations come to rest where `passes` accepts from here; null otherwise.
+ * plan as it was. A leap planned under the route rule (`onward`) is never flown unchecked: it is taken only as a jump
+ * that, with its variations, comes to rest where `passes` accepts from here (the planned one, else one re-aimed); null
+ * otherwise. `accept` is jumpOptions': a jump re-aimed from here is asked leg by leg as the plan was, and a plan that now
+ * flies through a disk (an NPC walked into it since, or the body stands a little aside) is not jumped: one not flown from
+ * here (it comes down nowhere) is asked along the legs it was planned on.
  */
-export function takeoffJump(kit: JumpKit, here: NavPoint, planned: JumpSpec, maxDamage: number, passes: ((rest: NavPoint) => boolean) | null): JumpSpec | null {
-  const aimed = reaimJump(kit, here, planned, maxDamage);
-  if (!planned.onward) return aimed ?? planned;
-  if (!aimed || !passes) return null;
+export function takeoffJump(kit: JumpKit, here: NavPoint, planned: JumpSpec, maxDamage: number, passes: ((rest: NavPoint) => boolean) | null, accept?: LegAccept): JumpSpec | null {
+  if (!planned.onward) {
+    const aimed = reaimJump(kit, here, planned, maxDamage, accept);
+    if (aimed || !accept) return aimed ?? planned;
+    // A flight from here that comes down nowhere says nothing of where it goes: the plan's own legs are asked.
+    const as = flyJump(kit, here, planned.dir, planned.power, planned.walk, planned.mode ?? 'F') ?? { ...planned.to, bends: [], touch: planned.touch ?? planned.to };
+    return legsAccepted(here, as, accept) ? planned : null;
+  }
+  if (!passes) return null;
   const mode = planned.mode ?? 'F';
-  const nominal = flyJump(kit, here, aimed.dir, aimed.power, aimed.walk, mode);
-  if (!nominal || !passes(nominal) || !jumpHolds(kit, here, aimed.dir, aimed.power, aimed.walk, mode, maxDamage, passes)) return null;
-  return { ...aimed, onward: true };
+  const leap = (along: { x: number; y: number }, powers: readonly number[], deg = 0): JumpSpec | undefined => {
+    const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+    return jumpOptions(kit, here, { x: along.x * c - along.y * s, y: along.x * s + along.y * c },
+      { maxDamage, max: 1, passes, powers, dirs: [mode], walks: [planned.walk], ...(accept ? { accept } : {}) })[0];
+  };
+  // The planned charge, at where it first came down; then the way it was planned (a wall may have turned it on the way).
+  const touch = planned.touch ?? planned.to;
+  const over = { x: touch.x - here.x, y: touch.y - here.y };
+  const again = leap(over, [planned.power]) ?? leap(planned.dir, [planned.power]);
+  if (again) return { ...again, onward: true };
+  const aimed = reaimJump(kit, here, planned, maxDamage, accept);
+  const nominal = aimed && flyJump(kit, here, aimed.dir, aimed.power, aimed.walk, mode);
+  if (aimed && nominal && passes(nominal) && jumpHolds(kit, here, aimed.dir, aimed.power, aimed.walk, mode, maxDamage, passes)) return { ...aimed, onward: true };
+  // From this spot another charge or heading may hold where that one does not.
+  for (const deg of LEAP_FAN_DEG) {
+    const other = leap(planned.dir, LEAP_POWERS, deg);
+    if (other) return { ...other, onward: true };
+  }
+  return null;
 }
 
 /**
@@ -472,10 +549,11 @@ export function takeoffJump(kit: JumpKit, here: NavPoint, planned: JumpSpec, max
  * `maxDamage` and a slightly shorter or longer charge lands on the same floor. At most `max`.
  */
 /**
- * `accept`: a leg the caller may take, to `to` from `via` (the take-off, then the touchdown for the coast after it; navPlanner: none through a portal's or an NPC's disk); a refused one is no option, and the search goes on.
+ * `accept`: a leg the caller may take, to `to` from `via` (the take-off, then each spot a wall turned the body at, then the touchdown for the coast after it; navPlanner: none through a portal's or an NPC's disk); a refused one is no option, and the search goes on.
  * `passes`: where the body may come to rest (a route's leap, leapAdvance). Only a jump whose own rest and every variation's passes is an option, in place of "lands within 1.5 m of itself".
+ * `powers`, `walks`: the charges and the paces tried (POWERS; a walk, then a run).
  */
-export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: number }, opts: { maxDamage: number; max?: number; minDistance?: number; accept?: (to: NavPoint, via: NavPoint) => boolean; passes?: (rest: NavPoint) => boolean; dirs?: readonly JumpDir[] }): JumpSpec[] {
+export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: number }, opts: { maxDamage: number; max?: number; minDistance?: number; accept?: LegAccept; passes?: (rest: NavPoint) => boolean; dirs?: readonly JumpDir[]; powers?: readonly number[]; walks?: readonly boolean[] }): JumpSpec[] {
   const out: JumpSpec[] = [];
   const max = opts.max ?? 3;
   const minDistance = opts.minDistance ?? 0.6;
@@ -483,12 +561,12 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
   const u = { x: dir.x / n, y: dir.y / n };
   // The modes tried, forward alone by default: `dir` is the way the body TRAVELS, so a sidestep or backward mode turns the facing.
   const dirs = opts.dirs ?? ['F'];
-  for (const jd of dirs) for (const walk of [true, false]) {
-    for (const power of POWERS) {
+  for (const jd of dirs) for (const walk of opts.walks ?? [true, false]) {
+    for (const power of opts.powers ?? POWERS) {
       const to = flyJump(kit, from, u, power, walk, jd);
       // The flight itself must carry the body (a hop whose coast does the moving is a walk, for the walk's probe).
       if (!to || Math.hypot(to.touch.x - from.x, to.touch.y - from.y) < minDistance) continue;
-      if (opts.accept && !(opts.accept(to.touch, from) && opts.accept(to, to.touch))) continue;
+      if (opts.accept && !legsAccepted(from, to, opts.accept)) continue;
       const damage = expectedFallDamage(to.vz, kit.fall);
       if (damage > opts.maxDamage) continue;
       if (!stableLanding(kit, to) || !touchdownOnFloor(kit, to)) continue;
@@ -496,8 +574,8 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
       // ...and when the body takes off a little short of or past the planned spot (the walk stops within a step of it).
       const steady = opts.passes
         ? opts.passes(to) && jumpHolds(kit, from, u, power, walk, jd, opts.maxDamage, opts.passes)
-        : slops(power).every(([p, shift]) => {
-          const o = flyJump(kit, from, u, p, walk, jd, shift);
+        : TAKEOFF_SLOPS.every((shift) => {
+          const o = flyJump(kit, from, u, power, walk, jd, shift);
           return !!o && Math.abs(o.z - to.z) < 0.5 && Math.hypot(o.x - to.x, o.y - to.y) < 1.5 && expectedFallDamage(o.vz, kit.fall) <= opts.maxDamage;
         });
       if (!steady) continue;
@@ -512,7 +590,7 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
  * Re-aim a planned jump from where the body really stands: the charge (same walk / run) whose landing
  * is nearest the planned one, on its floor. Null when none lands there (re-plan).
  */
-export function reaimJump(kit: JumpKit, here: NavPoint, plan: JumpSpec, maxDamage: number): JumpSpec | null {
+export function reaimJump(kit: JumpKit, here: NavPoint, plan: JumpSpec, maxDamage: number, accept?: LegAccept): JumpSpec | null {
   const dir = { x: plan.to.x - here.x, y: plan.to.y - here.y };
   const d = Math.hypot(dir.x, dir.y);
   if (d < 0.1) return null;
@@ -524,6 +602,7 @@ export function reaimJump(kit: JumpKit, here: NavPoint, plan: JumpSpec, maxDamag
     const along = launchAlong(l, u, plan.mode);
     const to = simulateFlight(kit, here, u.x * along.speed, u.y * along.speed, l.up);
     if (!to || Math.abs(to.z - plan.to.z) > 0.5 || expectedFallDamage(to.vz, kit.fall) > maxDamage || !stableLanding(kit, to) || !touchdownOnFloor(kit, to)) continue;
+    if (accept && !legsAccepted(here, to, accept)) continue;
     const err = Math.hypot(to.x - plan.to.x, to.y - plan.to.y);
     if (err < bestErr) { bestErr = err; best = { from: here, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk: plan.walk, ...along.extra, flight: to.t, settle: to.settle, touch: to.touch, damage: expectedFallDamage(to.vz, kit.fall) }; }
   }

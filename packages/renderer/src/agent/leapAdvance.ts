@@ -20,6 +20,8 @@ export const LEAP_NEAR_ROUTE_M = 5;
 export const LEAP_GAIN_M = 1;
 /** Route points farther than this from the landing are not tried (m). */
 export const LEAP_LOOK_M = 15;
+/** A take-off this much farther from the leap's point than the gap is wide is not at its near lip (m). */
+const LEAP_AIM_SLACK_M = 3.5;
 /** Two ways on within this of each other are the same length (m): the farther route point is taken. */
 const LEAP_SAME_M = 0.5;
 
@@ -33,6 +35,8 @@ export interface LeapAdvance {
   (takeoff: NavPoint, rest: NavPoint): number | null;
   /** What the answers depend on besides the two spots (the route), for a search's signature. */
   readonly key: string;
+  /** Where a jump for it is aimed: the leap's own point past the far lip, from take-offs no farther than `within` m. */
+  readonly aim?: { x: number; y: number; within: number };
 }
 
 const planDist = (a: { x: number; y: number }, b: { x: number; y: number }): number => Math.hypot(a.x - b.x, a.y - b.y);
@@ -74,7 +78,11 @@ export function makeLeapAdvance(probe: NavProbe, route: ReadonlyArray<LeapRouteP
     }
     return best;
   };
-  return Object.assign(advance, { key: points.map((p) => `${Math.round(p.x * 2)}:${Math.round(p.y * 2)}`).join(';') });
+  const far = points[0];
+  return Object.assign(advance, {
+    key: points.map((p) => `${Math.round(p.x * 2)}:${Math.round(p.y * 2)}`).join(';'),
+    ...(far?.leap !== undefined ? { aim: { x: far.x, y: far.y, within: far.leap + LEAP_AIM_SLACK_M } } : {}),
+  });
 }
 
 /**

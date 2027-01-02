@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { getJumpVelocity } from '@ac/shared';
 import { ACE_FALL_MODEL, FALL_SPEED_MARGIN, LANDING_MARGIN_M, dropDamage, expectedFallDamage, fallBudget, fallDamage, fallModelFor, gdleFallModel, jumpOptions, reaimJump, safeDropHeight, simulateFlight, stableLanding, type JumpKit } from '../packages/renderer/src/agent/jumpPlan.ts';
+import { flightCrossesDisk } from '../packages/renderer/src/agent/navPlanner.ts';
 import { airborneReferenceY, headroomClamp } from '../packages/renderer/src/world/fallPhysics.ts';
 import { jumpChargeSeconds } from '../packages/renderer/src/animation/CharacterAnimController.ts';
 import { MotionStance } from '../packages/renderer/src/animation/MotionCommands.ts';
@@ -142,6 +143,34 @@ describe('a flight through the world', () => {
   });
 });
 
+describe('the fall a flight is billed for', () => {
+  /** A body that meets something in the air at `hit` m/s, then comes down at 4 m/s. */
+  const landingAt = (hit: number) => {
+    let n = 0;
+    return simulateFlight({
+      floor: () => 0, airStep: (from) => from,
+      flight: () => ({
+        air: (s) => {
+          const down = ++n === 20;
+          return {
+            x: s.x + 0.1, y: s.y, z: down ? 0 : 3, vx: s.vx, vy: 0, vz: -4, slid: false, coast: null,
+            impact: n === 5 ? hit : down ? -4 : 0, touch: down ? { x: s.x + 0.1, y: s.y, z: 0 } : null, ground: down ? 0 : null,
+          };
+        },
+        coast: (from) => ({ x: from.x, y: from.y, z: 0, v: null }),
+        stepDown: 1.5,
+      }),
+    }, { x: 0, y: 0, z: 0 }, 6, 0, 5)!;
+  };
+
+  it('is the hardest hit of the whole flight, one in mid-air included, not the landing alone', () => {
+    expect(landingAt(0).vz).toBe(-4);
+    expect(landingAt(-18).vz).toBe(-18);
+    expect(landingAt(-2).vz).toBe(-4);
+    expect(expectedFallDamage(landingAt(-18).vz)).toBeGreaterThan(expectedFallDamage(landingAt(0).vz));
+  });
+});
+
 describe('jump options and re-aiming', () => {
   const gap = (x: number): number[] => (x < 0 || x > 2.5 ? [0, -30] : [-30]);
   it('across a 2.5 m gap over a 30 m pit: only jumps that land on the far side, and never one into the pit', () => {
@@ -165,6 +194,29 @@ describe('jump options and re-aiming', () => {
     expect(again.to.x).toBeGreaterThanOrEqual(2.5 + LANDING_MARGIN_M);
     expect(Math.hypot(again.to.x - plan.to.x, again.to.y - plan.to.y)).toBeLessThan(1.5);
     expect(again.power).toBeGreaterThanOrEqual(plan.power);
+  });
+});
+
+describe('the path a jump is refused by', () => {
+  // A wall along x = 2: a jump at 45 degrees slides north along it. The straight line from the take-off to the
+  // touchdown cuts the corner (2026-10-18: a jump planned past a closed doorway's Wall of Ice, bent by the doorway's side
+  // into it).
+  const kit: JumpKit = { ...kitFor(() => [0]), airStep: (from, dx, dy) => ({ x: Math.min(2, from.x + dx), y: from.y + dy }) };
+  const from = { x: 0, y: 0, z: 0 };
+  const clearOf = (disk: { x: number; y: number; z: number; r: number }): number =>
+    jumpOptions(kit, from, { x: 1, y: 1 }, { maxDamage: 1e9, accept: (to, via) => !flightCrossesDisk(via, to, [disk]) }).length;
+
+  it('is the one it flies, round the wall, not the straight line to where it comes down', () => {
+    const l = simulateFlight(kit, from, 5, 5, 4)!;
+    expect(l.bends[0].x).toBeCloseTo(2, 6);
+    expect(l.bends[0].y).toBeCloseTo(2, 0);
+    expect(l.touch.y).toBeGreaterThan(3.5);
+    expect(clearOf({ x: 9, y: 9, z: 0, r: 0.5 })).toBeGreaterThan(0);
+    expect(clearOf({ x: 1.95, y: 1.95, z: 0, r: 0.15 })).toBe(0);
+  });
+
+  it('a jump nothing turns has none', () => {
+    expect(simulateFlight(kitFor(() => [0]), from, 5, 5, 4)!.bends).toEqual([]);
   });
 });
 

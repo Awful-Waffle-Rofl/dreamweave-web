@@ -23,7 +23,7 @@ import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { WalkRouteTracker } from './walkRoute.js';
 import { judgeLeapLanding, leapWalkOn, makeLeapAdvance } from './leapAdvance.js';
-import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, BODY_HEIGHT_M, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
+import { PathSearch, SKIP_TAKEOFF_M, flightCrossesDisk, floorPlan, onGoalLevel, straightWalk, BODY_HEIGHT_M, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { walkMemoOver } from './straightWalkMemo.js';
 import { DoorUnlocker, doorLock, ITEM_TYPE_KEY, OBJECT_DESC_LOCKPICK, UNLOCK_TOTAL_MS, type UnlockEnv, type UnlockStatus, UNLOCK_STEP_SETTLE_MS, USE_NEVER_ANSWERED } from './doorUnlock.ts';
 import { blockersText, planLocal, type LocalPlan, type PlanBody } from './localPlanner.js';
@@ -270,8 +270,6 @@ export interface AgentHost {
   navFloor?(x: number, y: number, fromZ: number): number | null;
   /** One airborne transition of the player's body (feet at from.z) moved (dx, dy) through the collision world; where it ends. Never moves the player. */
   navAirStep?(from: { x: number; y: number; z: number }, dx: number, dy: number): { x: number; y: number };
-  /** The highest feet height the player's body rising at a global (x, y) from `fromZ` toward `toZ` reaches under a ceiling; null = nothing stops it. */
-  navCeiling?(x: number, y: number, fromZ: number, toZ: number): number | null;
   /**
    * The landscape at a global (x, y), for telling a player what is in the way: `sea` when its landblock is all deep
    * water (CObjCell::get_block_water_type ENTIRELY_WATER: no one wades it), `steep` when the terrain there is too
@@ -294,6 +292,8 @@ export interface AgentHost {
   jumpState?(nowMs: number): JumpControllerState;
   /** Cancel a jump charge without a jump (CharacterAnimController.cancelJumpCharge: retail's Escape during the charge). */
   cancelJumpCharge?(): void;
+  /** The agent's jump release of this frame launches at `power`, what the bar read when it was made (CharacterAnimController.releaseJumpAt). */
+  releaseJumpAt?(power: number, nowMs: number): number | null;
   /**
    * A host that owns the frame loop and wants the agent to step its jump drive in it (the tests' fakes, which run frames at a
    * real rate between 10 Hz agent ticks): given the agent's per-frame callback. main.ts does not use it: it calls
@@ -302,7 +302,7 @@ export interface AgentHost {
   onFrame?(cb: (nowMs: number) => void): void;
   /**
    * BUG.planner-live-jump-gap — a body for one planned flight in the live frame's own physics (jumpPlan.FlightBody:
-   * the collided airborne step and the landing's coast through one set of collision services, and the frame's ground).
+   * the airborne sweep and the landing's coast through one set of collision services, as the player's own jump).
    */
   navFlight?(): FlightBody;
   /**
@@ -7611,9 +7611,8 @@ export class AgentApi {
     const full = launch(1, false);
     // GDLE's ratio divides by the player's own full-power jump (InqJumpVelocity(1.0)): its Jump skill and load now.
     const fall = fallModelFor(h.fallServer?.() ?? 'ace', full.up);
-    const ceiling = h.navCeiling?.bind(h);
     const flight = h.navFlight?.bind(h);
-    return { floor, airStep, ...(ceiling ? { ceiling } : {}), ...(flight ? { flight } : {}), launch: (p, w, dir) => launch(p, w, dir ? { dir, pace: w ? 'walk' : 'run' } : undefined), chargeSeconds: full.chargeSeconds, fall };
+    return { floor, airStep, ...(flight ? { flight } : {}), launch: (p, w, dir) => launch(p, w, dir ? { dir, pace: w ? 'walk' : 'run' } : undefined), chargeSeconds: full.chargeSeconds, fall };
   }
 
   // ── AUTO-PLAY.jump-drive: the jump driven from the frame loop (jumpDrive.ts) ──
@@ -7663,6 +7662,7 @@ export class AgentApi {
       key: (code, down) => this.key(code, down),
       state: (nowMs) => h.jumpState!(nowMs),
       cancelCharge: () => h.cancelJumpCharge?.(),
+      releaseAt: (power, nowMs) => h.releaseJumpAt?.(power, nowMs) ?? null,
       paceShift: (walk) => this.paceShift(walk),
     }, o, ++this.jumpLog.seq);
     drive.whenDone((r) => {
@@ -14073,10 +14073,14 @@ export class AgentApi {
           if (now < j.until) return idle('jump settle');
           const kit = this.jumpKit();
           const rule = j.spec.onward ? leapRule() : null;
-          const spec = kit ? takeoffJump(kit, here, j.spec, fallBudget(me.s.health), rule && ((rest) => rule(here, rest) !== null)) : j.spec.onward ? null : j.spec;
+          const avoid = jumpAvoid();
+          const spec = kit ? takeoffJump(kit, here, j.spec, fallBudget(me.s.health), rule && ((rest) => rule(here, rest) !== null), (to, via) => !flightCrossesDisk(via, to, avoid)) : j.spec.onward ? null : j.spec;
           if (!spec) {
-            // The leap as planned does not take the route on from here: not jumped. Searched again, from another take-off.
-            this.trace(`walk: the leap from (${here.x.toFixed(1)}, ${here.y.toFixed(1)}) does not hold from where you stand; not jumping, searching again`);
+            // The jump as planned is not taken from here (a leap: it does not take the route on; any jump: it would go through
+            // a portal or an NPC): searched again, from another take-off.
+            const from = `(${here.x.toFixed(1)}, ${here.y.toFixed(1)})`;
+            this.trace(j.spec.onward ? `walk: the leap from ${from} does not hold from where you stand; not jumping, searching again`
+              : `walk: the ${isDrop(j.spec) ? 'drop' : 'jump'} from ${from} would go through a portal or an NPC from where you stand; not ${isDrop(j.spec) ? 'dropping' : 'jumping'}, searching again`);
             if (route[0]?.leap !== undefined) refusedLeap = route[0];
             refusals.push({ x: j.spec.from.x, y: j.spec.from.y, z: j.spec.from.z, leg: route[0] ? aimKey(route[0]) : '' });
             release(); jumping = null; legs = []; planLegs();
@@ -14504,7 +14508,7 @@ export class AgentApi {
         }
         this.trace(`walk search ${r.status} after ${r.expanded} points in ${((now - timedAt) / 1000).toFixed(1)} s (${((now - start) / 1000).toFixed(1)} s into the walk)${timedFrames > 0 && now > timedAt ? `; frames ${(timedFrameMs / timedFrames).toFixed(0)} ms, ${(r.expanded / ((now - timedAt) / 1000)).toFixed(0)} points/s` : ''}${legs.length ? `: ${legs.map(legText).join(' ')}` : ''}`);
         // A take-off search for the route's leap that found none: its grid is laid from where you stand, and a corner leap's
-        // take-off is a point or two of it (a 0.6 m grid tries jumps only from its points, in its eight directions). Laid
+        // take-off is a point or two of it (a 0.6 m grid tries jumps only from its points). Laid
         // again from a few spots a step aside before the leap is given up. Arcanist's searches from (280.8, 40255.0) found
         // no take-off for Mountain Keep's 7.1 m leap over 0x01D202A7 three times, and the one from 1 m east found it in 30
         // points (stream, 2026-10-18 03:21:02–03:22:46Z); offline the cell DAT gives the same from both spots.

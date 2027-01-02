@@ -99,7 +99,9 @@ describe.skipIf(!DATS)('BUG.planner-live-jump-gap — the planner flies the live
     return { rest: r, touch: touch as { x: number; y: number; z: number } | null };
   };
 
-  for (const [name, at, dir] of [['Mountain Keep\'s 7.1 m corner leap over the pit 0x01D202A7', LEAP_FROM, LEAP_DIR], ['a flat stretch', FLAT_FROM, FLAT_DIR]] as const) {
+  // `coasted`: how far off a plan that stopped at the touchdown is at worst. In the keep the faster, higher jumps meet
+  // the wall over the far doorway, lose their speed into it (handle_all_collisions) and come down without a long coast.
+  for (const [name, at, dir, coasted] of [['Mountain Keep\'s 7.1 m corner leap over the pit 0x01D202A7', LEAP_FROM, LEAP_DIR, 1.5], ['a flat stretch', FLAT_FROM, FLAT_DIR, 1.9]] as const) {
     it(`${name}: every running jump rests where the live frame's body does (within 5 cm, same floor), coast and all`, () => {
       let worstBefore = 0;
       for (const v of SPEEDS) for (const p of POWERS) {
@@ -116,16 +118,49 @@ describe.skipIf(!DATS)('BUG.planner-live-jump-gap — the planner flies the live
         worstBefore = Math.max(worstBefore, Math.hypot(l!.touch.x - BX - r.rest.x, l!.touch.y - BY - r.rest.y));
       }
       // What a plan that stopped at the touchdown was off by: the coast (2 m at 6.5 m/s).
-      expect(worstBefore).toBeGreaterThan(1.9);
+      expect(worstBefore).toBeGreaterThan(coasted);
     });
   }
 
-  it('over the pit the planner\'s floor is the live body\'s: a body touching the −6 floor\'s edge lands there, not on −12', () => {
-    // v 3, power 0.1: the planner's point floor took it to −12; the body's sphere is on the −6 floor's edge.
+  it('over the pit the planner flies the live body\'s flight: both come to rest on the −6 floor\'s edge, as retail\'s does', () => {
+    // v 3, power 0.1. Retail's physics (ACE's port, replayed 2027-01-01) lands this at (87.14, −67.60, −6.00). A sweep
+    // stepped once a drawn frame passed under that edge at 60 and 144 Hz.
     const up = getJumpVelocity(0, 112, 0.1);
     const l = plan(LEAP_FROM, LEAP_DIR, 3, up)!;
-    expect(l.z).toBeCloseTo(-6, 1);
-    expect(live(LEAP_FROM, LEAP_DIR, 3, up).rest.z).toBeCloseTo(-6, 1);
+    const r = live(LEAP_FROM, LEAP_DIR, 3, up);
+    expect(Math.abs(l.z - r.rest.z)).toBeLessThan(0.05);
+    expect(Math.hypot(l.x - BX - r.rest.x, l.y - BY - r.rest.y)).toBeLessThan(0.05);
+    for (const dt of [1 / 30, 1 / 60, 1 / 144]) {
+      const at = live(LEAP_FROM, LEAP_DIR, 3, up, { dt });
+      expect(at.rest.z).toBeCloseTo(-6, 1);
+      expect(Math.hypot(at.rest.touch!.x - 87.14, at.rest.touch!.y + 67.6)).toBeLessThan(0.05);
+    }
+  });
+
+  it('the planned flight is the live one at 30, 60 and 144 frames a second and at uneven ones: the same touchdown to a micrometre', () => {
+    const uneven = [0.004, 0.021, 0.0167, 0.033, 0.0069, 0.05, 0.0111, 0.0021];
+    const frames: Array<[string, LiveFrameOptions['dt']]> = [['30', 1 / 30], ['60', 1 / 60], ['144', 1 / 144], ['uneven', (f) => uneven[f % uneven.length]]];
+    for (const [at, dir] of [[FLAT_FROM, FLAT_DIR], [LEAP_FROM, LEAP_DIR]] as const) for (const v of SPEEDS) for (const p of POWERS) {
+      const up = getJumpVelocity(0, 112, p);
+      const l = plan(at, dir, v, up)!;
+      for (const [name, dt] of frames) {
+        const t = live(at, dir, v, up, { dt }).rest.touch!;
+        const off = Math.hypot(l.touch.x - BX - t.x, l.touch.y - BY - t.y, l.touch.z - t.z);
+        expect(off, `v ${v} power ${p} at ${name}: planned z ${l.touch.z.toFixed(2)}, live z ${t.z.toFixed(2)}`).toBeLessThan(1e-6);
+      }
+    }
+  });
+
+  it('the leap itself crosses where retail\'s does, and a higher one meets the wall over the far doorway and drops into the pit', () => {
+    // Retail's physics (ACE's port, the same starts, 2027-01-01): up 5.96 comes to rest at (83.38, −71.18, 0), up 7.04
+    // hits the wall over the far corridor's mouth, loses that speed and comes to rest 12 m down at (85.92, −74.35).
+    const across = plan(LEAP_FROM, LEAP_DIR, 6.5, 5.96)!;
+    expect(across.z).toBeCloseTo(0, 1);
+    expect(Math.hypot(across.x - BX - 83.38, across.y - BY + 71.18)).toBeLessThan(0.2);
+    const high = plan(LEAP_FROM, LEAP_DIR, 6.5, 7.04)!;
+    expect(high.z).toBeCloseTo(-12, 1);
+    expect(Math.hypot(high.x - BX - 85.92, high.y - BY + 74.35)).toBeLessThan(0.2);
+    expect(high.vz).toBeLessThan(-15); // the hardest hit on the way: the pit's floor
   });
 
   it('the leap\'s planned jumps (Jump 300, run 6.5 m/s): each comes to rest where the live body does, touching down clear of the far lip', () => {
@@ -145,11 +180,12 @@ describe.skipIf(!DATS)('BUG.planner-live-jump-gap — the planner flies the live
   });
 
   it('a touchdown on the far lip\'s edge (the body\'s sphere on it, its middle over the pit) is no planned landing', () => {
-    // v 6.5, power 0.7 touches down 0.1 m down the far lip's edge and coasts onto the floor beyond (live and planned).
-    const up = getJumpVelocity(0, 112, 0.7);
+    // v 6.5, power 0.65 comes to rest on the far lip's edge, below its floor (live and planned).
+    const up = getJumpVelocity(0, 112, 0.65);
     const l = plan(LEAP_FROM, LEAP_DIR, 6.5, up)!;
-    expect(l.z).toBeCloseTo(0, 1);
     expect(l.touch.z).toBeLessThan(-0.05);
+    expect(l.touch.z).toBeGreaterThan(-0.5);
+    expect(Math.abs(live(LEAP_FROM, LEAP_DIR, 6.5, up).rest.z - l.z)).toBeLessThan(0.05);
     expect(touchdownOnFloor(nav.kit, l)).toBe(false);
   });
 

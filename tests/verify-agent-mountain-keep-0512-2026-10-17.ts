@@ -199,7 +199,9 @@ describe('1. a leap of the doorway route that comes down short (Bulwark, 0x01D20
   };
 
   it('the jump falls into the gap: "your jump across it came down short", at once (was: searches until "round in circles")', async () => {
-    host.planBoost = 1.6;
+    // The plan is the lowest arc that reaches, and the fake's body that misses falls on 6 m under the far ledge, where the
+    // Keep's stops at the pit's wall: at 1.6 it came down past the planned spot.
+    host.planBoost = 2.2;
     const r = await settle(api.walkTo(0x80000077), 60_000);
     expect(host.launches.length).toBeGreaterThanOrEqual(1);
     expect(r?.ok).toBe(false);

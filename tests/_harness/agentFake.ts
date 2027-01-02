@@ -297,6 +297,7 @@ export class FakeHost implements AgentHost {
   onFrame = (cb: (nowMs: number) => void): void => { this.frameCb = cb; };
   get jumpState(): AgentHost['jumpState'] { return this.floors ? (t) => this.jc.state(t) : undefined; }
   get cancelJumpCharge(): AgentHost['cancelJumpCharge'] { return this.floors ? () => this.jc.cancel() : undefined; }
+  get releaseJumpAt(): AgentHost['releaseJumpAt'] { return this.floors ? (p, t) => this.jc.releaseAt(p, t) : undefined; }
   /** Every launch: power, forward speed, where from. */
   launches: Array<{ power: number; forward: number; walk: boolean; x: number; y: number; z: number }> = [];
   private get ox(): number { return ((HOLTBURG >>> 24) & 0xff) * 192; }
@@ -409,8 +410,6 @@ export class FakeHost implements AgentHost {
     if (!this.floors) return undefined;
     return (from, dx, dy) => { const m = this.airMove(from.x - this.ox, from.y - this.oy, from.z, dx, dy); return { x: m.x + this.ox, y: m.y + this.oy }; };
   }
-  /** No ceilings in the fake's floor plans (DungeonHost has the real ones). */
-  get navCeiling(): AgentHost['navCeiling'] { return undefined; }
   get jumpLaunch(): AgentHost['jumpLaunch'] {
     if (!this.floors) return undefined;
     return (power, walk, mode) => this.launchOf(power, walk, mode);

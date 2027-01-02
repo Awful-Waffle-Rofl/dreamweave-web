@@ -268,8 +268,19 @@ for (const [era, dats] of Object.entries(ERA_DATS)) {
           expect(r.cell).not.toBe(0);
         });
       } else {
-        it(`${s.id}: a full jump at the wall lands back on the take-off floor inside the room, read PASS; without the ceiling check (before 4ae823b01) a high Jump reads FAIL`, () => {
+        it(`${s.id}: a full jump at the wall lands back on the take-off floor inside the room, read PASS; the same jump with nothing in the way reads FAIL`, () => {
           const v = velocity(s.heading, 6);
+          // The control: the free arc, in the cells it passes, as the frames of a client whose ceiling and wall do not hold.
+          const up = getJumpVelocity(0, 450, 1);
+          const free: LedgeSample[] = [];
+          for (let t = 0; t <= (2 * up) / 9.8 + 1; t += 1 / 60) {
+            const air = Math.min(t, (2 * up) / 9.8);
+            const x = s.start.x + v.vx * air, y = s.start.y + v.vy * air, z = s.start.z + up * air - 4.9 * air * air;
+            free.push({ t: t * 1000, x, y, z, cell: navs.get(lb)!.col.findCellContaining(BX + x, BY + y, z + navs.get(lb)!.col.lowerSphereHeight) >>> 0, onGround: t === 0 || air < t });
+          }
+          const old = ledgeVerdict(s, free);
+          expect(old.outcome, `${old.reason}: ${old.detail}`).toBe('FAIL');
+          expect(['through-wall', 'hung', 'no-cell']).toContain(old.reason);
           for (const skill of [10, 100, 450]) {
             const frames: LedgeSample[] = [];
             const r = run(s.start, { jump: { ...v, up: getJumpVelocity(0, skill, 1) }, seconds: 5 }, 0, frames);
@@ -278,11 +289,6 @@ for (const [era, dats] of Object.entries(ERA_DATS)) {
             expect(s.landCells).toContain(r.cell);
             expect(ledgeVerdict(s, frames).outcome).toBe('PASS');
           }
-          const before: LedgeSample[] = [];
-          run(s.start, { jump: { ...v, up: getJumpVelocity(0, 450, 0.85) }, ceilings: false, seconds: 5 }, 0, before);
-          const old = ledgeVerdict(s, before);
-          expect(old.outcome).toBe('FAIL');
-          expect(['through-wall', 'hung', 'no-cell']).toContain(old.reason);
         });
       }
     }

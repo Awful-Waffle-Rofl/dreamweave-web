@@ -42,7 +42,7 @@ export interface JumpFlight {
 }
 
 let physics: ((setup: number) => ObjectPhysicsModel | null) | null = null;
-function objectPhysics(): (setup: number) => ObjectPhysicsModel | null {
+export function objectPhysics(): (setup: number) => ObjectPhysicsModel | null {
   if (physics) return physics;
   const portal = openDat(DAT_PATHS.portal);
   const load = <T>(id: number, Type: new (r: DatReader) => T): T | null => {

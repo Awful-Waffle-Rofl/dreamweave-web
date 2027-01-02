@@ -33,7 +33,7 @@ const SLOW = 'retail zeroes a velocity under 0.25 m/s (UpdatePhysicsInternal @ 0
 const ABSENT = 'the recording lands on a walkable where our replay world has no polygon, shape or scenery to land on; '
   + 'cause not found';
 const STEEP_EDGE = 'slides off a steep face a little differently; cause not found';
-/** Jumps that differ from the recording, over all 268 recorded, and the (x, y, z) where ours ends now. */
+/** Jumps that differ from the recording, over all 270 recorded, and the (x, y, z) where ours ends now. */
 const EXCEPTIONS: Record<string, { why: string; end: [number, number, number] }> = {
   'ceil-0286-13': { why: ORDER, end: [27.548, -76.955, -17.995] },
   'ceil-0286-19': { why: ORDER, end: [149.708, -76.565, -23.940] },
