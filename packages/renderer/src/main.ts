@@ -20292,6 +20292,7 @@ async function main() {
           chargeEnd: animController?.lastChargeEnd ?? null,
         }),
         cancelJumpCharge: () => animController?.cancelJumpCharge('agent'),
+        releaseJumpAt: (power, nowMs) => animController?.releaseJumpAt(power, nowMs / 1000) ?? null,
         // The string wire names the server family (EraProfiles.string16WireFor): ACE / ClassicACE read
         // UTF-8, GDLE-family servers (the AC1999 server, GDL-Classic, GDLE) Windows-1252; their fall damage differs.
         fallServer: () => (getString16Wire() === 'ace' ? 'ace' : 'gdle'),
@@ -22908,7 +22909,7 @@ async function main() {
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
     // AUTO-PLAY.jump-drive: EVERY frame (the tick above is 10 Hz), before this frame reads the jump key's release below, so a
-    // release the drive makes is launched by the frame that made it, at the power this frame's own clock gives (jumpPowerAt(now)).
+    // release the drive makes is launched by the frame that made it, at the power the bar read when it was made (releaseJumpAt).
     agentJumpFrame?.(now);
     autoPlay?.tick({ teleporting: teleportBusy.value || gameUI.worldHiddenByPortalSpace });
     rynthWorld?.frame(now); // DreamWeave RynthLink: after auto-play's zone is invalidated, before the jump key's release is read below

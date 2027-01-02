@@ -14,8 +14,10 @@
  *   2. press Space; wait until the controller reports the charge, and that it is a STANDING charge. A charge that is
  *      not (a key was still down) is cancelled, Space let go, and tried again (`maxAttempts`);
  *   3. only then press the mode's direction keys (and the walk modifier);
- *   4. let go of Space on the first frame where the controller's own power-bar level has reached the target power, so
- *      the power launched is within one frame's worth of the target whatever the frame rate;
+ *   4. on the first frame where the controller's own power-bar level has reached the target power, let go of Space as of
+ *      the moment it passed it (`releaseAt`): the bar is a function of time alone, so the power launched is the target
+ *      whatever the frame rate. Released at the frame's own level, a tap planned at 0.02 flew at 0.10 at 10 frames a
+ *      second and came down in the pit;
  *   5. on the launch, let go of the direction keys (the velocity is taken at the release);
  *   6. the jump has LANDED when the controller reports a touchdown, and it is DONE when the body is on the ground and
  *      its speed has settled (the landing's coast over). The wall-clock `ceilingMs` is only an outer safety.
@@ -87,6 +89,11 @@ export interface JumpDriveIO {
   state(nowMs: number): JumpControllerState;
   /** Cancel the charge without a jump (CharacterAnimController.cancelJumpCharge, retail's Escape). */
   cancelCharge(): void;
+  /**
+   * The release made this frame is of the moment the bar read `power` (CharacterAnimController.releaseJumpAt). Returns the
+   * power it will launch with; null when the host cannot, and the release is read off this frame's bar.
+   */
+  releaseAt(power: number, nowMs: number): number | null;
   /** Whether the hold-run key is down for a pace (AgentApi.paceShift). */
   paceShift(walk: boolean): boolean;
 }
@@ -432,11 +439,12 @@ export class JumpDrive {
       this.retry(now, 'charge-lost', end);
       return;
     }
-    // The first frame whose power-bar level has reached the target: the release the controller will see this frame.
+    // The first frame whose power-bar level has reached the target: the release the controller will see this frame, made
+    // when the bar read the target.
     if (s.power + 1e-9 < this.o.power) return;
+    r.powerAtRelease = this.io.releaseAt(this.o.power, now) ?? s.power;
     this.setKey('Space', false);
     r.spaceUpAt = now;
-    r.powerAtRelease = s.power;
     r.posAtRelease = s.body;
     this.releasedAt = now;
     this.phase = 'released';

@@ -297,6 +297,7 @@ export class FakeHost implements AgentHost {
   onFrame = (cb: (nowMs: number) => void): void => { this.frameCb = cb; };
   get jumpState(): AgentHost['jumpState'] { return this.floors ? (t) => this.jc.state(t) : undefined; }
   get cancelJumpCharge(): AgentHost['cancelJumpCharge'] { return this.floors ? () => this.jc.cancel() : undefined; }
+  get releaseJumpAt(): AgentHost['releaseJumpAt'] { return this.floors ? (p, t) => this.jc.releaseAt(p, t) : undefined; }
   /** Every launch: power, forward speed, where from. */
   launches: Array<{ power: number; forward: number; walk: boolean; x: number; y: number; z: number }> = [];
   private get ox(): number { return ((HOLTBURG >>> 24) & 0xff) * 192; }

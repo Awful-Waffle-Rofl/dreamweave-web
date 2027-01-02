@@ -143,6 +143,34 @@ describe('a flight through the world', () => {
   });
 });
 
+describe('the fall a flight is billed for', () => {
+  /** A body that meets something in the air at `hit` m/s, then comes down at 4 m/s. */
+  const landingAt = (hit: number) => {
+    let n = 0;
+    return simulateFlight({
+      floor: () => 0, airStep: (from) => from,
+      flight: () => ({
+        air: (s) => {
+          const down = ++n === 20;
+          return {
+            x: s.x + 0.1, y: s.y, z: down ? 0 : 3, vx: s.vx, vy: 0, vz: -4, slid: false, coast: null,
+            impact: n === 5 ? hit : down ? -4 : 0, touch: down ? { x: s.x + 0.1, y: s.y, z: 0 } : null, ground: down ? 0 : null,
+          };
+        },
+        coast: (from) => ({ x: from.x, y: from.y, z: 0, v: null }),
+        stepDown: 1.5,
+      }),
+    }, { x: 0, y: 0, z: 0 }, 6, 0, 5)!;
+  };
+
+  it('is the hardest hit of the whole flight, one in mid-air included, not the landing alone', () => {
+    expect(landingAt(0).vz).toBe(-4);
+    expect(landingAt(-18).vz).toBe(-18);
+    expect(landingAt(-2).vz).toBe(-4);
+    expect(expectedFallDamage(landingAt(-18).vz)).toBeGreaterThan(expectedFallDamage(landingAt(0).vz));
+  });
+});
+
 describe('jump options and re-aiming', () => {
   const gap = (x: number): number[] => (x < 0 || x > 2.5 ? [0, -30] : [-30]);
   it('across a 2.5 m gap over a 30 m pit: only jumps that land on the far side, and never one into the pit', () => {

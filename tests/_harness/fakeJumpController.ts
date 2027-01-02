@@ -5,7 +5,8 @@
  *     (CharacterAnimController.update: _jumpChargeStart = _clock), and is a standing long jump only when no movement key
  *     was held at that frame;
  *   - the agent's per-frame hook (AgentApi.jumpFrame) runs FIRST in a frame, then the jump release is read (a Space that
- *     is up while the charge runs launches at jumpPowerAt(now) = (now - chargeStart) / chargeSeconds), then update().
+ *     is up while the charge runs launches at jumpPowerAt(now) = (now - chargeStart) / chargeSeconds, or at the power
+ *     the drive released at, releaseJumpAt), then update().
  * The real controller is exercised by tests/verify-agent-jump-drive.ts; this one gives the walker tests (the dungeon
  * walks, the leap fallback, the doorway ladders) frames at a real rate instead of a 100 ms page tick.
  */
@@ -32,6 +33,7 @@ export class FakeJumpController {
   standing = false;
   chargeStart = 0;
   private spaceDown = false;
+  private releasePower: number | null = null;
   private wasDown = false;
   /** The frame time the controller last ran at, ms. */
   now = 0;
@@ -64,7 +66,12 @@ export class FakeJumpController {
   }
 
   /** Every cancel (Escape). */
-  cancel(): void { this.charging = false; this.standing = false; }
+  cancel(): void { this.charging = false; this.standing = false; this.releasePower = null; }
+
+  /** CharacterAnimController.releaseJumpAt. */
+  releaseAt(power: number, nowMs: number): number | null {
+    return this.charging ? (this.releasePower = Math.max(0, Math.min(power, this.power(nowMs)))) : null;
+  }
 
   noteTouchdown(t: number, at: { x: number; y: number; z: number } | null, impactVz: number): void {
     this.touchdown = { seq: ++this.seq, t, at, impactVz };
@@ -77,7 +84,8 @@ export class FakeJumpController {
   frame(nowMs: number, launch: (power: number, standing: boolean) => { local: { x: number; y: number; z: number }; at?: JumpLaunchInfo['at'] } | null): void {
     this.now = nowMs;
     if (this.charging && !this.spaceDown) {
-      const power = Math.max(0.001, this.power(nowMs));
+      const power = Math.max(0.001, this.releasePower ?? this.power(nowMs));
+      this.releasePower = null;
       const wasStanding = this.standing;
       this.charging = false;
       this.standing = false;
@@ -90,6 +98,7 @@ export class FakeJumpController {
       const keys = this.o.keys();
       this.standing = !this.o.airborne() && !MOVE_KEYS.some((k) => keys.has(k));
     }
+    if (this.spaceDown) this.releasePower = null;
     this.wasDown = this.spaceDown;
   }
 }

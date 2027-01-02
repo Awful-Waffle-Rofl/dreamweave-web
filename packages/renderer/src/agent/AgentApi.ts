@@ -23,7 +23,7 @@ import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { WalkRouteTracker } from './walkRoute.js';
 import { judgeLeapLanding, leapWalkOn, makeLeapAdvance } from './leapAdvance.js';
-import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, BODY_HEIGHT_M, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
+import { PathSearch, SKIP_TAKEOFF_M, flightCrossesDisk, floorPlan, onGoalLevel, straightWalk, BODY_HEIGHT_M, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { walkMemoOver } from './straightWalkMemo.js';
 import { DoorUnlocker, doorLock, ITEM_TYPE_KEY, OBJECT_DESC_LOCKPICK, UNLOCK_TOTAL_MS, type UnlockEnv, type UnlockStatus, UNLOCK_STEP_SETTLE_MS, USE_NEVER_ANSWERED } from './doorUnlock.ts';
 import { blockersText, planLocal, type LocalPlan, type PlanBody } from './localPlanner.js';
@@ -292,6 +292,8 @@ export interface AgentHost {
   jumpState?(nowMs: number): JumpControllerState;
   /** Cancel a jump charge without a jump (CharacterAnimController.cancelJumpCharge: retail's Escape during the charge). */
   cancelJumpCharge?(): void;
+  /** The agent's jump release of this frame launches at `power`, what the bar read when it was made (CharacterAnimController.releaseJumpAt). */
+  releaseJumpAt?(power: number, nowMs: number): number | null;
   /**
    * A host that owns the frame loop and wants the agent to step its jump drive in it (the tests' fakes, which run frames at a
    * real rate between 10 Hz agent ticks): given the agent's per-frame callback. main.ts does not use it: it calls
@@ -7660,6 +7662,7 @@ export class AgentApi {
       key: (code, down) => this.key(code, down),
       state: (nowMs) => h.jumpState!(nowMs),
       cancelCharge: () => h.cancelJumpCharge?.(),
+      releaseAt: (power, nowMs) => h.releaseJumpAt?.(power, nowMs) ?? null,
       paceShift: (walk) => this.paceShift(walk),
     }, o, ++this.jumpLog.seq);
     drive.whenDone((r) => {
@@ -14070,7 +14073,8 @@ export class AgentApi {
           if (now < j.until) return idle('jump settle');
           const kit = this.jumpKit();
           const rule = j.spec.onward ? leapRule() : null;
-          const spec = kit ? takeoffJump(kit, here, j.spec, fallBudget(me.s.health), rule && ((rest) => rule(here, rest) !== null)) : j.spec.onward ? null : j.spec;
+          const avoid = jumpAvoid();
+          const spec = kit ? takeoffJump(kit, here, j.spec, fallBudget(me.s.health), rule && ((rest) => rule(here, rest) !== null), (to, via) => !flightCrossesDisk(via, to, avoid)) : j.spec.onward ? null : j.spec;
           if (!spec) {
             // The leap as planned does not take the route on from here: not jumped. Searched again, from another take-off.
             this.trace(`walk: the leap from (${here.x.toFixed(1)}, ${here.y.toFixed(1)}) does not hold from where you stand; not jumping, searching again`);

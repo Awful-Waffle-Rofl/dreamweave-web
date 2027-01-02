@@ -36,8 +36,20 @@ describe.skipIf(!haveDat)('a route leap that flies past its aim', () => {
   let hunter: Nav, rest: Nav;
   beforeAll(async () => { hunter = await navFor(0x01c60000); rest = await navFor(0x01fd0000); }, 180_000);
 
-  it('Hunter\'s Leap: jumps, goes on from where it landed, and does not walk back to the far lip', async () => {
+  /** Frames at 60 a second with one 150 ms hitch in every charge: the frame after the one that began it. */
+  const hitched = (host: Awaited<ReturnType<typeof newHost>>) => {
+    let was = false;
+    return () => { const began = host.jc.charging && !was; was = host.jc.charging; return began ? 150 : 1000 / 60; };
+  };
+  const PAGES = ['60 frames a second', '10 frames a second', 'a 150 ms hitch in the charge'] as const;
+  const page = (host: Awaited<ReturnType<typeof newHost>>, name: typeof PAGES[number]): void => {
+    if (name === PAGES[1]) host.frameMs = 100;
+    if (name === PAGES[2]) host.frameMs = hitched(host);
+  };
+
+  it.each(PAGES)('Hunter\'s Leap: jumps, goes on from where it landed, and does not walk back to the far lip (%s)', async (name) => {
     const host = await newHost(hunter, 0x01c60000);
+    page(host, name);
     try {
       // From where the live searches stood, to a doorway of the route a little past the far side.
       host.add({ guid: 0x7f000001, cell: 0x01c601d3, x: 90, y: -25, z: 0, name: 'Goal', itemType: 0 });
@@ -50,8 +62,9 @@ describe.skipIf(!haveDat)('a route leap that flies past its aim', () => {
     } finally { host.dispose(); }
   }, 240_000);
 
-  it('Trothyr\'s Rest: both leaps on the way to the item', async () => {
+  it.each(PAGES)('Trothyr\'s Rest: both leaps on the way to the item (%s)', async (name) => {
     const host = await newHost(rest, 0x01fd0000);
+    page(host, name);
     try {
       host.add({ guid: 0x7f000001, cell: 0x01fd0107, x: 60, y: -110, z: -18, name: 'Goal', itemType: 0 });
       const r = await host.run(0x01fd017f, { x: 68.6, y: -80.2, z: -6 }, (a: AgentApi) => a.walkTo(0x7f000001, { within: 2, timeoutMs: 180_000 }), { maxMs: 210_000 });
@@ -62,6 +75,27 @@ describe.skipIf(!haveDat)('a route leap that flies past its aim', () => {
       expect(trace).not.toMatch(/landed off the plan/);
     } finally { host.dispose(); }
   }, 300_000);
+
+  it('a portal that opens where the planned leap comes down is never leapt into', async () => {
+    const host = await newHost(hunter, 0x01c60000);
+    try {
+      host.add({ guid: 0x7f000001, cell: 0x01c601d3, x: 90, y: -25, z: 0, name: 'Goal', itemType: 0 });
+      let portal: { x: number; y: number } | null = null;
+      await host.run(0x01c601c3, { x: 82.2, y: -13.3, z: 0 }, (a: AgentApi) => a.walkTo(0x7f000001, { within: 2, timeoutMs: 4_000 }), {
+        maxMs: 8_000,
+        each: () => {
+          const m = portal ? null : host.traces.map((l) => /walk search found .*jump to \((-?[\d.]+), (-?[\d.]+)/.exec(l)).find(Boolean);
+          if (!m) return;
+          portal = { x: Number(m[1]) - 0x01 * 192, y: Number(m[2]) - 0xc6 * 192 };
+          host.add({ guid: 0x7f000002, cell: 0x01c601d3, ...portal, z: 0, name: 'Portal', itemType: 0x10000, objectDescFlags: 0x40000 });
+        },
+      });
+      const trace = host.traces.join('\n');
+      expect(portal, trace).not.toBeNull();
+      expect(trace).toMatch(/does not hold from where you stand; not jumping, searching again/);
+      for (const l of host.landings) expect(Math.hypot(l.x - portal!.x, l.y - portal!.y), trace).toBeGreaterThan(0.9);
+    } finally { host.dispose(); }
+  }, 240_000);
 
   it('a leap that no longer holds from where the body stands is not jumped', async () => {
     const host = await newHost(rest, 0x01fd0000);

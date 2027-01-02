@@ -52,7 +52,7 @@ export interface MovementDeps {
   stopMoving(): void;
   setYaw(yaw: number): void;
   runIsDefault(): boolean;
-  jump: { state(nowMs: number): JumpControllerState; cancelCharge(): void };
+  jump: { state(nowMs: number): JumpControllerState; cancelCharge(): void; releaseAt(power: number, nowMs: number): number | null };
   gate(): GateState;
   dead(): boolean;
   onFaced(): void;
@@ -128,6 +128,7 @@ export function createMovement(deps: MovementDeps): Movement {
     state: (t) => deps.jump.state(t),
     // A charge the player is holding Space on is theirs to release.
     cancelCharge: () => { if (!deps.playerHolds('Space')) deps.jump.cancelCharge(); },
+    releaseAt: (power, t) => (deps.playerHolds('Space') ? null : deps.jump.releaseAt(power, t)),
     paceShift: (walk) => walk === deps.runIsDefault(),
   };
 

@@ -10,8 +10,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { judgeLeapLanding, leapWalkOn, makeLeapAdvance, type LeapRoutePoint } from '../packages/renderer/src/agent/leapAdvance.ts';
-import { jumpOptions, takeoffJump, type JumpKit, type JumpSpec } from '../packages/renderer/src/agent/jumpPlan.ts';
-import { PathSearch, type NavPoint, type NavProbe } from '../packages/renderer/src/agent/navPlanner.ts';
+import { jumpOptions, reaimJump, takeoffJump, type JumpKit, type JumpSpec } from '../packages/renderer/src/agent/jumpPlan.ts';
+import { PathSearch, flightCrossesDisk, type NavPoint, type NavProbe } from '../packages/renderer/src/agent/navPlanner.ts';
 
 type Rect = [number, number, number, number]; // x0 x1 y0 y1
 const inside = (rects: Rect[], x: number, y: number): boolean => rects.some((r) => x >= r[0] && x <= r[1] && y >= r[2] && y <= r[3]);
@@ -225,6 +225,22 @@ describe('a leap is aimed at its own point', () => {
     expect(ends(120)).toBe(false);
   });
 
+  it('the grid\'s flights, all used up, take none from the aimed ones', () => {
+    // The aimed leaps reach the far side after more flights than the grid's leave of one shared budget.
+    let flights = 0;
+    const kit = kitOf(rects);
+    const counted: JumpKit = { ...kit, launch: (p, w) => { flights++; return kit.launch(p, w); } };
+    const ends = (advance: ReturnType<typeof makeLeapAdvance>) => {
+      flights = 0;
+      const s = new PathSearch(probeOf(rects), FROM, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit: counted, maxDamage: MAX_DAMAGE, maxFlights: 400, advance } });
+      let r; do r = s.step(1e9); while (!r);
+      return r.status;
+    };
+    expect(ends(Object.assign((a: NavPoint, b: NavPoint) => rule(a, b), { key: 'no aim' }))).toBe('none');
+    expect(flights).toBeGreaterThanOrEqual(400);
+    expect(ends(rule)).toBe('found');
+  });
+
   it('at the take-off the jump keeps the way it was planned when a wall turned it on the way', () => {
     // Past x = 2 the body slides along a wall: no more y. The line to where it came down leaves y too low.
     const turned: JumpKit = { ...kitOf([[-10, 30, -5, 5]]), airStep: (from, dx, dy) => ({ x: from.x + dx, y: from.x + dx > 2 ? from.y : from.y + dy }) };
@@ -280,6 +296,40 @@ describe('the search that may hop on the way', () => {
   });
 });
 
+describe('the take-off check keeps out of portals and bodies, as the plan did', () => {
+  const wide: Rect[] = [[-10, 0, -6, 6], [5, 30, -6, 6]];
+  const kit = kitOf(wide);
+  const across = (rest: NavPoint): boolean => rest.x > 5 && Math.abs(rest.z) < 0.5;
+  const planned: JumpSpec = { ...jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1, passes: across })[0], onward: true };
+  const hop: JumpSpec = { ...planned, onward: undefined };
+  const clearOf = (...disks: Array<{ x: number; y: number; z: number; r: number }>) => (to: NavPoint, via: NavPoint): boolean => !flightCrossesDisk(via, to, disks);
+
+  it('a body on the line of the leap gives a leap at another heading, clear of it', () => {
+    const npc = { x: 3, y: 0, z: 0, r: 0.35 };
+    expect(flightCrossesDisk(FROM, planned.to, [npc])).toBe(true);
+    const spec = takeoffJump(kit, FROM, planned, MAX_DAMAGE, across, clearOf(npc));
+    expect(spec).not.toBeNull();
+    expect(Math.abs(spec!.dir.y)).toBeGreaterThan(0.1);
+    expect(flightCrossesDisk(FROM, spec!.touch!, [npc])).toBe(false);
+    expect(flightCrossesDisk(spec!.touch!, spec!.to, [npc])).toBe(false);
+  });
+
+  it('a body no heading clears: no leap', () => {
+    expect(takeoffJump(kit, FROM, planned, MAX_DAMAGE, across, clearOf({ x: 3, y: 0, z: 0, r: 2 }))).toBeNull();
+  });
+
+  it('a landing inside a portal is refused, re-aimed or as planned, for a leap and for any other jump', () => {
+    const portal = { x: planned.to.x, y: planned.to.y, z: 0, r: 4 };
+    expect(reaimJump(kit, FROM, hop, MAX_DAMAGE)).not.toBeNull();
+    expect(reaimJump(kit, FROM, hop, MAX_DAMAGE, clearOf(portal))).toBeNull();
+    expect(takeoffJump(kit, FROM, hop, MAX_DAMAGE, null, clearOf(portal))).toBeNull();
+    expect(takeoffJump(kit, FROM, planned, MAX_DAMAGE, across, clearOf(portal))).toBeNull();
+    // Standing where the re-aim finds no charge, the plan itself is asked: refused through the portal, taken clear of it.
+    expect(takeoffJump(kit, at(-8.5, 0), hop, MAX_DAMAGE, null, clearOf({ x: -6, y: 0, z: 0, r: 1 }))).toBeNull();
+    expect(takeoffJump(kit, at(-8.5, 0), hop, MAX_DAMAGE, null, clearOf(portal))).toBe(hop);
+  });
+});
+
 describe('the check again from where the body stands', () => {
   const kit = kitOf(WORLD);
   const planned = (): JumpSpec => ({ ...jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1, passes: anywhereAcross })[0], onward: true });
@@ -295,6 +345,17 @@ describe('the check again from where the body stands', () => {
     expect(takeoffJump(kit, at(-8.5, 0), planned(), MAX_DAMAGE, anywhereAcross)).toBeNull();
     const unchecked = { ...planned(), onward: undefined };
     expect(takeoffJump(kit, at(-8.5, 0), unchecked, MAX_DAMAGE, null)).toBe(unchecked); // any other jump: as before
+  });
+
+  it('turns to another heading when none holds along the planned one', () => {
+    // From here the far side starts 0.4 m to the side: only a leap turned towards it comes down on it.
+    const beside: JumpKit = kitOf([NEAR, [5, 30, 0.4, 6]]);
+    const passes = (rest: NavPoint): boolean => rest.x > 5 && Math.abs(rest.z) < 0.5;
+    const straight: JumpSpec = { ...jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1, passes: anywhereAcross })[0], onward: true };
+    expect(jumpOptions(beside, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 9, passes })).toHaveLength(0);
+    const spec = takeoffJump(beside, FROM, straight, MAX_DAMAGE, passes);
+    expect(spec?.onward).toBe(true);
+    expect(spec!.to.y).toBeGreaterThan(0.4);
   });
 
   it('does not jump when the re-aimed jump, or a variation of it, fails the rule from here', () => {

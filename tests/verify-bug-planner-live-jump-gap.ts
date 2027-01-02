@@ -163,13 +163,12 @@ describe.skipIf(!DATS)('BUG.planner-live-jump-gap — the planner flies the live
     expect(high.vz).toBeLessThan(-15); // the hardest hit on the way: the pit's floor
   });
 
-  it('the leap\'s planned jumps (Jump 300, run 6.5 m/s): each comes to rest where the live body does, touching down clear of an edge', () => {
+  it('the leap\'s planned jumps (Jump 300, run 6.5 m/s): each comes to rest where the live body does, touching down clear of the far lip', () => {
     const kit: JumpKit = { ...nav.kit, launch: (p, walk) => ({ forward: walk ? 3.12 : 6.5, up: getJumpVelocity(0, 300, p) }) };
     const from = { x: BX + LEAP_FROM.x, y: BY + LEAP_FROM.y, z: 0 };
-    // No charge crosses steadily for this Jump: the window under the far doorway's wall is narrower than the planner's
-    // variations (a little more charge meets the wall), so what is offered lands in the pit.
     const opts = jumpOptions(kit, from, LEAP_DIR, { maxDamage: 50, max: 6 });
-    expect(opts.length).toBeGreaterThan(0);
+    const across = opts.filter((o) => Math.abs(o.to.z) < 0.5);
+    expect(across.length).toBeGreaterThan(0);
     for (const o of opts) {
       const l = kit.launch(o.power, o.walk);
       const r = live(LEAP_FROM, o.dir, l.forward, l.up);

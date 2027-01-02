@@ -264,6 +264,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     jump: {
       state: (nowMs) => host().agentHost.jumpState!(nowMs),
       cancelCharge: () => host().agentHost.cancelJumpCharge?.(),
+      releaseAt: (power, nowMs) => host().agentHost.releaseJumpAt?.(power, nowMs) ?? null,
     },
     gate: () => gate.state(),
     dead: () => d.dead(),

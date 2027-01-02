@@ -60,6 +60,10 @@ export class DungeonHost extends FakeHost {
    * Use toggles the door at once from anywhere.
    */
   private readonly serverMoveTo: boolean;
+  /** The rendered frames' length, ms (default 60 a second), or each frame's own. */
+  frameMs: number | ((frame: number) => number) = FRAME_MS;
+  private frameDue = 0;
+  private frameN = 0;
   private pendingUse: { guid: number; at: number } | null = null;
   /** Every door Use the server carried out (toggled the door), in order: `guid open|shut`. */
   readonly doorToggles: string[] = [];
@@ -204,6 +208,7 @@ export class DungeonHost extends FakeHost {
   protected override bodyPoint(): { x: number; y: number; z: number } { return { x: this.bx + this.me.x, y: this.by + this.me.y, z: this.me.z }; }
   override get jumpState(): AgentHost['jumpState'] { return (t) => this.jc.state(t); }
   override get cancelJumpCharge(): AgentHost['cancelJumpCharge'] { return () => this.jc.cancel(); }
+  override get releaseJumpAt(): AgentHost['releaseJumpAt'] { return (p, t) => this.jc.releaseAt(p, t); }
   private launchDungeonJump(power: number): { local: { x: number; y: number; z: number } } {
     const walk = this.keys.has('ShiftLeft');
     const l = this.nav.kit.launch(power, walk);
@@ -229,12 +234,20 @@ export class DungeonHost extends FakeHost {
   /** W held: the body moves along its facing at run (walk with Shift) speed through the real collision. */
   override physics(dtMs: number): void {
     this.serverUseStep();
-    // Rendered frames at 60 Hz through this tick: the agent's hook (its jump drive), then the controller's release and update.
-    const frames = Math.max(1, Math.round(dtMs / FRAME_MS));
-    for (let k = 1; k <= frames; k++) {
-      const tk = this.t - dtMs + (k * dtMs) / frames;
+    // Rendered frames through this tick: the agent's hook (its jump drive), then the controller's release and update.
+    const at = (tk: number): void => {
       this.frameCb?.(tk);
       this.jc.frame(tk, (power) => this.launchDungeonJump(power));
+    };
+    if (this.frameMs === FRAME_MS) {
+      const frames = Math.max(1, Math.round(dtMs / FRAME_MS));
+      for (let k = 1; k <= frames; k++) at(this.t - dtMs + (k * dtMs) / frames);
+    } else {
+      if (this.frameDue <= this.t - dtMs - 1000) this.frameDue = this.t - dtMs;
+      for (; this.frameDue <= this.t; this.frameN++) {
+        at(this.frameDue);
+        this.frameDue += typeof this.frameMs === 'function' ? this.frameMs(this.frameN) : this.frameMs;
+      }
     }
     if (this.flight) {
       if (this.t >= this.flight.until) {

@@ -116,6 +116,8 @@ export class CharacterAnimController {
   /** _clock at the press (ClientCombatSystem's build start time). */
   private _jumpChargeStart = 0;
   private _jumpPower = 0;
+  /** The power a release made between two frames launches with (releaseJumpAt); null: the bar at the frame that reads the release. */
+  private _releasePower: number | null = null;
   private _airborne = false;
   private _wasJumpHeld = false;
   /** CMotionInterp::standing_longjump (charge_jump @ 005281c0). */
@@ -171,6 +173,18 @@ export class CharacterAnimController {
     if (!this._jumpCharging) return 0;
     const level = (nowSeconds - this._jumpChargeStart) / jumpChargeSeconds(this.currentStanceId);
     return level > 1 ? 1 : level < 0 ? 0 : level;
+  }
+
+  /**
+   * The agent's key-up between two frames (agent/jumpDrive.ts): the release that this frame reads launches at `power`, the
+   * level the bar passed on the way here, not at this frame's. The bar is a function of time alone, so this is what a key
+   * let go at that moment gives. Never more than the bar reads now. With no charge it does nothing, and a key that is
+   * still held after this frame (the player's own hand on it) ends it: that release is read off the bar as always.
+   * Returns the power it set, null with no charge.
+   */
+  releaseJumpAt(power: number, nowSeconds: number): number | null {
+    if (!this._jumpCharging) return null;
+    return this._releasePower = Math.max(0, Math.min(power, this.jumpPowerAt(nowSeconds)));
   }
 
   /** Whether the character is currently airborne (read by physics). */
@@ -379,6 +393,7 @@ export class CharacterAnimController {
     this.isDead = true;
     if (this._jumpCharging) this.lastChargeEnd = { why: 'dead', atMs: this._clock * 1000 };
     this._jumpCharging = false;
+    this._releasePower = null;
     this._airborne = false;
   }
 
@@ -389,6 +404,7 @@ export class CharacterAnimController {
     this.isDead = false;
     this._airborne = false;
     this._jumpCharging = false;
+    this._releasePower = null;
     // The server's stand-up movement may already have left Dead
     // (ServerObjectManager) and set the substate the server sent; only a
     // body still held dead is put back in the stance here.
@@ -583,6 +599,7 @@ export class CharacterAnimController {
   cancelJumpCharge(why = 'other'): void {
     if (this._jumpCharging) this.lastChargeEnd = { why, atMs: this._clock * 1000 };
     this._jumpCharging = false;
+    this._releasePower = null;
     this._jumpPower = 0;
     this._standingLongJump = false;
   }
@@ -598,7 +615,7 @@ export class CharacterAnimController {
 
   /**
    * ClientCombatSystem::DoJump @ 0056b110 on the jump release: the extent is
-   * the power (at least MIN_JUMP_EXTENT); FinishJump ends the charge and
+   * the power at the release (at least MIN_JUMP_EXTENT); FinishJump ends the charge and
    * clears standing_longjump; CMotionInterp::jump cancels the MoveTo
    * (onCancelMoveTo) and then runs jump_is_allowed. On
    * success the character leaves the ground (LeaveGround) and the extent is
@@ -606,7 +623,8 @@ export class CharacterAnimController {
    * the result is null.
    */
   triggerJump(input: CameraController | null = null, nowSeconds?: number): number | null {
-    const power = nowSeconds === undefined ? this._jumpPower : this.jumpPowerAt(nowSeconds);
+    const power = this._releasePower ?? (nowSeconds === undefined ? this._jumpPower : this.jumpPowerAt(nowSeconds));
+    this._releasePower = null;
     const extent = Math.max(power, MIN_JUMP_EXTENT);
     // CMotionInterp::jump @ 00528780: cancel_moveto first, then jump_is_allowed (a refused jump cancels too).
     this.onCancelMoveTo?.();
@@ -652,6 +670,7 @@ export class CharacterAnimController {
           && !input.isTurningLeft && !input.isTurningRight;
         this._jumpCharging = true;
         this._jumpChargeStart = this._clock;
+        this._releasePower = null;
         this._jumpPower = 0;
       } else {
         this.onJumpRefused?.(code);
@@ -664,6 +683,7 @@ export class CharacterAnimController {
     // frame's own dt, which passed before the press was seen, is not charge).
     if (this._jumpCharging) {
       if (input.isJumpHeld) {
+        this._releasePower = null;
         this._jumpPower = this.jumpPowerAt(this._clock);
       } else {
         // Space released — jump will be triggered by main.ts (needs physics access)

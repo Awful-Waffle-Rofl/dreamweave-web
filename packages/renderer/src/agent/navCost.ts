@@ -21,14 +21,16 @@ export const MAX_DAMAGE_FRACTION = 0.25;
 export const DROP_STEP_OFF_S = 0.4;
 /** Take-off position error, metres (1 sigma). From jumpPlan's TAKEOFF_SLOP_M (0.15), which is not exported. */
 export const SIGMA_POS_M = 0.15;
-/** Mirror of jumpPlan's POWER_SLOP (0.05), which is not exported (jumpPlan.ts is off limits to this change). */
+/**
+ * The charge error the route planner prices, as a share of a full charge. The walk's jumps have none (the drive releases at
+ * the planned power itself, jumpDrive.ts `releaseAt`, and jumpPlan allows for none); nothing live reads this yet.
+ */
 export const POWER_SLOP = 0.05;
 /** Seconds of a full charge, the default scale of the hold error. */
 export const FULL_CHARGE_S = 1.0;
 /**
  * The hold-time error, ms: POWER_SLOP of the charge time (`chargeSeconds`, default 1.0).
- * TODO(calibration): jumpPlan's slop is a pass/fail bound the planner accepts, not a measured 1 sigma, so this over- or
- * under-states the real spread until a calibration pass measures it.
+ * TODO(calibration): a made-up spread, kept until the route planner goes live; a driven jump's is 0.
  */
 export const holdSigmaMs = (chargeSeconds: number = FULL_CHARGE_S): number =>
   POWER_SLOP * (Number.isFinite(chargeSeconds) && chargeSeconds > 0 ? chargeSeconds : FULL_CHARGE_S) * 1000;
