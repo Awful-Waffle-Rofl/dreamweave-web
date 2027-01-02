@@ -44,7 +44,7 @@ type PlantShape = Omit<PlantPictureDef, 'first' | 'count'>;
 
 // In layer order. A number out of sequence (105, 631) replaced one that drew badly: a short tuft with every blade on one half, gravel that was nearly all specks.
 const SHAPES: Readonly<Record<PlantPicture, PlantShape>> = {
-  short: { kind: 0, aspect: 0.95, head: 0, blades: [6, 0.035, 0.5, 0.5], seeds: [1, 2, 3, 4, 105, 6] }, // six: by far the most common plant
+  short: { kind: 0, aspect: 0.95, head: 0, blades: [6, 0.038, 0.5, 0.5], seeds: [1, 2, 3, 4, 105, 6] }, // six: by far the most common plant
   verge: { kind: 0, aspect: 0.95, head: 0, blades: [7, 0.03, 0.5, 0.7], seeds: [7, 8] },
   dry: { kind: 0, aspect: 1, head: 0, blades: [7, 0.02, 0.45, 0.85], seeds: [9, 10] },
   seed: { kind: 0, aspect: 1.6, head: 1, blades: [6, 0.016, 0.6, 0.55], seeds: [11, 12] },
@@ -101,7 +101,9 @@ const BAKE_SHAPES = `  if (kind <= 1) { // blades, and the flowers that stand am
       float hh = u_bkB.z + (1.0 - u_bkB.z) * u01(gHash(h ^ 0x1u));
       float lean = (u01(gHash(h ^ 0x2u)) - 0.5) * u_bkB.w;
       float cx = x0 + lean * v * v;
-      float hw = max(u_bkB.y * (0.75 + 0.5 * u01(gHash(h ^ 0x3u))) * (1.0 - v / hh), 0.5 * fw);
+      // never thinner than this many texels either side: the cards these pictures stand in for never draw a blade thinner than a pixel, and the pass samples a mip finer than a pixel along the leaned and
+      // foreshortened side. Less at the sizes of 8 texels and under, where a wider floor would fill the whole card.
+      float hw = max(u_bkB.y * (0.75 + 0.5 * u01(gHash(h ^ 0x3u))) * (1.0 - v / hh), (fw > 0.1 ? 0.65 : 1.15) * fw);
       float tone = 0.85 + 0.3 * u01(gHash(h ^ 0x4u));
       float c = v < hh ? clamp((hw - abs(u - cx)) / fw + 0.5, 0.0, 1.0) : 0.0;
       put(c, MAIN * mix(0.5, 1.15, v / hh) * tone);

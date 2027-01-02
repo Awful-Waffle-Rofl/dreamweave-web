@@ -82,6 +82,15 @@ export const GLSL_COVER_NARROW = `float coverNarrow(float w, float dist, float f
 }
 `;
 
+/**
+ * The draw's two corrections for small plants, fitted on the real-GL smoke against look 8 (covered area and brightness).
+ * COVER_SHARP, alpha to coverage only: below `belowPx` pixels wide the coverage is steepened by width / belowPx (never under `least`), about `mid`.
+ * COVER_TINY, cards under `belowPx` pixels wide (in full one pixel lower): a mip `bias` levels finer, coverage under `cut` dropped and the rest raised by `gain`, and the colour raised by `light`.
+ */
+const COVER_SHARP = Object.freeze({ belowPx: 25, least: 0.35, mid: 0.45 });
+const COVER_TINY = Object.freeze({ belowPx: 3.5, bias: 1.0, cut: 0.3, gain: 0.5, light: 0.07 });
+const COVER_MODE = `u_gS[${GRASS_S.alphaMode >> 2}].${COMP[GRASS_S.alphaMode & 3]}`;
+
 const COVER_FAR = `u_gS[${GRASS_S.coverFar >> 2}].${COMP[GRASS_S.coverFar & 3]}`;
 
 /** The varyings of the draw program, vertex `out` and fragment `in`. */
@@ -139,11 +148,16 @@ function coverDrawFragment(): string {
 ${coverVaryings('in')}${GLSL_FRAGMENT_FOG}out vec4 o_color;
 ${GLSL_CARD_FRAGMENT_LIB}void main() {
   g_hazeRel = v_rel;
-  float mag = clamp(fwidth(v_uv.x) * ${f(PLANT_SIZE)}, 0.05, 1.0);
-  vec4 pic = texture(u_plants, vec3(v_uv, v_layer), -0.5); // read before any discard, so the mip level comes from whole pixel quads
+  float du = max(fwidth(v_uv.x), 1e-4), mag = clamp(du * ${f(PLANT_SIZE)}, 0.05, 1.0), mid = 0.5;
+  float px = 1.0 / du, tiny = clamp(${f(COVER_TINY.belowPx)} - px, 0.0, 1.0); // the card's width on screen, pixels; 1 for a card a couple of pixels wide
+  if (${COVER_MODE} > 0.5 && ${COVER_MODE} < 1.5 && px < ${f(COVER_SHARP.belowPx)}) { mag = max(px / ${f(COVER_SHARP.belowPx)}, ${f(COVER_SHARP.least)}); mid = ${f(COVER_SHARP.mid)}; }
+  vec4 pic = texture(u_plants, vec3(v_uv, v_layer), -0.5 - ${f(COVER_TINY.bias)} * tiny);
   if (v_fade < 1.0 && bayer8(ivec2(gl_FragCoord.xy)) >= v_fade) discard;
-  float a = clamp((pic.a - 0.5) / mag + 0.5, 0.0, 1.0); // seen closer than its texels, an edge stays a pixel wide
-${GLSL_CARD_RESOLVE}  vec3 col = v_col * (pic.r / (max(pic.a, 0.01) * ${f(PLANT_SHARE_SCALE)})) * vec3(1.0, 1.0, 1.0 - 0.15 * v_uv.y);
+  // Seen closer than its texels, an edge stays a pixel wide. A small card under alpha to coverage gets more contrast: a filtered mip spreads a thin blade's coverage over many pixels, where each one
+  // is only partly covered and so dim (COVER_SHARP).
+  float a = clamp((pic.a - mid) / mag + mid, 0.0, 1.0);
+  a = a < ${f(COVER_TINY.cut)} * tiny ? 0.0 : min(a * (1.0 + ${f(COVER_TINY.gain)} * tiny), 1.0);
+${GLSL_CARD_RESOLVE}  vec3 col = v_col * (pic.r / (max(pic.a, 0.01) * ${f(PLANT_SHARE_SCALE)})) * vec3(1.0, 1.0, 1.0 - 0.15 * v_uv.y) * (1.0 + ${f(COVER_TINY.light)} * tiny);
   o_color = vec4(retailColorCeil(col, v_light, 0.0, fragFog(v_fog, v_fogRel), false, u_look.y), a);
 }
 `;

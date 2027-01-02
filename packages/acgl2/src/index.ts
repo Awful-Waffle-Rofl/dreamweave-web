@@ -2492,7 +2492,7 @@ export class Acgl2 {
       return;
     }
     try {
-      // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch), or whose receiver ask differs from the compiled
+      // Compile only the programs the frame draws with (the shipped look, ground cover, is three: grassCover, grassPlace, grassBake). A frame that needs a program the set lacks (the dev look switch), or whose receiver ask differs from the compiled
       // flag, compiles a REPLACEMENT set (the union of what the live set has and what the frame needs) while the live set keeps drawing, and swaps once the replacement has linked: no frame without grass.
       const need = grassProgramMask(gi);
       const recv = gi.receiveShadow === true && this.shadowPass !== null && !this.grassRecvBroken; // the receiver is compiled in only for a frame that asks AND can bind a map: Medium (no shadows) compiles the programs as they were

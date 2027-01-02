@@ -5,8 +5,9 @@
  * are read back from the card program after GrassPass staged and drew it, so both see one frame. The scene is sloped grassland of three types round the camera under a sun, a lamp and (receiver) a
  * shadow map whose west half is shadowed.
  *
- * Last, the draw: the same ground seen from above at 45 degrees through GrassPass, look 8 and look 9 in one pose. Look 9 takes its blades from pictures, so no pixel is compared one to one: both must
- * cover about the same area, and mostly the same 16 pixel tiles (the same plants in the same places).
+ * Last, the draw: the same ground seen from above at 45 degrees through GrassPass, look 8 and look 9 in one pose, at four scales, with the soft edges both ways: alpha-to-coverage on a 4 sample
+ * target (what a multisampled game target gets) and the dither. Look 9 takes its blades from pictures, so no pixel is compared one to one: both must cover about the same area at about the same
+ * brightness (a thinner blade is also a dimmer one: its pixels are partly covered), and mostly the same 16 pixel tiles (the same plants in the same places).
  */
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import { ProgramSet, type LinkedProgram } from '../../packages/acgl2/src/gl/ProgramSet.js';
@@ -20,8 +21,9 @@ import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
 
 interface CoverResult { name: string; samples: never[]; ok: boolean; note?: string }
 
-/** Look 9's covered area as a share of look 8's (lowest, highest), near and far, and the share of covered tiles the two must have in common. Measured values are in the scenario notes. */
-const AREA_RATIO = { near: [0.6, 1.1], far: [0.7, 1.1] } as const, TILES_MIN = 0.85;
+/** Look 9 against look 8: the covered area as a share of look 8's (lowest, highest), how far the mean brightness of the covered pixels may differ, and the share of covered tiles the two must have
+ * in common (lower close up, where a few plants fill the view and their blades' own shapes show). Measured values are in the scenario notes. */
+const AREA_RATIO = [0.9, 1.1] as const, BRIGHT_TOL = 0.1, TILES_MIN = 0.85, TILES_MIN_CLOSE = 0.75;
 
 /** Floats of one captured card vertex: v_rel 3, v_col 3, v_light 3, v_fade 1. */
 const CARD_FLOATS = 10;
@@ -227,51 +229,77 @@ export function coverCaptureCases(errors: string[]): CoverResult[] {
     const SIZE = 256, TILE = 16, C45 = Math.SQRT1_2, K = 1 / 40;
     canvas.width = SIZE; canvas.height = SIZE;
     const eye = [BX * 192 + 96, 24, BY * 192 + 96];
+    // a 4 sample target and the single sample one it resolves into
+    const renderbuffer = (samples: number, format: number, attachment: number, fb: WebGLFramebuffer): void => {
+      const rb = gl!.createRenderbuffer(); gl!.bindRenderbuffer(gl!.RENDERBUFFER, rb);
+      if (samples > 0) gl!.renderbufferStorageMultisample(gl!.RENDERBUFFER, samples, format, SIZE, SIZE); else gl!.renderbufferStorage(gl!.RENDERBUFFER, format, SIZE, SIZE);
+      gl!.bindFramebuffer(gl!.FRAMEBUFFER, fb); gl!.framebufferRenderbuffer(gl!.FRAMEBUFFER, attachment, gl!.RENDERBUFFER, rb);
+    };
+    const multi = gl!.createFramebuffer()!, resolved = gl!.createFramebuffer()!;
+    renderbuffer(4, gl!.RGBA8, gl!.COLOR_ATTACHMENT0, multi); renderbuffer(4, gl!.DEPTH_COMPONENT24, gl!.DEPTH_ATTACHMENT, multi);
+    renderbuffer(0, gl!.RGBA8, gl!.COLOR_ATTACHMENT0, resolved);
+    const complete = (fb: WebGLFramebuffer): boolean => { gl!.bindFramebuffer(gl!.FRAMEBUFFER, fb); return gl!.checkFramebufferStatus(gl!.FRAMEBUFFER) === gl!.FRAMEBUFFER_COMPLETE; };
+    const msaa = complete(multi) && complete(resolved);
+
+    interface Look { covered: Uint8Array; n: number; bright: number; edge: string; fail: string | null }
     // x east to screen x, z north and height to screen y (seen from above at 45 degrees), `halfM` metres to the screen edge
-    const drawLook = (style: number, halfM: number): { covered: Uint8Array; n: number; fail: string | null } => {
+    const drawLook = (style: number, halfM: number, samples: number): Look => {
       const view = [1 / halfM, 0, 0, 0, 0, C45 / halfM, -K * C45, 0, 0, C45 / halfM, K * C45, 0, 0, 0, 0, 1];
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.radiusM = 16; input.density = 2; input.wind = 0;
       const set = new ProgramSet(gl!, a.caps, grassProgramSources(grassProgramsNeeded(input), false));
       const fail = set.finish();
       const covered = new Uint8Array(SIZE * SIZE);
-      if (fail !== null) { set.dispose(); return { covered, n: 0, fail }; }
+      if (fail !== null) { set.dispose(); return { covered, n: 0, bright: 0, edge: 'none', fail }; }
       const pass = new GrassPass({ gl: gl!, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); a.lights!.bind(); } });
       a.invalidateGlState(); // the scenarios above bind with raw GL: as a host does before a frame
       for (let i = 0; i < 64 && pass.stage(input, eye, src) === 0; i++); // ground cover draws its pictures first
-      gl!.bindFramebuffer(gl!.FRAMEBUFFER, null); gl!.viewport(0, 0, SIZE, SIZE); gl!.disable(gl!.SCISSOR_TEST); gl!.colorMask(true, true, true, true);
+      const target = samples > 1 ? multi : null;
+      gl!.bindFramebuffer(gl!.FRAMEBUFFER, target); gl!.viewport(0, 0, SIZE, SIZE); gl!.disable(gl!.SCISSOR_TEST); gl!.colorMask(true, true, true, true);
       gl!.depthMask(true); gl!.clearColor(0, 0, 0, 1); gl!.clearDepth(1); gl!.clear(gl!.COLOR_BUFFER_BIT | gl!.DEPTH_BUFFER_BIT);
       a.invalidateGlState(); a.cache.resetFrame();
       a.ubos!.update({ ...frame, view, proj: ident } as never, [0, 0, 0], 1, eye);
       a.lightTable.reset(eye); a.lights!.update(a.lightTable);
-      pass.draw(0); // no multisample: the soft edges are dithered, the same for both looks
+      pass.draw(samples);
+      const edge = pass.stats.edge;
+      if (target !== null) {
+        gl!.bindFramebuffer(gl!.READ_FRAMEBUFFER, multi); gl!.bindFramebuffer(gl!.DRAW_FRAMEBUFFER, resolved);
+        gl!.blitFramebuffer(0, 0, SIZE, SIZE, 0, 0, SIZE, SIZE, gl!.COLOR_BUFFER_BIT, gl!.NEAREST);
+        gl!.bindFramebuffer(gl!.FRAMEBUFFER, resolved);
+      }
       const px = new Uint8Array(SIZE * SIZE * 4);
       gl!.readPixels(0, 0, SIZE, SIZE, gl!.RGBA, gl!.UNSIGNED_BYTE, px);
-      let n = 0;
-      for (let i = 0; i < covered.length; i++) if (px[i * 4]! + px[i * 4 + 1]! + px[i * 4 + 2]! > 0) { covered[i] = 1; n++; }
+      gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
+      let n = 0, sum = 0;
+      for (let i = 0; i < covered.length; i++) { const l = px[i * 4]! + px[i * 4 + 1]! + px[i * 4 + 2]!; if (l > 0) { covered[i] = 1; n++; sum += l / 3; } }
       pass.dispose(); set.dispose();
-      err(`ground cover draw, look ${style}`);
-      return { covered, n, fail: null };
+      a.invalidateGlState();
+      err(`ground cover draw, look ${style}, ${samples} samples, ${halfM} m`);
+      return { covered, n, bright: sum / Math.max(n, 1), edge, fail: null };
     };
     const tiles = (c: Uint8Array): boolean[] => {
       const side = SIZE / TILE, out = new Array<boolean>(side * side).fill(false);
       for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) if (c[y * SIZE + x]) out[Math.floor(y / TILE) * side + Math.floor(x / TILE)] = true;
       return out;
     };
-    const out: CoverResult[] = [];
-    // two scales: about 51 pixels a metre (a card 20 pixels wide, as near the player) and about 13 (a card 5 pixels wide, far off)
-    for (const [where, halfM] of [['near', 2.5], ['far', 10]] as const) {
-      const eight = drawLook(8, halfM), nine = drawLook(9, halfM);
-      const t8 = tiles(eight.covered), t9 = tiles(nine.covered);
-      const both = t8.filter((v, i) => v && t9[i]).length, either = t8.filter((v, i) => v || t9[i]).length;
-      const ratio = nine.n / Math.max(eight.n, 1), shared = both / Math.max(either, 1);
-      const note = `look 8 covers ${eight.n} of ${SIZE * SIZE} pixels, look 9 ${nine.n} (ratio ${ratio.toFixed(3)}); ${both} of ${either} covered ${TILE} px tiles in both (${shared.toFixed(3)})`;
-      const [lo, hi] = AREA_RATIO[where];
-      out.push(
-        { name: `ground cover draw ${where}: looks 8 and 9 link and draw plants once the pictures are there (pixels differ from the frame without grass)`, samples: [], ok: eight.fail === null && nine.fail === null && eight.n > 2000 && nine.n > 2000, note: `${eight.fail ?? ''} ${nine.fail ?? ''} ${note}` },
-        { name: `ground cover draw ${where}: look 9 covers ${lo} to ${hi} of the area look 8 covers in the same pose`, samples: [], ok: ratio >= lo && ratio <= hi, note },
-        { name: `ground cover draw ${where}: look 9 grows where look 8 grows (the tiles they cover)`, samples: [], ok: shared >= TILES_MIN, note },
-      );
+    const out: CoverResult[] = [{ name: 'ground cover draw: a 4 sample target for the alpha-to-coverage runs', samples: [], ok: msaa, note: `MAX_SAMPLES ${gl!.getParameter(gl!.MAX_SAMPLES) as number}` }];
+    // pixels a metre on the 256 pixel canvas: a 0.4 m card is about 64, 20, 5 and 3 pixels wide
+    for (const [ppm, halfM] of [[161, 0.8], [51, 2.5], [13, 10], [6, 20]] as const) {
+      for (const [mode, samples] of [['a2c', 4], ['dither', 0]] as const) {
+        if (samples > 1 && !msaa) continue;
+        const eight = drawLook(8, halfM, samples), nine = drawLook(9, halfM, samples);
+        const t8 = tiles(eight.covered), t9 = tiles(nine.covered);
+        const both = t8.filter((v, i) => v && t9[i]).length, either = t8.filter((v, i) => v || t9[i]).length;
+        const ratio = nine.n / Math.max(eight.n, 1), light = nine.bright / Math.max(eight.bright, 1), shared = both / Math.max(either, 1);
+        const note = `area ${ratio.toFixed(3)} (${eight.n} -> ${nine.n} px), brightness ${light.toFixed(3)} (${eight.bright.toFixed(1)} -> ${nine.bright.toFixed(1)}), tiles ${shared.toFixed(3)} (${both} of ${either}), edge ${eight.edge}/${nine.edge}`;
+        const at = `ground cover draw at ${ppm} px/m, ${mode}`;
+        out.push(
+          { name: `${at}: looks 8 and 9 link and draw plants with that edge (pixels differ from the frame without grass)`, samples: [], ok: eight.fail === null && nine.fail === null && eight.n > 2000 && nine.n > 2000 && eight.edge === mode && nine.edge === mode, note: `${eight.fail ?? ''} ${nine.fail ?? ''} ${note}` },
+          { name: `${at}: look 9 covers ${AREA_RATIO[0]} to ${AREA_RATIO[1]} of the area look 8 covers`, samples: [], ok: ratio >= AREA_RATIO[0] && ratio <= AREA_RATIO[1], note },
+          { name: `${at}: look 9's covered pixels are within 10 percent of look 8's brightness`, samples: [], ok: Math.abs(light - 1) <= BRIGHT_TOL, note },
+          { name: `${at}: look 9 grows where look 8 grows (the tiles they cover)`, samples: [], ok: shared >= (ppm > 100 ? TILES_MIN_CLOSE : TILES_MIN), note },
+        );
+      }
     }
     return out;
   }
