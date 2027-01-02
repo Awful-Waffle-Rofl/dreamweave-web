@@ -102,6 +102,8 @@ describe('BUG.flow-movement-outdoor-jump-height - the airborne arc is flown in s
     const at30 = standingJump(every(1 / 30)).airtime;
     expect(at30).toBeGreaterThanOrEqual(flight - 1e-9);
     expect(at30).toBeLessThanOrEqual(flight + 1 / 30 + 1e-9);
+    // Which step: the 17th. The bounds alone also hold for steps of 1/60 and 1/20 s.
+    expect(at30).toBeCloseTo(17 / 30, 9);
     const others: Array<[string, readonly number[]]> = [
       ['60 fps', every(1 / 60)], ['144 fps', every(1 / 144)], ['uneven', uneven],
       ['one long frame in chunks', physicsQuantumSteps(0.79)], ['one long frame', [0.79]],

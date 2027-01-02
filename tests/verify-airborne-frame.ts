@@ -124,6 +124,24 @@ describe('AirFlight', () => {
     expect(last.touchdown!.slide!.x).toBeGreaterThan(0);
   });
 
+  it('lands on a walkable slope it meets while still rising', () => {
+    // A 30 degree ramp up towards +x, its foot 0.5 m ahead; jumped at 10 m/s forward and 3 m/s up.
+    const normal = { x: -Math.sin(Math.PI / 6), y: Math.cos(Math.PI / 6), z: 0 };
+    const ramp: TerrainLandingSource = (x, z) => (x - O < 0.5
+      ? level(0)(x, z) : { height: (x - O - 0.5) * Math.tan(Math.PI / 6), normal });
+    const env = outdoors(collider(), ramp);
+    const flight = new AirFlight();
+    const start = pose(0, 0, 0, 10, 3, 0);
+    flight.takeOff(start, { x: 0, y: 1, z: 0 }, env);
+    const { results, last } = fly(flight, env, start);
+    expect(last.touchdown).not.toBeNull();
+    expect(results.reduce((t, r) => t + r.airSeconds, 0)).toBeLessThan(0.15);
+    expect(last.touchdown!.impactVy).toBeGreaterThan(0);
+    // Stood on, not slid down: on the ramp, above the height it left.
+    expect(last.touchdown!.slide).toBeNull();
+    expect(last.touchdown!.feetY).toBeGreaterThan(0.1);
+  });
+
   it('a sloped ceiling deflects the rise sideways', () => {
     // A roof over the take-off, higher towards +x.
     const roof = quad([[-5, -5, 2.5], [5, -5, 5.5], [5, 5, 5.5], [-5, 5, 2.5]], [0.3, 0, -1]);

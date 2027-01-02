@@ -42,13 +42,13 @@ Named places where the client deliberately differs from the decompiled retail cl
 Paths are under `packages/renderer/` unless they start with `tests/`. Built in #1086 (the sweep) and #1092 (the client moves on it).
 
 - `src/world/AirborneBody.ts` is the 3-D sweep (`stepAirborneBody`, `:1124`). `src/player/AirborneFrame.ts` turns frame time into its steps (`AirFlight`, `:167`; the jump planner's `plannedFlight`, `:377`).
-- Air steps are exactly 1/30 s at any frame rate (`src/player/AirborneFrame.ts:128`, why at `:7`). With a step per drawn frame, a jump that landed at 30 Hz missed at 60 and 144 (#1092).
+- Air steps are exactly 1/30 s at any frame rate (`src/player/AirborneFrame.ts:128`, why at `:7`), except that a server correction sideways shortens the running one (`:298`). With a step per drawn frame, a jump that landed at 30 Hz missed at 60 and 144 (#1092).
 - `takeOffBody` (`src/world/AirborneBody.ts:68`) needs the floor's real normal: pass `takeOffNormal` (`src/player/AirborneFrame.ts:355`). A flat one stops running jumps on a ramp (`:352`).
 - Remote bodies still use the older path, which collides only sideways (`src/world/RemoteTransition.ts:132`, `:217`; `src/world/RemotePhysics.ts:1047`). So does the planner's take-off shift (`src/main.ts:20243`).
 
 Deliberate differences from retail (bare line numbers are in `src/world/AirborneBody.ts`):
 
-- A creature that touches the body at the start of a jump is an upright wall, where retail refuses the jump (`:826-846`). It stays one, at its reach, until the feet are above it (`:834-838`).
+- A creature that touches the body at the start of a jump is an upright wall, where retail refuses the jump (`:826-846`). It stays one, at its reach, until the feet are above it (`:834-838`), except after a refused take-off, where it stays at the body (`:902-905`).
 - Coming down on a creature that moved into the body does not land on it (`:843`; `tests/verify-airborne-creature-overlap.ts:378`).
 - Feet rest 5 mm lower than retail's (`:12`). A velocity under 0.25 m/s is not zeroed in the air (`:1122`).
 - Terrain does not catch a body 0.5 m or more under it, so a cellar is not lifted to the grass (`:132`).

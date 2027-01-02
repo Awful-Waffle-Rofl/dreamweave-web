@@ -56,31 +56,30 @@ describe('FAITHFUL.596: jump gravity matches ACE PhysicsGlobals.Gravity', () => 
     return flySteps(flight, env, from, new Array<number>(Math.ceil(5 / dt)).fill(dt)).peak;
   };
 
+  // How far under the apex the highest frame can be. The air step is h = 1/30 s whatever the frame rate. The steps' ends
+  // lie on the arc, and the nearest one to the apex is at most h/2 from it in time: g·h²/8 under it (1.4 mm). Between two
+  // ends the body moves on a straight line, which by that highest end climbs or falls at most g·h (0.33 m/s), and a
+  // frame of dt seconds samples within dt/2 of it: g·h·dt/2 more (2.7 mm at 60 fps, 1.1 mm at 144).
+  // At 12 fps a frame is longer than a step, and that frame can be further along than the two lines by the highest end.
+  // The bound still holds: the frame nearest the apex is at most g·dt²/8 under it on the arc and the line at most g·h²/8
+  // under the arc, which together are less than the bound while dt <= 4h.
+  const h = 1 / 30;
+  const missAtMost = (dt: number): number => (9.8 * h * h) / 8 + (9.8 * h * dt) / 2;
+  /** 0.35 m to 5 m, every centimetre. */
+  const heights = Array.from({ length: 466 }, (_, i) => (35 + i) / 100);
+
   it('launch + integration are consistent: peak == jump height even at 12fps', () => {
     // Drives the SHIPPED AirFlight (what main.ts's airborne branch calls): exact for constant g at every step, where
-    // the old Euler step lost ~33% of peak at 12fps.
-    const height = 2.5; // meters - a strong jump
-    for (const dt of [1 / 60, 1 / 12]) { // healthy and heavily-loaded frame rates
-      expect(peakOf(height, dt)).toBeLessThanOrEqual(height + 1e-9);
-    }
-    // Frame-boundary sampling can miss the apex by at most g·dt²/8 (0.0085m at 12fps); the pre-fix errors were 1.25m
-    // (2g constant) and ~0.1-0.3m (Euler undershoot at low fps).
-    expect(peakOf(height, 1 / 12)).toBeGreaterThan(height - (9.8 / 12 / 12) / 8 - 1e-9);
-  });
-
-  // The bound at 60 fps and up. The air step is h = 1/30 s whatever the frame rate. The steps' ends lie on the arc, and
-  // the nearest one to the apex is at most h/2 from it in time: g·h²/8 under it (1.4 mm). Between two ends the body
-  // moves on a straight line, which by that highest end climbs or falls at most g·h (0.33 m/s), and a frame of dt
-  // seconds samples within dt/2 of it: g·h·dt/2 more (2.7 mm at 60 fps, 1.1 mm at 144).
-  it('the peak sampled at 60 and 144 fps misses the apex by at most g·h²/8 + g·h·dt/2', () => {
-    const h = 1 / 30;
-    for (const height of [0.35, 2.5, 5]) {
-      for (const dt of [1 / 60, 1 / 144]) {
+    // the old Euler step lost ~33% of peak at 12fps. The pre-fix errors were 1.25m (2g constant) and ~0.1-0.3m (Euler
+    // undershoot at low fps).
+    const off: string[] = [];
+    for (const dt of [1 / 12, 1 / 60, 1 / 144]) { // heavily loaded, healthy and fast frame rates
+      for (const height of heights) {
         const peak = peakOf(height, dt);
-        expect(peak, `${height} m at ${1 / dt} fps`).toBeGreaterThanOrEqual(height - (9.8 * h * h) / 8 - (9.8 * h * dt) / 2 - 1e-9);
-        expect(peak, `${height} m at ${1 / dt} fps`).toBeLessThanOrEqual(height + 1e-9);
+        if (!(peak >= height - missAtMost(dt) - 1e-9 && peak <= height + 1e-9)) off.push(`${height} m at ${1 / dt} fps: ${peak}`);
       }
     }
+    expect(off).toEqual([]);
   });
 });
 

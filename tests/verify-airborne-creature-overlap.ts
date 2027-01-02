@@ -105,15 +105,20 @@ function jump(
   return { rise, x: p.x - O - from.x, z: p.z - O - from.z, landed: false, nearest };
 }
 
+/** `env` as stepAirborneBody takes it. */
+function sweepWorld(env: AirEnvironment): AirWorld {
+  const guid = (key: unknown): number => Number(String(key).split(':')[1]);
+  return {
+    collider: env.collider, terrain: env.terrain, openSea: null, creatures: env.services.creatureObstacles,
+    isCreature: (key) => env.objects!.isCreature(guid(key)), canMove: (key) => env.objects!.canMove(guid(key)),
+  };
+}
+
 /** The same jump through stepAirborneBody alone, a step a frame. */
 function swept(
   env: AirEnvironment, from: { x: number; z: number }, v: Launch, fps = 60, _each?: (frame: number) => void, around = { x: 0, z: 0 },
 ): Flown {
-  const guid = (key: unknown): number => Number(String(key).split(':')[1]);
-  const air: AirWorld = {
-    collider: env.collider, terrain: env.terrain, openSea: null, creatures: env.services.creatureObstacles,
-    isCreature: (key) => env.objects!.isCreature(guid(key)), canMove: (key) => env.objects!.canMove(guid(key)),
-  };
+  const air = sweepWorld(env);
   let body = takeOffBody({ x: O + from.x, y: 0, z: O + from.z }, { x: v.vx, y: v.up ?? 4.75, z: v.vz }, UP,
     { slidingNormal: null }, 0, env.collider.bodySphereLayout);
   let rise = 0, nearest = Infinity;
@@ -356,6 +361,26 @@ describe('a creature that moves into the body in mid-air', () => {
       expect(got.rise).toBeGreaterThan(FULL);
       expect(got.landed).toBe(true);
       expect(got.z).toBeGreaterThan(2.6);
+    });
+  }
+});
+
+describe('a fast flight beside a held creature it is not yet touching', () => {
+  // About 20 m/s: one step is longer than the body sphere's radius, so it is split, and what the first part came
+  // towards the creature must count against the second.
+  for (const [name, vx, vz] of [['straight at it', 20, 0], ['aslant', 15, 12]] as const) {
+    it(`comes to its reach and no closer (${name})`, () => {
+      const env = world(() => [{ shape: 'large', x: 0, z: 0 }]);
+      const reach = SHAPES.large.reach;
+      const r = stepAirborneBody({
+        x: O - reach - 0.1, y: 0.5, z: O, vx, vy: 0, vz, contact: null, slide: { slidingNormal: null },
+        stationary: 0, blocked: 0, cell: 0, standing: ['creature:1'],
+      }, AIR_STEP_S, sweepWorld(env));
+      const apart = Math.hypot(r.body.x - O, r.body.z - O);
+      expect(apart).toBeGreaterThan(reach - 0.001);
+      // It did come towards it, and was held by the wall, not stopped by a hit.
+      expect(apart).toBeLessThan(reach + 0.05);
+      expect([r.impactVy, r.body.vx, r.body.vz]).toEqual([0, vx, vz]);
     });
   }
 });
