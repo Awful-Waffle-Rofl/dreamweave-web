@@ -113,6 +113,17 @@ export class CollisionGrid<T extends GridEntry> {
     return out;
   }
 
+  /**
+   * Whether queryDisc(x, z, pad) returns `entry`, which is in this grid under the disc (cx, cz, radius): insert's and
+   * queryBox's own cell arithmetic, without running the query (DungeonCollision.sweepListed).
+   */
+  discQueried(entry: T, cx: number, cz: number, radius: number, x: number, z: number, pad: number): boolean {
+    if (entry.gridCells === null) return true;
+    const size = this.size;
+    return Math.floor((cx - radius) / size) <= Math.floor((x + pad) / size) && Math.floor((cx + radius) / size) >= Math.floor((x - pad) / size)
+      && Math.floor((cz - radius) / size) <= Math.floor((z + pad) / size) && Math.floor((cz + radius) / size) >= Math.floor((z - pad) / size);
+  }
+
   /** Entries whose cells touch the XZ disc (x, z, radius), in registration order. `into`: a caller's scratch array, cleared and filled (no allocation per query). */
   queryDisc(x: number, z: number, radius: number, into?: T[]): T[] {
     return this.queryBox(x - radius, x + radius, z - radius, z + radius, into);
