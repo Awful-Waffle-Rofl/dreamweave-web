@@ -93,12 +93,24 @@ describe('BUG.flow-movement-outdoor-jump-height - the airborne arc is flown in s
     expect(r.airtime).toBeGreaterThanOrEqual(2 * v0 / 9.8 - 1e-9);
   });
 
-  // SKIPPED, not loosened: both bounds were the per-frame integrator's. The air step is 1/30 s and the landing is found
-  // at a step's end, so this jump (flight 2·v0/g = 0.5345 s) touches down at 17/30 = 0.5667 s: past the 60 fps bound of
-  // 0.5512 s, and not the 0.6 s of the long frame's last chunk.
-  it.skip('the touchdown time is quantised to the frame, not to the 1/30 s air step', () => {
-    expect(standingJump(new Array<number>(200).fill(1 / 60)).airtime).toBeLessThan(2 * v0 / 9.8 + 1 / 60);
-    expect(standingJump(physicsQuantumSteps(0.79)).airtime).toBeCloseTo(0.6, 9);
+  // A landing is found at the end of a 1/30 s air step, whatever the frames: the touchdown time lies in
+  // [2·v0/g, 2·v0/g + 1/30] and is the same at every frame rate.
+  it('touches down at the end of the 1/30 s step that reaches the ground, the same at every frame rate', () => {
+    const flight = 2 * v0 / 9.8;
+    const every = (dt: number) => new Array<number>(200).fill(dt);
+    const uneven = Array.from({ length: 200 }, (_, i) => [1 / 60, 1 / 47, 1 / 144, 1 / 25][i % 4]);
+    const at30 = standingJump(every(1 / 30)).airtime;
+    expect(at30).toBeGreaterThanOrEqual(flight - 1e-9);
+    expect(at30).toBeLessThanOrEqual(flight + 1 / 30 + 1e-9);
+    const others: Array<[string, readonly number[]]> = [
+      ['60 fps', every(1 / 60)], ['144 fps', every(1 / 144)], ['uneven', uneven],
+      ['one long frame in chunks', physicsQuantumSteps(0.79)], ['one long frame', [0.79]],
+    ];
+    for (const [name, steps] of others) {
+      const r = standingJump(steps);
+      expect(r.last!.touchdown, name).not.toBeNull();
+      expect(r.airtime, name).toBeCloseTo(at30, 9);
+    }
   });
 
   it('off a ledge the fall continues past the launch base down to the lower ground', () => {

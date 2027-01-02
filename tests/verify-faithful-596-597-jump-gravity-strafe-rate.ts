@@ -68,10 +68,19 @@ describe('FAITHFUL.596: jump gravity matches ACE PhysicsGlobals.Gravity', () => 
     expect(peakOf(height, 1 / 12)).toBeGreaterThan(height - (9.8 / 12 / 12) / 8 - 1e-9);
   });
 
-  // SKIPPED, not loosened: the bound is the per-frame integrator's. The air step is 1/30 s whatever the frame rate, so
-  // at 60 fps the highest point is a step's end, 2.4990 m, against a bound of 2.49966 m (1/60 s sampling).
-  it.skip('the peak sampled at 60fps misses the apex by no more than a 1/60 s sample does', () => {
-    expect(peakOf(2.5, 1 / 60)).toBeGreaterThan(2.5 - (9.8 / 60 / 60) / 8 - 1e-9);
+  // The bound at 60 fps and up. The air step is h = 1/30 s whatever the frame rate. The steps' ends lie on the arc, and
+  // the nearest one to the apex is at most h/2 from it in time: g·h²/8 under it (1.4 mm). Between two ends the body
+  // moves on a straight line, which by that highest end climbs or falls at most g·h (0.33 m/s), and a frame of dt
+  // seconds samples within dt/2 of it: g·h·dt/2 more (2.7 mm at 60 fps, 1.1 mm at 144).
+  it('the peak sampled at 60 and 144 fps misses the apex by at most g·h²/8 + g·h·dt/2', () => {
+    const h = 1 / 30;
+    for (const height of [0.35, 2.5, 5]) {
+      for (const dt of [1 / 60, 1 / 144]) {
+        const peak = peakOf(height, dt);
+        expect(peak, `${height} m at ${1 / dt} fps`).toBeGreaterThanOrEqual(height - (9.8 * h * h) / 8 - (9.8 * h * dt) / 2 - 1e-9);
+        expect(peak, `${height} m at ${1 / dt} fps`).toBeLessThanOrEqual(height + 1e-9);
+      }
+    }
   });
 });
 
