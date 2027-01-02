@@ -5,7 +5,7 @@
  * release frame, CharacterAnimController.jumpPowerAt) depended on the frame rate, and a W that landed before the frame that saw
  * the press made the charge a running one. These tests run the REAL CameraController and CharacterAnimController in main.ts's
  * frame order (the agent's hook, then the jump release, then update) on a simulated clock at 16, 100 and 250 ms frames:
- *   - the release is on the first frame whose own power bar has reached the target (within one frame's worth), and the old
+ *   - the release is on the first frame whose own power bar has reached the target, at the target itself, and the old
  *     timer path, run through the same rig, does not hold the same property;
  *   - a charge that is not a standing one is cancelled and made again, and the direction keys go down only after a standing one;
  *   - the jump has landed when the body is down and still, so a body still falling when the old timer would have ended it is

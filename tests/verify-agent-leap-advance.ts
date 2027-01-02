@@ -225,20 +225,51 @@ describe('a leap is aimed at its own point', () => {
     expect(ends(120)).toBe(false);
   });
 
-  it('the grid\'s flights, all used up, take none from the aimed ones', () => {
-    // The aimed leaps reach the far side after more flights than the grid's leave of one shared budget.
-    let flights = 0;
-    const kit = kitOf(rects);
-    const counted: JumpKit = { ...kit, launch: (p, w) => { flights++; return kit.launch(p, w); } };
-    const ends = (advance: ReturnType<typeof makeLeapAdvance>) => {
-      flights = 0;
-      const s = new PathSearch(probeOf(rects), FROM, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit: counted, maxDamage: MAX_DAMAGE, maxFlights: 400, advance } });
-      let r; do r = s.step(1e9); while (!r);
-      return r.status;
-    };
-    expect(ends(Object.assign((a: NavPoint, b: NavPoint) => rule(a, b), { key: 'no aim' }))).toBe('none');
-    expect(flights).toBeGreaterThanOrEqual(400);
-    expect(ends(rule)).toBe('found');
+  /** A leap's search in this world: its answer and the flights it took. */
+  const counted = (kit: JumpKit, advance: ReturnType<typeof makeLeapAdvance>, maxFlights?: number) => {
+    const flown: Array<{ power: number; walk: boolean }> = [];
+    let table = 26; // the first look at every charge's launch flies nothing
+    const s = new PathSearch(probeOf(rects), FROM, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: {
+      kit: { ...kit, launch: (p, w) => { if (table > 0) table--; else flown.push({ power: p, walk: w }); return kit.launch(p, w); } }, maxDamage: MAX_DAMAGE, advance, ...(maxFlights ? { maxFlights } : {}),
+    } });
+    let r; do r = s.step(1e9); while (!r);
+    return { r, flown };
+  };
+  const ruleLike = (passes: (a: NavPoint, b: NavPoint) => boolean): ReturnType<typeof makeLeapAdvance> =>
+    Object.assign((a: NavPoint, b: NavPoint) => (passes(a, b) ? 0 : null), { key: 'test', aim: rule.aim });
+
+  it('the lowest arcs that reach are flown first, at every point, before any higher one', () => {
+    const { r, flown } = counted(kitOf(rects), rule);
+    expect(r.status).toBe('found');
+    // A charge below 0.45 comes down short of the far lip, 5 m off, and so does every walk.
+    expect(flown.slice(0, 15).map((f) => f.power)).toEqual([0.45, 0.6, 0.75].flatMap((p) => Array<number>(5).fill(p)));
+    expect(flown.some((f) => f.walk || f.power < 0.35)).toBe(false);
+    // Three charges along five headings a point, and a last one's variations.
+    expect(flown.length).toBeLessThanOrEqual(4 * 15);
+  });
+
+  it('a gap no charge reaches over costs no flight', () => {
+    const { r, flown } = counted(kitOf(rects, 2), rule);
+    expect(r.status).toBe('none');
+    expect(flown).toHaveLength(0);
+  });
+
+  it('the higher arcs and the grid\'s own ways come after every point\'s lowest, and are not lost', () => {
+    // Only a full charge's landing counts, 13 m out: the last of the arcs.
+    const far = counted(kitOf([NEAR, [5, 40, -20, 20]]), ruleLike((_a, b) => b.x > 10.5));
+    expect(far.r.status).toBe('found');
+    expect(far.flown[far.flown.length - 1].power).toBeGreaterThan(0.6);
+    // Only a landing due east of the near floor's south side counts: no heading of the fan, one of the grid's.
+    const side = counted(kitOf([NEAR, [5, 40, -20, 20]]), ruleLike((_a, b) => b.x > 5 && b.y < -0.5));
+    expect(side.r.status).toBe('found');
+  });
+
+  it('the aimed flights, all used up, take none from the grid\'s', () => {
+    const only = ruleLike((_a, b) => b.x > 5 && b.y < -0.5);
+    const kit = kitOf([NEAR, [5, 40, -20, 20]]);
+    const { r, flown } = counted(kit, only, 60);
+    expect(flown.length).toBeGreaterThan(60);
+    expect(r.status).toBe('found');
   });
 
   it('at the take-off the jump keeps the way it was planned when a wall turned it on the way', () => {

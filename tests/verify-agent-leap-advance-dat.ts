@@ -76,14 +76,73 @@ describe.skipIf(!haveDat)('a route leap that flies past its aim', () => {
     } finally { host.dispose(); }
   }, 300_000);
 
+  /**
+   * The live page's clock in place of the free fake one: a flight and a probe of the walk each cost the time they took on a
+   * slow PC (an RX 570 machine, 2027-01-02), a tick starts 100 ms after the last or when its work is done. At these costs
+   * the search the live run was made with expands 6 points of Trothyr's first leap in its 6 s and 24 of Mountain Keep's,
+   * against 9 and 28 in the live traces, and finds neither take-off.
+   */
+  const FLIGHT_MS = 14, PROBE_MS = 1.5;
+  const liveClock = (host: Awaited<ReturnType<typeof newHost>>, nav: Nav): { each: () => void; longest: () => number } => {
+    let spent = 0, longest = 0;
+    const spend = (ms: number): void => { host.t += ms; spent += ms; };
+    Object.defineProperty(host, 'navFlight', { get: () => () => { spend(FLIGHT_MS); return nav.kit.flight!(); } });
+    Object.defineProperty(host, 'navProbe', { get: () => (a: Parameters<Nav['probe']>[0], b: Parameters<Nav['probe']>[1]) => { spend(PROBE_MS); return nav.probe(a, b); } });
+    vi.spyOn(performance, 'now').mockImplementation(() => host.t);
+    return { each: () => { host.t -= Math.min(spent, 100); longest = Math.max(longest, spent); spent = 0; }, longest: () => longest };
+  };
+  /** Seconds each leap's search stood, in order; a search stopped at the limit is Infinity. */
+  const leapSearches = (traces: string[]): number[] => {
+    const out: number[] = [];
+    let leap = false;
+    for (const l of traces) {
+      if (/walk leg jumps a .* gap/.test(l)) leap = true;
+      const m = /walk search (found|none) after \d+ points? in ([\d.]+) s/.exec(l);
+      if (!m || !leap) continue;
+      out.push(m[1] === 'found' ? Number(m[2]) : Infinity);
+      if (m[1] === 'found') leap = false;
+    }
+    return out;
+  };
+
+  it('at the live page\'s cost per flight both of Trothyr\'s leaps are found inside the search\'s 6 s, the first time', async () => {
+    const host = await newHost(rest, 0x01fd0000);
+    const clock = liveClock(host, rest);
+    try {
+      const r = await host.run(0x01fd017f, { x: 68.6, y: -80.2, z: -6 }, (a: AgentApi) => a.walkTo('0x01FD0107', { within: 2, timeoutMs: 110_000 }), { maxMs: 60_000, each: clock.each });
+      const trace = host.traces.join('\n');
+      const s = leapSearches(host.traces);
+      expect(s, trace).toHaveLength(2);
+      for (const t of s) expect(t, trace).toBeLessThan(3);
+      expect(r.ok, `${r.message}\n${trace}`).toBe(true);
+    } finally { host.dispose(); }
+  }, 240_000);
+
+  it('at the live page\'s cost per flight Mountain Keep\'s corner leap is found inside the 6 s and jumped', async () => {
+    const keep = await navFor(0x01d20000);
+    const host = await newHost(keep, 0x01d20000);
+    const clock = liveClock(host, keep);
+    try {
+      // The leap is early on a long way: the walk is cut once it is over.
+      await host.run(0x01d202a2, { x: 86, y: -46.1, z: 0 }, (a: AgentApi) => a.walkTo('0x01D202B3', { within: 2, timeoutMs: 9_000 }), { maxMs: 20_000, each: clock.each });
+      const trace = host.traces.join('\n');
+      const s = leapSearches(host.traces);
+      expect(s.length, trace).toBeGreaterThan(0);
+      for (const t of s) expect(t, trace).toBeLessThan(3);
+      expect(trace).toMatch(/walk: the leap took the route on/);
+    } finally { host.dispose(); }
+  }, 240_000);
+
   it('a portal that opens where the planned leap comes down is never leapt into', async () => {
     const host = await newHost(hunter, 0x01c60000);
     try {
       host.add({ guid: 0x7f000001, cell: 0x01c601d3, x: 90, y: -25, z: 0, name: 'Goal', itemType: 0 });
       let portal: { x: number; y: number } | null = null;
-      await host.run(0x01c601c3, { x: 82.2, y: -13.3, z: 0 }, (a: AgentApi) => a.walkTo(0x7f000001, { within: 2, timeoutMs: 4_000 }), {
-        maxMs: 8_000,
+      const clock = liveClock(host, hunter);
+      await host.run(0x01c601c3, { x: 82.2, y: -13.3, z: 0 }, (a: AgentApi) => a.walkTo(0x7f000001, { within: 2, timeoutMs: 20_000 }), {
+        maxMs: 30_000,
         each: () => {
+          clock.each();
           const m = portal ? null : host.traces.map((l) => /walk search found .*jump to \((-?[\d.]+), (-?[\d.]+)/.exec(l)).find(Boolean);
           if (!m) return;
           portal = { x: Number(m[1]) - 0x01 * 192, y: Number(m[2]) - 0xc6 * 192 };
@@ -99,11 +158,12 @@ describe.skipIf(!haveDat)('a route leap that flies past its aim', () => {
 
   it('a leap that no longer holds from where the body stands is not jumped', async () => {
     const host = await newHost(rest, 0x01fd0000);
+    const clock = liveClock(host, rest);
     try {
       host.add({ guid: 0x7f000001, cell: 0x01fd0107, x: 60, y: -110, z: -18, name: 'Goal', itemType: 0 });
       await host.run(0x01fd017f, { x: 68.6, y: -80.2, z: -6 }, (a: AgentApi) => a.walkTo(0x7f000001, { within: 2, timeoutMs: 40_000 }), {
         maxMs: 60_000,
-        each: () => { if (host.traces.some((l) => /walk search found .*jump to/.test(l))) host.feeble = true; },
+        each: () => { clock.each(); if (host.traces.some((l) => /walk search found .*jump to/.test(l))) host.feeble = true; },
       });
       const trace = host.traces.join('\n');
       expect(trace).toMatch(/does not hold from where you stand; not jumping, searching again/);

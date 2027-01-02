@@ -201,8 +201,8 @@ export class DungeonHost extends FakeHost {
 
   /**
    * The release a frame launches (the jump controller read Space up): a standing long jump at the held forward key's speed,
-   * flown through the real collision. The charge is the controller's own (frames at 60 Hz, the power bar read on the frame that
-   * releases), not the page tick's: a 625 ms hold read as 700 ms flew a charge the planner never checked (BUG.planner-live-jump-gap).
+   * flown through the real collision. The charge is the controller's own (frames at `frameMs`, the power the drive released
+   * at), not the page tick's: a 625 ms hold read as 700 ms flew a charge the planner never checked (BUG.planner-live-jump-gap).
    */
   protected override inAir(): boolean { return this.flight !== null; }
   protected override bodyPoint(): { x: number; y: number; z: number } { return { x: this.bx + this.me.x, y: this.by + this.me.y, z: this.me.z }; }

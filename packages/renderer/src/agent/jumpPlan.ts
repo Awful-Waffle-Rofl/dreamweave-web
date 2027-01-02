@@ -455,7 +455,7 @@ export const LEAP_FAN_DEG: readonly number[] = [0, 4, -4, 8, -8];
  * the walk's body stands within about this of the planned spot when it jumps. Mountain Keep's 7.1 m leap planned for
  * Arcanist from (89.6, −64.5) came down on the far lip's edge from where her body really stood, and into the pit.
  */
-const TAKEOFF_SLOP_M = 0.15;
+export const TAKEOFF_SLOP_M = 0.15;
 /**
  * The speed a launch carries along the travel direction (the horizontal vector's length), and the direction to FACE for
  * it to travel `u`: the launch vector is `forward` ahead and `side` to the right of the facing, so the facing is `u`
