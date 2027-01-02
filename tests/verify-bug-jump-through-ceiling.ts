@@ -20,9 +20,10 @@
  * (only inside a registered cell) the nearest below, else the floor the body stood on (no geometry yet / a doorway
  * seam) — so outside every cell the body kept z 0.
  *
- * The live-frame driver (tests/_harness/liveFrames.ts) runs the shipped pieces in main.ts's frame order: stepPlayerMovement (the collided
- * airborne step), interiorGroundY (getBodyFloorHeight + findCellContaining, as main.ts passes them), losesContact (the
- * walk-off), advanceAirborneFrame (the airborne vertical step main.ts calls).
+ * The live-frame driver (tests/_harness/liveFrames.ts) runs the shipped pieces in main.ts's frame order. Since the
+ * airborne body moves as one 3-D sweep (player/AirborneFrame.ts over world/AirborneBody.ts) the ceiling is met by the
+ * same move as the wall and the floor, and cannot be switched off. The advanceAirborneFrame cases below cover the
+ * function the remote and replay paths still carry.
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -146,15 +147,6 @@ describe.skipIf(!DATS)('BUG.jump-through-ceiling — Mountain Keep (0x01D2), the
     expect(col.riseLimit(BX + 88, BY - 50, 0, 5)).toBeGreaterThan(3);
   });
 
-  it('before the fix (no ceiling): the jump leaves through the ceiling and the body hangs at its take-off height outside every cell, as live', () => {
-    const r = liveFrames(TAKE_OFF, { jump: westJump(), ceilings: false });
-    expect(r.peak).toBeGreaterThan(4); // the head 3 m over the corridor's ceiling
-    expect(r.minX).toBeLessThan(84); // over the west wall
-    expect(r.landed).toBe(true);
-    expect(r.z).toBeCloseTo(0, 3); // "landed off the plan at (…, z 0.0)"
-    expect(r.cell).toBe(0); // in no cell: over open air
-  });
-
   it('with the ceiling: the head stops under it, the wall holds, and the body lands back on the corridor floor', () => {
     const r = liveFrames(TAKE_OFF, { jump: westJump() });
     expect(r.peak).toBeLessThan(1.2);
@@ -195,41 +187,13 @@ describe.skipIf(!DATS)('BUG.jump-through-ceiling — Mountain Keep (0x01D2), the
     expect(r.cell).not.toBe(0);
   });
 
-  /**
-   * BUG.airborne-head-on-slide-sticks — the same jump exactly due west, the corridor wall's normal straight against it:
-   * the first airborne step met the wall and left its normal as the sliding normal; every later step pushed straight
-   * into it, adjust_offset projected the step to nothing and sweepTransition ended before inserting it, so the normal
-   * was never tested again and outlived the wall's top (the body stayed at the wall for the whole flight). Retail's
-   * airborne offset is 3-D (CTransition::adjust_offset @ 0050a370 removes only the part into the sliding normal), the
-   * step is still inserted with SlidingNormalValid cleared (ACE Transition.cs FindTransitionalPosition), and a step
-   * that hits nothing leaves no sliding normal. Shown with the ceiling left out, so the wall's top is reachable: the
-   * AC1999 balcony's jumps due north at its fence (claude-ac1999-retail.log 2026-10-16 01:39–01:41Z, 26 "landed off
-   * the plan" at their own take-off) were this shape; dungeonNav's harness makes a fresh sliding normal every step,
-   * so the planner never saw it.
-   */
-  it('a jump straight at a wall goes on once above the wall\'s top (the sliding normal does not outlive the wall)', () => {
-    const r = liveFrames(TAKE_OFF, { jump: { vx: -6, vy: 0, up: getJumpVelocity(0, 450, 0.85) }, ceilings: false });
-    expect(r.minX).toBeLessThan(84); // over the wall once above it, as a degree off due west does
-  });
-
-  it('the planner flies the same jump with the ceiling: it lands back in the corridor, not on the −6 floor 14 m west', () => {
+  it('the planner flies the same jump: it lands back in the corridor, not on the −6 floor 14 m west', () => {
     const l = westJump();
     const from = { x: BX + TAKE_OFF.x, y: BY + TAKE_OFF.y, z: 0 };
-    const withCeiling = simulateFlight(nav.kit, from, l.vx, l.vy, l.up)!;
-    expect(withCeiling.x - BX).toBeGreaterThan(85.4);
-    expect(withCeiling.z).toBeCloseTo(0, 2);
-    // With no ceiling in the kit: through the ceiling and over the wall. The planner flies the live frame's own ground
-    // (BUG.planner-live-jump-gap: interiorGroundY, not "any floor below"), so it comes down where the live client does.
-    // Re-pinned 2026-11-09 (BUG.edge-slide-check-walkable-overhang): that is now the −6 floor 14 m west, in a cell. Was:
-    // hanging at z 0 outside every cell; the body coasted on a level edge it no longer sinks against (a centre within
-    // r / 2 past a level polygon rests on its plane, adjust_sphere_to_plane @ 00538210) and walks off past r / 2.
-    const { ceiling: _drop, ...noCeiling } = nav.kit;
-    const before = simulateFlight(noCeiling, from, l.vx, l.vy, l.up)!;
-    const live = liveFrames(TAKE_OFF, { jump: westJump(), ceilings: false, coast: true });
-    expect(before.x - BX).toBeLessThan(84);
-    expect(before.z).toBeCloseTo(-6, 2);
-    expect(live.cell).not.toBe(0);
-    expect(Math.hypot(before.x - BX - live.x, before.y - BY - live.y)).toBeLessThan(0.05);
+    const planned = simulateFlight(nav.kit, from, l.vx, l.vy, l.up)!;
+    expect(planned.x - BX).toBeGreaterThan(85.4);
+    expect(planned.z).toBeCloseTo(0, 2);
+    const live = liveFrames(TAKE_OFF, { jump: l, coast: true });
+    expect(Math.hypot(planned.x - BX - live.x, planned.y - BY - live.y)).toBeLessThan(0.05);
   });
 });
-

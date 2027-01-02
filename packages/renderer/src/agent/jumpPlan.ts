@@ -20,12 +20,10 @@
  * ClientCombatSystem::GetJumpPowerLevel @ 0056b050). The host supplies the
  * launch for the player's own skill and load (AgentHost.jumpLaunch).
  *
- * The flight is the client's too: each 1/30 s the body's momentum moves it
- * through the collision world as an airborne transition (the host's
- * airStep: OutdoorMovement.stepPlayerMovement, airborne, with the body at
- * its feet height), gravity −9.8 integrated exactly (ACE PhysicsObj.cs:1854
- * UpdatePositionInternal; MovementSystem.integrateAirborneStep), and it
- * lands on the first walkable its feet reach (fallPhysics.hasLanded).
+ * The flight is the client's too: frame by frame through the host's
+ * navFlight, which runs the same code as the player's own jump
+ * (player/AirborneFrame.ts over world/AirborneBody.ts: one 3-D sweep, so a
+ * ceiling, a wall and the floor are one mechanism).
  *
  * Fall damage is the server's, and the two server families differ
  * (AGENT.fall-damage-per-era, 2026-10-16). Both bill the landing's
@@ -52,28 +50,45 @@
  */
 import type { NavPoint } from './navPlanner.js';
 import type { JumpDir } from './jumpCalc.js';
-import { advanceAirborneFrame, losesContact, PLAYER_STEP_DOWN_HEIGHT } from '../world/fallPhysics.js';
+import { losesContact, PLAYER_STEP_DOWN_HEIGHT } from '../world/fallPhysics.js';
 import { coastQuantum, landingGroundVelocity } from '../player/LandingCoast.js';
 
+/** A flying body between two frames. Agent global metres and m/s, z up; z = feet. */
+export interface FlightState {
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  /** The first frame of a jump: the body leaves the floor it stands on (a fall off an edge does not). */
+  takeOff?: boolean;
+}
+
+/** One airborne frame's outcome. */
+export interface FlightStep extends FlightState {
+  /** Where the feet came down, on the frame that ends the flight; null while it stays in the air. */
+  touch: NavPoint | null;
+  /** That frame only: the ground under the body at its end, after what was left of the frame ran as coast. */
+  ground: number | null;
+  /** It came down on terrain too steep to stand on, and slides away. */
+  slid: boolean;
+  /** Vertical speed into whatever was hit this frame (floor, wall or roof), 0 for none. */
+  impact: number;
+  /** The velocity the landing left on the standing body. */
+  coast: { x: number; y: number } | null;
+}
+
 /**
- * BUG.planner-live-jump-gap — one flight's body in the client's own frame physics, with one set of collision services
- * (one sliding normal kept from frame to frame, as the live frame's movementServices.slide is). Agent global metres.
+ * BUG.planner-live-jump-gap — one flight's body in the client's own frame physics (player/AirborneFrame.plannedFlight),
+ * with one set of collision services (one sliding normal kept from frame to frame, as the live frame's
+ * movementServices.slide is).
  */
 export interface FlightBody {
-  /** One airborne transition (stepPlayerMovement, airborne): the body with its feet at `from.z` moved by (dx, dy). */
-  air(from: NavPoint, dx: number, dy: number): { x: number; y: number };
+  /** One airborne frame of `dt` s. */
+  air(body: FlightState, dt: number): FlightStep;
   /**
-   * One grounded quantum of the landing's coast (stepPlayerMovement with groundVelocity: calc_friction, the collided
-   * move, the edge slide, a wall's bounce): the body standing at `from` carrying `v` (m/s) for `dt` s; where it ends
-   * and the velocity left (null: stopped).
+   * One grounded frame of the landing's coast (calc_friction, the collided move, the edge slide, a wall's bounce): the
+   * body standing at `from` carrying `v` (m/s) for `dt` s; where it ends, the ground found under it (null: none) and
+   * the velocity left (null: stopped).
    */
-  coast(from: NavPoint, v: { x: number; y: number }, dt: number): { x: number; y: number; v: { x: number; y: number } | null };
-  /**
-   * The live frame's ground under the body that moved from (px, py) to (x, y) with its feet at `feetZ` (main.ts
-   * bodyGroundY: interiorGroundY indoors, traceGroundAlongPath outdoors, searched from the feet plus the step's
-   * step-up), `lastGround` the frame before's; null when there is none.
-   */
-  ground(px: number, py: number, x: number, y: number, feetZ: number, lastGround: number): number | null;
+  coast(from: NavPoint, v: { x: number; y: number }, dt: number): { x: number; y: number; z: number | null; v: { x: number; y: number } | null };
   /** The body's StepDownHeight: a coast that finds its floor more than this below leaves the ground (losesContact). */
   stepDown: number;
 }
@@ -93,16 +108,9 @@ export interface JumpKit {
   /** Seconds of holding the jump key to charge it fully (ATTACK_POWERUP_TIME; 0.8 s in dual wield). */
   chargeSeconds: number;
   /**
-   * BUG.jump-through-ceiling — the highest feet height a body rising at (x, y) from `fromZ` toward `toZ` reaches
-   * before its head meets a ceiling (DungeonCollision.riseLimit), or null when nothing stops it. Absent: no ceilings.
-   */
-  ceiling?(x: number, y: number, fromZ: number, toZ: number): number | null;
-  /** The body's height (Setup 0x02000001: 1.835 m), for the floor above its head (fallPhysics.headroomClamp). */
-  bodyHeight?: number;
-  /**
    * BUG.planner-live-jump-gap — a fresh body for one flight in the live frame's physics (the host's navFlight). Absent:
-   * one built from `airStep` and `floor` (a fresh sliding normal each step, the floor under a point, a coast that
-   * meets no walls).
+   * one built from `airStep` and `floor` (a point body: a fresh sliding normal each step, the floor under a point, a
+   * coast that meets no walls; the tests' floor plans).
    */
   flight?(): FlightBody;
   /** The server's fall-damage formula (ACE's when absent). */
@@ -139,7 +147,7 @@ export interface JumpSpec {
   onward?: boolean;
 }
 
-/** The human body's height, m (DungeonCollision.PLAYER_HEIGHT, Setup 0x02000001). */
+/** The human body's height, m (DungeonCollision.PLAYER_HEIGHT, Setup 0x02000001): the point body's head. */
 const BODY_HEIGHT = 1.835;
 /** ACE PhysicsGlobals.Gravity. */
 export const GRAVITY = 9.8;
@@ -228,74 +236,89 @@ export interface Landing extends NavPoint {
 /** The flight's time step: one physics quantum of the client at 60 frames a second (main.ts's usual frame). */
 const FLIGHT_DT = 1 / 60;
 
-/** A flight body from a kit's point hooks (no host navFlight): airStep, floor, the coast moved by airStep from the feet. */
+/**
+ * A flight body from a kit's point hooks (no host navFlight): airStep sideways, gravity integrated exactly (ACE
+ * PhysicsObj.cs:1854 UpdatePositionInternal), the floor under a point, a floor over the head stopping the rise; the
+ * coast moved by airStep from the feet.
+ */
 function pointFlightBody(kit: Pick<JumpKit, 'floor' | 'airStep'>): FlightBody {
   return {
-    air: (from, dx, dy) => kit.airStep(from, dx, dy),
+    air: (s, dt) => {
+      const m = kit.airStep({ x: s.x, y: s.y, z: s.z }, s.vx * dt, s.vy * dt);
+      let z = s.z + s.vz * dt - (GRAVITY / 2) * dt * dt;
+      let vz = s.vz - GRAVITY * dt;
+      const over = vz > 0 ? kit.floor(m.x, m.y, z + BODY_HEIGHT) : null;
+      if (over !== null && over > s.z + BODY_HEIGHT / 2 && over < z + BODY_HEIGHT) { z = over - BODY_HEIGHT; vz = 0; }
+      const ground = kit.floor(m.x, m.y, s.z);
+      const landed = ground !== null && z <= ground;
+      return {
+        x: m.x, y: m.y, z: landed ? ground : z,
+        vx: landed ? 0 : s.vx, vy: landed ? 0 : s.vy, vz: landed ? 0 : vz,
+        touch: landed ? { x: m.x, y: m.y, z: ground } : null,
+        ground: landed ? ground : null,
+        slid: false,
+        impact: landed ? vz : 0,
+        coast: landed && (s.vx || s.vy) ? { x: s.vx, y: s.vy } : null,
+      };
+    },
     coast: (from, v, dt) => {
       const q = coastQuantum({ x: v.x, z: v.y }, dt);
       const to = q.dx || q.dz ? kit.airStep(from, q.dx, q.dz) : from;
-      return { x: to.x, y: to.y, v: q.velocity ? { x: q.velocity.x, y: q.velocity.z } : null };
+      return { x: to.x, y: to.y, z: kit.floor(to.x, to.y, from.z), v: q.velocity ? { x: q.velocity.x, y: q.velocity.z } : null };
     },
-    ground: (_px, _py, x, y, feetZ) => kit.floor(x, y, feetZ),
     stepDown: PLAYER_STEP_DOWN_HEIGHT,
   };
 }
 
 /**
  * Fly the body from `from` (standing, feet at from.z) with launch velocity (vx, vy, vz), frame by frame in main.ts's
- * order (BUG.planner-live-jump-gap; tests/_harness/liveFrames.ts is the same order over real cells): the collided
- * airborne step, the frame's ground under the body, the vertical step with the ceiling check (advanceAirborneFrame,
- * the function the frame loop calls); on the landing the jump's velocity kept as a coast (landingGroundVelocity) that
- * friction stops (calc_friction), the body falling again when the coast carries it off its floor. Returns where it
- * comes to rest, or null when it never does within `maxSeconds` or falls more than `maxFall` metres.
+ * order (BUG.planner-live-jump-gap; tests/_harness/liveFrames.ts is the same order over real cells): the airborne
+ * sweep while it is in the air; after the landing the coast that friction stops (calc_friction), the body falling
+ * again when the coast carries it off its floor. Returns where it comes to rest, or null when it never does within
+ * `maxSeconds`, falls more than `maxFall` metres or comes down on terrain it cannot stand on. The billed speed is the
+ * hardest hit on the way, walls and roofs included: the server reports falling damage on any environment hit.
  */
-export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'bodyHeight' | 'ceiling' | 'flight'>, from: NavPoint, vx: number, vy: number, vz: number, opts: { maxSeconds?: number; maxFall?: number } = {}): Landing | null {
+export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'flight'>, from: NavPoint, vx: number, vy: number, vz: number, opts: { maxSeconds?: number; maxFall?: number } = {}): Landing | null {
   const maxT = opts.maxSeconds ?? 6;
   const maxFall = opts.maxFall ?? 60;
-  const height = kit.bodyHeight ?? BODY_HEIGHT;
   const body = kit.flight ? kit.flight() : pointFlightBody(kit);
   const dt = FLIGHT_DT;
+  let flying: FlightState | null = { x: from.x, y: from.y, z: from.z, vx, vy, vz, takeOff: true };
   let x = from.x, y = from.y, t = 0;
-  let airborne = true, baseZ = from.z, off = 0, v = vz, hx = vx, hy = vy;
   let lastGround = from.z;
   let coast: { x: number; y: number } | null = null;
   let touch: NavPoint | null = null, touchT = 0, worst = 0;
   while (t < maxT) {
-    const feet = airborne ? baseZ + off : lastGround;
-    let moved: { x: number; y: number };
-    if (airborne) moved = body.air({ x, y, z: feet }, hx * dt, hy * dt);
-    else if (coast) { const c = body.coast({ x, y, z: feet }, coast, dt); moved = c; coast = c.v; }
-    else moved = { x, y };
+    const px = x, py = y;
+    let ground: number | null = lastGround;
     t += dt;
-    const g = body.ground(x, y, moved.x, moved.y, feet, lastGround);
-    if (!airborne) {
-      if (g === null || losesContact(lastGround, g, body.stepDown)) {
-        // The coast carried the body off its floor: it falls from there with what it carried (losesContact).
-        airborne = true; baseZ = lastGround; off = 0; v = 0;
-        hx = (moved.x - x) / dt; hy = (moved.y - y) / dt; coast = null;
-      } else lastGround = g;
-    } else if (g !== null) lastGround = g;
-    if (airborne) {
-      const mx = moved.x, my = moved.y;
-      const air = advanceAirborneFrame(baseZ, off, v, [dt], g ?? -Infinity, -GRAVITY, {
-        riseLimit: kit.ceiling ? (a, b) => kit.ceiling!(mx, my, a, b) : null,
-        floorAtHead: (headZ) => kit.floor(mx, my, headZ),
-        height,
-      });
-      off = air.offsetY; v = air.velocityY;
-      if (air.landed) {
-        airborne = false; off = 0;
-        worst = Math.min(worst, air.impactVelocityY);
-        if (!touch) { touch = { x: mx, y: my, z: g! }; touchT = t; }
-        const kept = landingGroundVelocity(hx, hy);
-        coast = kept ? { x: kept.x, y: kept.z } : null;
-        hx = 0; hy = 0;
+    if (flying) {
+      const r: FlightStep = body.air(flying, dt);
+      worst = Math.min(worst, r.impact);
+      x = r.x; y = r.y;
+      if (r.slid) return null;
+      if (!r.touch) {
+        flying = r;
+        if (from.z - r.z > maxFall) return null;
+        continue;
       }
+      flying = null;
+      coast = r.coast;
+      lastGround = r.touch.z;
+      ground = r.ground;
+      if (!touch) { touch = r.touch; touchT = t; }
+    } else if (coast) {
+      const c = body.coast({ x, y, z: lastGround }, coast, dt);
+      x = c.x; y = c.y; ground = c.z; coast = c.v;
     }
-    x = moved.x; y = moved.y;
-    if (!airborne && !coast && touch) return { x, y, z: lastGround, vz: worst, t: touchT, touch, settle: t };
-    if (airborne && from.z - (baseZ + off) > maxFall) return null;
+    if (ground === null || losesContact(lastGround, ground, body.stepDown)) {
+      // The coast carried the body off its floor: it falls from there with what it carried (losesContact).
+      flying = { x, y, z: lastGround, vx: (x - px) / dt, vy: (y - py) / dt, vz: 0 };
+      coast = null;
+      continue;
+    }
+    lastGround = ground;
+    if (!coast && touch) return { x, y, z: lastGround, vz: worst, t: touchT, touch, settle: t };
   }
   return null;
 }

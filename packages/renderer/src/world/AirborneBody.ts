@@ -1017,8 +1017,10 @@ export function stepAirborneBody(body: AirBody, dt: number, world: AirWorld): Ai
   try {
     s = start();
     ran = airTransition(s, dx, dy, dz);
-    // Only a take-off whose first step gets nowhere is flown again: a jump takes the sliding normal of the wall it
-    // runs into, and the body is moved out of the faces it was left in.
+    // CORNERS (the one place): only a take-off whose first step gets nowhere is flown again; it takes the sliding
+    // normal of the wall it runs into (pressedWall) and is moved out of the faces it was left in (clearStart). A
+    // take-off whose first step goes keeps retail's answer: a running jump into a corner mostly stops. To make
+    // corners rise, change this condition.
     if (takeOff && ran && s.refused) {
       s = start(true);
       clearStart(s);

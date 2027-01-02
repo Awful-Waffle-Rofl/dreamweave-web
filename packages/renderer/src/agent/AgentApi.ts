@@ -270,8 +270,6 @@ export interface AgentHost {
   navFloor?(x: number, y: number, fromZ: number): number | null;
   /** One airborne transition of the player's body (feet at from.z) moved (dx, dy) through the collision world; where it ends. Never moves the player. */
   navAirStep?(from: { x: number; y: number; z: number }, dx: number, dy: number): { x: number; y: number };
-  /** The highest feet height the player's body rising at a global (x, y) from `fromZ` toward `toZ` reaches under a ceiling; null = nothing stops it. */
-  navCeiling?(x: number, y: number, fromZ: number, toZ: number): number | null;
   /**
    * The landscape at a global (x, y), for telling a player what is in the way: `sea` when its landblock is all deep
    * water (CObjCell::get_block_water_type ENTIRELY_WATER: no one wades it), `steep` when the terrain there is too
@@ -302,7 +300,7 @@ export interface AgentHost {
   onFrame?(cb: (nowMs: number) => void): void;
   /**
    * BUG.planner-live-jump-gap — a body for one planned flight in the live frame's own physics (jumpPlan.FlightBody:
-   * the collided airborne step and the landing's coast through one set of collision services, and the frame's ground).
+   * the airborne sweep and the landing's coast through one set of collision services, as the player's own jump).
    */
   navFlight?(): FlightBody;
   /**
@@ -7611,9 +7609,8 @@ export class AgentApi {
     const full = launch(1, false);
     // GDLE's ratio divides by the player's own full-power jump (InqJumpVelocity(1.0)): its Jump skill and load now.
     const fall = fallModelFor(h.fallServer?.() ?? 'ace', full.up);
-    const ceiling = h.navCeiling?.bind(h);
     const flight = h.navFlight?.bind(h);
-    return { floor, airStep, ...(ceiling ? { ceiling } : {}), ...(flight ? { flight } : {}), launch: (p, w, dir) => launch(p, w, dir ? { dir, pace: w ? 'walk' : 'run' } : undefined), chargeSeconds: full.chargeSeconds, fall };
+    return { floor, airStep, ...(flight ? { flight } : {}), launch: (p, w, dir) => launch(p, w, dir ? { dir, pace: w ? 'walk' : 'run' } : undefined), chargeSeconds: full.chargeSeconds, fall };
   }
 
   // ── AUTO-PLAY.jump-drive: the jump driven from the frame loop (jumpDrive.ts) ──

@@ -33,7 +33,7 @@ export const HOST_READ_ONLY: ReadonlySet<string> = new Set([
   'now', 'wallClock', 'screen', 'self', 'serverSelfPosition', 'objects', 'wielded', 'object', 'isAttackable', 'isDying',
   'targetGuid', 'targetHealth', 'carriedGuids', 'spells', 'characterSheet',
   'lineOfFire', 'lineOfFireOpenSpot', 'lineOfFireFrom', 'missileLineOfFire', 'cellSees', 'cellSealed',
-  'navProbe', 'navFloor', 'navAirStep', 'navCeiling', 'navTerrain', 'navFlight', 'objectReach', 'roomAhead',
+  'navProbe', 'navFloor', 'navAirStep', 'navTerrain', 'navFlight', 'objectReach', 'roomAhead',
   'floorsAt', 'cellPoint', 'cellRange', 'bodyPosition', 'bodyHeights', 'cameraBoom',
   'skill', 'skillList', 'activeSpells', 'vitae', 'cooldownRemaining', 'freePackSlots', 'burdenPercent', 'busy', 'dialogs', 'openContainer',
   'appraisalData', 'appraisal', 'inventoryPending', 'packs', 'itemSlots', 'spellComponents', 'spellTableData', 'charInt',

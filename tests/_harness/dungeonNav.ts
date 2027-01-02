@@ -18,6 +18,7 @@ import { stepPlayerMovement, type MovementServices } from '../../packages/render
 import type { NavPoint, NavProbe } from '../../packages/renderer/src/agent/navPlanner.js';
 import type { FlightBody, JumpKit } from '../../packages/renderer/src/agent/jumpPlan.js';
 import { floorSearchFromY, interiorGroundY, outdoorGroundY, traceGroundAlongPath, type OutdoorGroundSources } from '../../packages/renderer/src/world/outdoorGround.js';
+import { plannedFlight, type AirEnvironment } from '../../packages/renderer/src/player/AirborneFrame.js';
 import { DAT_PATHS, dataPath, openDat } from './dat.js';
 
 export interface DungeonNav {
@@ -33,6 +34,14 @@ export interface DungeonNav {
    * (bodyGroundY: interiorGroundY in a dungeon, the outdoor trace on a surface landblock). Where the body ends, feet z.
    */
   stepBody(from: NavPoint, dx: number, dy: number, dt: number, slide: { slidingNormal: unknown }): NavPoint;
+  /** A fresh set of the movement services over this collision. */
+  services(): MovementServices;
+  /** The world the airborne sweep flies in, over those services (main.ts airEnvironment). */
+  airEnvironment(services: MovementServices): AirEnvironment;
+  /** The frame's floor search under a move (main.ts bodyGroundY). */
+  bodyGround(fromX: number, fromY: number, toX: number, toY: number, searchFrom: number, lastGround: number): number | null;
+  /** A town landblock walked outdoors (DungeonNavOptions.surface). */
+  surface: boolean;
 }
 
 export interface DungeonNavOptions {
@@ -167,6 +176,18 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
     dungeonGroundAt: (x, z, fromY) => col.getFloorHeight(x, z, fromY, Infinity) ?? groundAt(fromY),
     ...(surface ? { groundAt: (x: number, z: number, fromY: number) => outdoorGroundY(groundSources, x, z, fromY), landReachable: (x: number, z: number, footY: number) => col.reachesLandCells(x, z, footY) } : {}),
   } as MovementServices);
+  /** main.ts airEnvironment: the world the airborne sweep flies in, the flat `ground` as a level landscape. */
+  const airEnvironment = (sv: MovementServices): AirEnvironment => ({
+    inDungeon, collider: col,
+    terrain: surface
+      ? (x, z) => {
+        const height = terrain.getHeightAt(x, z);
+        const normal = height === null ? null : terrain.getTriangleNormalAt(x, z) as { x: number; y: number; z: number } | null;
+        return height === null || !normal ? null : { height, normal };
+      }
+      : opts.ground !== undefined ? () => ({ height: opts.ground!, normal: { x: 0, y: 1, z: 0 } }) : null,
+    openSea: null, services: sv, objects: null,
+  });
   /** main.ts navFloor's ground: the dungeon's walkable below, or outdoors outdoorGroundY. */
   const groundUnder = (sv: MovementServices, x: number, z: number, fromY: number): number | null =>
     (surface ? sv.groundAt?.(x, z, fromY) : sv.dungeonGroundAt?.(x, z, fromY)) ?? null;
@@ -180,6 +201,18 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
         cellAt: (qx, qz, footY) => col.findCellContaining(qx, qz, footY + col.lowerSphereHeight, lb),
       }, px, py, x, y, fromY, col.transitionSphereRadius, feet);
   };
+  /** main.ts bodyGroundY: the floor search under a move, from `fromY`, `lastGround` the frame before's. */
+  const bodyGround = (px: number, py: number, x: number, y: number, fromY: number, lastGround: number): number | null => (surface
+    // The outdoor branch (the wade below water-textured terrain left out: no water here).
+    ? traceGroundAlongPath((qx, qz, q) => outdoorGroundY(bodyGroundSources, qx, qz, q, { fallbackY: lastGround }),
+      px, py, x, y, fromY, col.transitionSphereRadius)
+    : interiorGroundY(
+      {
+        floorHeight: (qx, qz, q, maxDrop) => col.getBodyFloorHeight(qx, qz, q, stepDown, maxDrop) ?? groundAt(q),
+        cellAt: (qx, qz, footY) => col.findCellContaining(qx, qz, footY + col.lowerSphereHeight, lb),
+      },
+      px, py, x, y, fromY, col.transitionSphereRadius, lastGround,
+    ));
   // main.ts navProbe, verbatim in behaviour.
   const probe: NavProbe = (from, to) => {
     const sv = services();
@@ -206,36 +239,19 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
       const r = stepPlayerMovement({ x: from.x, z: from.y, floorY: from.z, inDungeon, airborne: true, jumpVelocityX: dx, jumpVelocityZ: dy, slideVelocity: null }, 0, 0, 1, services());
       return { x: r.x, y: r.z };
     },
-    // main.ts navCeiling: the rise stops under a ceiling (DungeonCollision.riseLimit).
-    ceiling: (x, y, fromZ, toZ) => col.riseLimit(x, y, fromZ, toZ),
-    // main.ts navFlight: one set of services for the flight (one sliding normal), the coast, the frame's ground
-    // (bodyGroundY's dungeon branch: interiorGroundY over getBodyFloorHeight, searched from the feet + lastStepUp).
+    // main.ts navFlight: one set of services for the flight (one sliding normal) and the frame loop's own flight
+    // (player/AirborneFrame), its ground bodyGroundY's branches.
     flight: (): FlightBody => {
       const sv = services();
       // The flight's own last-move results (main.ts navFlight): nothing leaks into the next probe.
       const st = { lastStepUp: 0, collisionNormal: null, lastShellCell: 0 };
-      return {
-        air: (from, dx, dy) => col.withMoveState(st, () => {
-          const r = stepPlayerMovement({ x: from.x, z: from.y, floorY: from.z, inDungeon, airborne: true, jumpVelocityX: dx, jumpVelocityZ: dy, slideVelocity: null }, 0, 0, 1, sv);
-          return { x: r.x, y: r.z };
-        }),
-        coast: (from, v, dt) => col.withMoveState(st, () => {
-          const r = stepPlayerMovement({ x: from.x, z: from.y, floorY: from.z, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null, groundVelocity: { x: v.x, z: v.y } }, 0, 0, dt, sv);
-          return { x: r.x, y: r.z, v: r.groundVelocity ? { x: r.groundVelocity.x, y: r.groundVelocity.z } : null };
-        }),
-        ground: (px, py, x, y, feetZ, lastGround) => col.withMoveState(st, () => surface
-          // main.ts bodyGroundY's outdoor branch (the wade below water-textured terrain left out: no water here).
-          ? traceGroundAlongPath((qx, qz, fromY) => outdoorGroundY(bodyGroundSources, qx, qz, fromY, { fallbackY: lastGround }),
-            px, py, x, y, floorSearchFromY(null, feetZ, col.lastStepUp ?? 0), col.transitionSphereRadius)
-          : interiorGroundY(
-          {
-            floorHeight: (qx, qz, fromY, maxDrop) => col.getBodyFloorHeight(qx, qz, fromY, stepDown, maxDrop) ?? groundAt(fromY),
-            cellAt: (qx, qz, footY) => col.findCellContaining(qx, qz, footY + col.lowerSphereHeight, lb),
-          },
-          px, py, x, y, floorSearchFromY(null, feetZ, col.lastStepUp ?? 0), col.transitionSphereRadius, lastGround,
-        )),
-        stepDown,
-      };
+      return plannedFlight({
+        env: airEnvironment(sv),
+        toWorld: (x, y) => ({ x, z: y }),
+        toGlobal: (x, z) => ({ x, y: z }),
+        own: (fn) => col.withMoveState(st, fn),
+        ground: bodyGround,
+      });
     },
     launch: (power, walk) => ({ forward: walk ? 3.12 : 4 * runRate, up: getJumpVelocity(0, skill, power) }),
     chargeSeconds: 1,
@@ -246,5 +262,5 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
     const g = frameGround(from.x, from.y, r.x, r.z, from.z);
     return { x: r.x, y: r.z, z: g ?? from.z };
   };
-  return { col, probe, kit, stepDown, stepBody, runSpeed };
+  return { col, probe, kit, stepDown, stepBody, runSpeed, services, airEnvironment, bodyGround, surface };
 }
