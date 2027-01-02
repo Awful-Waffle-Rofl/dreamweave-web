@@ -205,6 +205,33 @@ describe('AirFlight', () => {
     }
   });
 
+  it('a jump straight at a wall goes over it when the body is above its top on reaching it, and else loses that speed, at every frame rate', () => {
+    // A wall 1 m high. At 4 m/s the body is 1.8 m up when it reaches the one 2 m away, 0.5 m up at the one 0.8 m away:
+    // that one takes the speed into it (handle_all_collisions @ 00514780), and rising past its top gives none back.
+    const at = (x: number) => collider(
+      quad([[-9, -9, 0], [20, -9, 0], [20, 9, 0], [-9, 9, 0]], [0, 0, 1]),
+      quad([[x, -9, 0], [x, 9, 0], [x, 9, 1], [x, -9, 1]], [-1, 0, 0]),
+    );
+    for (const [name, frame] of rates) {
+      const jump = (x: number): AirResult => {
+        const env = outdoors(at(x), level(-20));
+        const flight = new AirFlight();
+        let p = pose(0, 0, 0, 4, 6.5, 0);
+        flight.takeOff(p, { x: 0, y: 1, z: 0 }, env);
+        for (let f = 0; ; f++) {
+          const r = flight.step(p, frame(f), env);
+          if (r.touchdown || f > 2000) return r;
+          p = next(p, r);
+        }
+      };
+      const over = jump(2), stopped = jump(0.8);
+      expect(over.touchdown!.x - O, name).toBeCloseTo(4 * 2 * 6.5 / 9.8, 0);
+      expect(stopped.touchdown!.x - O, name).toBeLessThan(0.32);
+      expect(stopped.touchdown!.x - O, name).toBeGreaterThan(-0.3);
+      expect(stopped.touchdown!.feetY, name).toBeCloseTo(0, 2);
+    }
+  });
+
   it('a touchdown counts when the body gets there, not when the step that finds it is flown', () => {
     // Falling at 3 m/s from 0.09 m: the step lands within its 1/30 s; 144 Hz frames are 7 ms.
     const env = outdoors(collider());
@@ -397,6 +424,17 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('t
     } });
     expect(on).toBe(true);
     expect(fellAgain).toBeGreaterThan(0);
+  });
+
+  it('a jump straight at a low wall in Holtburg: over it with a step\'s run-up, back down in front of it from 0.3 m, as retail', async () => {
+    // Replayed through retail's physics (ACE's port, 2027-01-01) from the same starts, 4 m/s south and 6.5 m/s up at the
+    // same wall: 2.26 m on past it, and 0.27 m, pressed against it.
+    const w = await replayWorld('0xA9B40000');
+    for (const dt of [1 / 30, 1 / 60, 1 / 144]) {
+      const jump = (x: number, y: number) => liveFramesOver(w.nav, 0xa9b40000, { x, y, z: 66 }, { jump: { vx: 0, vy: -4, up: 6.5 }, seconds: 4, dt });
+      expect(131.4687 - jump(57.379, 131.4687).touch!.y).toBeCloseTo(2.26, 1);
+      expect(131.42 - jump(57.4, 131.42).touch!.y).toBeCloseTo(0.27, 1);
+    }
   });
 
   it('a steep Holtburg roof is slid down to the ground, in the air all the way', () => {

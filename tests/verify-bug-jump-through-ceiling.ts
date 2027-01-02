@@ -147,6 +147,12 @@ describe.skipIf(!DATS)('BUG.jump-through-ceiling — Mountain Keep (0x01D2), the
     expect(col.riseLimit(BX + 88, BY - 50, 0, 5)).toBeGreaterThan(3);
   });
 
+  it('with nothing in the way the same jump goes 4 m up and out over the west wall (the control for the case below)', () => {
+    const r = liveFramesOver({ ...nav, col: new (col.constructor as new () => DungeonCollision)() }, LB, { ...TAKE_OFF, z: 0 }, { jump: westJump(), ground: 0 });
+    expect(r.peak).toBeGreaterThan(4);
+    expect(r.minX).toBeLessThan(84);
+  });
+
   it('with the ceiling: the head stops under it, the wall holds, and the body lands back on the corridor floor', () => {
     const r = liveFrames(TAKE_OFF, { jump: westJump() });
     expect(r.peak).toBeLessThan(1.2);
