@@ -126,6 +126,8 @@ export class QuestDirections {
   version = 0;
   private req: DirectionsRequest | null = null;
   private lastPin: TrackerPin | null = null;
+  /** The waypoint `lastPin` was read from (legPin copies nothing else). */
+  private lastWaypoint: NavWaypoint | null = null;
   constructor(private readonly deps: QuestDirectionsDeps) {}
 
   /** Directions are on (asked for and not yet ended). Off at once when another route took over, before any sync has run. */
@@ -256,6 +258,8 @@ export class QuestDirections {
     if (nav.kind !== 'route' || nav.indicator !== QUEST_NAV_INDICATOR) return shown;
     const w = nextWaypoint(nav);
     if (!w) { this.lastPin = null; return shown; }
+    if (w === this.lastWaypoint && this.lastPin) return this.lastPin; // a frame builds nothing while the marker stays
+    this.lastWaypoint = w;
     const next = legPin(w);
     if (this.lastPin && samePin(this.lastPin, next)) return this.lastPin;
     this.lastPin = next;

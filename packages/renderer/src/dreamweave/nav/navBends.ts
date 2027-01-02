@@ -6,10 +6,13 @@
  * The walk is the polyline start -> bend 1 .. bend n -> the step's place. `start` is where the previous step landed, else the
  * place the player was first seen on this leg. The next bend is passed when
  *  - the player is within BEND_NEAR_M of it, or
- *  - the player is nearer (by more than BEND_TIE_M) to the polyline after the bend than to the polyline before it.
- * The second rule lets a player who takes their own line, cutting a corner well wide of the bend, move on; it compares against
- * everything before the bend, so walking back along an earlier part of the walk skips nothing. The tie margin is needed outside a
- * corner, where the parts before and after are both nearest at the bend itself and differ only by rounding.
+ *  - the player's distance to the polyline after the bend is under half their distance to the polyline before it.
+ * BEND_NEAR_M is small because the bends are the corners of the server's 192 m sea squares: handing over early would aim the
+ * player through the corner of the sea, and the place is sampled four times a second. The second rule lets a player who takes
+ * their own line, cutting a corner well wide of the bend, move on. It asks for a clear margin (half) because the count never goes
+ * back: where the walk doubles back, being only a little nearer its far side must not skip it. It compares against everything
+ * before the bend, so walking back along an earlier part of the walk skips nothing. Outside a corner the parts before and after
+ * are both nearest at the bend itself; BEND_TIE_M keeps rounding there from ever counting.
  * The count only grows while the leg is held, so the marker never flips back and forth at a boundary. It starts again when the
  * step changes (`current`) or a new route arrives (a new `steps` array).
  */
@@ -18,8 +21,10 @@ import type { NavState } from './navStore.js';
 import { NavStepFlag, NavStepKind, type NavStep } from './navWire.js';
 
 /** This near a bend the player has passed it. */
-export const BEND_NEAR_M = 40;
-/** The part after a bend must be nearer than the part before it by more than this. */
+export const BEND_NEAR_M = 15;
+/** The part after a bend counts as clearly nearer when this many times its distance is still less than the part before's. */
+export const BEND_CLEARER = 2;
+/** Rounding guard on that comparison. */
 export const BEND_TIE_M = 1;
 /** A bend's ground height replaces the held one when it differs by more than this. */
 const HEIGHT_STEP_M = 0.5;
@@ -55,7 +60,7 @@ export function bendsPassed(points: ArrayLike<number>, passed: number, x: number
         if (i < bend) before = Math.min(before, d);
         else after = Math.min(after, d);
       }
-      if (!(after < before - BEND_TIE_M)) break;
+      if (!(after * BEND_CLEARER < before - BEND_TIE_M)) break;
     }
     n = bend;
   }

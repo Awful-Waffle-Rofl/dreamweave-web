@@ -2,16 +2,19 @@
  * DreamWeave Nav-to: walks that bend (the optional viaCount block of a NavRoute v1 step). The bytes are assembled from the field
  * list by tests/_harness/navVias.ts; the routes run through the real session (wireNav), so what is tested is what is drawn.
  */
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { NO_VIAS, NavStepFlag, NavStepKind, parseNavRoute, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
-import { BEND_NEAR_M, BEND_TIE_M, bendsPassed, metresBeyond, passedBends } from '../packages/renderer/src/dreamweave/nav/navBends.js';
+import { BEND_CLEARER, BEND_NEAR_M, BEND_TIE_M, bendsPassed, metresBeyond, passedBends } from '../packages/renderer/src/dreamweave/nav/navBends.js';
 import { grayWaypoint, nextWaypoint, routeEnd } from '../packages/renderer/src/dreamweave/nav/navWaypoint.js';
 import { navRouteMapPins, navStartCell } from '../packages/renderer/src/dreamweave/nav/navMapPins.js';
 import { NavWaypointOverlay } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.js';
 import { decideFollow } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import { formatDistance } from '../packages/renderer/src/dreamweave/nav/navStepText.js';
 import { appendNavRadarDot, appendQuestPinRadarDot } from '../packages/renderer/src/dreamweave/pins/pinRadar.js';
-import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
+import { formatPinDistance, pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
+import { QuestDirectionMarker } from '../packages/renderer/src/dreamweave/quests/QuestDirectionMarker.js';
+import { TravelController } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
+import type { ActionControl, HostResult, TravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 import { PinFlag, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
 import { QuestDirections } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
 import { KillTaskDirections } from '../packages/renderer/src/dreamweave/quests/killTaskDirections.js';
@@ -21,6 +24,8 @@ import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import type { RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
 import { houseToMapHouse } from '../packages/renderer/src/dreamweave/map/mapCells.js';
 import { getOutsideLcoord } from '../packages/renderer/src/ui/MapMarkers.js';
+import { loadDomWindow } from './_harness/dom.js';
+import { testCamera } from './_harness/worldCameraMatrices.js';
 import { at, eastNorth, entryBody, navRig, snapshot, viaBlock, viaBytes, type WireStep } from './_harness/navVias.js';
 
 // Around a bay: north 400 m, east 400 m, south 400 m to the place, which is 400 m across the water from the start.
@@ -113,13 +118,30 @@ describe('nav vias: which bend is next', () => {
     expect(bendsPassed(corner, 0, 1100.1, -0.3)).toBe(0);
   });
   it('a player who cuts the corner wide of the bend passes it once the part after is nearer', () => {
-    expect(bendsPassed(corner, 0, 880, 100)).toBe(0); // 120 m from the part after, 100 m from before it: not yet
-    expect(bendsPassed(corner, 0, 880, 150)).toBe(1); // 150 m from before it
+    expect(bendsPassed(corner, 0, 880, 150)).toBe(0); // 120 m from the part after, 150 m from before it: not clearly yet
+    expect(bendsPassed(corner, 0, 880, 250)).toBe(1); // 250 m from before it
   });
-  it(`the part after must be nearer by more than ${BEND_TIE_M} m`, () => {
+  it('the part after must be under half as far as the part before', () => {
     // x = 900: 100 m from the part after; the part before is y m away.
-    expect(bendsPassed(corner, 0, 900, 100 + BEND_TIE_M)).toBe(0);
-    expect(bendsPassed(corner, 0, 900, 100 + BEND_TIE_M + 0.01)).toBe(1);
+    expect(bendsPassed(corner, 0, 900, 100 * BEND_CLEARER + BEND_TIE_M)).toBe(0);
+    expect(bendsPassed(corner, 0, 900, 100 * BEND_CLEARER + BEND_TIE_M + 0.01)).toBe(1);
+  });
+  it('a wide cut of a right-angle corner moves on before the next bend is reached', () => {
+    // 200 m sides: the straight line from the start to the second bend never comes within 15 m of the first.
+    const steps = [0, 0, 200, 0, 200, 200, 400, 200];
+    expect(bendsPassed(steps, 0, 130, 130)).toBe(0);
+    expect(bendsPassed(steps, 0, 140, 140)).toBe(1);
+  });
+  it('a walk that doubles back is not skipped by standing part way across it', () => {
+    const double = [0, 0, 0, 200, 80, 200, 80, 0]; // start, two bends, place
+    expect(bendsPassed(double, 0, 42, 0)).toBe(0);
+    expect(bendsPassed(double, 0, 0, 0)).toBe(0);
+  });
+  it('a first bend 35 m from the start is not passed at the start', () => {
+    expect(bendsPassed([0, 0, 0, 35, 200, 35], 0, 0, 0)).toBe(0);
+    const r = trip([entryBody(walk(), viaBlock([at(0, 35), BEND2]))]);
+    r.go(at(0, 0), 1000);
+    expect(markerAt(r)).toEqual([0, 35]);
   });
   it('a straight cut across two bends passes both at once', () => {
     const zigzag = [0, 0, 300, 0, 300, 300, 600, 300, 900, 300];
@@ -146,13 +168,13 @@ describe('nav vias: the marker of the current leg', () => {
   it('sits at the next bend, moves on as each is reached, ends at the place and never flips back', () => {
     const r = trip();
     expect(markerAt(r)).toEqual([0, 400]);
-    r.go(at(0, 350));
+    r.go(at(0, 380)); // 20 m short
     expect(markerAt(r)).toEqual([0, 400]);
-    r.go(at(0, 365));
+    r.go(at(0, 390));
     expect(markerAt(r)).toEqual([400, 400]);
     r.go(at(0, 350)); // back out of the bend's circle
     expect(markerAt(r)).toEqual([400, 400]);
-    r.go(at(380, 400));
+    r.go(at(390, 400));
     expect(markerAt(r)).toEqual([400, 0]);
     expect([nextWaypoint(r.state)!.cell, nextWaypoint(r.state)!.z, nextWaypoint(r.state)!.beyond]).toEqual([PLACE.cell, 12, 0]);
     r.go(at(0, 365));
@@ -311,6 +333,75 @@ describe('nav vias: a bend is never an arrival', () => {
     const [x, y] = [0xa9 * 192, 0xb4 * 192];
     const action = decideFollow({ state: r.state, indicator: 2, me: { x, y, z: 0, realm: 1 }, last: null });
     expect(action).toMatchObject({ kind: 'walk', point: { x: x + 400, y, z: 12 } });
+  });
+});
+
+describe('nav vias: the follower across a bend', () => {
+  it('keeps its trip, its step and its walk target when the marker moves on', async () => {
+    const r = trip();
+    const me = { x: 0xa9 * 192, y: 0xb4 * 192, z: 0, realm: null };
+    const walks: Array<{ step: number; point: { x: number; y: number; z: number }; ctl: ActionControl }> = [];
+    let halts = 0;
+    const never = (): Promise<HostResult> => new Promise<HostResult>(() => {});
+    const host: TravelHost = {
+      position: () => me,
+      walk: (a, ctl) => { walks.push({ step: a.step, point: a.point, ctl }); return never(); },
+      usePortal: never, talk: never, recall: never, useGem: never,
+      halt: () => { halts++; },
+    };
+    const controller = new TravelController({
+      store: r.session.store, host, now: () => 0, after: () => () => {},
+      takeOver: () => { r.session.feed.takeOver(); },
+    });
+    let ended: unknown = null;
+    void controller.follow().then((o) => { ended = o; });
+    const flush = async (): Promise<void> => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+    await flush();
+    const target = { x: me.x + 400, y: me.y, z: 12 };
+    expect(walks.map((w) => [w.step, w.point])).toEqual([[0, target]]);
+    const version = r.session.store.version;
+    me.y += 390;
+    r.go(at(0, 390));
+    await flush();
+    expect([passedBends(r.state), r.session.store.version]).toEqual([1, version + 1]); // the store did wake its readers
+    expect([walks.length, walks[0]!.ctl.alive(), halts, ended, controller.running]).toEqual([1, true, 0, null, true]);
+    expect(walks[0]!.point).toEqual(target);
+    expect(r.state).toMatchObject({ kind: 'route', current: 0 });
+  });
+});
+
+describe('nav vias: the distance shown for a pin at a bend', () => {
+  // A leg's pin as legPin makes it at a bend: 800 m of walk past the marker.
+  const bendPin = (beyondM?: number): TrackerPin => ({
+    mode: 'beam', gated: false, routeWaypoint: true, otherRealm: false, cellId: BEND1.cell, x: BEND1.x, y: BEND1.y, z: 0, realmId: 1,
+    label: 'Walk to Pin 2', place: '', ...(beyondM === undefined ? {} : { beyondM }),
+  });
+  /** A viewer `d` metres south of the bend. */
+  const south = (d: number) => { const w = pinWorld({ cellId: BEND1.cell, x: BEND1.x, y: BEND1.y, z: 0 }); return { x: w.x, y: w.y, z: w.z - d }; };
+  let win: any;
+  beforeAll(async () => { win = await loadDomWindow({ innerWidth: 1200, innerHeight: 800 }); });
+  afterAll(() => { win?.close?.(); });
+
+  it('on the screen direction marker it is the total', () => {
+    const shown = (pin: TrackerPin): string => {
+      const marker = new QuestDirectionMarker(win.document);
+      const v = south(50);
+      marker.setTarget(true, pin, v, false, BEND1.cell);
+      marker.place(testCamera({ fovDeg: 90, aspect: 1.5, far: 2000, position: { x: v.x, y: v.y + 1.5, z: v.z }, yaw: 0 }), 1200, 800);
+      const text = marker.element!.lastElementChild!.textContent!;
+      marker.element!.remove();
+      return text;
+    };
+    expect([shown(bendPin(800)), shown(bendPin())]).toEqual([formatPinDistance(850), formatPinDistance(50)]);
+  });
+  it('on the radar dot it is the total', () => {
+    const shown = (pin: TrackerPin): string | undefined => {
+      const dots: RadarDot[] = [];
+      appendQuestPinRadarDot(dots, pin, south(50), BEND1.cell);
+      return dots[0]!.label;
+    };
+    expect(shown(bendPin(800))).toBe(formatPinDistance(850));
+    expect(shown(bendPin())).toBe(formatPinDistance(50));
   });
 });
 
