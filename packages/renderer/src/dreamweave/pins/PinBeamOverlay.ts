@@ -157,7 +157,7 @@ export type PinLabelFactory = (text: string, css: string) => MarkerTextureSource
 export const canvasPinLabelFactory: PinLabelFactory = (text, css) => nametagTextCanvas(text, css);
 
 /** What a slot draws: any pin-shaped place (a player pin entry, the quest pin or a kill task route's pin). */
-type PinPoint = Pick<PinEntry, 'cellId' | 'x' | 'y' | 'z' | 'label'>;
+type PinPoint = Pick<PinEntry, 'cellId' | 'x' | 'y' | 'z' | 'label'> & { readonly beyondM?: number };
 
 /** One slot's drawn state, read by `emit` (and by tests through `slotOf`). */
 export interface PinSlot {
@@ -313,7 +313,7 @@ export class PinBeamOverlay {
 
   /** A player pin's "<label> <distance>" sprite (the quest pin has none). */
   private label(s: PinSlot, e: PinPoint, p: BeamPlace, camDist: number): void {
-    const dist10 = Math.round(p.distance / 10) * 10;
+    const dist10 = Math.round((p.distance + (e.beyondM ?? 0)) / 10) * 10; // a kill task's pin at a bend: the walk left
     if (dist10 !== s.labelDist10 || e.label !== s.labelName) {
       s.labelDist10 = dist10;
       s.labelName = e.label;

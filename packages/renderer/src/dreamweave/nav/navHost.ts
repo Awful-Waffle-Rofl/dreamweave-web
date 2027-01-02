@@ -12,6 +12,8 @@ export interface NavBody {
   movement(): { peekFrame(pos: PlayerPosition): { cellId: number; x: number; y: number; z: number } } | null;
   /** The body as the client reports it to the server (main.ts syncPositionNow). */
   position(): PlayerPosition;
+  /** The outdoor ground height at a world point (x east, y north), or null while its terrain is not loaded. */
+  groundAt?(x: number, y: number): number | null;
 }
 
 /**

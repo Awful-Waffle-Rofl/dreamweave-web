@@ -82,11 +82,12 @@ export function legPin(w: NavWaypoint): TrackerPin {
   return {
     mode: w.dungeon ? 'indoor' : 'beam', gated: false, routeWaypoint: true, otherRealm: false,
     cellId: w.cell >>> 0, x: w.x, y: w.y, z: w.z, realmId: w.step.realm, label: w.step.label, place: '',
+    ...(w.beyond > 0 ? { beyondM: w.beyond } : {}), // only at a walk's bend
   };
 }
 
 export const samePin = (a: TrackerPin, b: TrackerPin): boolean =>
-  a.mode === b.mode && a.cellId === b.cellId && a.x === b.x && a.y === b.y && a.z === b.z && a.realmId === b.realmId && a.label === b.label;
+  a.mode === b.mode && a.cellId === b.cellId && a.x === b.x && a.y === b.y && a.z === b.z && a.realmId === b.realmId && a.label === b.label && (a.beyondM ?? 0) === (b.beyondM ?? 0);
 
 // ---------------------------------------------------------------- the local toggle
 

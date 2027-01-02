@@ -56,7 +56,7 @@ export function wireNav(deps: WireNavDeps): NavSession {
     const p = deps.pins.entries().find((e) => e.slot === indicator);
     return p ? { cell: p.cellId >>> 0, x: p.x, y: p.y, z: p.z, otherRealm: (p.flags & PinFlag.OtherRealm) !== 0 } : null;
   };
-  const feed = new NavFeed({ store, send: deps.send, log: deps.log, sample: navPositionReader(deps.body), pinFor, say: deps.say, now: deps.now, after: deps.after, every: deps.every });
+  const feed = new NavFeed({ store, send: deps.send, log: deps.log, sample: navPositionReader(deps.body), groundAt: (x, y) => deps.body.groundAt?.(x, y) ?? null, pinFor, say: deps.say, now: deps.now, after: deps.after, every: deps.every });
   deps.teleports.listen((d) => { feed.landing(d.landblock, d.x, d.y, d.z); });
   deps.pins.subscribe(() => { feed.pinsChanged(); });
   // The tracker store also changes for logs and stamps: only a new tracker message counts.

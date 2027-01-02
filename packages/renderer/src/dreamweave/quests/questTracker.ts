@@ -163,6 +163,8 @@ export interface TrackerPin {
   realmId: number;
   label: string;
   place: string;
+  /** Not on the wire: a route leg's pin at a walk's bend has this many metres of walk past it (nav/navWaypoint.ts). */
+  beyondM?: number;
 }
 /** v11 kind 10: what a quest pays, for the list's Order by. 0 is none; the flags say "up to". */
 export interface QuestAmounts { xp: number; luminance: number; noteValue: number; stamps: number; xpUpTo: boolean; luminanceUpTo: boolean; notesUpTo: boolean }

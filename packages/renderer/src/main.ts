@@ -10445,6 +10445,7 @@ async function main() {
     inWorld: () => gameStarted && !pendingTeleport && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value,
     movement: () => movementSync,
     position: () => syncPositionNow(playerFeetY),
+    groundAt: (x, y) => terrainCollision.getHeightAt(x, y),
   };
   navSession = wireNav({
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
