@@ -205,8 +205,13 @@ interface Sweep {
   standing: Standing | null;
 }
 
-/** The objects that are walls for a step: which, each shape's outward normal (horizontal, AC), and the flight's. */
-interface Standing { ids: Set<string>; walls: V[]; flight: string[] }
+/**
+ * One shape's side of an upright wall: its outward normal (horizontal, AC), and how far the body may still come towards
+ * it, m (0 for a wall at the body; more for a held object the body is not touching).
+ */
+type Wall = V & { room: number };
+/** The objects that are walls for a step: which, their walls, and the flight's; and where the step started. */
+interface Standing { ids: Set<string>; walls: Wall[]; flight: string[]; x: number; y: number }
 
 const SOURCES = createBodySources();
 const LOCAL: V = { x: 0, y: 0, z: 0 };
@@ -826,7 +831,10 @@ function leaveOut(shapes: unknown[], keys: CollisionKey[], ids: ReadonlySet<stri
  * - `refused`: a take-off whose first step got nowhere: any server object over the body, a lifestone too.
  *
  * `held`, the walls of the step before, stay walls while they are over the body: between a creature's two spheres
- * there is a waist, and a body rising through it would otherwise hit the upper sphere from beneath.
+ * there is a waist, and a body rising through it would otherwise hit the upper sphere from beneath. A held moving
+ * object stays one until the feet are above it even when it is no longer over the body, but only at its reach: the body
+ * may come that close and no closer. A slide along it leaves the body a hair outside, where the next step would hit it
+ * and lose the jump; one that walks off leaves the body free to follow.
  *
  * `flight`, the moving objects that refused the take-off's first step (stepAirborneBody), are walls whether or not
  * they are over the body yet, until its feet are above them: a jump into a creature from just short of touching rises
@@ -843,9 +851,9 @@ function standingIn(
 ): Standing | null {
   s.cx = s.x; s.cy = s.y; s.cz = s.z;
   querySources(s);
-  // A flight's wall may stand further off than one step's sources reach.
-  if (flight.length) s.col.bodySources(s.cx, s.cy, s.cz, CREATURE_REACH_M, s.sources, s.cell);
-  interface Near { moves: boolean; overlaps: boolean; across: boolean; bottom: number; top: number; walls: V[]; apart: V[] }
+  // A flight's or a held wall may stand further off than one step's sources reach.
+  if (flight.length || held.length) s.col.bodySources(s.cx, s.cy, s.cz, CREATURE_REACH_M, s.sources, s.cell);
+  interface Near { moves: boolean; overlaps: boolean; across: boolean; bottom: number; top: number; walls: Wall[]; apart: Wall[] }
   const near = new Map<string, Near>();
   /** One shape: its axis offset, its reach across, its height, and whether a body sphere overlaps it. */
   const add = (key: CollisionKey, dx: number, dy: number, sum: number, bottom: number, top: number, overlaps: boolean): void => {
@@ -860,7 +868,7 @@ function standingIn(
     const l = Math.hypot(dx, dy);
     if (l <= sum) o.across = true;
     // On the shape's axis every way out is away from it.
-    if (l > EPSILON) (l <= sum ? o.walls : o.apart).push({ x: dx / l, y: dy / l, z: 0 });
+    if (l > EPSILON) (l <= sum ? o.walls : o.apart).push({ x: dx / l, y: dy / l, z: 0, room: Math.max(0, l - sum) });
   };
   const { spheres, sphereKeys, cylinders, cylinderKeys } = s.sources;
   for (let i = 0; i < spheres.length; i++) {
@@ -884,27 +892,34 @@ function standingIn(
   for (const [id, o] of near) {
     const overBody = o.across && feet < o.top - EPSILON && head > o.bottom + EPSILON;
     const forFlight = flight.includes(id) && feet < o.top - EPSILON;
-    const wall = forFlight || (o.moves && (o.overlaps || (when === 'takeOff' && overBody)))
+    const kept = o.moves && held.includes(id) && feet < o.top - EPSILON;
+    const wall = forFlight || kept || (o.moves && (o.overlaps || (when === 'takeOff' && overBody)))
       || (overBody && (when === 'refused' || held.includes(id)));
     if (!wall) continue;
-    found ??= { ids: new Set(), walls: [], flight: [] };
+    found ??= { ids: new Set(), walls: [], flight: [], x: s.x, y: s.y };
     found.ids.add(id);
     found.walls.push(...o.walls);
-    if (!forFlight) continue;
-    found.flight.push(id);
-    found.walls.push(...o.apart);
+    // The flight's own walls hold the body where it is, however far off the object; a held one only at its reach.
+    if (forFlight) {
+      found.flight.push(id);
+      for (const w of o.apart) found.walls.push({ ...w, room: 0 });
+    } else if (kept) found.walls.push(...o.apart);
   }
   return found;
 }
 
-/** The part of a step's move that goes no deeper into any of `walls`: the closest such move, up and down untouched. */
-function keepOut(o: V, walls: readonly V[]): void {
-  const clear = (x: number, y: number): boolean => walls.every((n) => x * n.x + y * n.y >= -1e-12);
+/**
+ * The part of a step's move that goes no further into any of `walls` than its room: the closest such move, up and down
+ * untouched. `x`, `y`: how far the body has come since the walls were taken.
+ */
+function keepOut(o: V, walls: readonly Wall[], x0 = 0, y0 = 0): void {
+  const left = (n: Wall): number => Math.max(0, n.room + x0 * n.x + y0 * n.y);
+  const clear = (x: number, y: number): boolean => walls.every((n) => x * n.x + y * n.y >= -left(n) - 1e-12);
   if (clear(o.x, o.y)) return;
   // Along one of them, or not sideways at all (two objects on opposite sides).
   let bx = 0, by = 0, best = o.x * o.x + o.y * o.y;
   for (const n of walls) {
-    const into = o.x * n.x + o.y * n.y;
+    const into = o.x * n.x + o.y * n.y + left(n);
     const x = o.x - into * n.x, y = o.y - into * n.y;
     const off = (o.x - x) ** 2 + (o.y - y) ** 2;
     if (into < 0 && off < best && clear(x, y)) { best = off; bx = x; by = y; }
@@ -1057,7 +1072,7 @@ function airTransition(s: Sweep, dx: number, dy: number, dz: number): boolean {
   for (let i = 0; i < n; i++) {
     o.x = dx / n; o.y = dy / n; o.z = dz / n;
     adjustOffset(s, o);
-    if (s.standing) keepOut(o, s.standing.walls);
+    if (s.standing) keepOut(o, s.standing.walls, s.x - s.standing.x, s.y - s.standing.y);
     const lift = planeLift(s);
     if (o.x * o.x + o.y * o.y + o.z * o.z < EPSILON * EPSILON) return i > 0;
     s.lastKnown = i === 0 ? s.contact ?? s.lastKnown : s.contact;
@@ -1129,7 +1144,7 @@ export function stepAirborneBody(body: AirBody, dt: number, world: AirWorld): Ai
   const standingNow = (when: 'step' | 'takeOff' | 'refused'): Standing | null =>
     standingIn(sweepOf(body, 0, world), canMove, body.standing ?? [], when, flight);
   /** The moving objects the move's first step, kept out of `walls`, would end inside, less those already walls. */
-  const inTheWay = (walls?: readonly V[]): string[] => {
+  const inTheWay = (walls?: readonly Wall[]): string[] => {
     const probe = sweepOf(body, 0, world);
     const total = Math.sqrt(dx * dx + dy * dy + dz * dz);
     const n = total > probe.radius ? Math.ceil(total / probe.radius) : 1;

@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { AIR_STEP_S, AirFlight, plannedFlight, type AirEnvironment, type AirPose } from '../packages/renderer/src/player/AirborneFrame.js';
-import type { MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
+import { stepPlayerMovement, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
 import { stepAirborneBody, takeOffBody, type AirWorld } from '../packages/renderer/src/world/AirborneBody.js';
 import { addCreatureObstacles, canObjectMove, type CreatureBlocker } from '../packages/renderer/src/world/CreatureCollision.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
@@ -225,6 +225,53 @@ function firstStepEndsInside(shape: Shape, d: number, speed: number): boolean {
       && centres.some((c) => c + 0.48 > q.origin.z * scale && c - 0.48 < (q.origin.z + q.height) * scale));
 }
 
+describe('an angled jump from where the ground movement stops the body', () => {
+  // The first step slides along the creature and can leave the body a hair outside it; the next step must not hit it.
+  for (const shape of ['large', 'cylinder'] as const) {
+    it(`goes its full height 20, 40 and 55 degrees off the ${shape}`, () => {
+      const env = world(() => [{ shape, x: 0, z: 0 }]);
+      const round = axis(shape);
+      const low: string[] = [];
+      // A hair inside the reach across, and for the large one where STOPPED puts it.
+      const reach = SHAPES[shape].reach;
+      const stops = [reach - 0.003, reach - 0.001, ...(shape === 'large' ? [2.4] : [])];
+      for (const degrees of [20, 40, 55]) {
+        const a = (degrees * Math.PI) / 180;
+        for (const d of stops) {
+          for (const speed of [2, 4, 6, 8, 10, 13]) {
+            for (const fps of [30, 60, 144]) {
+              const from = { x: round.x - d, z: round.z };
+              const got = jump(env, from, { vx: speed * Math.cos(a), vz: speed * Math.sin(a) }, fps, undefined, round);
+              if (!(got.rise > FULL)) low.push(`${degrees} deg, from ${d.toFixed(3)}, ${speed} m/s, ${fps} fps rose ${got.rise.toFixed(2)}`);
+            }
+          }
+        }
+      }
+      expect(low).toEqual([]);
+    });
+  }
+
+  // The wall a held creature leaves behind stands at its reach, not at the body.
+  it('goes on after a creature that walks off ahead of it, as far as its reach or the free jump', () => {
+    for (const shape of ['mumiyah', 'drudge', 'large', 'cylinder'] as const) {
+      const round = axis(shape), reach = SHAPES[shape].reach;
+      for (const [speed, walk, fps] of [[4, 12, 30], [8, 100, 60], [8, 12, 144]]) {
+        const from = { x: round.x - reach + 0.003, z: round.z };
+        const things: Thing[] = [{ shape, x: 0, z: 0 }];
+        const free = jump(world(() => []), from, { vx: speed, vz: 0 }, fps);
+        const got = jump(world(() => things), from, { vx: speed, vz: 0 }, fps,
+          (f) => { if (f / fps >= 0.05) things[0].x = Math.min(5, things[0].x + walk / fps); });
+        // The ground it could not make: until the creature left, and until it was 2.5 m on.
+        const behind = speed * (0.05 + 2.5 / walk + 2 / 30);
+        // The creature stops 5 m on, and the body may come to its reach of it: 5 m less the hair it started inside.
+        const open = Math.min(free.x, 5 - 0.003);
+        expect(got.x, `${shape} ${speed} m/s, walks ${walk}, ${fps} fps`).toBeGreaterThan(open - behind);
+        expect(got.rise).toBeGreaterThan(FULL);
+      }
+    }
+  });
+});
+
 describe('a run into a creature from just short of touching', () => {
   for (const shape of ['mumiyah', 'drudge', 'large', 'cylinder'] as const) {
     it(`goes up wherever the first step would have been refused (${shape})`, () => {
@@ -309,6 +356,51 @@ describe('a creature that moves into the body in mid-air', () => {
       expect(got.rise).toBeGreaterThan(FULL);
       expect(got.landed).toBe(true);
       expect(got.z).toBeGreaterThan(2.6);
+    });
+  }
+});
+
+describe('a creature that walks into a rising or falling body', () => {
+  /** One grounded second at 30 Hz from (x, z), walking at 3 m/s along `a`; the distance from the middle at the end. */
+  function walked(env: AirEnvironment, from: { x: number; z: number }, a: number, round: { x: number; z: number }): number {
+    let x = O + from.x, z = O + from.z;
+    for (let i = 0; i < 30; i++) {
+      const r = stepPlayerMovement(
+        { x, z, floorY: 0, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null },
+        (3 * Math.cos(a)) / 30, (3 * Math.sin(a)) / 30, 1 / 30, env.services,
+      );
+      x = r.x; z = r.z;
+    }
+    return Math.hypot(x - O - round.x, z - O - round.z);
+  }
+
+  for (const shape of ['mumiyah', 'drudge', 'large', 'cylinder'] as const) {
+    it(`neither stops it nor is landed on, and it can walk and jump out (${shape})`, () => {
+      const round = axis(shape), reach = SHAPES[shape].reach;
+      // The creature sets off from clear of the body on the way up (0.1 s) or on the way down (0.6 s).
+      for (const [when, fps] of [[0.1, 30], [0.1, 144], [0.6, 30], [0.6, 60], [0.6, 144]]) {
+        const at = `sets off at ${when} s, ${fps} fps`;
+        const things: Thing[] = [{ shape, x: reach + 1, z: 0 }];
+        const env = world(() => things);
+        // A little off the axis it will come to, so that there is a way out that is the shortest.
+        const from = { x: round.x + 0.1, z: round.z };
+        const got = jump(env, from, { vx: 0, vz: 0 }, fps,
+          (f) => { if (f / fps >= when) things[0].x = Math.max(0, things[0].x - 10 / fps); });
+        // It goes on up and comes down. On the way up the creature can still arrive under its upper part, between two
+        // steps, and clip the rise and push a little: 0.96 m of 1.15 and 0.1 m for the Mu-miyah from 0.1 s at 144 fps.
+        const rising = when < 0.5;
+        expect(got.rise, at).toBeGreaterThan(rising ? 0.9 : FULL);
+        expect(got.landed, at).toBe(true);
+        // Down on the ground where it left it, inside the creature.
+        expect(Math.hypot(got.x, got.z), at).toBeLessThan(rising ? 0.15 : 0.05);
+        expect(things[0].x, at).toBeLessThan(reach - 0.3);
+        const here = { x: from.x + got.x, z: from.z + got.z }, middle = { x: things[0].x + round.x, z: round.z };
+        const out = Math.atan2(here.z - middle.z, here.x - middle.x);
+        expect(walked(env, here, out, middle), `${at}: walks out`).toBeGreaterThan(reach - 0.05);
+        const flown = jump(env, here, { vx: 8 * Math.cos(out), vz: 8 * Math.sin(out) }, fps);
+        expect(flown.rise, `${at}: jumps`).toBeGreaterThan(FULL);
+        expect(Math.hypot(here.x + flown.x - middle.x, here.z + flown.z - middle.z), `${at}: jumps out`).toBeGreaterThan(reach);
+      }
     });
   }
 });
