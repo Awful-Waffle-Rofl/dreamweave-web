@@ -425,7 +425,7 @@ describe('GrassPass drawing ground cover', () => {
     expect(vertex).toContain(`d = ${COVER_MOVE_M.min} + ${COVER_MOVE_M.span} * u01(gHash(h0 ^ uint(i + 901)))`);
     expect(vertex).toContain(`size = vec2(0.1, ${COVER_GRAVEL_WIDTH_M.base} + ${COVER_GRAVEL_WIDTH_M.span} * b)`);
     const largest = COVER_MOVE_M.min + COVER_MOVE_M.span + (COVER_GRAVEL_WIDTH_M.base + COVER_GRAVEL_WIDTH_M.span) * Math.SQRT1_2;
-    const reach = GRASS_STYLES[COVER]!.cardWidthM + 3 * GRASS_DEFAULTS.heightM;
+    const reach = GRASS_STYLES[COVER]!.cardWidthM + 3 * GRASS_STYLES[COVER]!.heightM;
     expect(largest).toBeCloseTo(1.35, 2);
     expect(reach).toBeCloseTo(1.54, 2);
     expect(largest).toBeLessThan(reach);
@@ -466,8 +466,11 @@ describe('GrassPass drawing ground cover', () => {
 
 // ---- through the core --------------------------------------------------------------------------------------------------------------------------------------------------------
 
+/** One flat block of grass, for every block of the core's world (which has none loaded: nothing grows where nothing is, and then ground cover captures nothing). */
+const MEADOW = { heights: new Array<number>(81).fill(1), terrain: new Array<number>(81).fill(1 << 2) };
 function session() {
   const r = rig();
+  r.w.grassTerrain = () => MEADOW;
   const target = { framebuffer: null, width: 640, height: 480 } as never;
   const run = (style: number | null): number => {
     const from = r.fake.log.length;

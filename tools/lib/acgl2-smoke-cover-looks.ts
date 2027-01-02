@@ -142,10 +142,12 @@ export function coverScene(gl: WebGL2RenderingContext, a: Acgl2, executor: Execu
     const shoot = (from: number[]): Records => {
       a.invalidateGlState();
       for (let i = 0; i < 64 && pass.stage(input, from, src) === 0; i++);
+      (pass as unknown as { nothing: boolean }).nothing = false; // capture an all snow window too: its records must be empty by the rule, not only because nothing was run
       const points = pass.stage(input, from, src);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, 64, 64); a.invalidateGlState();
       // x and z to screen at 48 m to the edge, so the whole lattice is in view
-      a.ubos!.update({ ...frameBase, proj: [1 / 48, 0, 0, 0, 0, 0, -1 / 64, 0, 0, 1 / 48, 0, 0, 0, 0, 0, 1] } as never, [0, 0, 0], 1, from);
+      // noisy: the ground texture repeats 8 times a cell, so the eight places of the road step fall on different texels
+      a.ubos!.update({ ...frameBase, landTexScale: noisy ? 8 : 1, proj: [1 / 48, 0, 0, 0, 0, 0, -1 / 64, 0, 0, 1 / 48, 0, 0, 0, 0, 0, 1] } as never, [0, 0, 0], 1, from);
       a.lightTable.reset(from); a.lights!.update(a.lightTable);
       pass.draw(0);
       const bytes = new ArrayBuffer(points * COVER_POINT_BYTES);
@@ -296,11 +298,13 @@ export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: E
       { name: 'green blended with patchy dirt', type: 8, road: 'none', may: [], must: [], blend: true },
       { name: 'bare rock with a road\'s edge', type: 13, road: 'edge', may: [], must: [] },
     ];
-    for (const g of grounds) {
-      const p = scene.prepare(g, false, GRASS_DEFAULTS.heightM, RADIUS);
+    /** The control's capture: the cell, the fraction in it and so every decision taken from the camera relative position, as it was before. */
+    const fromFrame = (v: string): string => replaced(v, /\n {2}ivec2 cc = clamp\(ivec2\(floor\(at\)\) - u_gW\.xy[^\n]*\n {2}vec2 fr = [^\n]*\n {2}vec2 sf = fract\(at\);\n/, '\n  ivec2 cc = ivec2(cf);\n  vec2 fr = cf - vec2(cc);\n  vec2 sf = fr;\n');
+    const walk = (g: CoverGround, mutate?: (vertex: string) => string): { fail: string | null; moved: number; changed: number; flickered: number; plants: number; most: number; worst: number } => {
+      const p = scene.prepare(g, false, GRASS_DEFAULTS.heightM, RADIUS, mutate);
       const known = new Map<number, { x: number; y: number; z: number; meta: number; size: number; tall: number }>();
       const moved = new Set<number>(), changed = new Set<number>(), flickered = new Set<number>();
-      let worst = 0, biggest = 0;
+      let worst = 0, most = 0;
       for (let step = 0; step < STEPS && p.fail === null; step++) {
         const eye = [scene.eye[0]! + step * 0.092, scene.eye[1]!, scene.eye[2]! + step * 0.092];
         const { f, u } = p.shoot(eye);
@@ -321,10 +325,16 @@ export function coverLookCases(gl: WebGL2RenderingContext, a: Acgl2, executor: E
           if (now.meta !== was.meta || now.size !== was.size || (now.tall > 0 && was.tall > 0 && Math.abs(now.tall - was.tall) > 1e-3)) changed.add(id);
         }
         for (const [id, k] of known) if (!seen.has(id) && Math.hypot(k.x - eye[0]!, k.z - eye[2]!) < RADIUS * 0.6) flickered.add(id);
-        biggest = Math.max(biggest, seen.size);
+        most = Math.max(most, seen.size);
       }
       p.dispose();
-      out.push({ name: `ground cover walking, ${g.name}: no plant moves more than 1 cm, changes, or comes and goes`, samples: [], ok: p.fail === null && biggest > 500 && moved.size === 0 && changed.size === 0 && flickered.size === 0, note: `${p.fail ?? ''}${moved.size} moved, ${changed.size} changed, ${flickered.size} came or went, of ${known.size} plants (${biggest} at once); worst move ${worst.toFixed(4)} m` });
+      return { fail: p.fail, moved: moved.size, changed: changed.size, flickered: flickered.size, plants: known.size, most, worst };
+    };
+    for (const g of grounds) {
+      const note = (w: ReturnType<typeof walk>): string => `${w.fail ?? ''}${w.moved} moved, ${w.changed} changed, ${w.flickered} came or went, of ${w.plants} plants (${w.most} at once); worst move ${w.worst.toExponential(1)} m`;
+      const now = walk(g), before = walk(g, fromFrame);
+      out.push({ name: `ground cover walking, ${g.name}: no plant moves more than 1 cm, changes, or comes and goes`, samples: [], ok: now.fail === null && now.most > 500 && now.moved === 0 && now.changed === 0 && now.flickered === 0, note: note(now) });
+      out.push({ name: `ground cover walking, ${g.name}: control - deciding from the camera relative position, some plants do`, samples: [], ok: before.fail === null && before.moved + before.changed + before.flickered > 0, note: note(before) });
     }
     scene.dispose();
     return out;
