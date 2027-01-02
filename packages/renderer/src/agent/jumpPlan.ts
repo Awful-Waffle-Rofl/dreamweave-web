@@ -229,6 +229,8 @@ export interface Landing extends NavPoint {
   t: number;
   /** Where the feet first met a walkable. */
   touch: NavPoint;
+  /** Where a wall turned the body before that: between these the flight is a straight line seen from above. */
+  bends: NavPoint[];
   /** Seconds from the launch until the coast stopped. */
   settle: number;
 }
@@ -292,6 +294,7 @@ export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'flight'
   let lastGround = from.z;
   let coast: { x: number; y: number } | null = null;
   let touch: NavPoint | null = null, touchT = 0, worst = 0;
+  const bends: NavPoint[] = [];
   while (t < maxT) {
     const px = x, py = y;
     let ground: number | null = lastGround;
@@ -302,6 +305,8 @@ export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'flight'
       x = r.x; y = r.y;
       if (r.slid) return null;
       if (!r.touch) {
+        const off = Math.abs(r.vx - flying.vx) + Math.abs(r.vy - flying.vy) + Math.abs(x - px - flying.vx * dt) + Math.abs(y - py - flying.vy * dt);
+        if (!touch && off > 1e-6) bends.push({ x, y, z: r.z });
         flying = r;
         if (from.z - r.z > maxFall) return null;
         continue;
@@ -322,7 +327,7 @@ export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'flight'
       continue;
     }
     lastGround = ground;
-    if (!coast && touch) return { x, y, z: lastGround, vz: worst, t: touchT, touch, settle: t };
+    if (!coast && touch) return { x, y, z: lastGround, vz: worst, t: touchT, touch, bends, settle: t };
   }
   return null;
 }
@@ -525,7 +530,7 @@ export function takeoffJump(kit: JumpKit, here: NavPoint, planned: JumpSpec, max
  * `maxDamage` and a slightly shorter or longer charge lands on the same floor. At most `max`.
  */
 /**
- * `accept`: a leg the caller may take, to `to` from `via` (the take-off, then the touchdown for the coast after it; navPlanner: none through a portal's or an NPC's disk); a refused one is no option, and the search goes on.
+ * `accept`: a leg the caller may take, to `to` from `via` (the take-off, then each spot a wall turned the body at, then the touchdown for the coast after it; navPlanner: none through a portal's or an NPC's disk); a refused one is no option, and the search goes on.
  * `passes`: where the body may come to rest (a route's leap, leapAdvance). Only a jump whose own rest and every variation's passes is an option, in place of "lands within 1.5 m of itself".
  * `powers`, `walks`: the charges and the paces tried (POWERS; a walk, then a run).
  */
@@ -542,7 +547,10 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
       const to = flyJump(kit, from, u, power, walk, jd);
       // The flight itself must carry the body (a hop whose coast does the moving is a walk, for the walk's probe).
       if (!to || Math.hypot(to.touch.x - from.x, to.touch.y - from.y) < minDistance) continue;
-      if (opts.accept && !(opts.accept(to.touch, from) && opts.accept(to, to.touch))) continue;
+      if (opts.accept) {
+        const legs = [from, ...to.bends, to.touch, to];
+        if (!legs.every((q, i) => i === 0 || opts.accept!(q, legs[i - 1]))) continue;
+      }
       const damage = expectedFallDamage(to.vz, kit.fall);
       if (damage > opts.maxDamage) continue;
       if (!stableLanding(kit, to) || !touchdownOnFloor(kit, to)) continue;

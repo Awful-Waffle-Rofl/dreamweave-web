@@ -216,7 +216,7 @@ describe('a leap is aimed at its own point', () => {
   it('at the take-off the jump keeps the way it was planned when a wall turned it on the way', () => {
     // Past x = 2 the body slides along a wall: no more y. The line to where it came down leaves y too low.
     const turned: JumpKit = { ...kitOf([[-10, 30, -5, 5]]), airStep: (from, dx, dy) => ({ x: from.x + dx, y: from.x + dx > 2 ? from.y : from.y + dy }) };
-    const passes = (rest: NavPoint): boolean => rest.y > 1.1;
+    const passes = (rest: NavPoint): boolean => rest.x > 4 && rest.y > 1.3;
     const dir = { x: Math.cos(Math.PI / 6), y: Math.sin(Math.PI / 6) };
     const [o] = jumpOptions(turned, FROM, dir, { maxDamage: MAX_DAMAGE, max: 1, passes });
     const taken = takeoffJump(turned, FROM, { ...o, onward: true }, MAX_DAMAGE, passes);

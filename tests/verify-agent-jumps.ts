@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { getJumpVelocity } from '@ac/shared';
 import { ACE_FALL_MODEL, FALL_SPEED_MARGIN, LANDING_MARGIN_M, dropDamage, expectedFallDamage, fallBudget, fallDamage, fallModelFor, gdleFallModel, jumpOptions, reaimJump, safeDropHeight, simulateFlight, stableLanding, type JumpKit } from '../packages/renderer/src/agent/jumpPlan.ts';
+import { flightCrossesDisk } from '../packages/renderer/src/agent/navPlanner.ts';
 import { airborneReferenceY, headroomClamp } from '../packages/renderer/src/world/fallPhysics.ts';
 import { jumpChargeSeconds } from '../packages/renderer/src/animation/CharacterAnimController.ts';
 import { MotionStance } from '../packages/renderer/src/animation/MotionCommands.ts';
@@ -165,6 +166,29 @@ describe('jump options and re-aiming', () => {
     expect(again.to.x).toBeGreaterThanOrEqual(2.5 + LANDING_MARGIN_M);
     expect(Math.hypot(again.to.x - plan.to.x, again.to.y - plan.to.y)).toBeLessThan(1.5);
     expect(again.power).toBeGreaterThanOrEqual(plan.power);
+  });
+});
+
+describe('the path a jump is refused by', () => {
+  // A wall along x = 2: a jump at 45 degrees slides north along it. The straight line from the take-off to the
+  // touchdown cuts the corner (2026-10-18: a jump planned past a closed doorway's Wall of Ice, bent by the doorway's side
+  // into it).
+  const kit: JumpKit = { ...kitFor(() => [0]), airStep: (from, dx, dy) => ({ x: Math.min(2, from.x + dx), y: from.y + dy }) };
+  const from = { x: 0, y: 0, z: 0 };
+  const clearOf = (disk: { x: number; y: number; z: number; r: number }): number =>
+    jumpOptions(kit, from, { x: 1, y: 1 }, { maxDamage: 1e9, accept: (to, via) => !flightCrossesDisk(via, to, [disk]) }).length;
+
+  it('is the one it flies, round the wall, not the straight line to where it comes down', () => {
+    const l = simulateFlight(kit, from, 5, 5, 4)!;
+    expect(l.bends[0].x).toBeCloseTo(2, 6);
+    expect(l.bends[0].y).toBeCloseTo(2, 0);
+    expect(l.touch.y).toBeGreaterThan(3.5);
+    expect(clearOf({ x: 9, y: 9, z: 0, r: 0.5 })).toBeGreaterThan(0);
+    expect(clearOf({ x: 1.95, y: 1.95, z: 0, r: 0.15 })).toBe(0);
+  });
+
+  it('a jump nothing turns has none', () => {
+    expect(simulateFlight(kitFor(() => [0]), from, 5, 5, 4)!.bends).toEqual([]);
   });
 });
 

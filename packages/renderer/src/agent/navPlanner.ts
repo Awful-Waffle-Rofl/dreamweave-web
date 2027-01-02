@@ -340,15 +340,14 @@ export class PathSearch {
     this.ways = { k, p, aimed: this.aimedLeaps(p, stuck), stuck };
   }
 
-  /** The jumps along one direction of `ways`: the aimed ones first. */
+  /** The jumps along one direction of `ways`: the grid's, then, where none of them makes the leap, the aimed ones. */
   private tryNextWay(): void {
     const { k, p, aimed, stuck } = this.ways!;
     const js = this.jumps!;
     const max = js.maxFlights ?? 1500;
-    const isAimed = aimed.length > 0;
+    const isAimed = !stuck.length || this.flights >= max;
     const way = (isAimed ? aimed : stuck).shift();
-    if (!way || (!isAimed && this.flights >= max)) { this.ways = null; return; }
-    if (isAimed && this.aimedFlights >= max) return;
+    if (!way || (isAimed && this.aimedFlights >= max)) { this.ways = null; return; }
     const [di, dj] = way;
     const n = Math.hypot(di, dj);
     const u = { x: di / n, y: dj / n };
