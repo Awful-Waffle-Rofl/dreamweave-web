@@ -197,4 +197,9 @@ describe('the client\'s in-air collision height (fallPhysics)', () => {
     expect(headroomClamp(2, -3, 3.5, 1.835).hit).toBe(false); // falling
     expect(headroomClamp(2, 3, null, 1.835).hit).toBe(false);
   });
+  it('BUG.jump-false-ceiling: a floor still over the head does not stop the rise; the head reaching it does', () => {
+    expect(headroomClamp(2, 3, 3.9, 1.835)).toEqual({ feetY: 2, velocityY: 3, hit: false }); // 6.5 cm over the head (3.835)
+    expect(headroomClamp(2, 3, 5.7, 1.835).hit).toBe(false); // the search's reach, nearly 2 m over the head
+    expect(headroomClamp(2.1, 3, 3.9, 1.835)).toEqual({ feetY: 3.9 - 1.835, velocityY: 0, hit: true });
+  });
 });
