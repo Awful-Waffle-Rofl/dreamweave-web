@@ -78,7 +78,7 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
     a = new Acgl2({ gl: createFakeGl().gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
     expect(a.finishPrograms()).toBeNull();
     a.attachDats({ cell, portal: portal as never, region });
-  });
+  }, 180_000); // opening and attaching the dats can pass the 60 s default hook limit on a slower or busy PC
   const load = (id: number): Animation | null => {
     let an = anims.get(id);
     if (!an) { const d = portal.getFileData(id); if (!d) return null; an = new Animation(new DatReader(d)); anims.set(id, an); }

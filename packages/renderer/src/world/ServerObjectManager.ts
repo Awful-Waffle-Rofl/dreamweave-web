@@ -34,6 +34,7 @@ import {
   classifyMissileObstacle, applyObstacleKind,
   type MissileBody, type MissileSweep, type MissileContact, type MissileObstacleKind, type V3,
 } from './MissilePhysics.js';
+import { courseOf, type EnvironmentSweep } from '../dreamweave/world/missileCourse.js';
 import type { CreateObjectData, ACPosition, ParsedMovementData, ParsedMoveTo, ParsedTurnTo } from '@ac/network';
 import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
@@ -1101,7 +1102,9 @@ export class ServerObjectManager {
    * scenery CylSpheres/Spheres), wired by main.ts — AC world axes. Creatures
    * are swept here from the objects map. Null → missiles fly unobstructed.
    */
-  missileEnvironmentSweep: MissileSweep | null = null;
+  missileEnvironmentSweep: EnvironmentSweep | null = null;
+  /** dreamweave/world/missileCourse.ts: each flying missile lists what it can meet once, and its sweeps test only that. */
+  missileCourse = false;
   /**
    * Sweep a missile's sphere against one non-creature server object's own
    * collision (its Setup's part BSPs / CylSpheres / Spheres at the object's
@@ -4600,8 +4603,10 @@ export class ServerObjectManager {
    */
   private missileSweepFor(guid: number): MissileSweep {
     return (from: V3, to: V3, radius: number) => {
-      let best = this.missileEnvironmentSweep ? this.missileEnvironmentSweep(from, to, radius) : null;
-      const missileState = this.projectiles.get(guid)?.state ?? 0;
+      const flying = this.projectiles.get(guid);
+      const course = this.missileCourse && flying ? courseOf(flying) : undefined;
+      let best = this.missileEnvironmentSweep ? this.missileEnvironmentSweep(from, to, radius, course) : null;
+      const missileState = flying?.state ?? 0;
       const cylinders: { guid: number; x: number; y: number; z: number; radius: number; height: number }[] = [];
       const spheres: { guid: number; x: number; y: number; z: number; radius: number }[] = [];
       const kinds = new Map<number, MissileObstacleKind>();
