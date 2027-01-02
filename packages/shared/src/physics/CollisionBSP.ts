@@ -381,8 +381,8 @@ export function sphereIntersectsPoly(
  * roofs included. A missile is stopped by a floor or ramp exactly like by a
  * wall. `approachEps` (default 0, pos_hits_sphere's own test) skips faces
  * the movement only grazes: movement · N must be below −approachEps
- * (DungeonCollision.riseLimit: a straight rise is no hit on a wall whose
- * cell frame rounds its normal a hair downward).
+ * (a straight rise is then no hit on a wall whose cell frame rounds its
+ * normal a hair downward).
  */
 export function sphereIntersectsAnyPoly(
   node: CollisionBSPNode | undefined,

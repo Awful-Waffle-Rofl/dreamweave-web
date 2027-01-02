@@ -247,8 +247,9 @@ const F_EPSILON = 0.0002;
  * sliding normal, so a step pushing straight into it keeps its vertical part
  * and is still inserted, with SlidingNormalValid cleared first (ACE
  * Transition.cs FindTransitionalPosition), and a step that hits nothing
- * leaves no sliding normal. Here the vertical part is the frame's arc
- * (advanceAirborneFrame), so an `airborne` step whose sideways part
+ * leaves no sliding normal. Here the vertical part is the caller's own
+ * (the local player's body does not come this way: world/AirborneBody.ts),
+ * so an `airborne` step whose sideways part
  * projects to nothing is that vertical-only step: it hits nothing sideways
  * and clears the sliding normal, and the next step tries the full offset
  * again. Without that, a jump straight at a fence (the AC1999 balcony,

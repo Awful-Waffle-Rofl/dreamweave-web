@@ -7,7 +7,7 @@
  * (75.8, −46.2, z 0.0)" — 10 m west of the corridor's west wall, in no cell — and every walk from there "landed" at
  * z 0 again: 9 of the session's 16 off-plan landings. The corridor is 3 m tall; the character's jump (Jump 400+,
  * about 4.9 m up) carried the head sphere through the ceiling because the airborne step moved the body spheres only
- * sideways at the feet height (OutdoorMovement airborne branch) and the only overhead check, headroomClamp, looks for a
+ * sideways at the feet height (OutdoorMovement airborne branch) and the only overhead check looked for a
  * storey's FLOOR above the head, which a plain ceiling is not. Above z 3 the corridor's walls end, so the sideways
  * step went over them. Retail sweeps every body sphere along the whole offset, vertical included
  * (CPhysicsObj::UpdateObjectInternal @ 005156b0 → CTransition::find_valid_position; ACE Physics/Animation/
@@ -22,75 +22,16 @@
  *
  * The live-frame driver (tests/_harness/liveFrames.ts) runs the shipped pieces in main.ts's frame order. Since the
  * airborne body moves as one 3-D sweep (player/AirborneFrame.ts over world/AirborneBody.ts) the ceiling is met by the
- * same move as the wall and the floor, and cannot be switched off. The advanceAirborneFrame cases below cover the
- * function the remote and replay paths still carry.
+ * same move as the wall and the floor, and cannot be switched off.
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { getJumpVelocity, sphereIntersectsAnyPoly, type CollisionBSPNode } from '@ac/shared';
-import { advanceAirborneFrame, ceilingStop } from '../packages/renderer/src/world/fallPhysics.ts';
 import { simulateFlight } from '../packages/renderer/src/agent/jumpPlan.ts';
 import type { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.ts';
 import { DAT_PATHS } from './_harness/dat.ts';
 import { dungeonNav, type DungeonNav } from './_harness/dungeonNav.ts';
 import { liveFramesOver } from './_harness/liveFrames.ts';
-
-const G = -9.8; // main.ts GRAVITY (ACE PhysicsGlobals.Gravity)
-
-describe('BUG.jump-through-ceiling — advanceAirborneFrame (the frame loop\'s airborne vertical step)', () => {
-  const steps = [1 / 60];
-  it('a rise that meets a ceiling stops under it with no upward speed', () => {
-    const f = advanceAirborneFrame(0, 1.14, 3, steps, 0, G, { riseLimit: (from, to) => (to > 1.15 ? Math.max(from, 1.15) : null), height: 1.835 });
-    expect(f.ceilingHit).toBe(true);
-    expect(f.offsetY).toBeCloseTo(1.15, 6);
-    expect(f.velocityY).toBe(0);
-    expect(f.landed).toBe(false);
-  });
-
-  it('open air above: the arc is advanceAirborne\'s, untouched', () => {
-    const f = advanceAirborneFrame(0, 1.1, 3, steps, 0, G, { riseLimit: () => null, height: 1.835 });
-    expect(f.ceilingHit).toBe(false);
-    expect(f.velocityY).toBeCloseTo(3 + G / 60, 6);
-    expect(f.offsetY).toBeGreaterThan(1.1);
-  });
-
-  it('a falling body is never asked about ceilings', () => {
-    let asked = 0;
-    const f = advanceAirborneFrame(0, 2, -1, steps, 0, G, { riseLimit: () => { asked++; return 0; }, height: 1.835 });
-    expect(asked).toBe(0);
-    expect(f.ceilingHit).toBe(false);
-  });
-
-  it('the floor of a storey above still stops the rise (headroomClamp), as before', () => {
-    const f = advanceAirborneFrame(0, 2, 3, steps, 0, G, { floorAtHead: () => 3.5, height: 1.835 });
-    expect(f.ceilingHit).toBe(true);
-    expect(f.offsetY).toBeCloseTo(3.5 - 1.835, 6);
-    expect(f.velocityY).toBe(0);
-  });
-
-  it('BUG.jump-false-ceiling: a slow frame that takes the head well past that floor still stops under it', () => {
-    // 13 m/s at 10 fps: the head goes from 3.09 to 4.24 in the second frame, past a floor at 3.2 with no ceiling face.
-    const around = { floorAtHead: () => 3.2, height: 1.835 };
-    const a = advanceAirborneFrame(0, 0, 13, [0.1], 0, G, around);
-    expect(a.ceilingHit).toBe(false);
-    const b = advanceAirborneFrame(0, a.offsetY, a.velocityY, [0.1], 0, G, around);
-    expect(b.ceilingHit).toBe(true);
-    expect(b.offsetY).toBeCloseTo(3.2 - 1.835, 6);
-  });
-
-  it('a slow frame up a ramp is not stopped by the ramp: its floor was under the head all along', () => {
-    const f = advanceAirborneFrame(0, 0, 13, [0.1], 0, G, { floorAtHead: () => 1.2, height: 1.835 });
-    expect(f.ceilingHit).toBe(false);
-    expect(f.offsetY).toBeGreaterThan(1.2);
-  });
-
-  it('ceilingStop: only a rise asks', () => {
-    expect(ceilingStop(1, 1, () => 0)).toBeNull();
-    expect(ceilingStop(1, 0.5, () => 0)).toBeNull();
-    expect(ceilingStop(1, 2, () => 1.4)).toBe(1.4);
-    expect(ceilingStop(1, 2, null)).toBeNull();
-  });
-});
 
 describe('BUG.jump-through-ceiling — sphereIntersectsAnyPoly\'s graze tolerance', () => {
   // One face: a wall whose normal is a hair off horizontal (as a rotated cell's frame rounds it), at x = 1.
@@ -139,12 +80,19 @@ describe.skipIf(!DATS)('BUG.jump-through-ceiling — Mountain Keep (0x01D2), the
     expect(col.findCellContaining(BX + TAKE_OFF.x, BY + TAKE_OFF.y, 0.48) >>> 0).toBe(C(0x2a2));
     expect(col.findCellContaining(BX + TAKE_OFF.x, BY + TAKE_OFF.y, 3.5)).toBe(0);
     expect(col.findCellContaining(BX + 75.8, BY - 46.2, 0.48)).toBe(0);
+    // The highest a straight-up jump gets, over a range of launch speeds: a step that meets a face is refused whole
+    // (as retail's), so one speed stops short of it by up to a step.
+    const highest = (x: number, y: number) => {
+      let peak = 0;
+      for (let i = 0; i <= 50; i++) peak = Math.max(peak, liveFrames({ x, y, z: 0 }, { jump: { vx: 0, vy: 0, up: 4 + i / 10 } }).peak);
+      return peak;
+    };
     // The head sphere (1.35 + 0.48 over the feet) meets the 3 m ceiling with the feet at 1.15.
-    expect(col.riseLimit(BX + TAKE_OFF.x, BY + TAKE_OFF.y, 0, 5)).toBeCloseTo(1.15, 1);
+    expect(highest(TAKE_OFF.x, TAKE_OFF.y)).toBeCloseTo(1.15, 1);
     // A wall beside the body is no ceiling: pressed against the corridor's west wall, the rise is still 1.15.
-    expect(col.riseLimit(BX + 86.07, BY + TAKE_OFF.y, 0, 5)).toBeCloseTo(1.15, 1);
+    expect(highest(86.07, TAKE_OFF.y)).toBeCloseTo(1.15, 1);
     // Under the corridor's up portal (to 0x01D202A3) the rise goes on into the room above.
-    expect(col.riseLimit(BX + 88, BY - 50, 0, 5)).toBeGreaterThan(3);
+    expect(highest(88, -50)).toBeGreaterThan(3);
   });
 
   it('with nothing in the way the same jump goes 4 m up and out over the west wall (the control for the case below)', () => {

@@ -27,6 +27,8 @@ export interface LiveRun {
   touch: { x: number; y: number; z: number; impactVy: number } | null;
   /** The hardest vertical speed into anything on the way, m/s (negative = down). */
   worstImpact: number;
+  /** The landing coast's velocity left at the end (three.js x, z), null when there is none. */
+  coastVelocity: GroundVelocity | null;
 }
 
 export interface LiveFrameOptions {
@@ -41,6 +43,8 @@ export interface LiveFrameOptions {
   edgeSlide?: boolean;
   /** A landing keeps the jump's velocity and coasts (player/LandingCoast.ts, as main.ts does since 0cff3b710). */
   coast?: boolean;
+  /** Standing at `at` with a landing's coast already under way (three.js x = AC east, z = AC north). Implies `coast`. */
+  coasting?: GroundVelocity;
   /** The frame's seconds (default 1/60: main.ts at 60 Hz), or each frame's. */
   dt?: number | ((frame: number) => number);
   /** A flat floor at this height wherever the cells have none (dungeonNav's `ground`): open level ground. */
@@ -107,7 +111,8 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
   let lastGround = at.z;
   let prevGrounded: number | null = at.z;
   let airborne = false, baseY = at.z, offY = 0, vy = 0, vx = 0, vz = 0, fell = false;
-  let gv: GroundVelocity | null = null;
+  const coast = opts.coast || !!opts.coasting;
+  let gv: GroundVelocity | null = opts.coasting ?? null;
   const pose = (): AirPose => ({ x, z, feetY: baseY + offY, vx, vy, vz, cell });
   if (opts.jump) {
     airborne = true; fell = true; vy = opts.jump.up; vx = opts.jump.vx; vz = opts.jump.vy; prevGrounded = null;
@@ -134,7 +139,7 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
         airborne = false; landed = true; landedAt = f; landedTime = time;
         touch ??= { x: t.x - BX, y: t.z - BY, z: t.feetY, impactVy: t.impactVy };
         touchedDownAt = { x: t.x, z: t.z };
-        gv = opts.coast ? air.groundVelocity : null;
+        gv = coast ? air.groundVelocity : null;
         slide = t.slide;
         lastGround = prevGrounded = t.feetY;
         offY = 0; vy = 0; vx = 0; vz = 0;
@@ -144,12 +149,12 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
       const step = stepPlayerMovement(
         {
           x, z, floorY: lastGround, inDungeon: !nav.surface, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: slide,
-          ...(opts.coast ? { groundVelocity: gv } : {}),
+          ...(coast ? { groundVelocity: gv } : {}),
         },
         walking ? opts.walk!.vx * dt : 0, walking ? opts.walk!.vy * dt : 0, dt, sv,
       );
       x = step.x; z = step.z;
-      if (opts.coast && step.groundVelocity !== undefined) gv = step.groundVelocity;
+      if (coast && step.groundVelocity !== undefined) gv = step.groundVelocity;
       if (slide) {
         // SteepSlide: the slide goes on while the ground under the body is too steep to stand on.
         const n = sv.terrain.getTriangleNormalAt(x, z);
@@ -182,11 +187,11 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
     const c = col.findCellContaining(x, z, feet + col.lowerSphereHeight, cell);
     if (c) cell = c;
     opts.onFrame?.({ t: time * 1000, x: x - BX, y: z - BY, z: feet, cell: c >>> 0, onGround: !airborne });
-    if (landed && !airborne && time - landedTime > (opts.coast ? 1.5 : 0.5)) break;
+    if (landed && !airborne && time - landedTime > (coast ? 1.5 : 0.5)) break;
   }
   const feet = airborne ? baseY + offY : lastGround;
   return {
     x: x - BX, y: z - BY, z: feet, cell: col.findCellContaining(x, z, feet + col.lowerSphereHeight) >>> 0,
-    maxX, minX, maxY, minY, peak, frames: f, landed, landedFrame: landedAt, fell, touch, worstImpact,
+    maxX, minX, maxY, minY, peak, frames: f, landed, landedFrame: landedAt, fell, touch, worstImpact, coastVelocity: gv,
   };
 }
